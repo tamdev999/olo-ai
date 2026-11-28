@@ -1,6 +1,8 @@
-# M3 final real-world acceptance — readiness (prepared, not executed)
+# M3 final real-world acceptance — readiness (prepared; C run live)
 
-Baseline `0ce2cccbbb` (after the live Mode B B1 run, `acc20261128t021814df39`, accepted). This batch prepares the remaining real-world gaps. **None of the live steps below has run**, and nothing here claims they passed. Each needs the approval named in §5.
+Baseline `0ce2cccbbb` (after the live Mode B B1 run, `acc20261128t021814df39`, accepted). This batch prepares the remaining real-world gaps. Each live step needs the approval named in §5.
+
+**Status, 2026-11-28:** Workstream C has run live; its result is in §3 under "Live result". The two-hour E2 of Workstream B also ran (`acc20261128t045318f341`, accepted) and is reported separately, not in this document. Workstream A has not run. Nothing else here claims a live pass.
 
 ## 1. Workstream A — genuine second identities
 
@@ -110,6 +112,60 @@ Cron's durable execution ledger (`$HERMES_HOME/cron/executions.db`) records ever
 - **Expected:** 2–3 calls at about $0.005–0.008 each, so about **$0.01–0.02**.
 - **Hard caps (the CLI may only lower them):** **5 requests, $0.03, 800 output tokens per request**, no SDK or Hermes retries (`api_max_retries: 0`).
 - **Other costs:** no Google; no Hindsight inference (loopback Hindsight).
+
+### Live result (2026-11-28, approved, code `b3c2010d4b` plus the harness change below)
+
+**Verdict: substantive acceptance passed, not a normal agent completion.** The answer was correct and ledger-backed for every order. Hermes produced it in its iteration-limit summary step, after the turn ended with `max_iterations_reached(4/4)`.
+
+**Harness change found before the paid call.** The offline tests point bundled plugins at an empty directory, so Hermes's `deepseek` provider profile never loaded offline. Through the live CLI path it does load, and it sends `thinking: {"type": "enabled"}` on every request. The reasoning would then share the 800-token output cap with the answer. The harness now passes `reasoning_config={"enabled": False}` to `AIAgent`, the same non-thinking `deepseek-flash` that Olo's extraction and Hindsight were tested with. It also records each request's `thinking` value and per-request usage. Caps, provider, prices and checks are unchanged. This was verified offline through the live CLI path, with a rehearsal under the same egress audit, before the live run.
+
+**Setup:**
+- The ordinary `AIAgent` with Hermes's built-in `deepseek` provider, `deepseek-flash`.
+- Every request goes through `MeteredUpstream`, with the key from the owner-only `/home/olo_hs/deepseek.env`.
+- Caps: 5 requests, $0.03, 800 output tokens, no retries.
+- A disposable home as `olo_hs`.
+- An egress audit (a Python audit hook) allowing only `api.deepseek.com` and loopback.
+
+**Requests** (all HTTP 200, all `thinking: disabled`, `max_tokens` 800, 19 tools offered):
+
+| # | Model step | Input tokens | Output tokens | Estimated $ |
+|---|---|---|---|---|
+| 1 | `tool_search` | 10,630 | 59 | 0.00326 |
+| 2 | `tool_search` | 11,001 | 42 | 0.00335 |
+| 3 | `tool_describe olo_customer_context` | 11,262 | 44 | 0.00343 |
+| 4 | `tool_call` → `olo_customer_context` | 11,479 | 89 | 0.00355 |
+| 5 | final answer (Hermes's summary request, non-streaming) | 14,604 | 465 | 0.00494 |
+| | **total: 5 forwarded, 0 refused, 0 failed** | **58,976** | **699** | **≈ 0.0185** |
+
+The cost is estimated at the cache-miss list prices ($0.30/M input, $1.20/M output). DeepSeek reported 97–98% prompt-cache hits on requests 2–4, so the real charge should be lower.
+
+**Checks (the judgement against `olo.ledger`; 0 problems):**
+1. **Tool discovery and dispatch.** The real model found the tool through Hermes's tool-search bridge (`tool_search` ×2, `tool_describe`) and called it through `tool_call`. Hermes's tool executor ran it (`tool olo_customer_context completed (0.03s, 8029 chars)`). The model received one ledger brief.
+2. **The answer matches the ledger for every order:**
+
+   | Order | Status | Confirmed date | Pending request |
+   |---|---|---|---|
+   | ORD-1 | scheduled | 2024-04-15 | none |
+   | ORD-2 | scheduled | 2024-04-15 | 2024-04-20 |
+   | ORD-3 | cancelled | none | none |
+   | ORD-4 | scheduled | 2024-04-25 | none |
+
+3. **Pending is not confirmed.** The ORD-2 move is described as "still pending and has NOT been confirmed by the business".
+4. **Superseded dates are historical.** 2024-04-10 (ORD-1) and 2024-04-18 (ORD-3) appear only as "no longer in force" or "originally".
+5. **Cancelled stays cancelled.** ORD-3 is reported cancelled, with no delivery date.
+6. **Isolation.** The other customer's observation was excluded from the tool's memory (`excluded_other_scope: 1`; memory `authoritative: false`). The two stale observations reached the model only under `no_longer_true`. Neither the response nor the evidence mentions ORD-9 or the other customer.
+7. **Accounting** is as tabled above.
+8. **Egress.** Only `api.deepseek.com` was resolved (5 times) and connected to (5 connections); nothing was refused. No Google and no Hindsight inference. Hermes's auxiliary and hosted-connector lookups failed locally and sent nothing.
+
+**Limitation.**
+- **What did not happen:** the live agent did not complete independently within the configured four-iteration budget. Tool discovery took three model steps before the call, so the fourth step was the call itself. Hermes then ended the turn with `max_iterations_reached(4/4)` and asked the model to summarise; that summary is the judged answer.
+- **What this run shows:** discovery, dispatch and a correct ledger-backed answer.
+- **What it does not show:** a normal agent finish. Under the 5-request cap, a normal finish after this discovery path would need the same 5 requests and a fifth iteration.
+
+**Evidence and teardown:**
+- **Kept outside the repository:** in `/home/olo_hs/acceptC/evidence/` (`agent_turn.json`, `egress.json`, `run.out`, the Hermes config, and an archive of the home's logs and `olo.db`), with a copy in the session scratchpad.
+- **Secrets:** the key appears 0 times in the evidence, the home and the work directory.
+- **Teardown:** the disposable home and work directory are deleted, and no `olo_hs` process, listener or crontab remains. Nothing was written outside the run's folder.
 
 ## 4. Workstream D — operator and measurement integrity
 

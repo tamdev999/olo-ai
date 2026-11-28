@@ -43,6 +43,7 @@ class MeteredUpstream:
         self.prompt_tokens = self.completion_tokens = 0
         self.cost_usd = self.reserved_usd = 0.0
         self.requests: list[dict[str, Any]] = []        # what each forwarded request carried
+        self.per_request: list[dict[str, Any]] = []     # what each forwarded request was charged
         self._lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
 
@@ -64,7 +65,7 @@ class MeteredUpstream:
     def report(self) -> dict[str, Any]:
         return {"model": self.model, "forwarded_calls": self.calls, "refused_calls": self.refused,
                 "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
-                "cost_usd": round(self.cost_usd, 6),
+                "cost_usd": round(self.cost_usd, 6), "per_request": list(self.per_request),
                 "caps": {"calls": self.max_calls, "usd": self.max_usd,
                          "max_output_tokens": self.max_output_tokens},
                 "prices_per_m": {"input": self.price_in, "output": self.price_out}}
@@ -91,20 +92,26 @@ class MeteredUpstream:
             self.reserved_usd += worst
         return None, worst
 
-    def settle(self, worst: float, usage: Optional[dict]) -> None:
+    def settle(self, worst: float, usage: Optional[dict], status: Optional[int] = 200) -> None:
         with self._lock:
             self.reserved_usd -= worst
             if usage and "prompt_tokens" in usage:
                 p, c = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
                 self.prompt_tokens += p
                 self.completion_tokens += c
-                self.cost_usd += self._cost(p, c)
+                charged = self._cost(p, c)
+                self.per_request.append({"status": status, "prompt_tokens": p, "completion_tokens": c,
+                                         "charged_usd": round(charged, 6)})
             else:
-                self.cost_usd += worst               # unknown or failed: charged its worst case
+                charged = worst                      # unknown or failed: charged its worst case
+                self.per_request.append({"status": status, "usage_reported": False,
+                                         "charged_usd": round(charged, 6)})
+            self.cost_usd += charged
 
     def note(self, body: dict) -> None:
         self.requests.append({
             "stream": bool(body.get("stream")), "max_tokens": body.get("max_tokens"),
+            "thinking": body.get("thinking"),
             "tools": sorted(t.get("function", {}).get("name", "") for t in body.get("tools") or []),
             "messages": body.get("messages") or []})
 
@@ -186,14 +193,14 @@ def _handler(meter: MeteredUpstream):
                         self.wfile.write(data)
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:2000]
-                meter.settle(worst, None)
+                meter.settle(worst, None, exc.code)
                 self.send_response(exc.code)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(detail)
                 return
             except OSError:
-                meter.settle(worst, None)
+                meter.settle(worst, None, None)
                 return self._send(502, {"error": {"message": "olo metered upstream: provider unreachable"}})
             meter.settle(worst, usage)
 

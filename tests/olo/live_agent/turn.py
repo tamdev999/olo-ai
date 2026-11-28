@@ -9,7 +9,8 @@
    observations about ORD-1/2/3 and one about another customer's order.
 2. **Turn.**  The ordinary Hermes ``AIAgent`` with its default tool surface
    (the Olo tool is discovered through Hermes's plugin loading and tool-search
-   bridge), its built-in ``deepseek`` provider and model ``deepseek-flash``,
+   bridge), its built-in ``deepseek`` provider and model ``deepseek-flash``
+   (non-thinking),
    every request through ``metered.MeteredUpstream`` (hard call and spend
    caps).  No other model, no other agent loop.
 3. **Judgement** against SQLite (``olo.ledger``), never against the tool's
@@ -194,9 +195,13 @@ def agent_turn(home: Path, meter, question: str = QUESTION, *, max_iterations: i
     from tests.olo.live_agent.metered import PLACEHOLDER_KEY
     _write_agent_config(home, meter.base_url)
     plugins.discover_plugins()
+    # Non-thinking, as Olo's extractor and Hindsight run deepseek-flash: Hermes's
+    # deepseek profile otherwise sends thinking enabled, and the reasoning would
+    # share the per-request output cap with the answer.
     agent = AIAgent(provider="deepseek", base_url=meter.base_url, api_key=PLACEHOLDER_KEY, model=MODEL,
                     session_id="olo-live-agent-turn", quiet_mode=True, platform="cli", skip_memory=True,
-                    max_iterations=max_iterations, max_tokens=meter.max_output_tokens)
+                    max_iterations=max_iterations, max_tokens=meter.max_output_tokens,
+                    reasoning_config={"enabled": False})
     try:
         result = agent.run_conversation(question, conversation_history=[], task_id="olo-live-agent-turn")
     finally:
@@ -331,7 +336,8 @@ def run_turn(home: Path, upstream: str, api_key: str, *, max_calls: int = MAX_CA
                     "response": turn["final_response"], "turn_error": turn["error"],
                     "verdict": verdict, "accounting": meter.report(),
                     "requests": [{"stream": r["stream"], "max_tokens": r["max_tokens"],
-                                  "tools_offered": len(r["tools"])} for r in meter.requests]}
+                                  "thinking": r["thinking"], "tools_offered": len(r["tools"])}
+                                 for r in meter.requests]}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
