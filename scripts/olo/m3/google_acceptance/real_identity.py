@@ -21,10 +21,27 @@ Identities: one second Google account (Gmail and Calendar web) covers G1,
 G4, C4, L1 and L3; one Outlook.com account covers G2.  Neither is connected
 to Olo: the operator acts in each account's own web UI, and Olo reads only
 the business's mailbox and calendar through its existing read-only grant.
+
+The same identities can act through Google's API instead
+(``tests.olo.live_seed.cross_account``, recorded ``--by api-identity``):
+delivery, invitations, responses and cancellations are then Google's own,
+but the formatting a mail client would add (Gmail web's quoting, its
+forward-as-attachment) is built by the driver.  Provenance is checked the
+same way; a ``CLIENT_COMPOSED`` scenario passes at most ``passed_simulated``.
+
+``linkage`` is a read-only report of what the ledger made of the run's data
+(one commitment per meeting, the invitation UID linked to its own meeting,
+one contact for the customer), recorded after each round.
 """
 from __future__ import annotations
 
 from typing import Callable
+
+#: Actors whose data is a genuine second party's (scenarios.evaluate).
+GENUINE_ACTORS = ("real-identity", "api-identity")
+#: Scenarios whose assumption is how the other party's mail client formats a
+#: message: an ``api-identity`` pass on them is ``passed_simulated``.
+CLIENT_COMPOSED = frozenset({"G1", "G2", "G3", "G4"})
 
 SEED_MESSAGE_ID = ("<olo-acc.", "@olo-seed.example.com>")
 SEED_EVENT_PREFIX = "oloacc"
@@ -113,8 +130,70 @@ def l3(ctx):
     return _invitation(ctx, "L1")
 
 
-#: Scenario → its provenance check (run for a ``--by real-identity`` action).
+#: Scenario → its provenance check (run for a genuine actor's action).
 PROVENANCE: dict[str, Callable] = {"G1": g1, "G2": g2, "G4": g4, "C4": c4, "L1": l1, "L3": l3}
+
+
+def _commitment_of(ctx, key: str):
+    from olo.ledger import alias_target
+    row = ctx.conn.execute("SELECT id FROM commitments WHERE business_key=?", (key,)).fetchone()
+    return row[0] if row else alias_target(ctx.conn, key)
+
+
+def _meeting(ctx, tag: str) -> dict:
+    """One tagged meeting: its revisions as synced, its commitments, its invitation emails."""
+    from olo.ledger import alias_target, get_current_state
+    from olo.signal_content import load_prepared_signal
+    from google_acceptance.scenarios import _cal, _event_key, _resolution
+    events = _cal(ctx, tag)
+    revisions = []
+    for s in events:
+        me = next((a for a in s["payload"].get("attendees") or [] if a.get("self")), {})
+        res = _resolution(ctx, s)
+        revisions.append({"kind": s["kind"], "status": s["payload"].get("status"),
+                          "business_response": me.get("response_status"),
+                          "outcome": res.get("commitment_outcome"), "commitment": res.get("commitment_id")})
+    commitments = sorted({c for c in (_commitment_of(ctx, k) for k in {_event_key(s) for s in events}) if c})
+    uids = sorted({s["payload"].get("ical_uid") for s in events} - {None, ""})
+    emails = _received(ctx, tag)
+    email_uids = sorted({u for s in emails for u in load_prepared_signal(ctx.conn, s["source"], s["sid"]).ical_uids})
+    return {"revisions": revisions, "commitments": commitments,
+            "states": {c: (get_current_state(ctx.conn, c) or {}).get("status") for c in commitments},
+            "event_uid_links": {u: alias_target(ctx.conn, f"ical:{u}") for u in uids},
+            "invitation_email_uid_links": {u: alias_target(ctx.conn, f"ical:{u}") for u in email_uids},
+            "contacts": sorted({_resolution(ctx, s).get("contact_id") for s in events + emails} - {None})}
+
+
+def linkage(ctx) -> dict:
+    """Read-only: did the run's data stay one commitment per meeting and one
+    contact for the customer?  ``problems`` lists every broken invariant
+    (addresses are never included)."""
+    from google_acceptance.scenarios import _resolution
+    meetings = {tag: _meeting(ctx, tag) for tag in ("C4", "L1")}
+    mail_contacts = sorted({_resolution(ctx, s).get("contact_id") for tag in ("G1", "G4")
+                            for s in _received(ctx, tag)} - {None})
+    holders = sorted({r[0] for r in ctx.conn.execute(
+        "SELECT contact_id FROM contact_identifiers WHERE identifier_type='email'"
+        " AND lower(identifier_value)=? AND revoked_at IS NULL", (ctx.customer,))})
+    owners = {c: r[0] for m in meetings.values() for c in m["commitments"]
+              for r in ctx.conn.execute("SELECT contact_id FROM commitments WHERE id=?", (c,))}
+    problems = []
+    for tag, m in meetings.items():
+        if len(m["commitments"]) > 1:
+            problems.append(f"{tag}: one meeting became {len(m['commitments'])} commitments")
+        for kind in ("event_uid_links", "invitation_email_uid_links"):
+            stray = sorted({t for t in m[kind].values() if t and t not in m["commitments"]})
+            if stray:
+                problems.append(f"{tag}: {kind} point at another commitment {stray}")
+    if set(meetings["C4"]["commitments"]) & set(meetings["L1"]["commitments"]):
+        problems.append("C4 and L1 share a commitment")
+    if len(holders) > 1:
+        problems.append(f"the customer's address is held by {len(holders)} contacts")
+    seen = set(mail_contacts) | {c for m in meetings.values() for c in m["contacts"]} | set(owners.values())
+    if holders and seen - set(holders):
+        problems.append("a customer signal or commitment resolved to a contact that does not hold the address")
+    return {"meetings": meetings, "mail_contacts": mail_contacts, "customer_contacts": holders,
+            "commitment_contacts": owners, "problems": problems}
 
 
 def plan(run_id: str) -> str:

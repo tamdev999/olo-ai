@@ -2,6 +2,8 @@
 
 **Prepared, not run.** Nothing below has been sent, and no account has been connected or invited. Running it needs the approval in §5.
 
+**Superseded for run `acc20261129t0703079d60` by the API-driven variant in §6** (operator's decision, 2026-11-29: no manual Gmail or Calendar actions).
+
 **What it covers:** G1, G2, G4, C4, L1 and L3. It uses the existing `real-plan` harness (`scripts/olo/m3/google_acceptance/real_identity.py`) in Mode A: no model, $0, and Google reads only through Olo's existing read-only grant.
 
 ## 1. Identities: existing accounts, no new ones
@@ -108,3 +110,37 @@ Offline coverage:
 Grants are kept, and nothing is revoked. If the grant has lapsed (§2.1), a re-consent is a separate approval.
 
 **What this does not cover:** L2 (Mode B), E5 (reboot) and E6 (revocation); a real non-UTF-8 sending client (G3 stays simulated); and anything beyond one business.
+
+## 6. API-driven variant (no manual actions)
+
+The same six scenarios, with both accounts driven through Google's API by `tests/olo/live_seed/cross_account.py`. Nothing in Olo changes: Olo still reads only the business's mailbox and calendar through its existing read-only grant.
+
+**Authorizations (both through the existing seeder OAuth client; no new project, client or account):**
+- BUSINESS: the seeder's existing token for the dedicated test account.
+- CUSTOMER: the seeder client's token for the second Google account, in its own root-only token file (authorized 2026-11-29).
+
+**What is genuine, and what is built:**
+
+| | Genuine (Google's own) | Built by the driver |
+|---|---|---|
+| G1 | cross-account delivery, Gmail-assigned Message-IDs, threading | Gmail web's attribution line and `>` quote |
+| G4 | delivery of a real message with a .txt and a message/rfc822 part | Gmail web's forward-as-attachment shape |
+| C4 | the customer-organized event, Google's invitation, the business's responses reaching the organizer | nothing |
+| L1 | Google's invitation email and the iCalendar UID on both calendars | nothing |
+| L3 | the organizer's deletion and Google's cancellation email | nothing |
+
+Actions are recorded `--by api-identity`. Provenance is checked exactly as for `real-identity`. G1 and G4 can pass only as `passed_simulated`, because their formatting is constructed (`real_identity.CLIENT_COMPOSED`). C4, L1 and L3 can pass for real. Every message carries `X-Olo-Cross-Account: <run>` and no seeder Message-ID; every event has a Google-assigned id.
+
+**Rounds:** one driver invocation each, never chained. Olo syncs and records `run.py linkage` between them.
+
+| Step | Driver | Then |
+|---|---|---|
+| Round 1 | business emails G1; customer replies; business replies; customer sends G4; customer invites the business to C4 and L1. It waits (bounded, at most 2 minutes each) for each delivery, both invitations on the business calendar, and Google's L1 invitation email. | `run.py sync`, `run.py linkage --label round1`: C4 and L1 received, unanswered, no commitment |
+| Round 2 | business accepts C4 and L1; waits for each response on the organizer's copy | sync, `linkage --label round2`: one commitment per meeting, distinct; L1's invitation UID links only to L1 |
+| Round 3 | business declines C4; customer deletes L1 with notifications; waits for the cancelled copy and Google's cancellation email | sync, `linkage --label round3`: L1 cancelled; C4's decline applied |
+| Checks | — | `run.py action <ID> --by api-identity` for G1 G4 C4 L1 L3; `run.py check G1 G4 C4 L1 L3` |
+| Cleanup | trashes (recoverable) this run's messages in both accounts; deletes the customer's events without notifications | evidence archived with a manifest; the disposable home is removed |
+
+**Bounds:** at most 12 writes and 150 reads per account per driver invocation; Olo's syncs keep `--max-requests 400`. G2 is not run (no Outlook identity). $0 model, $0 Hindsight.
+
+**Stops:** a token for the wrong account, a synthetic or business customer, a delivery not seen within its wait (for example the invitation not added to the business calendar by its *Add invitations* setting, which is never changed), or any refused Google call. A round that stops part-way is recorded write by write, so cleanup still finds what it made; it is never rerun under the same run id.

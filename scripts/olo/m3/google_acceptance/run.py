@@ -3,7 +3,7 @@
   python scripts/olo/m3/google_acceptance/run.py environment
   python scripts/olo/m3/google_acceptance/run.py preflight
   python scripts/olo/m3/google_acceptance/run.py sync [--max-requests 400]
-  python scripts/olo/m3/google_acceptance/run.py action <ID> [--by operator|seeder|real-identity] [--note TEXT]
+  python scripts/olo/m3/google_acceptance/run.py action <ID> [--by operator|seeder|real-identity|api-identity] [--note TEXT]
   python scripts/olo/m3/google_acceptance/run.py expire-cursor gmail|gcal
   python scripts/olo/m3/google_acceptance/run.py rerun
   python scripts/olo/m3/google_acceptance/run.py check [ID ...] [--recheck ID ...]
@@ -11,12 +11,15 @@
   python scripts/olo/m3/google_acceptance/run.py --mode B --key-file F preflight-b
   python scripts/olo/m3/google_acceptance/run.py teardown
   python scripts/olo/m3/google_acceptance/run.py --run-id R real-plan
+  python scripts/olo/m3/google_acceptance/run.py --run-id R linkage --label round1
 
 Mode B (paid extraction, approval P5) runs the production extractor under
 hard run caps (``--max-model-calls``, ``--max-usd``; mode_b.py), structured-only
 projection (no Hindsight inference) and only in a home with no prose backlog;
 ``preflight-b`` checks all of it offline first.  ``snapshot <ID>`` records a
-scenario's ledger state after a phase (B1's point-in-time invariants).
+scenario's ledger state after a phase (B1's point-in-time invariants);
+``linkage --label L`` records, read-only, what the ledger made of a
+second-identity run so far (real_identity.linkage) in ``linkage.jsonl``.
 
 ``--run-id`` (default ``$OLO_ACCEPTANCE_RUN``) scopes actions, facts and checks
 to one seeder run: a check sees only data tagged ``acc <run id>``.  Each
@@ -27,7 +30,9 @@ the checks are unscoped, as before run ids existed.
 
 Test data comes from the seeder project
 (``python -m tests.olo.live_seed.acceptance_fixtures``) or by hand; ``action
---by`` records who produced it, and only ``--by real-identity`` lets a
+--by`` records who produced it, and only ``--by real-identity`` (a genuine
+second identity in its own web clients) or ``--by api-identity`` (one acting
+through Google's API, tests.olo.live_seed.cross_account) lets a
 second-identity scenario be evaluated (scenarios.py: evidence classes).
 ``check`` exits 0 accepted, 1 rejected, 2 incomplete, 4 accepted within scope.
 
@@ -225,7 +230,7 @@ def sync(pf: guard.Preflight, *, max_requests: int, limit: int, client_factory=N
     return out
 
 
-ACTORS = ("operator", "seeder", "real-identity")
+ACTORS = ("operator", "seeder", "real-identity", "api-identity")
 
 
 def record_action(pf: guard.Preflight, sid: str, note: str, by: str = "operator",
@@ -329,6 +334,19 @@ def snapshot(pf: guard.Preflight, sid: str, *, run: str, mode: str) -> dict:
     return snap
 
 
+def record_linkage(pf: guard.Preflight, label: str, *, run: str) -> dict:
+    """Append real_identity.linkage for *run* to the evidence (read-only on olo.db)."""
+    from google_acceptance import real_identity
+    if not run:
+        raise SystemExit("linkage needs --run-id (or $OLO_ACCEPTANCE_RUN)")
+    s = pf.settings
+    ctx = scenarios.Ctx(_conn(pf), s.account, s.customer, {}, outlook=s.outlook, run_id=run)
+    out = {"at": _now(), "run": run, "label": label, **real_identity.linkage(ctx)}
+    with (s.evidence / "linkage.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(out, default=str) + "\n")
+    return out
+
+
 def preflight_b(env, *, key_file: str | None, caps: mode_b.Caps, run: str) -> int:
     """Mode B preflight, offline: no Google request and no model call."""
     pf = guard.settings_from(env)
@@ -388,7 +406,9 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--note", default="")
     ac.add_argument("--by", choices=ACTORS, default="operator",
                     help="who produced the data: the business by hand, the seeder project, or a"
-                         " genuine second identity (the only way a second-identity scenario is checked)")
+                         " genuine second identity in its web clients (real-identity) or through"
+                         " Google's API (api-identity: mail-client formatting counts as simulated);"
+                         " only these two let a second-identity scenario be checked")
     ex = sub.add_parser("expire-cursor")
     ex.add_argument("source", choices=("gmail", "gcal"))
     sub.add_parser("rerun")
@@ -399,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
     ck.add_argument("ids", nargs="*")
     ck.add_argument("--recheck", nargs="*", default=[],
                     help="evaluate these scenarios again instead of reusing their recorded verdict")
+    lk = sub.add_parser("linkage")
+    lk.add_argument("--label", required=True)
     sub.add_parser("teardown")
     sub.add_parser("real-plan", help="the second-identity steps for --run-id (local; no Google call)")
     args = ap.parse_args(argv)
@@ -439,6 +461,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "snapshot":
         print(json.dumps(snapshot(pf, args.id, run=args.run_id, mode=args.mode), default=str))
+        return 0
+    if args.cmd == "linkage":
+        print(json.dumps(record_linkage(pf, args.label, run=args.run_id), indent=2, default=str))
         return 0
     if args.cmd == "rerun":
         print(json.dumps(rerun(pf, mode=args.mode, key_file=args.key_file, run=args.run_id,

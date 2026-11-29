@@ -37,8 +37,18 @@ Each scenario also has an evidence class, which says what a pass proves:
   not_run           its action is not recorded yet (``run.py action <ID>``)
   needs_approval    mode B (paid inference) without that approval
   needs_identity    a ``second_identity`` scenario without an action recorded
-                    ``--by real-identity``: not tested, never passed
+                    ``--by real-identity`` or ``--by api-identity``: not
+                    tested, never passed
   error             the check itself raised (recorded with the error)
+
+Who produced the data (``run.py action --by``) is part of the result.
+``real-identity`` is a genuine second party in its own mail and Calendar web
+clients.  ``api-identity`` is a genuine second party's own account acting
+through Google's API (``tests.olo.live_seed.cross_account``): delivery,
+invitations and responses are Google's own, so provenance is checked as for
+``real-identity``, but the message formatting (quoting, forward-as-attachment)
+is constructed, so a scenario whose assumption is a mail client's formatting
+(``real_identity.CLIENT_COMPOSED``) passes at most ``passed_simulated``.
 
 The checks encode the plan's "Expected" column (GOOGLE_LIVE_ACCEPTANCE_PLAN.md)
 and are never edited during a run: a mismatch is a failed result, recorded
@@ -786,7 +796,8 @@ def evaluate(ctx: Ctx, only: Optional[set[str]] = None, *,
         if only and sc.id not in only:
             continue
         act = ctx.actions.get(sc.id)
-        real = bool(act) and act.get("by") == "real-identity"
+        by = (act or {}).get("by", "operator")
+        real = by in real_identity.GENUINE_ACTORS
         if sc.evidence == "second_identity" and not real:
             out.append(Outcome(sc.id, "needs_identity", {
                 "reason": "needs a genuine second identity; seeded data cannot stand in",
@@ -809,13 +820,16 @@ def evaluate(ctx: Ctx, only: Optional[set[str]] = None, *,
             out.append(Outcome(sc.id, "error", {"error": f"{type(exc).__name__}: {exc}"[:400]},
                                now, act.get("at", ""), True, sc.version))
             continue
-        details = {**details, "evidence": sc.evidence, "by": act.get("by", "operator")}
+        details = {**details, "evidence": sc.evidence, "by": by}
         if real and sc.id in real_identity.PROVENANCE:
             genuine, provenance = real_identity.PROVENANCE[sc.id](ctx)
             details["provenance"] = {"genuine": genuine, **provenance}
             ok = ok and genuine            # seeded data recorded as real never passes
+        constructed = by == "api-identity" and sc.id in real_identity.CLIENT_COMPOSED
+        if constructed:
+            details["client_formatting"] = "constructed through the API, not a mail client's"
         status = "passed" if ok else "failed"
-        if ok and sc.evidence == "simulated" and not real:
+        if ok and ((sc.evidence == "simulated" and not real) or constructed):
             status = "passed_simulated"
         out.append(Outcome(sc.id, status, details, now, act.get("at", ""), True, sc.version))
     return out
