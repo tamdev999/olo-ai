@@ -127,28 +127,37 @@ def plan(run_id: str) -> str:
     return f"""Real second-identity acceptance, run {run_id}
 (BUSINESS = the dedicated test account; CUSTOMER = the second Google account;
 OUTLOOK = the Outlook.com account.  Use each account's own web UI; nothing is
-connected to Olo.  After each step: run.py sync, then run.py action <ID> --by real-identity.)
+connected to Olo.  Three rounds with one run.py sync after each: Calendar
+sync sees an event only as it is when fetched, so each C4 response and the
+L1 acceptance must be synced before the next change to that event.)
 
-G1  BUSINESS (Gmail web) emails CUSTOMER:  "[OLO-G1] order question - {t}"
-      "Your order 4471 ships on Friday."
-    CUSTOMER replies from Gmail web, keeping Gmail's quoted text:
-      "Could you confirm it ships on Friday?"
-    BUSINESS replies from Gmail web, keeping the quote: "Yes, it ships on Friday."
-G4  CUSTOMER (Gmail web) emails BUSINESS "[OLO-G4] attachment - {t}" with a .txt
-    attachment containing OLO-ATTACHMENT-TEXT, plus the G1 email attached
-    with Gmail's "Forward as attachment".
-G2  BUSINESS emails OUTLOOK "[OLO-G2] quote - {t}"; OUTLOOK replies from
-    Outlook.com (HTML, its default), keeping Outlook's From:/Sent: header block.
-C4  CUSTOMER (Calendar web) creates "[OLO-C4] site visit - {t}" next week and
-    invites BUSINESS; sync.  BUSINESS accepts in Calendar; sync.  BUSINESS
-    declines; sync.
-L1  CUSTOMER (Calendar web) creates "[OLO-L1] consultation - {t}" in two weeks
-    and invites BUSINESS.  Google's own invitation email reaches BUSINESS's
-    Gmail; sync (both sources).
-L3  CUSTOMER deletes the [OLO-L1] event and sends the cancellation; sync.
+Round 1, then run.py sync
+ G1  BUSINESS (Gmail web) emails CUSTOMER:  "[OLO-G1] order question - {t}"
+       "Your order 4471 ships on Friday."
+     CUSTOMER replies from Gmail web, keeping Gmail's quoted text:
+       "Could you confirm it ships on Friday?"
+     BUSINESS replies from Gmail web, keeping the quote: "Yes, it ships on Friday."
+ G4  CUSTOMER (Gmail web) forwards BUSINESS's first G1 email to BUSINESS with
+     Gmail's "Forward as attachment", replacing the subject with
+     "[OLO-G4] attachment - {t}" (a "Fwd: [OLO-G1] ..." subject would count
+     under G1), and also attaches a .txt containing OLO-ATTACHMENT-TEXT.
+ G2  BUSINESS emails OUTLOOK "[OLO-G2] quote - {t}"; OUTLOOK replies from
+     Outlook.com (HTML, its default), keeping Outlook's From:/Sent: header block.
+ C4  CUSTOMER (Calendar web) creates "[OLO-C4] site visit - {t}" next week and
+     invites BUSINESS.  BUSINESS does not respond yet.
+ L1  CUSTOMER (Calendar web) creates "[OLO-L1] consultation - {t}" in two weeks
+     and invites BUSINESS.  Google's own invitation email reaches BUSINESS's Gmail.
+Round 2, then run.py sync
+ C4  BUSINESS accepts the [OLO-C4] invitation in Calendar.
+ L1  BUSINESS accepts the [OLO-L1] invitation in Calendar.  (An invitation the
+     business never accepted is no commitment, so L3 would have nothing to cancel.)
+Round 3, then run.py sync
+ C4  BUSINESS declines the [OLO-C4] invitation.
+ L3  CUSTOMER deletes the [OLO-L1] event and sends the cancellation.
 
-Then: run.py check G1 G2 G4 C4 L1 L3.  Provenance fails (and so the scenario
-fails) if any message or event came from the seeder or the wrong sender.
+Then: run.py action <ID> --by real-identity for each of G1 G2 G4 C4 L1 L3, and
+run.py check G1 G2 G4 C4 L1 L3.  Provenance fails (and so the scenario fails)
+if any message or event came from the seeder or the wrong sender.
 Cleanup: delete the messages and events by hand in each account (the seeder
 never touches data it did not create).
 """

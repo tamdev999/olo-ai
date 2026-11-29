@@ -2,7 +2,7 @@
 
 Baseline `0ce2cccbbb` (after the live Mode B B1 run, `acc20261128t021814df39`, accepted). This batch prepares the remaining real-world gaps. Each live step needs the approval named in §5.
 
-**Status, 2026-11-28:** Workstream C has run live; its result is in §3 under "Live result". The two-hour E2 of Workstream B also ran (`acc20261128t045318f341`, accepted) and is reported separately, not in this document. Workstream A has not run. Nothing else here claims a live pass.
+**Status, 2026-11-28:** Workstream C has run live; its result is in §3 under "Live result". The two-hour E2 of Workstream B also ran (`acc20261128t045318f341`, accepted) and is reported separately, not in this document. Workstream A has not run. Nothing else here claims a live pass. The consolidated status is `M3_ACCEPTANCE_STATUS.md`. Workstream A's exact steps are in `WORKSTREAM_A_EXECUTION_SHEET.md`; its plan now has the business accept the L1 invitation before L3's cancellation.
 
 ## 1. Workstream A — genuine second identities
 

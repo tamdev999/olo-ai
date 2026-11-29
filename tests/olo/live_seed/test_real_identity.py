@@ -154,6 +154,36 @@ def test_an_invitation_counts_only_when_the_customer_organized_it(tmp_path) -> N
     assert not ok and details["events"][0]["seeded"] and details["events"][0]["organizer_self"]
 
 
+def _l3_after(tmp_path: Path, *responses: str) -> tuple[bool, dict]:
+    """The real L1 event as the business's calendar sees it, one revision per
+    sync: the customer's invitation answered *responses* in turn, then the
+    customer (organizer) cancels it.  Returns L3's check (Mode A, no model)."""
+    from olo.commitments import CommitmentStageConfig
+    title = f"[OLO-L1] consultation - acc {RUN}"
+    db, q = tmp_path / "olo.db", Queue("gcal_biz")
+    stage = CommitmentStageConfig(model_fn=lambda _p: ("", 0), extraction_enabled=False)
+    revisions = [event("cust0003", "2026-12-12", updated=f"2026-11-28T12:0{i}:00.000Z", summary=title,
+                       organiser_self=False, guests=((REAL, "accepted"),), my_response=r)
+                 for i, r in enumerate(responses)]
+    revisions.append(event("cust0003", "2026-12-12", updated="2026-11-28T12:09:00.000Z", summary=title,
+                           status="cancelled", organiser_self=False, guests=((REAL, "accepted"),),
+                           my_response=responses[-1]))
+    for rev in revisions:
+        q.queue.append(_event_to_signal(rev, "gcal_biz", datetime(2026, 11, 28, tzinfo=UTC), "primary"))
+        assert run_source(q, db_path=db, commitment=stage).status == "succeeded"
+    return scenarios.l3(scenarios.Ctx(connect(db), "owner@biz.example", REAL, {}, run_id=RUN))
+
+
+def test_l3_needs_the_business_to_accept_the_l1_invitation_first(tmp_path) -> None:
+    """An invitation the business never answered is no commitment, so its
+    cancellation has nothing to cancel; the real-plan has the business accept
+    L1 (and sync) before the customer cancels it."""
+    ok, details = _l3_after(tmp_path / "unanswered", "needsAction")
+    assert not ok and details["status"] is None, details
+    ok, details = _l3_after(tmp_path / "accepted", "needsAction", "accepted")
+    assert ok and details["status"] == "cancelled", details
+
+
 def test_a_synthetic_customer_is_never_a_real_identity(tmp_path) -> None:
     title = f"[OLO-C4] site visit - acc {RUN}"
     fake = "customer@olo-seed.example.com"
@@ -188,4 +218,7 @@ def test_the_operator_plan_names_every_subject_with_the_run_tag() -> None:
     for sid in ("G1", "G2", "G4", "C4", "L1"):
         assert f"[OLO-{sid}]" in text
     assert text.count(f"acc {RUN}") == 5 and "--by real-identity" in text   # G1 G4 G2 C4 L1
+    # the business accepts L1, synced, before the customer cancels it (L3)
+    accept, cancel = text.index("accepts the [OLO-L1] invitation"), text.index("deletes the [OLO-L1] event")
+    assert accept < text.index("run.py sync", accept) < cancel
     assert run.main(["--run-id", RUN, "real-plan"]) == 0
