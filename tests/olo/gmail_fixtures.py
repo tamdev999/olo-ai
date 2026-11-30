@@ -75,6 +75,52 @@ def raw_message(msg_id: str, payload: dict, *, labels: list[str], thread: str = 
             "payload": payload}
 
 
+def google_ics(uid: str, *, method: str = "REQUEST", start: str = "20270115T200000Z",
+               summary: str = "Site visit", extra: str = "") -> bytes:
+    """A Google Calendar invitation's iCalendar, as Google writes it (folded
+    ATTENDEE lines, a reminder VALARM); *extra* adds VEVENT properties."""
+    lines = [
+        "BEGIN:VCALENDAR", "PRODID:-//Google Inc//Google Calendar 70.9054//EN", "VERSION:2.0",
+        "CALSCALE:GREGORIAN", f"METHOD:{method}", "BEGIN:VEVENT", f"DTSTART:{start}",
+        "DTEND:20270115T210000Z", "DTSTAMP:20261129T070400Z",
+        "ORGANIZER;CN=alice@customer.example:mailto:alice@customer.example", f"UID:{uid}",
+        "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=",
+        " TRUE;CN=owner@biz.example;X-NUM-GUESTS=0:mailto:owner@biz.example",
+        "X-MICROSOFT-CDO-OWNERAPPTID:-1489374615", "CREATED:20261129T070400Z",
+        "LAST-MODIFIED:20261129T070400Z", "LOCATION:", "SEQUENCE:0", "STATUS:CONFIRMED",
+        f"SUMMARY:{summary}", "TRANSP:OPAQUE", *([extra] if extra else []),
+        "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:This is an event reminder",
+        "TRIGGER:-P0DT0H30M0S", "END:VALARM", "END:VEVENT", "END:VCALENDAR"]
+    return ("\r\n".join(lines) + "\r\n").encode()
+
+
+def google_invitation(text: str, ics: bytes, *, method: str = "REQUEST",
+                      ids: tuple[str, str] = ("att-cal", "att-ics")) -> dict:
+    """A Google Calendar invitation exactly as users.messages.get(format=full)
+    returned it on 2026-11-30 (sanitized): both calendar parts are named
+    ``invite.ics`` and carry only an ``attachmentId`` (ids: text/calendar's,
+    invite.ics's), never inline data."""
+    def att(part_id: str, mime: str, ctype: str, att_id: str, disposition: bool,
+            transfer: str) -> dict:
+        headers = [{"name": "Content-Type", "value": ctype}]
+        if disposition:
+            headers.append({"name": "Content-Disposition",
+                            "value": 'attachment; filename="invite.ics"'})
+        headers.append({"name": "Content-Transfer-Encoding", "value": transfer})
+        return {"partId": part_id, "mimeType": mime, "filename": "invite.ics",
+                "headers": headers, "body": {"attachmentId": att_id, "size": len(ics)}}
+    plain = text_part(text, part_id="0.0", transfer="base64")
+    plain["headers"][0]["value"] = 'text/plain; charset="UTF-8"; format=flowed; delsp=yes'
+    return multipart("multipart/mixed", [
+        multipart("multipart/alternative", [
+            plain,
+            text_part(f"<p>{text}</p>", mime="text/html", part_id="0.1"),
+            att("0.2", "text/calendar", f'text/calendar; charset="UTF-8"; method={method}',
+                ids[0], False, "7bit")], part_id="0"),
+        att("1", "application/ics", 'application/ics; name="invite.ics"', ids[1], True, "base64"),
+    ])
+
+
 def invitation(text: str, uid: str, *, method: str = "REQUEST", start: str = "20270115T200000Z",
                summary: str = "Site visit") -> dict:
     """A calendar invitation as Gmail delivers it: the readable text and an

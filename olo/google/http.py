@@ -40,6 +40,14 @@ class _GoogleScopeMissing(SourceError):
     """403 insufficientPermissions."""
 
 
+class GoogleRequestRefused(SourceError):
+    """Any other 4xx: Google refused this request (not a rate limit or a scope)."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 # ── Base URLs ─────────────────────────────────────────────────────────────────
 _BASES = {
     "gmail": "https://gmail.googleapis.com/gmail/v1",
@@ -277,6 +285,8 @@ class GoogleClient:
             raise CalendarPageTokenInvalid("calendar page token invalid")
 
         reason = _redact(err_message[:200] if err_message else str(status))
+        if 400 <= status < 500:
+            raise GoogleRequestRefused(status, f"google http {status}: {reason}")
         raise SourceError(f"google http {status}: {reason}")
 
     # ── Convenience wrappers ───────────────────────────────────────────────────
@@ -316,6 +326,18 @@ class GoogleClient:
         if not result.get("id"):
             return None
         return result
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> Optional[Mapping]:
+        """messages.attachments.get (gmail.readonly): ``{size, data}``; None on 404.
+
+        Only olo.adapters.gmail_calendar calls it, for calendar parts.
+        """
+        result = self.get_json(
+            "gmail",
+            f"/users/me/messages/{message_id}/attachments/{attachment_id}",
+            [],
+        )
+        return result or None
 
     def list_messages(self, params: list[tuple[str, str]]) -> Mapping:
         """Call messages.list with the given params (M2b backfill)."""

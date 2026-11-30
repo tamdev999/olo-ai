@@ -364,7 +364,10 @@ def run_backfill_batch(
     """Fetch one page of backfill messages and return (signals, next_page_token, done).
 
     §2.3 rules:
-    - Only emits email.content (not email.received/sent — avoids conflicts).
+    - Only emits email.content (not email.received/sent — avoids conflicts),
+      plus an invitation's email.calendar (olo.adapters.gmail_calendar).
+    - At most *limit* signals: a message's signals are never split, and a
+      full batch stops mid-page (skip-encoded page token).
     - Skips 404 messages (deleted since listing).
     - done=True when no next page token.
     """
@@ -425,27 +428,35 @@ def run_backfill_batch(
             processed_count += 1
             continue
         processed_count += 1
+        if len(signals) >= limit:
+            # The limit is reached mid-page: stop before fetching this stub.
+            return signals, f"skip:{processed_count - 1}:{real_page_token or ''}", False
 
         # P0-C: Only 404 (get_message_full returns None) is skippable.
         raw_msg = client.get_message_full(msg_id)
         if not raw_msg:
             continue  # 404 — deleted since listing; skip gracefully
 
-        sig = build_email_content_signal(source, raw_msg, run_id)
+        from olo.adapters.gmail_calendar import calendar_signal
+        sigs = [build_email_content_signal(source, raw_msg, run_id)]
+        cal = calendar_signal(source, client, raw_msg)
+        if cal is not None:
+            sigs.append(cal)
 
-        blob_bytes = sum(len(b.data) for b in (sig.blobs or ()))
-        if batch_blob_bytes + blob_bytes > _BATCH_BLOB_BUDGET_BYTES and signals:
+        blob_bytes = sum(len(b.data) for s in sigs for b in (s.blobs or ()))
+        over_bytes = batch_blob_bytes + blob_bytes > _BATCH_BLOB_BUDGET_BYTES
+        if signals and (over_bytes or len(signals) + len(sigs) > limit):
             # P1-F: Soft stop — return what we have. Encode the number of stubs
-            # already processed on this page so the next call can skip them.
-            # Format: "skip:{committed_count}:{real_page_token_or_empty}"
-            encoded_pt = f"skip:{len(signals)+skip_count}:{real_page_token or ''}"
+            # already processed on this page (404s included; not this one) so
+            # the next call skips them.  An invitation adds its email.calendar
+            # signal, so stubs, not signals, are counted, and the signal limit
+            # stops mid-page here rather than dropping the page's remaining stubs.
+            # Format: "skip:{processed_stubs}:{real_page_token_or_empty}"
+            encoded_pt = f"skip:{processed_count - 1}:{real_page_token or ''}"
             return signals, encoded_pt, False
 
-        signals.append(sig)
+        signals.extend(sigs)
         batch_blob_bytes += blob_bytes
-
-        if len(signals) >= limit:
-            break
 
     done = next_pt is None
     return signals, next_pt, done

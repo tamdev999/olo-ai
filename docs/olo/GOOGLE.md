@@ -243,6 +243,9 @@ Redacted observations (email hashes only) are written to `$LIVE_HOME/phase_b_obs
 - Email **subjects** and calendar event **titles** are stored in `signals.subject` (256-char limit).
 - Sender/recipient addresses and attendee emails are stored in `signals.payload` only.
 - No email bodies, snippets, event descriptions or attachments are stored.
+  (With M2b `full_v1` scopes the message body is stored, and for a calendar
+  invitation its calendar part, `invite.ics` — see Calendar Invitations; no other
+  attachment is ever downloaded.)
 - All data remains in a local SQLite file (`$HERMES_HOME/olo/olo.db`, mode 0600).
 - Audit events use SHA-256 hashes of email addresses — no raw addresses in the audit log.
 - The refresh token is stored in `$HERMES_HOME/credentials/google/<alias>.json` (mode 0600).
@@ -369,7 +372,36 @@ hermes olo google status --check
 | `gap` | History ID expired, signals exist | Records unrecoverable gap, then continues |
 
 Backfill emits `email.content` only (not `email.received`/`email.sent` — those come
-from incremental history sync). Backfill is bounded by a 48 MiB soft stop per run.
+from incremental history sync), plus a calendar invitation's `email.calendar`
+(below). Backfill is bounded by a 48 MiB soft stop per run.
+
+### Calendar Invitations
+
+A calendar invitation's iCalendar `UID` (Google Calendar's `iCalUID`) is what links
+the email to its calendar event. Google Calendar's own invitations carry the event
+only in two calendar parts named `invite.ics` (`text/calendar` and `application/ics`)
+that the Gmail API returns by `attachmentId` alone. For those, Olo makes at most two
+`users.messages.attachments.get` requests per message (`gmail.readonly`, no new
+scope): `text/calendar` first, stopping at the first valid calendar, never for a part
+declared over 256 KiB, never for any other attachment or for an invitation inside a
+forwarded message. The bytes and each part's provenance (part id, type, size,
+status, sha256) are stored as an `email.calendar` signal (`ics:<message id>`); the
+email's own `email.content` signal is unchanged. A missing, refused, malformed or
+oversized part is recorded as such and the email is still processed; a rate limit
+or network error fails the batch so the message is fetched again. A recurring
+event's UID (RRULE, RDATE or RECURRENCE-ID) names its whole series and never links.
+
+Invitations stored before Olo read these parts link to no event. Read them on
+purpose (one request per message plus at most two for its calendar parts, under
+the source lease, recorded as its own ingest run; the checkpoint does not move):
+
+```bash
+hermes olo replay-invitations --source gmail_acme --dry-run   # list, no requests
+hermes olo replay-invitations --source gmail_acme --max-messages 50
+```
+
+A message that is gone, or that no longer matches the stored one, is skipped.
+Emails whose commitment stage already ran keep their recorded outcome.
 
 ### Purging Full Content
 

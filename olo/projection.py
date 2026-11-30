@@ -97,6 +97,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
+from olo.adapters.gmail_calendar import CALENDAR_KIND
 from olo.signal_content import (
     EMAIL_KINDS,
     PREP_CONTENT_ERROR,
@@ -215,8 +216,8 @@ def _signal_documents(
     ).fetchall()
     items: list[dict] = []
     for row in rows:
-        if row["commitment_outcome"] == "superseded":
-            continue
+        if row["commitment_outcome"] == "superseded" or row["kind"] == CALENDAR_KIND:
+            continue                   # a calendar part is its email's evidence, not a document
         # Only verified identities reach the commitment stage, so only they
         # wait for its outcome; others are projected without a customer link.
         if (await_commitment and row["kind"] in _AWAITS_COMMITMENT

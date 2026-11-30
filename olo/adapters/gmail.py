@@ -712,8 +712,10 @@ class GmailAdapter(MonitorAdapter):
     def _message_signals(self, client: "GoogleClient", msg_id: str, record_id: str,
                          seen_ids: set[str], full_content: bool) -> list[NormalizedSignal]:
         """The metadata signal and, with gmail.readonly, the full-content
-        signal of one message — or nothing when it is gone (404) or sits in a
-        skipped label.
+        signal (and, for a calendar invitation whose calendar parts the
+        message document lacks, its ``email.calendar`` signal:
+        olo.adapters.gmail_calendar) of one message — or nothing when it is
+        gone (404) or sits in a skipped label.
 
         Only a 404 (deleted since the history entry) is skipped; any other
         SourceError (network, 403, 429) propagates and fails the batch, so the
@@ -730,8 +732,12 @@ class GmailAdapter(MonitorAdapter):
         if full_content:
             raw_full = client.get_message_full(msg_id)
             if raw_full:
+                from olo.adapters.gmail_calendar import calendar_signal
                 from olo.adapters.gmail_full import build_email_content_signal
                 out.append(build_email_content_signal(self.source, raw_full, record_id))
+                cal = calendar_signal(self.source, client, raw_full)
+                if cal is not None:
+                    out.append(cal)
         return out
 
     def _message_to_signal(self, msg: Mapping, record_id: str) -> Optional[NormalizedSignal]:

@@ -53,6 +53,14 @@ class FakeGmailState:
     deleted_message_ids: set[str] = field(default_factory=set)
     # Minimum valid startHistoryId for history.list; requests below → 404
     min_valid_history_id: str = "1000"
+    # messages.attachments.get: (message id, attachment id) -> bytes, or an
+    # int HTTP status, or a str served verbatim as ``data`` (malformed).
+    attachments: dict[tuple[str, str], object] = field(default_factory=dict)
+    attachment_requests: list[tuple[str, str]] = field(default_factory=list)
+    message_fetches: int = 0
+    # Gmail issues new attachmentIds on every fetch (the old ones keep
+    # working); True serves each full fetch's ids with a fresh ``~n`` suffix.
+    rotate_attachment_ids: bool = False
 
     def add_message(
         self,
@@ -413,6 +421,18 @@ def _ev_dict_local(ev: "FakeCalendarEvent") -> dict:
 
 # ── HTTP handler ───────────────────────────────────────────────────────────────
 
+def _fresh_attachment_ids(part: dict, n: int) -> dict:
+    """*part* with every attachmentId suffixed ``~n`` (the handler strips it)."""
+    out = dict(part)
+    body = dict(part.get("body") or {})
+    if "attachmentId" in body:
+        body["attachmentId"] = f"{body['attachmentId']}~{n}"
+    out["body"] = body
+    if part.get("parts"):
+        out["parts"] = [_fresh_attachment_ids(p, n) for p in part["parts"]]
+    return out
+
+
 class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
 
     # State is set on the class so all handler instances share it
@@ -518,6 +538,9 @@ class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
             self._handle_profile()
         elif "/gmail/v1/users/me/history" in path:
             self._handle_history(params)
+        elif re.search(r"/gmail/v1/users/me/messages/([^/]+)/attachments/([^/]+)$", path):
+            m = re.search(r"/messages/([^/]+)/attachments/([^/]+)$", path)
+            self._handle_attachment(m.group(1), m.group(2))
         elif re.search(r"/gmail/v1/users/me/messages/([^/]+)$", path):
             m = re.search(r"/messages/([^/]+)$", path)
             self._handle_message(m.group(1))
@@ -702,7 +725,10 @@ class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
         if msg.payload is not None:
             headers = msg.payload.get("headers") or headers
         if fmt == "full" and msg.payload is not None:
-            base["payload"] = msg.payload
+            state = self.__class__.gmail
+            state.message_fetches += 1
+            base["payload"] = (_fresh_attachment_ids(msg.payload, state.message_fetches)
+                               if state.rotate_attachment_ids else msg.payload)
             base["historyId"] = self.__class__.gmail.current_history_id
             base["snippet"] = ""
         elif fmt == "full":
@@ -725,6 +751,20 @@ class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
             # metadata format
             base["payload"] = {"headers": headers}
         self._send_json(base)
+
+    def _handle_attachment(self, msg_id: str, att_id: str) -> None:
+        import base64 as _base64
+        att_id = att_id.split("~", 1)[0]
+        state = self.__class__.gmail
+        state.attachment_requests.append((msg_id, att_id))
+        served = state.attachments.get((msg_id, att_id), 404)
+        if isinstance(served, int):
+            self._send_json({"error": {"code": served, "message": "refused"}}, served)
+        elif isinstance(served, str):
+            self._send_json({"size": len(served), "data": served})
+        else:
+            data = _base64.urlsafe_b64encode(served).decode().rstrip("=")
+            self._send_json({"size": len(served), "data": data})
 
     def _handle_messages_list(self, params: dict) -> None:
         """B3: messages.list — return stub messages for backfill testing."""

@@ -3,6 +3,7 @@
   python scripts/olo/m3/google_acceptance/run.py environment
   python scripts/olo/m3/google_acceptance/run.py preflight
   python scripts/olo/m3/google_acceptance/run.py sync [--max-requests 400]
+  python scripts/olo/m3/google_acceptance/run.py replay-invitations [--dry-run] [--max-requests 30]
   python scripts/olo/m3/google_acceptance/run.py action <ID> [--by operator|seeder|real-identity|api-identity] [--note TEXT]
   python scripts/olo/m3/google_acceptance/run.py expire-cursor gmail|gcal
   python scripts/olo/m3/google_acceptance/run.py rerun
@@ -230,6 +231,32 @@ def sync(pf: guard.Preflight, *, max_requests: int, limit: int, client_factory=N
     return out
 
 
+def replay_invitations(pf: guard.Preflight, *, max_requests: int, max_messages: int,
+                       dry_run: bool, run: str = "", client_factory=None) -> dict:
+    """Olo's explicit invitation replay (olo.adapters.gmail_calendar.replay)
+    for the acceptance account, under a request budget, recorded like a sync."""
+    from olo.adapters.gmail_calendar import replay
+    from olo.google.credentials import load_credentials
+    from olo.google.http import GoogleClient
+    from olo.store import utc_now
+
+    s = pf.settings
+    conn = _conn(pf)
+    client = None if dry_run else RecordingClient(
+        (client_factory or GoogleClient)(load_credentials(s.alias)), max_requests=max_requests)
+    r = replay(conn, f"gmail_{s.alias}", client, owner="acceptance:replay-invitations",
+               clock=utc_now, max_messages=max_messages, dry_run=dry_run)
+    out = {"at": _now(), "run": run, "dry_run": dry_run, "replay_run": r.run_id,
+           "requests": client.requests if client else 0, "budget": max_requests,
+           "candidates": r.candidates, "ingested": r.ingested, "skipped": r.skipped,
+           "inserted": r.inserted, "duplicates": r.duplicates}
+    if client is not None:
+        client.save(s.evidence, _now())
+        with (s.evidence / "replays.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(out) + "\n")
+    return out
+
+
 ACTORS = ("operator", "seeder", "real-identity", "api-identity")
 
 
@@ -401,6 +428,10 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("sync")
     sp.add_argument("--max-requests", type=int, default=400)
     sp.add_argument("--limit", type=int, default=5)
+    rp = sub.add_parser("replay-invitations")
+    rp.add_argument("--max-requests", type=int, default=30)
+    rp.add_argument("--max-messages", type=int, default=10)
+    rp.add_argument("--dry-run", action="store_true")
     ac = sub.add_parser("action")
     ac.add_argument("id")
     ac.add_argument("--note", default="")
@@ -450,6 +481,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(sync(pf, max_requests=args.max_requests, limit=args.limit,
                               mode=args.mode, key_file=args.key_file, run=args.run_id, caps=caps),
                          indent=2, default=str))
+        return 0
+    if args.cmd == "replay-invitations":
+        print(json.dumps(replay_invitations(pf, max_requests=args.max_requests,
+                                            max_messages=args.max_messages,
+                                            dry_run=args.dry_run, run=args.run_id), indent=2))
         return 0
     if args.cmd == "action":
         record_action(pf, args.id, args.note, args.by, run=args.run_id)

@@ -256,36 +256,33 @@ def _html_to_text(markup: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
-_ICS_TYPES = ("text/calendar", "application/ics")
-_ICS_FOLD_RE = re.compile(r"\r?\n[ \t]")
-_ICS_UID_RE = re.compile(r"^UID(?:;[^:\r\n]*)?:(.+?)\s*$", re.MULTILINE | re.IGNORECASE)
-
-
-def calendar_uids(doc: dict) -> tuple[str, ...]:
-    """iCalendar UIDs in a Gmail message's calendar parts.
+def calendar_uids(doc: dict) -> tuple[tuple[str, str], ...]:
+    """(UID, origin) of each meeting named by a Gmail message document's
+    inline calendar parts (olo.adapters.gmail_calendar).
 
     A calendar invitation (or its update or cancellation) carries the event
-    as a ``text/calendar`` part (or an ``.ics`` attachment whose bytes are
-    inline); its ``UID`` is the event's iCalendar identity — Google
-    Calendar's ``iCalUID``.  This is the authoritative link between an email
-    and a calendar event.  Parts whose bytes were not fetched carry none.
+    as a ``text/calendar`` part; its ``UID`` is the event's iCalendar
+    identity — Google Calendar's ``iCalUID`` — the authoritative link
+    between an email and a calendar event.  Only a valid calendar's single
+    (non-recurring) meetings count.  Parts the document holds no bytes for
+    (attachments) are read through the message's ``email.calendar`` signal.
     """
-    found: set[str] = set()
+    from olo.adapters.gmail_calendar import calendar_parts, meeting_uids, parse_calendar
+    found: set[tuple[str, str]] = set()
+    for part in calendar_parts(doc.get("payload") or {}):
+        data = (part.get("body") or {}).get("data")
+        if data:
+            events = parse_calendar(base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)))
+            found.update((u, f"message part {part.get('partId', '')}")
+                         for u in meeting_uids(events or ()))
+    return tuple(sorted(found))
 
-    def walk(part: dict) -> None:
-        mime = (part.get("mimeType") or "").lower()
-        if mime.startswith("multipart/"):
-            for child in part.get("parts") or []:
-                if isinstance(child, dict):
-                    walk(child)
-            return
-        is_ics = mime in _ICS_TYPES or (part.get("filename") or "").lower().endswith(".ics")
-        if is_ics and (part.get("body") or {}).get("data"):
-            text = _ICS_FOLD_RE.sub("", _part_text(part))
-            found.update(m.group(1).strip() for m in _ICS_UID_RE.finditer(text))
 
-    walk(doc.get("payload") or {})
-    return tuple(sorted(u for u in found if u))
+def attached_calendar_uids(parts: tuple[tuple[str, bytes], ...]) -> tuple[tuple[str, str], ...]:
+    """(UID, origin) of each meeting in fetched calendar parts ``(origin, bytes)``."""
+    from olo.adapters.gmail_calendar import meeting_uids, parse_calendar
+    return tuple(sorted({(u, origin) for origin, raw in parts
+                         for u in meeting_uids(parse_calendar(raw) or ())}))
 
 
 def _render_gmail_doc(doc: dict) -> tuple[str, str, bool]:
@@ -409,8 +406,11 @@ class PreparedSignal:
     occurred_at: Optional[str] = None
     content_sha256: Optional[str] = None
     reason: str = ""
-    #: iCalendar UIDs of calendar invitations the message carries (email).
+    #: iCalendar UIDs of single meetings the message's invitation names (email).
     ical_uids: tuple[str, ...] = ()
+    #: (UID, origin): the message part, or the fetched calendar part
+    #: (``email.calendar`` signal, part id and sha256), each UID came from.
+    ical_sources: tuple[tuple[str, str], ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -465,6 +465,7 @@ def prepare_signal(
     subject: Optional[str] = None,
     occurred_at: object = None,
     blob_reader: Optional[BlobReader] = None,
+    calendar_parts: tuple[tuple[str, bytes], ...] = (),
 ) -> PreparedSignal:
     """Prepare one signal for extraction.
 
@@ -472,7 +473,8 @@ def prepare_signal(
     shape) or ``transcript``; otherwise the content blob via *blob_reader*;
     the subject falls back to ``headers.subject`` and then *subject* (the
     stored signal subject).  A referenced blob that cannot be read is an
-    explicit failure, never an empty text.
+    explicit failure, never an empty text.  *calendar_parts* are the
+    message's verified fetched calendar parts ``(origin, bytes)``.
     """
     base = {"kind": kind, "thread_id": _thread_id(payload), "occurred_at": _utc(occurred_at)}
     if kind not in PROSE_KINDS:
@@ -501,15 +503,17 @@ def prepare_signal(
 
     role = trusted_actor_role(kind, payload)
     authored = authored_text(kind, text)
-    uids: tuple[str, ...] = ()
+    sources: tuple[tuple[str, str], ...] = ()
     if content.status == "ok" and content.media_type == GMAIL_MSG_MEDIA_TYPE:
-        uids = calendar_uids(json.loads(content.raw.decode("utf-8")))
+        sources = tuple(sorted(set(calendar_uids(json.loads(content.raw.decode("utf-8"))))
+                               | set(attached_calendar_uids(calendar_parts))))
+    ical = {"ical_uids": tuple(sorted({u for u, _ in sources})), "ical_sources": sources}
     if role is None:
         return PreparedSignal(status=PREP_NO_DIRECTION, full_text=text,
                               authored_text=authored, content_sha256=sha,
-                              reason="no trusted direction for actor", ical_uids=uids, **base)
+                              reason="no trusted direction for actor", **ical, **base)
     return PreparedSignal(status=PREP_READY, full_text=text, authored_text=authored,
-                          actor_role=role, content_sha256=sha, ical_uids=uids, **base)
+                          actor_role=role, content_sha256=sha, **ical, **base)
 
 
 def load_prepared_signal(
@@ -539,4 +543,31 @@ def load_prepared_signal(
     return prepare_signal(
         kind, payload, subject=subject, occurred_at=occurred_at,
         blob_reader=lambda sha: get_blob_raw(source, sha, conn),
+        calendar_parts=_fetched_calendar_parts(conn, source, kind, payload),
     )
+
+
+def _fetched_calendar_parts(conn: sqlite3.Connection, source: str, kind: str,
+                            payload: dict) -> tuple[tuple[str, bytes], ...]:
+    """The verified calendar parts of the message's ``email.calendar`` signal.
+
+    A part whose blob is missing or does not match its sha256 is left out:
+    the email itself stays readable, it just links by no UID from that part.
+    """
+    from olo.adapters.gmail_calendar import CALENDAR_KIND
+    from olo.store import get_blob_raw
+
+    mid = payload.get("message_id")
+    if kind != "email.content" or not isinstance(mid, str) or not mid:
+        return ()
+    row = conn.execute("SELECT payload FROM signals WHERE source=? AND external_id=? AND kind=?",
+                       (source, f"ics:{mid}", CALENDAR_KIND)).fetchone()
+    if row is None:
+        return ()
+    out = []
+    for part in json.loads(row[0]).get("calendar_parts") or []:
+        sha = part.get("sha256") if isinstance(part, dict) else None
+        raw = get_blob_raw(source, sha, conn) if isinstance(sha, str) and sha else None
+        if raw is not None and hashlib.sha256(raw).hexdigest() == sha:
+            out.append((f"ics:{mid} part {part.get('part_id', '')} sha256:{sha}", raw))
+    return tuple(out)

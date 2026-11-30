@@ -17,7 +17,7 @@ from typing import Any
 
 _ENUM_KEYS = frozenset({"status", "kind", "mimeType", "responseStatus", "eventType",
                         "transparency", "visibility", "accessRole", "historyTypes"})
-_ID_SEGMENT = re.compile(r"(/(?:messages|calendars|events|threads|drafts)/)[^/?]+")
+_ID_SEGMENT = re.compile(r"(/(?:messages|attachments|calendars|events|threads|drafts)/)[^/?]+")
 
 
 class BudgetExceeded(RuntimeError):
@@ -81,6 +81,10 @@ class RecordingClient:
     def list_messages(self, params):
         from olo.google.http import GoogleClient
         return GoogleClient.list_messages(self, params)
+
+    def get_attachment(self, message_id, attachment_id):
+        from olo.google.http import GoogleClient
+        return GoogleClient.get_attachment(self, message_id, attachment_id)
 
     def __getattr__(self, name):
         return getattr(self._client, name)

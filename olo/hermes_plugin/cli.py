@@ -964,6 +964,38 @@ def _cmd_backfill(args: argparse.Namespace) -> None:
 
 # ── Purge content (P1-A) ──────────────────────────────────────────────────────
 
+def _cmd_replay_invitations(args: argparse.Namespace) -> None:
+    """Fetch the calendar parts of stored invitations that lack them.
+
+    Google's invitations hold the event's UID only in attachment-backed
+    calendar parts; messages stored before Olo read them link to no calendar
+    event.  olo.adapters.gmail_calendar.replay re-reads those messages (one
+    request each, plus at most two for their calendar parts) under the source
+    lease, as its own recorded run.  --dry-run lists them without any request.
+    """
+    source: str = args.source
+    if not source.startswith("gmail_"):
+        print(f"olo replay-invitations: only gmail_* sources, got {source!r}", file=sys.stderr)
+        sys.exit(1)
+    from olo.adapters.gmail_calendar import replay
+    from olo.google.credentials import load_credentials
+    from olo.google.http import GoogleClient
+    from olo.paths import db_path
+    from olo.store import connect, migrate, utc_now
+
+    conn = connect(db_path())
+    migrate(conn)
+    client = None if args.dry_run else GoogleClient(load_credentials(source[len("gmail_"):]))
+    report = replay(conn, source, client, owner="cli:replay-invitations", clock=utc_now,
+                    max_messages=args.max_messages, dry_run=args.dry_run)
+    conn.close()
+    import json
+    print(json.dumps({"source": source, "dry_run": args.dry_run, "run_id": report.run_id,
+                      "candidates": report.candidates, "ingested": report.ingested,
+                      "skipped": report.skipped, "inserted": report.inserted,
+                      "duplicates": report.duplicates}, indent=2))
+
+
 def _cmd_purge_content(args: argparse.Namespace) -> None:
     """Remove all stored content blobs for a source (P1-A).
 
@@ -1187,6 +1219,17 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
         ),
     )
     backfill_p.set_defaults(func=_cmd_backfill)
+
+    replay_p = subs.add_parser(
+        "replay-invitations",
+        help="Read the calendar parts of stored Gmail invitations that lack them",
+    )
+    replay_p.add_argument("--source", required=True, help="Gmail source name, e.g. gmail_acme")
+    replay_p.add_argument("--max-messages", type=int, default=50,
+                          help="messages to re-read in this run (default 50; ≤3 requests each)")
+    replay_p.add_argument("--dry-run", action="store_true",
+                          help="list the messages from olo.db without any Google request")
+    replay_p.set_defaults(func=_cmd_replay_invitations)
 
     # purge-content (P1-A)
     purge_p = subs.add_parser(
