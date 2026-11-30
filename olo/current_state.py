@@ -33,6 +33,19 @@ customer:
   commitment only, so order A's valid date is never "historical" because
   order B once used it, and order B's pending request never relabels A.
 
+  Operational claims (pre-M4 B).  A memory that states a commitment's
+  status ("confirmed", "on track", "cancelled", "rescheduled" — the
+  deterministic lexicon below) is current support only when its provenance
+  ties it to the commitment's current ledger version and the claim agrees
+  with that version's status.  Linked only by key or observation sources
+  and stating a status without a date, its meaning cannot be established
+  against the ledger: ``uncertain``, never ``consistent``.  A claim that
+  contradicts the ledger (active vs. cancelled, cancelled vs. scheduled,
+  confirmed vs. a withdrawn calendar slot) or a negated one is
+  ``uncertain``.  A memory that states neither a date nor a status is
+  ``context``: background about the customer, not a commitment claim, kept
+  apart from both the ledger's support and the uncertain claims.
+
 ``current_truth`` accepts only a ``CustomerContext``: a raw Hindsight recall
 response is refused (TypeError), so it cannot be mistaken for the ledger.
 Everything is recomputed from olo.db on each call; no state is stored here.
@@ -55,6 +68,7 @@ __all__ = [
     "dates_mentioned",
     "label_memories",
     "recall_for_customer",
+    "status_claims",
 ]
 
 # Labels (none of them makes a memory authoritative).
@@ -64,15 +78,30 @@ CONSISTENT = "consistent"                    # linked; agrees with the current s
 HISTORICAL = "historical"                    # linked; states something no longer in force
 UNCONFIRMED_REQUEST = "unconfirmed_request"  # linked; states a pending customer proposal
 UNCERTAIN = "uncertain"                      # not linked to exactly one commitment, or
-#                                              states dates the ledger does not hold
+#                                              states dates the ledger does not hold, or a
+#                                              status its provenance cannot establish
+CONTEXT = "context"                          # states no commitment date or status
 
-_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+#: An ISO date, alone or as the date of a date-time ("2026-12-05T16:00:00Z").
+_ISO = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?=T\d|(?![\w-]))")
 _MONTHS = {m: i for i, m in enumerate(
     ("january", "february", "march", "april", "may", "june", "july", "august",
      "september", "october", "november", "december"), start=1)}
 _MONTH_RE = "|".join(sorted({*_MONTHS, *(m[:3] for m in _MONTHS), "sept"}, key=len, reverse=True))
 _MONTH_DAY = re.compile(rf"\b({_MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
 _DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_RE})\b", re.IGNORECASE)
+
+#: Status claims (English; deterministic).  "active": the commitment stands;
+#: "ended": it was cancelled; "change": a move or request.
+_CLAIMS = {
+    "active": re.compile(r"\b(?:confirm(?:ed|s|ing)?|on track|scheduled|booked|still on|"
+                         r"going ahead|locked in|all set)\b", re.IGNORECASE),
+    "ended": re.compile(r"\b(?:cancel(?:l?ed|s|ling|lation)?|called off)\b", re.IGNORECASE),
+    "change": re.compile(r"\b(?:re-?schedul\w*|postpon\w*|moved?|moving|pushed back|new date|"
+                         r"request(?:ed|s|ing)?)\b", re.IGNORECASE),
+}
+_NEGATED = re.compile(r"\b(?:not|no longer|never|isn't|wasn't|aren't|won't|hasn't|haven't)"
+                      r"\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -306,6 +335,54 @@ def _withdrawn_note(s: CommitmentState) -> str:
             f"the business has not accepted it ({s.status}): no slot is in force")
 
 
+def status_claims(text: str) -> frozenset[str]:
+    """The status claims *text* makes (see _CLAIMS), plus "negated" when a
+    status word is negated ("not confirmed").  Confirming a cancellation is
+    a cancellation, not an active claim."""
+    found: set[str] = set()
+    for claim, pattern in _CLAIMS.items():
+        for m in pattern.finditer(text or ""):
+            if _NEGATED.search(text[max(0, m.start() - 40):m.start()]):
+                found.add("negated")
+            else:
+                found.add(claim)
+    if "ended" in found:
+        found.discard("active")
+    return frozenset(found)
+
+
+def _contradiction(claims: frozenset[str], s: CommitmentState) -> Optional[str]:
+    """Why the claims contradict the ledger's current status, or None."""
+    where = f"{s.event_type} {s.business_key or s.commitment_id}"
+    if "negated" in claims:
+        return f"its status wording for {where} is negated; the meaning is not established"
+    if s.status == "cancelled" and claims & {"active", "change"}:
+        return (f"states {where} is active or changing; the ledger has it cancelled "
+                f"(v{s.current_version})")
+    if s.status == "scheduled" and "ended" in claims:
+        return (f"states {where} was cancelled; the ledger has it scheduled for "
+                f"{s.current_date} (v{s.current_version})")
+    if s.withdrawn_date and "active" in claims:
+        return _withdrawn_note(s)
+    return None
+
+
+def _weak_label(text: str, s: CommitmentState, years: set[int]) -> tuple[str, list[str]]:
+    """A memory tied to the commitment by key or observation sources only."""
+    claims = status_claims(text)
+    if not dates_mentioned(text, years):
+        if not claims:
+            return CONTEXT, []
+        return UNCERTAIN, [
+            f"states the status of {s.event_type} {s.business_key or s.commitment_id} with no "
+            f"date and no ledger-version provenance; the ledger has it {s.status}"
+            + (f" for {s.current_date}" if s.current_date else "")
+            + f" (v{s.current_version})"]
+    label, notes = _date_label(text, s, years)
+    clash = _contradiction(claims, s) if label == CONSISTENT else None
+    return (UNCERTAIN, notes + [clash]) if clash else (label, notes)
+
+
 def _date_label(text: str, s: CommitmentState, years: set[int]) -> tuple[str, list[str]]:
     said = dates_mentioned(text, years)
     notes: list[str] = []
@@ -378,6 +455,11 @@ def _label(results: list[dict], states: list[CommitmentState], ent_tag: str,
         text = r.get("text") or ""
         cids, basis, version, notes = _link(r, by_id, links, source_docs, states)
         if len(cids) != 1:
+            if not cids and not status_claims(text) and not dates_mentioned(
+                    text, {int(d[:4]) for s in states for d in s.known_dates()}):
+                labelled.append(LabelledMemory(text, r.get("type"), r.get("document_id"), CONTEXT,
+                                               None, basis, tuple(notes)))
+                continue
             why = (f"links to {len(cids)} commitments" if cids
                    else "not linked to any commitment of this customer")
             labelled.append(LabelledMemory(text, r.get("type"), r.get("document_id"), UNCERTAIN,
@@ -416,11 +498,17 @@ def _label(results: list[dict], states: list[CommitmentState], ent_tag: str,
                              f"v{s.current_version} ({s.status}, {s.current_date or 'no date'})")
             else:
                 label, more = _date_label(text, s, years)
+                claims = status_claims(text)
                 if label == HISTORICAL and s.current_date and s.current_date in dates_mentioned(text, years):
                     label = CONSISTENT          # states the change to the current version
+                elif label == HISTORICAL and s.status == "cancelled" and claims == {"ended"}:
+                    label, more = CONSISTENT, []   # the cancellation now in force, naming its date
+                clash = _contradiction(claims, s) if label == CONSISTENT else None
+                if clash:
+                    label, more = UNCERTAIN, more + [clash]
                 notes.extend(more)
         else:
-            label, more = _date_label(text, s, years)
+            label, more = _weak_label(text, s, years)
             notes.extend(more)
         labelled.append(LabelledMemory(text, r.get("type"), r.get("document_id"), label, cid,
                                        basis, tuple(notes)))

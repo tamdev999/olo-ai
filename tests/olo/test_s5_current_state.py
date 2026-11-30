@@ -24,6 +24,7 @@ import pytest
 
 from olo.current_state import (
     CONSISTENT,
+    CONTEXT,
     CURRENT_LEDGER,
     HISTORICAL,
     SUPERSEDED_LEDGER,
@@ -198,7 +199,9 @@ class TestCustomerRetrieval:
             [_obs("Bob's ORD-501 is due 2026-06-10.", ent=BOB), _obs("Thanks for the call.")],
             customer_state(conn, ALICE), f"ent:{ALICE}")
         assert [m.text for m in labelled] == ["Thanks for the call."]
-        assert labelled[0].label == UNCERTAIN and len(excluded) == 1
+        # Pre-M4 B: a memory stating no date or status is background context,
+        # kept apart from uncertain commitment claims.
+        assert labelled[0].label == CONTEXT and len(excluded) == 1
 
     def test_month_day_dates_resolve_in_the_ledgers_years(self) -> None:
         assert dates_mentioned("on 15th of June and Jun 10, or 2026-06-05", {2026}) == {

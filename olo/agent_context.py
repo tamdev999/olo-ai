@@ -13,10 +13,12 @@ the same slot): no date is in force, ``previous_slot`` is history and the
 ``pending_request`` awaits the business's acceptance.  Hindsight memories are supporting narrative only, every
 one labelled by olo.current_state and grouped so that:
 
-  supporting      agrees with the ledger's current state
+  supporting      agrees with the ledger's current state (versioned provenance)
   no_longer_true  states a superseded date or an earlier version (stale)
   unconfirmed     states a customer request the business has not confirmed
-  uncertain       not tied to exactly one commitment
+  uncertain       not tied to exactly one commitment, or a status claim its
+                  provenance cannot establish or the ledger contradicts
+  context         states no commitment date or status (background only)
 
 ``uncertain_ledger`` lists this customer's events the ledger could not
 apply (open unresolved matches, waiting for an operator).  A disputed or
@@ -37,6 +39,7 @@ from typing import Any, Optional
 
 from olo.current_state import (
     CONSISTENT,
+    CONTEXT,
     CURRENT_LEDGER,
     HISTORICAL,
     SUPERSEDED_LEDGER,
@@ -54,7 +57,7 @@ _log = logging.getLogger(__name__)
 
 _GROUP = {CURRENT_LEDGER: "supporting", CONSISTENT: "supporting",
           HISTORICAL: "no_longer_true", SUPERSEDED_LEDGER: "no_longer_true",
-          UNCONFIRMED_REQUEST: "unconfirmed", UNCERTAIN: "uncertain"}
+          UNCONFIRMED_REQUEST: "unconfirmed", UNCERTAIN: "uncertain", CONTEXT: "context"}
 
 _GUIDANCE = (
     "Answer questions about commitments from 'current' only: it is the commitment ledger. "
@@ -63,7 +66,8 @@ _GUIDANCE = (
     "meeting and the business has not accepted it: no slot is in force; never present the "
     "'previous_slot' or the request as scheduled. Memories are "
     "narrative background: 'no_longer_true' memories describe superseded states and must not "
-    "be repeated as current; 'uncertain' items are not facts. Business actions are disabled.")
+    "be repeated as current; 'uncertain' items are not facts; 'context' is background that "
+    "states no commitment date or status. Business actions are disabled.")
 
 
 def _binding(conn: sqlite3.Connection, name: str) -> Optional[str]:
@@ -175,7 +179,7 @@ def customer_brief(conn: sqlite3.Connection, customer: str, question: str = "", 
     bank = _binding(conn, "hindsight_bank_id")
     memory: dict[str, Any] = {"authoritative": False, "status": "not_configured",
                               **{g: [] for g in ("supporting", "no_longer_true",
-                                                 "unconfirmed", "uncertain")}}
+                                                 "unconfirmed", "uncertain", "context")}}
     states = None
     if client_factory is not None and business and bank:
         try:
