@@ -993,7 +993,8 @@ def _cmd_replay_invitations(args: argparse.Namespace) -> None:
     print(json.dumps({"source": source, "dry_run": args.dry_run, "run_id": report.run_id,
                       "candidates": report.candidates, "ingested": report.ingested,
                       "skipped": report.skipped, "inserted": report.inserted,
-                      "duplicates": report.duplicates}, indent=2))
+                      "duplicates": report.duplicates, "linked": report.linked,
+                      "requeued": report.requeued}, indent=2))
 
 
 def _cmd_purge_content(args: argparse.Namespace) -> None:

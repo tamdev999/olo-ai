@@ -1170,6 +1170,18 @@ def apply_to_commitment(
     return _append(conn, target_commitment_id, event, recorded_at)
 
 
+def settle_unresolved(conn: sqlite3.Connection, source_doc_id: str, commitment_id: str,
+                      recorded_at: str, basis: str) -> int:
+    """Close the open unresolved event of *source_doc_id* once it has been
+    applied to *commitment_id* on authoritative evidence that arrived later
+    (an invitation UID linking it).  ``resolved_by`` records the evidence
+    (``evidence:<basis>``), never an operator.  Does not commit."""
+    return conn.execute(
+        "UPDATE unresolved_matches SET resolved_at=?, resolved_by=?, resolved_to=?"
+        " WHERE source_doc_id=? AND resolved_at IS NULL",
+        (recorded_at, f"evidence:{basis}", commitment_id, source_doc_id)).rowcount
+
+
 def open_unresolved(conn: sqlite3.Connection) -> list[dict]:
     """Every open unresolved event, oldest first, for review and status."""
     rows = conn.execute(

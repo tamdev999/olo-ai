@@ -945,6 +945,17 @@ _COMMITMENT_SIGNAL_KINDS: frozenset[str] = frozenset({
 })
 
 
+#: Records about a message, not communications: a label change, a deletion,
+#: the calendar parts read for an invitation (olo.adapters.gmail_calendar).
+#: They name no counterparty, so identity resolution would only ever leave
+#: them 'unresolved' — customer-identity work that no operator can do.  Their
+#: message's own signal carries its identity.
+AUXILIARY_KINDS: frozenset[str] = frozenset({
+    "email.labels_added", "email.labels_removed", "email.deleted", "email.calendar",
+})
+AUXILIARY_IDENTITY_REASON = "auxiliary record of a message; its message carries the identity"
+
+
 def ensure_signal_resolution(
     conn: sqlite3.Connection,
     signals: list,            # list[NormalizedSignal]; typed loosely to avoid circular
@@ -956,19 +967,34 @@ def ensure_signal_resolution(
     Idempotent: INSERT OR IGNORE is a no-op for signals already tracked.
     Commitment status is 'pending' for prose/LLM-eligible signal kinds and
     calendar events, and 'skipped' for other structured kinds (invoices,
-    calendar list changes, label changes) that carry no commitment.
+    calendar list changes, label changes) that carry no commitment.  An
+    auxiliary record (AUXILIARY_KINDS) skips identity as well.
     """
     for sig in signals:
         commitment_status = (
             "pending" if sig.kind in _COMMITMENT_SIGNAL_KINDS else "skipped"
         )
+        aux = sig.kind in AUXILIARY_KINDS
         conn.execute(
             "INSERT OR IGNORE INTO signal_resolution"
-            " (signal_id, source, identity_status, commitment_status,"
+            " (signal_id, source, identity_status, identity_reason, commitment_status,"
             "  created_at, updated_at)"
-            " VALUES (?, ?, 'pending', ?, ?, ?)",
-            (sig.external_id, source, commitment_status, now_str, now_str),
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (sig.external_id, source, "skipped" if aux else "pending",
+             AUXILIARY_IDENTITY_REASON if aux else None, commitment_status, now_str, now_str),
         )
+
+
+def settle_auxiliary_identities(conn: sqlite3.Connection, source: str, now_str: str) -> int:
+    """Auxiliary records tracked before AUXILIARY_KINDS existed leave the
+    identity queue ('skipped'); returns rows changed.  Idempotent; the caller
+    commits.  A resolved or ambiguous identity is never touched."""
+    marks = ",".join("?" * len(AUXILIARY_KINDS))
+    return conn.execute(
+        "UPDATE signal_resolution SET identity_status='skipped', identity_reason=?, updated_at=?"
+        " WHERE source=? AND identity_status IN ('pending','unresolved','failed')"
+        f"   AND signal_id IN (SELECT external_id FROM signals WHERE source=? AND kind IN ({marks}))",
+        (AUXILIARY_IDENTITY_REASON, now_str, source, source, *sorted(AUXILIARY_KINDS))).rowcount
 
 
 def record_identity_resolved(

@@ -401,7 +401,17 @@ hermes olo replay-invitations --source gmail_acme --max-messages 50
 ```
 
 A message that is gone, or that no longer matches the stored one, is skipped.
-Emails whose commitment stage already ran keep their recorded outcome.
+A UID read late is then made to count, from olo.db alone (`linked` and
+`requeued` in the output): an email already applied to a commitment gives that
+commitment the UID directly (no re-extraction, no model call); an email left
+`ledger_unresolved` whose UID now names a commitment is re-queued; and a
+calendar revision left unresolved for want of that UID is re-queued and, once
+applied, closes its open unresolved entry (`resolved_by = evidence:applied`).
+Ledger versions stay idempotent and nothing is rewritten. A second run finds
+nothing more to do, and a run interrupted after storing the parts is completed
+by the next one. Label changes, deletions and `email.calendar` records name no
+one: their identity is `skipped` (the message's own signal carries it), never
+`unresolved` customer work.
 
 ### Calendar Commitments: Withdrawn Acceptance
 

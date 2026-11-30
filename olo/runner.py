@@ -384,6 +384,12 @@ def retry_identity_resolution(
         except Exception:
             own_identifiers = frozenset()
 
+    # Auxiliary records are never customer-identity work (olo.store).
+    from olo.store import settle_auxiliary_identities
+    conn.execute("BEGIN IMMEDIATE")
+    settle_auxiliary_identities(conn, source, format_utc(clock()))
+    conn.execute("COMMIT")
+
     # Find signals in retryable states
     placeholders = ",".join("?" * len(statuses))
     rows = conn.execute(
@@ -634,6 +640,8 @@ def run_source(
                     now_str = format_utc(clock())
                     conn.execute("BEGIN IMMEDIATE")
                     ensure_signal_resolution(conn, batch.signals, source, now_str)
+                    from olo.store import settle_auxiliary_identities
+                    settle_auxiliary_identities(conn, source, now_str)
                     from olo.message_state import apply_signals as _apply_mailbox_state
                     _apply_mailbox_state(conn, source, batch.signals, now_str)
                     conn.execute("COMMIT")

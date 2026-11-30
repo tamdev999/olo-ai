@@ -289,6 +289,9 @@ class ReplayReport:
     skipped: dict[str, str] = field(default_factory=dict)   # message id -> reason
     inserted: int = 0
     duplicates: int = 0
+    #: (message id, uid) linked to the email's commitment; signals re-queued
+    linked: list = field(default_factory=list)
+    requeued: list[str] = field(default_factory=list)
 
 
 def _signature(raw_msg: Mapping) -> list:
@@ -349,7 +352,10 @@ def replay(conn: sqlite3.Connection, source: str, client, *, owner: str,
     report = ReplayReport()
     found = _candidates(conn, source)[:max_messages]
     report.candidates = [mid for mid, _ in found]
-    if dry_run or not found:
+    if dry_run:
+        return report
+    if not found:
+        _link(conn, source, clock, report)       # recovery of an interrupted replay
         return report
     report.run_id = acquire_run(source, owner, conn, clock)
     status, error = "failed", None
@@ -385,4 +391,15 @@ def replay(conn: sqlite3.Connection, source: str, client, *, owner: str,
         raise
     finally:
         finish_run(source, report.run_id, status, conn, clock, error=error)
+    _link(conn, source, clock, report)
     return report
+
+
+def _link(conn: sqlite3.Connection, source: str, clock: Callable[[], datetime],
+          report: ReplayReport) -> None:
+    """Settle or re-queue what the stored calendar parts make linkable
+    (olo.requeue.link_replayed_invitations)."""
+    from olo.requeue import link_replayed_invitations
+    from olo.signals import format_utc
+    done = link_replayed_invitations(conn, source, format_utc(clock()))
+    report.linked, report.requeued = done["linked"], done["requeued"]

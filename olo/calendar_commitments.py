@@ -115,6 +115,7 @@ from olo.ledger import (
     apply_event,
     get_current_state,
     record_unresolved,
+    settle_unresolved,
     utc_instant,
     waiting_on,
 )
@@ -587,6 +588,8 @@ def process_calendar_signal(
                 outcome = _LEDGER_OUTCOME[applied.outcome]
                 reason = f"{step.reason}; {applied.outcome.value}: {applied.message}"
                 commitment_id, version = applied.commitment_id, applied.version
+                if commitment_id and outcome == OUTCOME_APPLIED:
+                    settle_unresolved(conn, rev.doc_id, commitment_id, now, "applied")
                 if commitment_id and rev.link_uid and outcome == OUTCOME_APPLIED:
                     if not add_alias(conn, f"ical:{rev.link_uid}", commitment_id, "ical_uid",
                                      rev.doc_id, now):

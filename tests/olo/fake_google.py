@@ -780,11 +780,15 @@ class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
         max_results = int(params.get("maxResults", "500"))
         page_token_in = params.get("pageToken")
 
+        # Live Gmail (2026-11-30): messages.list leaves Spam and Trash out
+        # unless includeSpamTrash=true.
+        spam_trash = params.get("includeSpamTrash", "false").lower() == "true"
         all_msgs = [
             {"id": msg_id, "threadId": msg.thread_id}
             for msg_id, msg in self.__class__.gmail.messages.items()
             if msg_id not in self.__class__.gmail.deleted_message_ids
             and int(msg.internal_date) >= after_epoch * 1000
+            and (spam_trash or not {"SPAM", "TRASH"} & set(msg.label_ids))
         ]
 
         # Apply page_token offset

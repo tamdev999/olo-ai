@@ -76,6 +76,7 @@ from olo.ledger import (
     apply_to_commitment,
     calendar_identified,
     record_unresolved,
+    settle_unresolved,
 )
 from olo.ledger import migrate as migrate_ledger
 from olo.signal_content import EMAIL_KINDS, PROSE_KINDS, load_prepared_signal
@@ -180,11 +181,36 @@ def apply_invitation_aware(conn: sqlite3.Connection, event: LedgerEvent,
         return ApplyResult(applied.outcome, applied.commitment_id, applied.version,
                            f"linked by calendar invitation UID; {applied.message}")
     applied = apply_event(conn, event, recorded_at=now)
-    if applied.commitment_id and applied.outcome in (OutcomeKind.CREATED, OutcomeKind.UPDATED):
+    # UNCHANGED too: an email applied before its UID was readable (replayed
+    # invitation parts) takes the UID it always carried.
+    if applied.commitment_id and applied.outcome in (OutcomeKind.CREATED, OutcomeKind.UPDATED,
+                                                     OutcomeKind.UNCHANGED):
         for uid in ical_uids:
-            add_alias(conn, f"ical:{uid}", applied.commitment_id, "ical_uid",
-                      event.source_doc_id, now)
+            link_uid(conn, uid, applied.commitment_id, event.source_doc_id, now)
     return applied
+
+
+def link_uid(conn: sqlite3.Connection, uid: str, commitment_id: str, source_doc_id: str,
+             now: str) -> bool:
+    """Record ``ical:<uid>`` for *commitment_id*; True when the alias is new.
+
+    A new alias re-queues the calendar revisions that were left unresolved
+    for want of it (the same UID, commitment 'unresolved'): the calendar
+    stage now finds the commitment through it.  Does not commit.
+    """
+    if alias_target(conn, f"ical:{uid}") is not None:
+        return False
+    if not add_alias(conn, f"ical:{uid}", commitment_id, "ical_uid", source_doc_id, now):
+        return False
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    conn.execute(
+        "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
+        " commitment_reason='re-queued: invitation UID ' || ? || ' now names a commitment'"
+        " WHERE commitment_status='unresolved' AND signal_id IN ("
+        f"   SELECT external_id FROM signals WHERE kind IN ({marks})"
+        "    AND json_extract(payload, '$.ical_uid')=?)",
+        (now, uid, *sorted(CALENDAR_EVENT_KINDS), uid))
+    return True
 
 
 #: Customer actions that are only requests: an invitation email repeating one
@@ -389,6 +415,7 @@ def run_commitment_stage(
                 owner = calendar_owner(conn, event, prepared.ical_uids)
                 if owner is not None:
                     label = OUTCOME_CALENDAR_AUTHORITATIVE
+                    settle_unresolved(conn, event.source_doc_id, owner, now, label)
                     _record(conn, source, sid, "resolved", label,
                             f"{event.actor_role} {event.action} in an invitation email for a "
                             "calendar event: the event's own revisions record it", now,
@@ -396,6 +423,9 @@ def run_commitment_stage(
                 else:
                     applied = apply_invitation_aware(conn, event, prepared.ical_uids, now)
                     status, label = _LEDGER_MAP[applied.outcome]
+                    if label == OUTCOME_APPLIED and applied.commitment_id:
+                        settle_unresolved(conn, event.source_doc_id, applied.commitment_id, now,
+                                          "applied")
                     _record(conn, source, sid, status, label,
                             f"{applied.outcome.value}: {applied.message}", now,
                             commitment_id=applied.commitment_id, version=applied.version,

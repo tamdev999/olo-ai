@@ -1,0 +1,1107 @@
+{
+ "_provenance": {
+  "archive": "m3_workstream_a/evidence/api_shapes.json",
+  "archive_sha256": "529bdddd9418d57d462538272227406807a219dcff078f8d962cf197201e4de1",
+  "sanitized": "types and enum values only; scanned: no email addresses, tokens, keys or credentials",
+  "what": "Key/type schemas of real Google API responses (no values) recorded by the M3 Workstream A live acceptance (run acc20261129t0703079d60, 2026-11-29/30) through its request recorder."
+ },
+ "calendar GET /calendars/{id}/events": [
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": null,
+    "list": 0
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "displayName": "str",
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 1
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:cancelled",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "recurrence": {
+      "item": "str",
+      "list": 1
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "attendees": {
+      "item": {
+       "email": "str",
+       "responseStatus": "enum:needsAction"
+      },
+      "list": 1
+     },
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "extendedProperties": {
+      "private": {
+       "olo_acceptance_key": "str",
+       "olo_acceptance_run": "str"
+      }
+     },
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:cancelled",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "attendees": {
+      "item": {
+       "email": "str",
+       "responseStatus": "enum:needsAction"
+      },
+      "list": 1
+     },
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "extendedProperties": {
+      "private": {
+       "olo_acceptance_key": "str",
+       "olo_acceptance_run": "str"
+      }
+     },
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "originalStartTime": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "recurringEventId": "str",
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:cancelled",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "extendedProperties": {
+      "private": {
+       "olo_acceptance_key": "str",
+       "olo_acceptance_run": "str"
+      }
+     },
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:cancelled",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 5
+   },
+   "kind": "enum:calendar#events",
+   "nextPageToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "created": "str",
+     "creator": {
+      "email": "str",
+      "self": "bool"
+     },
+     "description": "str",
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "extendedProperties": {
+      "private": {
+       "olo_acceptance_key": "str",
+       "olo_acceptance_run": "str"
+      }
+     },
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str",
+      "self": "bool"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:cancelled",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 4
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": null,
+    "list": 0
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": null,
+    "list": 0
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "attendees": {
+      "item": {
+       "email": "str",
+       "responseStatus": "enum:needsAction",
+       "self": "bool"
+      },
+      "list": 1
+     },
+     "created": "str",
+     "creator": {
+      "email": "str"
+     },
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 2
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "attendees": {
+      "item": {
+       "email": "str",
+       "responseStatus": "enum:accepted",
+       "self": "bool"
+      },
+      "list": 1
+     },
+     "created": "str",
+     "creator": {
+      "email": "str"
+     },
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 2
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  },
+  {
+   "accessRole": "enum:owner",
+   "defaultReminders": {
+    "item": {
+     "method": "str",
+     "minutes": "int"
+    },
+    "list": 1
+   },
+   "description": "str",
+   "etag": "str",
+   "items": {
+    "item": {
+     "attendees": {
+      "item": {
+       "email": "str",
+       "responseStatus": "enum:declined",
+       "self": "bool"
+      },
+      "list": 1
+     },
+     "created": "str",
+     "creator": {
+      "email": "str"
+     },
+     "end": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "etag": "str",
+     "eventType": "enum:default",
+     "htmlLink": "str",
+     "iCalUID": "str",
+     "id": "str",
+     "kind": "enum:calendar#event",
+     "organizer": {
+      "email": "str"
+     },
+     "reminders": {
+      "useDefault": "bool"
+     },
+     "sequence": "int",
+     "start": {
+      "dateTime": "str",
+      "timeZone": "str"
+     },
+     "status": "enum:confirmed",
+     "summary": "str",
+     "updated": "str"
+    },
+    "list": 2
+   },
+   "kind": "enum:calendar#events",
+   "nextSyncToken": "str",
+   "summary": "str",
+   "timeZone": "str",
+   "updated": "str"
+  }
+ ],
+ "calendar GET /users/me/calendarList": [
+  {
+   "etag": "str",
+   "items": {
+    "item": {
+     "accessRole": "enum:owner",
+     "backgroundColor": "str",
+     "colorId": "str",
+     "conferenceProperties": {
+      "allowedConferenceSolutionTypes": {
+       "item": "str",
+       "list": 1
+      }
+     },
+     "defaultReminders": {
+      "item": {
+       "method": "str",
+       "minutes": "int"
+      },
+      "list": 1
+     },
+     "etag": "str",
+     "foregroundColor": "str",
+     "id": "str",
+     "kind": "enum:calendar#calendarListEntry",
+     "notificationSettings": {
+      "notifications": {
+       "item": {
+        "method": "str",
+        "type": "str"
+       },
+       "list": 4
+      }
+     },
+     "primary": "bool",
+     "selected": "bool",
+     "summary": "str",
+     "timeZone": "str"
+    },
+    "list": 4
+   },
+   "kind": "enum:calendar#calendarList",
+   "nextSyncToken": "str"
+  },
+  {
+   "etag": "str",
+   "items": {
+    "item": null,
+    "list": 0
+   },
+   "kind": "enum:calendar#calendarList",
+   "nextSyncToken": "str"
+  }
+ ],
+ "gmail GET /users/me/history": [
+  {
+   "history": {
+    "item": {
+     "id": "str",
+     "messages": {
+      "item": {
+       "id": "str",
+       "threadId": "str"
+      },
+      "list": 1
+     },
+     "messagesAdded": {
+      "item": {
+       "message": {
+        "id": "str",
+        "labelIds": {
+         "item": "str",
+         "list": 4
+        },
+        "threadId": "str"
+       }
+      },
+      "list": 1
+     }
+    },
+    "list": 5
+   },
+   "historyId": "str",
+   "nextPageToken": "str"
+  },
+  {
+   "history": {
+    "item": {
+     "id": "str",
+     "messages": {
+      "item": {
+       "id": "str",
+       "threadId": "str"
+      },
+      "list": 1
+     }
+    },
+    "list": 4
+   },
+   "historyId": "str"
+  },
+  {
+   "history": {
+    "item": {
+     "id": "str",
+     "messages": {
+      "item": {
+       "id": "str",
+       "threadId": "str"
+      },
+      "list": 1
+     },
+     "messagesAdded": {
+      "item": {
+       "message": {
+        "id": "str",
+        "labelIds": {
+         "item": "str",
+         "list": 3
+        },
+        "threadId": "str"
+       }
+      },
+      "list": 1
+     }
+    },
+    "list": 1
+   },
+   "historyId": "str"
+  },
+  {
+   "historyId": "str"
+  }
+ ],
+ "gmail GET /users/me/messages/{id}": [
+  {
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 4
+   },
+   "payload": {
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 6
+    }
+   },
+   "sizeEstimate": "int",
+   "threadId": "str"
+  },
+  {
+   "historyId": "str",
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 4
+   },
+   "payload": {
+    "body": {
+     "data": "str",
+     "size": "int"
+    },
+    "filename": "str",
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 30
+    },
+    "mimeType": "enum:text/plain",
+    "partId": "str"
+   },
+   "sizeEstimate": "int",
+   "snippet": "str",
+   "threadId": "str"
+  },
+  {
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 1
+   },
+   "payload": {
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 6
+    }
+   },
+   "sizeEstimate": "int",
+   "threadId": "str"
+  },
+  {
+   "historyId": "str",
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 1
+   },
+   "payload": {
+    "body": {
+     "data": "str",
+     "size": "int"
+    },
+    "filename": "str",
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 12
+    },
+    "mimeType": "enum:text/plain",
+    "partId": "str"
+   },
+   "sizeEstimate": "int",
+   "snippet": "str",
+   "threadId": "str"
+  },
+  {
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 3
+   },
+   "payload": {
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 5
+    }
+   },
+   "sizeEstimate": "int",
+   "threadId": "str"
+  },
+  {
+   "historyId": "str",
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 3
+   },
+   "payload": {
+    "body": {
+     "size": "int"
+    },
+    "filename": "str",
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 28
+    },
+    "mimeType": "enum:multipart/mixed",
+    "partId": "str",
+    "parts": {
+     "item": {
+      "body": {
+       "data": "str",
+       "size": "int"
+      },
+      "filename": "str",
+      "headers": {
+       "item": {
+        "name": "str",
+        "value": "str"
+       },
+       "list": 1
+      },
+      "mimeType": "enum:text/plain",
+      "partId": "str"
+     },
+     "list": 3
+    }
+   },
+   "sizeEstimate": "int",
+   "snippet": "str",
+   "threadId": "str"
+  },
+  {
+   "historyId": "str",
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 3
+   },
+   "payload": {
+    "body": {
+     "size": "int"
+    },
+    "filename": "str",
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 25
+    },
+    "mimeType": "enum:multipart/mixed",
+    "partId": "str",
+    "parts": {
+     "item": {
+      "body": {
+       "size": "int"
+      },
+      "filename": "str",
+      "headers": {
+       "item": {
+        "name": "str",
+        "value": "str"
+       },
+       "list": 1
+      },
+      "mimeType": "enum:multipart/alternative",
+      "partId": "str",
+      "parts": {
+       "item": {
+        "body": {
+         "data": "str",
+         "size": "int"
+        },
+        "filename": "str",
+        "headers": {
+         "item": {
+          "name": "str",
+          "value": "str"
+         },
+         "list": 2
+        },
+        "mimeType": "enum:text/plain",
+        "partId": "str"
+       },
+       "list": 3
+      }
+     },
+     "list": 2
+    }
+   },
+   "sizeEstimate": "int",
+   "snippet": "str",
+   "threadId": "str"
+  },
+  {
+   "historyId": "str",
+   "id": "str",
+   "internalDate": "str",
+   "labelIds": {
+    "item": "str",
+    "list": 3
+   },
+   "payload": {
+    "body": {
+     "size": "int"
+    },
+    "filename": "str",
+    "headers": {
+     "item": {
+      "name": "str",
+      "value": "str"
+     },
+     "list": 26
+    },
+    "mimeType": "enum:multipart/mixed",
+    "partId": "str",
+    "parts": {
+     "item": {
+      "body": {
+       "size": "int"
+      },
+      "filename": "str",
+      "headers": {
+       "item": {
+        "name": "str",
+        "value": "str"
+       },
+       "list": 1
+      },
+      "mimeType": "enum:multipart/alternative",
+      "partId": "str",
+      "parts": {
+       "item": {
+        "body": {
+         "data": "str",
+         "size": "int"
+        },
+        "filename": "str",
+        "headers": {
+         "item": {
+          "name": "str",
+          "value": "str"
+         },
+         "list": 2
+        },
+        "mimeType": "enum:text/plain",
+        "partId": "str"
+       },
+       "list": 3
+      }
+     },
+     "list": 2
+    }
+   },
+   "sizeEstimate": "int",
+   "snippet": "str",
+   "threadId": "str"
+  }
+ ],
+ "gmail GET /users/me/messages/{id}/attachments/{id}": [
+  {
+   "data": "str",
+   "size": "int"
+  }
+ ],
+ "gmail GET /users/me/profile": [
+  {
+   "emailAddress": "str",
+   "historyId": "str",
+   "messagesTotal": "int",
+   "threadsTotal": "int"
+  }
+ ]
+}
