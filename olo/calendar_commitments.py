@@ -14,8 +14,21 @@ its own ledger source document, ``<key>@<updated>``, so a duplicate or
 replayed delivery is UNCHANGED.
 
 Authority.  A revision binds the business when the business organises the
-event or has accepted the invitation.  An invitation it has not accepted is
-no commitment; declining one it had accepted cancels it.
+event or has accepted the event's current revision.  An invitation it has
+not accepted is no commitment; declining one it had accepted cancels it.
+
+Withdrawn acceptance (genuine Google probe, 2026-11-30).  When the customer
+organiser moved an event the business had accepted, Google raised its
+``sequence`` and reset the business's response to ``needsAction``; the
+business's later acceptance set it back to ``accepted``.  The trigger here is
+that state, never ``sequence`` alone: an event that holds a commitment, is
+not cancelled, and whose current revision the business has not accepted is
+recorded as the customer's pending request_change carrying the event's
+current slot (olo.ledger: the last confirmed slot is then history, not an
+appointment).  The same slot awaiting re-acceptance is recorded the same
+way; returning to the original slot never implies renewed acceptance.
+Only Google's date-and-time move was observed live; other edit types are
+handled by the same rule, not claimed as observed.
 
 One revision against the commitment's current ledger state:
 
@@ -24,16 +37,29 @@ One revision against the commitment's current ledger state:
   ====================================  =========================================
   recurring series master               recurring_series (no single date)
   older than the last applied revision  stale_revision (never rolls back)
-  cancelled, or declined                cancel (prior = scheduled date), or
+  cancelled, or declined                cancel (prior = last confirmed date), or
                                         no_commitment / no_change when nothing
                                         is scheduled
-  tentative, or not accepted            no_commitment
+  not accepted, no commitment           no_commitment
+  not accepted, commitment held         request_change by the customer
+                                        (proposed = the event's current slot);
+                                        no_change when that slot is already
+                                        the open request
+  tentative event, accepted             no_commitment, or no_change when held
   bound, no commitment yet              commit
   bound, commitment cancelled           commit (restored)
+  bound, same slot, open request        reaffirm (re-accepted, same slot)
   bound, same date and start time       no_change
   bound, new start time, same day       confirm_change (confirmed_start changes)
   bound, new date                       confirm_change (prior = old date)
   ====================================  =========================================
+
+Provenance.  Acceptance, decline and the business's own events are the
+business's acts.  A request_change from a withdrawn acceptance, and the
+cancellation of an event the customer organises, are the customer's
+(olo.ledger confirms the latter: the event no longer exists).  A deletion
+stub names no organiser; it takes the organiser of the event's earlier
+revisions.
 
 Email and calendar.  A Gmail invitation carries the event's iCalendar UID,
 the one authoritative link between an email and a calendar event
@@ -72,7 +98,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Optional
 
@@ -81,6 +107,7 @@ from olo.ledger import (
     PROVIDER_SOURCE_KINDS,
     STATUS_CANCELLED,
     STATUS_SCHEDULED,
+    WITHDRAWN_STATUSES,
     LedgerEvent,
     OutcomeKind,
     add_alias,
@@ -155,6 +182,7 @@ class Revision:
     ical_uid: str = ""              # iCalUID shared with its invitation emails
     series_key: str = ""            # the series' key, for an occurrence of one
     original_start: str = ""        # the occurrence's original slot, as Google gave it
+    organiser: str = ""             # business | customer | "" (not in this revision)
 
     @property
     def doc_id(self) -> str:
@@ -176,9 +204,16 @@ class Current:
     """The ledger's state of the event's commitment."""
     commitment_id: str
     status: Optional[str]
-    date: Optional[str]
+    date: Optional[str]             # last confirmed date (in force or withdrawn)
     latest: Optional[datetime]      # last applied calendar revision
-    start: Optional[str] = None     # confirmed start time, when known
+    start: Optional[str] = None     # its start time, when known
+    #: (date, start) of the calendar revision awaiting acceptance, if any
+    revision: Optional[tuple[str, Optional[str]]] = None
+
+    @property
+    def held(self) -> bool:
+        """A commitment exists and is not cancelled."""
+        return self.status is not None and self.status != STATUS_CANCELLED
 
 
 @dataclass(frozen=True)
@@ -189,6 +224,9 @@ class Step:
     confirmed_date: Optional[str] = None
     prior_confirmed_date: Optional[str] = None
     confirmed_start: Optional[str] = None
+    actor: str = "business"
+    proposed_date: Optional[str] = None
+    proposed_start: Optional[str] = None
 
 
 def _same_instant(a: Optional[str], b: Optional[str]) -> bool:
@@ -217,8 +255,9 @@ def read_revision(doc: dict, calendar_id: str) -> Revision:
     attendees = [a for a in doc.get("attendees") or [] if isinstance(a, dict)]
     me = next((a for a in attendees if a.get("self")), None)
     response = (me or {}).get("responseStatus", "")
-    organiser_self = bool((doc.get("organizer") or {}).get("self")) or bool(
-        me and me.get("organizer"))
+    organizer = doc.get("organizer") if isinstance(doc.get("organizer"), dict) else {}
+    organiser_self = bool(organizer.get("self")) or bool(me and me.get("organizer"))
+    named = organiser_self or bool(organizer.get("email"))
     updated = utc_instant((doc.get("updated") or "").replace("Z", "+00:00"))
     series_id = str(doc.get("recurringEventId") or "")
     original = doc.get("originalStartTime") if isinstance(doc.get("originalStartTime"), dict) else {}
@@ -235,6 +274,7 @@ def read_revision(doc: dict, calendar_id: str) -> Revision:
         ical_uid=str(doc.get("iCalUID") or ""),
         series_key=event_key(calendar_id, series_id) if series_id else "",
         original_start=str(original.get("dateTime") or original.get("date") or ""),
+        organiser=("business" if organiser_self else "customer") if named else "",
     )
 
 
@@ -262,19 +302,18 @@ def decide(rev: Revision, cur: Optional[Current]) -> Step:
         return Step(OUTCOME_STALE,
                     "an older revision than the one the ledger already reflects")
     if rev.status == "cancelled" or rev.declined:
-        what = "cancelled" if rev.status == "cancelled" else "declined by the business"
-        if cur is None:
+        return _ended(rev, cur)
+    held = cur is not None and cur.held
+    if not rev.bound:
+        if not held:
             return Step(OUTCOME_NO_COMMITMENT,
-                        f"event {what} with no commitment recorded for it")
-        if cur.status != STATUS_SCHEDULED:
-            return Step(OUTCOME_NO_CHANGE, f"event {what}; its commitment is already cancelled")
-        return Step(OUTCOME_APPLIED, f"event {what}", action="cancel",
-                    prior_confirmed_date=cur.date)
-    if rev.status != "confirmed" or not rev.bound:
-        return Step(OUTCOME_NO_COMMITMENT,
-                    f"not confirmed by the business (status {rev.status!r}, "
-                    "invitation not accepted)" if not rev.bound else
-                    f"not confirmed by the business (status {rev.status!r})")
+                        f"no commitment: the business has not accepted the invitation "
+                        f"(event status {rev.status!r})")
+        return _withdrawn(rev, cur)
+    if rev.status != "confirmed":
+        return (Step(OUTCOME_NO_CHANGE, f"event status {rev.status!r}; the commitment is unchanged")
+                if held else
+                Step(OUTCOME_NO_COMMITMENT, f"not confirmed (event status {rev.status!r})"))
     if rev.date is None:
         return Step(OUTCOME_NO_INPUT, "event has no readable start date")
     if cur is None or cur.status == STATUS_CANCELLED:
@@ -283,6 +322,10 @@ def decide(rev: Revision, cur: Optional[Current]) -> Step:
                     action="commit", confirmed_date=rev.date, prior_confirmed_date=moved,
                     confirmed_start=rev.start)
     if cur.date == rev.date and _same_instant(cur.start, rev.start):
+        if cur.revision is not None:
+            return Step(OUTCOME_APPLIED, "the business accepted the event again at its "
+                        "last confirmed slot", action="reaffirm", confirmed_date=rev.date,
+                        confirmed_start=rev.start)
         return Step(OUTCOME_NO_CHANGE,
                     "revision does not change the meeting's date or time "
                     "(attendees, title or notes only)")
@@ -292,6 +335,35 @@ def decide(rev: Revision, cur: Optional[Current]) -> Step:
                 confirmed_start=rev.start)
 
 
+def _ended(rev: Revision, cur: Optional[Current]) -> Step:
+    """A cancelled event, or one the business declined."""
+    cancelled = rev.status == "cancelled"
+    what = "cancelled by its organiser" if cancelled else "declined by the business"
+    if cur is None:
+        return Step(OUTCOME_NO_COMMITMENT, f"event {what} with no commitment recorded for it")
+    if not cur.held:
+        return Step(OUTCOME_NO_CHANGE, f"event {what}; its commitment is already cancelled")
+    actor = "customer" if cancelled and rev.organiser == "customer" else "business"
+    return Step(OUTCOME_APPLIED, f"event {what}", action="cancel",
+                prior_confirmed_date=cur.date, actor=actor)
+
+
+def _withdrawn(rev: Revision, cur: Current) -> Step:
+    """The business's acceptance no longer covers the event's current revision."""
+    if rev.date is None:
+        return Step(OUTCOME_NO_INPUT, "event has no readable start date")
+    if (cur.revision is not None and cur.revision[0] == rev.date
+            and _same_instant(cur.revision[1], rev.start)):
+        return Step(OUTCOME_NO_CHANGE, "this slot already awaits the business's acceptance")
+    same = cur.date == rev.date and _same_instant(cur.start, rev.start)
+    what = ("the event's acceptance was withdrawn at its last confirmed slot"
+            if same else "the customer moved the event")
+    return Step(OUTCOME_APPLIED, f"{what}; awaiting the business's acceptance "
+                f"(response no longer 'accepted')", action="request_change",
+                prior_confirmed_date=cur.date, actor="customer",
+                proposed_date=rev.date, proposed_start=rev.start)
+
+
 def _current(conn: sqlite3.Connection, commitment_id: str) -> Current:
     state = get_current_state(conn, commitment_id) or {}
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
@@ -299,8 +371,12 @@ def _current(conn: sqlite3.Connection, commitment_id: str) -> Current:
         f"SELECT occurred_at FROM commitment_versions WHERE commitment_id=? AND source_kind IN ({marks})",
         (commitment_id, *sorted(CALENDAR_EVENT_KINDS)))]
     instants = [i for i in instants if i is not None]
-    return Current(commitment_id, state.get("status"), state.get("scheduled_date"),
-                   max(instants) if instants else None, state.get("scheduled_start"))
+    withdrawn = state.get("status") in WITHDRAWN_STATUSES
+    return Current(commitment_id, state.get("status"),
+                   state.get("withdrawn_date") if withdrawn else state.get("scheduled_date"),
+                   max(instants) if instants else None,
+                   state.get("withdrawn_start") if withdrawn else state.get("scheduled_start"),
+                   (state["revision_date"], state.get("revision_start")) if withdrawn else None)
 
 
 def _owners(conn: sqlite3.Connection, rev: Revision) -> list[tuple[str, str, str]]:
@@ -338,7 +414,8 @@ def _same_day_from_another_source(conn: sqlite3.Connection, contact_id: str,
                 (cid, f"{PROVIDER_KEY_PREFIX}%")).fetchone():
             continue
         st = get_current_state(conn, cid) or {}
-        if day in (st.get("scheduled_date"), st.get("pending_proposed_date")):
+        if st.get("status") == STATUS_SCHEDULED and day in (
+                st.get("scheduled_date"), st.get("pending_proposed_date")):
             clash.append(cid)
     return sorted(clash)
 
@@ -388,6 +465,25 @@ def _event_document(conn: sqlite3.Connection, source: str, payload: dict) -> Opt
     return doc if isinstance(doc, dict) else None
 
 
+def _earlier_organiser(conn: sqlite3.Connection, source: str, payload: dict) -> str:
+    """business | customer | "": who organised the event's earlier revisions
+    (a deletion stub names no organiser)."""
+    event_id, calendar_id = payload.get("event_id"), payload.get("calendar_id")
+    if not event_id:
+        return ""
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    row = conn.execute(
+        "SELECT json_extract(payload, '$.organizer_self') FROM signals"
+        f" WHERE source=? AND kind IN ({marks})"
+        "   AND json_extract(payload, '$.event_id')=? AND json_extract(payload, '$.calendar_id')=?"
+        "   AND COALESCE(json_extract(payload, '$.organizer_email'), '') != ''"
+        " ORDER BY occurred_at DESC, id DESC LIMIT 1",
+        (source, *sorted(CALENDAR_EVENT_KINDS), event_id, calendar_id)).fetchone()
+    if row is None:
+        return ""
+    return "business" if row[0] else "customer"
+
+
 def _document_from_payload(payload: dict) -> dict:
     """A best-effort event resource from the metadata payload (no blob)."""
     def when(value: str) -> dict:
@@ -398,7 +494,8 @@ def _document_from_payload(payload: dict) -> dict:
         "id": payload.get("event_id"), "status": payload.get("status"),
         "updated": payload.get("updated"), "start": when(payload.get("start") or ""),
         "originalStartTime": when(payload.get("original_start") or ""),
-        "organizer": {"self": payload.get("organizer_self", False)},
+        "organizer": {"self": payload.get("organizer_self", False),
+                      "email": payload.get("organizer_email") or ""},
         "attendees": [{"self": a.get("self"), "organizer": a.get("organizer"),
                        "responseStatus": a.get("response_status")}
                       for a in payload.get("attendees") or [] if isinstance(a, dict)],
@@ -427,6 +524,8 @@ def process_calendar_signal(
     calendar_id = str(payload.get("calendar_id") or "")
     doc = _event_document(conn, source, payload) or _document_from_payload(payload)
     rev = read_revision(doc, calendar_id)
+    if not rev.organiser:
+        rev = replace(rev, organiser=_earlier_organiser(conn, source, payload))
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -448,11 +547,13 @@ def process_calendar_signal(
             event = LedgerEvent(
                 event_type="meeting", contact_id=contact_id, business_key=rev.key,
                 source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
-                actor_role="business", action=step.action,
+                actor_role=step.actor, action=step.action,
                 confirmed_date=step.confirmed_date,
                 prior_confirmed_date=step.prior_confirmed_date,
+                proposed_date=step.proposed_date,
                 thread_id=rev.key, notes=f"sig:{signal_id}",
                 confirmed_start=step.confirmed_start,
+                proposed_start=step.proposed_start,
             )
             waits = waiting_on(conn, event) if mine is None else []
             clash = (_same_day_from_another_source(conn, contact_id, step.confirmed_date)

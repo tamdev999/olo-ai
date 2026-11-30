@@ -81,14 +81,21 @@ class CommitmentState:
     commitment_id: str
     event_type: str
     business_key: Optional[str]
-    status: Optional[str]                 # 'scheduled' | 'cancelled' | None
-    current_date: Optional[str]           # confirmed date now in force (None if cancelled)
+    #: 'scheduled' | 'cancelled' | 'reschedule_pending' | 'reacceptance_pending' | None
+    status: Optional[str]
+    current_date: Optional[str]           # confirmed date now in force (None if not in force)
     current_version: Optional[int]
-    superseded_dates: tuple[str, ...] = ()   # earlier confirmed / cancelled dates
+    superseded_dates: tuple[str, ...] = ()   # earlier confirmed / cancelled / withdrawn dates
     pending_action: Optional[str] = None
     pending_date: Optional[str] = None       # customer proposal, NOT confirmed
     history: tuple[dict, ...] = field(default_factory=tuple)
     current_start: Optional[str] = None      # confirmed start time (calendar), if known
+    pending_start: Optional[str] = None      # the proposal's start time (calendar), if known
+    pending_actor: Optional[str] = None
+    pending_via: Optional[str] = None        # 'calendar' | 'message'
+    #: The last confirmed slot when a calendar change withdrew it (not in force).
+    withdrawn_date: Optional[str] = None
+    withdrawn_start: Optional[str] = None
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -158,7 +165,7 @@ def current_truth(context: CustomerContext) -> tuple[CommitmentState, ...]:
 
 def customer_state(conn: sqlite3.Connection, contact_id: str) -> list[CommitmentState]:
     """The customer's commitments, from olo.db."""
-    from olo.ledger import get_all_versions, get_current_state
+    from olo.ledger import PROVIDER_SOURCE_KINDS, get_all_versions, get_current_state
     from olo.message_state import message_states
 
     mailbox = message_states(conn)
@@ -174,7 +181,10 @@ def customer_state(conn: sqlite3.Connection, contact_id: str) -> list[Commitment
                 earlier.update(d for d in (v["confirmed_date"], v["prior_confirmed_date"]) if d)
         if st.get("status") == "cancelled" and st.get("prior_confirmed_date"):
             earlier.add(st["prior_confirmed_date"])
+        if st.get("withdrawn_date"):
+            earlier.add(st["withdrawn_date"])
         earlier.discard(current)
+        via = st.get("pending_source_kind")
         out.append(CommitmentState(
             commitment_id=cid, event_type=st.get("event_type") or "",
             business_key=st.get("business_key"), status=st.get("status"),
@@ -183,6 +193,12 @@ def customer_state(conn: sqlite3.Connection, contact_id: str) -> list[Commitment
             pending_action=st.get("pending_action"),
             pending_date=st.get("pending_proposed_date"),
             current_start=st.get("scheduled_start"),
+            pending_start=st.get("pending_proposed_start"),
+            pending_actor=st.get("pending_actor_role"),
+            pending_via=(None if not via else
+                         "calendar" if via in PROVIDER_SOURCE_KINDS else "message"),
+            withdrawn_date=st.get("withdrawn_date"),
+            withdrawn_start=st.get("withdrawn_start"),
             history=tuple({**{k: v[k] for k in ("version", "actor_role", "action",
                                                  "confirmed_date", "confirmed_start",
                                                  "proposed_date", "is_confirmed",
@@ -284,6 +300,12 @@ def _link(r: dict, states_by_id: dict, links: dict, source_docs: dict,
     return set(), "none", None, []
 
 
+def _withdrawn_note(s: CommitmentState) -> str:
+    return (f"{s.withdrawn_date} was the last confirmed slot of {s.event_type} "
+            f"{s.business_key or s.commitment_id}; the customer changed the calendar event and "
+            f"the business has not accepted it ({s.status}): no slot is in force")
+
+
 def _date_label(text: str, s: CommitmentState, years: set[int]) -> tuple[str, list[str]]:
     said = dates_mentioned(text, years)
     notes: list[str] = []
@@ -371,7 +393,10 @@ def _label(results: list[dict], states: list[CommitmentState], ent_tag: str,
             continue
         years = {int(d[:4]) for d in s.known_dates()}
         if basis == "ledger_document":
-            if version == s.current_version:
+            if version == s.current_version and s.withdrawn_date:
+                label = HISTORICAL
+                notes.append(_withdrawn_note(s))
+            elif version == s.current_version:
                 label = CURRENT_LEDGER
             else:
                 label = SUPERSEDED_LEDGER

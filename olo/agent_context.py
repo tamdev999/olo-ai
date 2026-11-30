@@ -7,7 +7,10 @@ through it.
 Authority.  ``current`` comes from the commitment ledger in olo.db through
 olo.current_state (``current_truth`` of a ``customer_context``): status,
 confirmed date and time, pending customer requests (never confirmed),
-superseded dates.  Hindsight memories are supporting narrative only, every
+superseded dates.  A calendar meeting the customer changed after the
+business accepted it is 'reschedule_pending' (or 'reacceptance_pending' at
+the same slot): no date is in force, ``previous_slot`` is history and the
+``pending_request`` awaits the business's acceptance.  Hindsight memories are supporting narrative only, every
 one labelled by olo.current_state and grouped so that:
 
   supporting      agrees with the ledger's current state
@@ -55,7 +58,10 @@ _GROUP = {CURRENT_LEDGER: "supporting", CONSISTENT: "supporting",
 
 _GUIDANCE = (
     "Answer questions about commitments from 'current' only: it is the commitment ledger. "
-    "A 'pending_request' is the customer's proposal and is NOT confirmed. Memories are "
+    "A 'pending_request' is the customer's proposal and is NOT confirmed. "
+    "'reschedule_pending' or 'reacceptance_pending' means the customer changed a calendar "
+    "meeting and the business has not accepted it: no slot is in force; never present the "
+    "'previous_slot' or the request as scheduled. Memories are "
     "narrative background: 'no_longer_true' memories describe superseded states and must not "
     "be repeated as current; 'uncertain' items are not facts. Business actions are disabled.")
 
@@ -120,9 +126,15 @@ def _commitment(s: CommitmentState) -> dict:
         "evidence_not_active": sorted({h["evidence_state"] for h in s.history
                                        if h.get("evidence_state") not in (None, "active")}),
     }
+    if s.withdrawn_date:
+        out["previous_slot"] = {"date": s.withdrawn_date, "start": s.withdrawn_start,
+                                "in_force": False,
+                                "why": "the customer changed the calendar event after the "
+                                       "business accepted it; awaiting the business's acceptance"}
     if s.pending_action:
         out["pending_request"] = {"action": s.pending_action, "date": s.pending_date,
-                                  "confirmed": False}
+                                  "start": s.pending_start, "by": s.pending_actor,
+                                  "via": s.pending_via, "confirmed": False}
     return out
 
 

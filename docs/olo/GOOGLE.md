@@ -403,6 +403,36 @@ hermes olo replay-invitations --source gmail_acme --max-messages 50
 A message that is gone, or that no longer matches the stored one, is skipped.
 Emails whose commitment stage already ran keep their recorded outcome.
 
+### Calendar Commitments: Withdrawn Acceptance
+
+A meeting the customer organises binds the business only while the business's
+response to the event's *current* revision is `accepted`. In the live probe
+(2026-11-30) the customer moved an accepted appointment; Google raised
+`sequence` and reset the business's response to `needsAction`, and the
+business's re-acceptance set it back. Olo keys on that response, never on
+`sequence` alone:
+
+| Calendar state | `status` | In force |
+|---|---|---|
+| accepted, current slot | `scheduled` | the slot |
+| moved, not yet accepted | `reschedule_pending` | nothing (`previous_slot` is history; `pending_request` by customer via calendar) |
+| same slot, acceptance withdrawn | `reacceptance_pending` | nothing |
+| declined, or cancelled by its organiser | `cancelled` | nothing |
+
+Re-acceptance confirms the current slot (`confirm_change`, or `reaffirm` at the
+last confirmed slot); repeated moves keep only the newest request, and a move
+back to the original slot is still unaccepted. A customer's request in Google's
+own invitation email for such an event is not applied a second time
+(`calendar_authoritative`). An ordinary email change request never withdraws a
+confirmed slot. Only a date-and-time move was observed live; time-only, same-day
+and other edits are handled by the same rule but were not observed.
+
+**Recurring series (not covered).** An accepted recurring series has no single
+date, so it is not a dated commitment, and only its individually moved or
+cancelled occurrences become commitments. A regular accepted recurring meeting
+therefore does not appear in the customer context. This is a known gap (pre-M4
+A2, deferred); see `docs/olo/m3/A2_RECURRENCE_PROBE_PLAN.md`.
+
 ### Purging Full Content
 
 If you need to remove stored message blobs (e.g., before sharing a database):

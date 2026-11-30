@@ -20,6 +20,10 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
   (awaiting_content)  pending     metadata copy while full content is enabled
                                   but the content copy has not arrived yet
   no_change           resolved    calendar revision leaves the meeting date as is
+  calendar_authoritative resolved a customer's meeting request in an invitation
+                                  email whose UID names that customer's calendar
+                                  event commitment: the event's own revisions
+                                  record it (one move is one pending request)
   stale_revision      skipped     calendar revision older than the one applied
   recurring_series    skipped     calendar series master (no single date)
   rejected            unresolved  evidence failed verification (never written)
@@ -39,7 +43,12 @@ identities keep the commitment pending until the identity is resolved.
 
 Calendar events (calendar.event.changed / .cancelled) take the deterministic
 path in olo.calendar_commitments — no model call, no budget — keyed by the
-event itself.
+event itself.  An invitation, update or cancellation email for that event
+(its iCalendar UID names a commitment a calendar event identifies) is
+evidence of the same change Google records on the event: a customer's
+request extracted from it is not applied again, so one customer move is one
+pending request, whichever of the two arrives first.  A business-authored
+invitation still applies (linked by its UID).
 """
 from __future__ import annotations
 
@@ -65,6 +74,7 @@ from olo.ledger import (
     alias_target,
     apply_event,
     apply_to_commitment,
+    calendar_identified,
     record_unresolved,
 )
 from olo.ledger import migrate as migrate_ledger
@@ -89,6 +99,7 @@ OUTCOME_LEDGER_INVALID    = "ledger_invalid"
 OUTCOME_MODEL_ERROR       = "model_error"
 OUTCOME_CONTENT_ERROR     = "content_error"
 OUTCOME_EXTRACTION_DISABLED = "extraction_disabled"  # counted only; row stays pending
+OUTCOME_CALENDAR_AUTHORITATIVE = "calendar_authoritative"
 
 _METADATA_EMAIL_KINDS: frozenset[str] = frozenset({"email.sent", "email.received"})
 
@@ -174,6 +185,28 @@ def apply_invitation_aware(conn: sqlite3.Connection, event: LedgerEvent,
             add_alias(conn, f"ical:{uid}", applied.commitment_id, "ical_uid",
                       event.source_doc_id, now)
     return applied
+
+
+#: Customer actions that are only requests: an invitation email repeating one
+#: would be a second pending change beside the calendar event's own.
+_CUSTOMER_REQUESTS: frozenset[str] = frozenset({"request_change", "cancel"})
+
+
+def calendar_owner(conn: sqlite3.Connection, event: LedgerEvent,
+                   ical_uids: tuple[str, ...]) -> Optional[str]:
+    """The customer's meeting commitment, identified by a calendar event,
+    that these invitation UIDs name — when *event* is that customer's
+    request (the calendar event's revisions record it) — else None."""
+    if (event.event_type, event.actor_role) != ("meeting", "customer")             or event.action not in _CUSTOMER_REQUESTS:
+        return None
+    targets = {t for t in (alias_target(conn, f"ical:{u}") for u in ical_uids) if t}
+    if len(targets) != 1:
+        return None
+    (target,) = targets
+    owner = conn.execute("SELECT contact_id FROM commitments WHERE id=?", (target,)).fetchone()
+    if owner is None or owner[0] != event.contact_id or not calendar_identified(conn, target):
+        return None
+    return target
 
 
 def _full_content_enabled(conn: sqlite3.Connection) -> bool:
@@ -353,12 +386,20 @@ def run_commitment_stage(
                     thread_id=res.thread_id or "",
                     notes=f"sig:{sid}",
                 )
-                applied = apply_invitation_aware(conn, event, prepared.ical_uids, now)
-                status, label = _LEDGER_MAP[applied.outcome]
-                _record(conn, source, sid, status, label,
-                        f"{applied.outcome.value}: {applied.message}", now,
-                        commitment_id=applied.commitment_id, version=applied.version,
-                        attempted=True)
+                owner = calendar_owner(conn, event, prepared.ical_uids)
+                if owner is not None:
+                    label = OUTCOME_CALENDAR_AUTHORITATIVE
+                    _record(conn, source, sid, "resolved", label,
+                            f"{event.actor_role} {event.action} in an invitation email for a "
+                            "calendar event: the event's own revisions record it", now,
+                            commitment_id=owner, attempted=True)
+                else:
+                    applied = apply_invitation_aware(conn, event, prepared.ical_uids, now)
+                    status, label = _LEDGER_MAP[applied.outcome]
+                    _record(conn, source, sid, status, label,
+                            f"{applied.outcome.value}: {applied.message}", now,
+                            commitment_id=applied.commitment_id, version=applied.version,
+                            attempted=True)
             else:
                 status, label = _STATUS_MAP[outcome.status]
                 _record(conn, source, sid, status, label, outcome.reason, now,

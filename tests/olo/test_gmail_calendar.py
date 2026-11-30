@@ -153,8 +153,11 @@ def test_the_uid_links_the_email_to_its_meeting_not_another_one_that_day(tmp_pat
         [(outcome, cid, reason)] = b.rows(
             "SELECT commitment_outcome, commitment_id, commitment_reason FROM signal_resolution"
             " WHERE signal_id='c:m1'")
-        assert (outcome, cid) == ("applied", l1)
-        assert "linked by calendar invitation UID" in reason
+        # Pre-M4 A1: the customer's request in an invitation email for a
+        # calendar event is recorded by that event's revisions, never twice;
+        # the UID still decides which meeting it belongs to.
+        assert (outcome, cid) == ("calendar_authoritative", l1)
+        assert "invitation email for a calendar event" in reason
         assert b.rows("SELECT COUNT(*) FROM commitment_versions WHERE commitment_id=?",
                       (c4,)) == [(1,)]                      # C4 untouched
 

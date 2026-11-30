@@ -291,6 +291,7 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
         CANCEL_ACTION,
         STATUS_CANCELLED,
         STATUS_SCHEDULED,
+        WITHDRAWN_STATUSES,
         get_current_state,
         utc_instant,
     )
@@ -317,11 +318,15 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
         # instant) decides which document is current — never this ordering.
         current = get_current_state(conn, cid) or {}
         current_version = current.get("version")
+        withdrawn = current.get("status") in WITHDRAWN_STATUSES
         current_line = (
             f"{current.get('status')}"
             + (f", date {current['scheduled_date']}" if current.get("scheduled_date")
                else ", no scheduled date")
             + (f" at {current['scheduled_start']}" if current.get("scheduled_start") else "")
+            + (f"; the customer changed the calendar event to {current.get('revision_date')}"
+               + (f" at {current['revision_start']}" if current.get("revision_start") else "")
+               + ", not accepted by the business" if withdrawn else "")
         )
         ordered = sorted(versions, key=lambda v: (utc_instant(v[5]) or _EARLIEST, v[0]))
         previous = None
@@ -337,6 +342,9 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
                 if previous is not None else "first confirmed version"
             )
             role = (
+                f"NOT IN FORCE: version {version} is the last confirmed state, but "
+                f"{current_line}."
+                if is_current and withdrawn else
                 f"CURRENT: version {version} is the latest confirmed state of this commitment."
                 if is_current else
                 f"SUPERSEDED: version {version} is history, not the current state. "

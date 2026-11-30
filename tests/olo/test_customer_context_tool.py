@@ -137,8 +137,11 @@ def test_current_state_comes_from_the_ledger_with_requests_unconfirmed(business)
                                                                              ["2024-04-10"])
     assert orders["ORD-1"].get("pending_request") is None
     assert orders["ORD-2"]["date"] == "2024-04-15"
+    # Pre-M4 A1: a request names who made it and how (a message, not the calendar).
     assert orders["ORD-2"]["pending_request"] == {"action": "request_change",
-                                                  "date": "2024-04-20", "confirmed": False}
+                                                  "date": "2024-04-20", "start": None,
+                                                  "by": "customer", "via": "message",
+                                                  "confirmed": False}
     # Two commitments on one date: the agent is told to name them.
     assert any("2 delivery commitments are on 2024-04-15" in w for w in brief["warnings"])
     # The vague request matched no commitment and waits for an operator.

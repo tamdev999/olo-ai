@@ -32,7 +32,21 @@ status becomes 'cancelled' with no current scheduled date, while its history
 is preserved.  A customer cancel is a pending request (is_confirmed=0); the
 status stays 'scheduled' until the business confirms.  A later confirmed
 business version that matches the commitment (e.g. a recommit with the same
-business_key) restores status 'scheduled'.
+business_key) restores status 'scheduled'.  The one exception is a provider
+record (a calendar event, PROVIDER_SOURCE_KINDS) cancelled by its customer
+organiser: the event no longer exists, so that cancellation is confirmed and
+attributed to the customer.
+
+Withdrawn acceptance (calendar).  A customer-organised calendar event whose
+business acceptance Google withdrew (the customer changed it, and the
+business's response is no longer 'accepted') is recorded as a pending
+customer request_change from the calendar (source_kind in
+PROVIDER_SOURCE_KINDS), carrying the event's current slot.  While such a
+request postdates the latest confirmed version, the last confirmed slot is
+history, not an appointment: get_current_state reports
+'reschedule_pending' (a different slot) or 'reacceptance_pending' (the same
+slot), with no scheduled date.  A pending request from email never
+withdraws anything: the confirmed slot stays in force.
 
 Only 'commit' may create a new commitment record.  All other actions require
 a verifiable match against existing history (prior date, thread or business key).
@@ -96,6 +110,13 @@ CANCEL_NULL_FIELDS: tuple[str, ...] = ("confirmed_date", "proposed_date")
 #: Commitment status values reported by get_current_state().
 STATUS_SCHEDULED: str = "scheduled"
 STATUS_CANCELLED: str = "cancelled"
+#: The calendar event moved to another slot and the business has not accepted it.
+STATUS_RESCHEDULE_PENDING: str = "reschedule_pending"
+#: The calendar event's slot is unchanged but its acceptance was withdrawn.
+STATUS_REACCEPTANCE_PENDING: str = "reacceptance_pending"
+#: Statuses whose last confirmed slot is not in force (no scheduled date).
+WITHDRAWN_STATUSES: frozenset[str] = frozenset({STATUS_RESCHEDULE_PENDING,
+                                                STATUS_REACCEPTANCE_PENDING})
 
 #: Actions that assert a binding date and therefore require a valid
 #: confirmed_date (S1–S4 hardening, L6).
@@ -297,6 +318,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     if "confirmed_start" not in {r[1] for r in conn.execute("PRAGMA table_info(commitment_versions)")}:
         # Batch 4: the confirmed start time of a dated version (calendar).
         conn.execute("ALTER TABLE commitment_versions ADD COLUMN confirmed_start TEXT")
+    if "proposed_start" not in {r[1] for r in conn.execute("PRAGMA table_info(commitment_versions)")}:
+        # Pre-M4: the start time of a calendar revision awaiting acceptance.
+        conn.execute("ALTER TABLE commitment_versions ADD COLUMN proposed_start TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS ix_unresolved_open"
         " ON unresolved_matches (contact_id, event_type) WHERE resolved_at IS NULL")
@@ -357,6 +381,9 @@ class LedgerEvent:
                               when the source states one (calendar events);
                               None otherwise.  A changed start on the same
                               date is a change of the commitment.
+        proposed_start:       ISO 8601 start time (with offset) on proposed_date,
+                              for a calendar revision awaiting the business's
+                              acceptance; None otherwise.
     """
     event_type:           str
     contact_id:           str
@@ -372,6 +399,7 @@ class LedgerEvent:
     thread_id:            str = ""
     notes:                str = ""
     confirmed_start:      Optional[str] = None
+    proposed_start:       Optional[str] = None
 
 
 # ── Result types ──────────────────────────────────────────────────────────────
@@ -473,20 +501,22 @@ def _validate(event: LedgerEvent) -> Optional[str]:
 
 
 def _start_error(event: LedgerEvent) -> Optional[str]:
-    """confirmed_start, when given, is an offset timestamp on confirmed_date."""
-    if event.confirmed_start is None:
-        return None
-    if event.confirmed_date is None:
-        return "confirmed_start needs the confirmed_date it falls on"
-    try:
-        start = _dt.datetime.fromisoformat(event.confirmed_start)
-    except (TypeError, ValueError):
-        start = None
-    if start is None or start.utcoffset() is None:
-        return f"confirmed_start must be ISO 8601 with an offset (got {event.confirmed_start!r})"
-    if start.date().isoformat() != event.confirmed_date:
-        return (f"confirmed_start {event.confirmed_start} is not on confirmed_date "
-                f"{event.confirmed_date}")
+    """Each start, when given, is an offset timestamp on the date it goes with."""
+    for start_field, date_field in (("confirmed_start", "confirmed_date"),
+                                    ("proposed_start", "proposed_date")):
+        raw, day = getattr(event, start_field), getattr(event, date_field)
+        if raw is None:
+            continue
+        if day is None:
+            return f"{start_field} needs the {date_field} it falls on"
+        try:
+            start = _dt.datetime.fromisoformat(raw)
+        except (TypeError, ValueError):
+            start = None
+        if start is None or start.utcoffset() is None:
+            return f"{start_field} must be ISO 8601 with an offset (got {raw!r})"
+        if start.date().isoformat() != day:
+            return f"{start_field} {raw} is not on {date_field} {day}"
     return None
 
 
@@ -624,7 +654,7 @@ def _find_matches(
         # commitment beside it, never a link by date.
         if event.action == "commit" and event.confirmed_date:
             same_day = [c for c in all_cids
-                        if _calendar_identified(conn, c) and _commitment_has_date_in_columns(
+                        if calendar_identified(conn, c) and _commitment_has_date_in_columns(
                             conn, c, event.confirmed_date, ("confirmed_date", "proposed_date"))]
             if same_day:
                 return sorted(same_day), (
@@ -690,7 +720,7 @@ def _find_matches(
     ), EVIDENCE_NONE
 
 
-def _calendar_identified(conn: sqlite3.Connection, commitment_id: str) -> bool:
+def calendar_identified(conn: sqlite3.Connection, commitment_id: str) -> bool:
     """The commitment is (or is linked to) a calendar event."""
     row = conn.execute("SELECT business_key FROM commitments WHERE id=?", (commitment_id,)).fetchone()
     if row and is_provider_key(row[0]):
@@ -793,7 +823,7 @@ _VERSION_COLUMNS = (
     "version, actor_role, action, confirmed_date,"
     " prior_confirmed_date, proposed_date, is_confirmed,"
     " thread_id, source_doc_id, source_kind,"
-    " occurred_at, recorded_at, notes, confirmed_start"
+    " occurred_at, recorded_at, notes, confirmed_start, proposed_start"
 )
 
 
@@ -864,8 +894,11 @@ def _write_version(
     # Previously 'cancel' was unconditionally in CONFIRMED_ACTIONS; this caused
     # customer-initiated cancels to set is_confirmed=1, bypassing the proposal
     # pipeline.  The check below gates confirmation on actor_role.
+    # A calendar event its customer organiser cancelled no longer exists:
+    # that is a fact about the provider record, not a request.
     if event.action in CONFIRMED_ACTIONS and not (
         event.actor_role == "customer" and event.action == "cancel"
+        and event.source_kind not in PROVIDER_SOURCE_KINDS
     ):
         is_confirmed = 1
     else:
@@ -875,8 +908,8 @@ def _write_version(
         " (commitment_id, version, actor_role, action,"
         "  confirmed_date, prior_confirmed_date, proposed_date,"
         "  is_confirmed, thread_id, source_doc_id, source_kind,"
-        "  occurred_at, recorded_at, notes, confirmed_start)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "  occurred_at, recorded_at, notes, confirmed_start, proposed_start)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             commitment_id, version,
             event.actor_role, event.action,
@@ -891,6 +924,7 @@ def _write_version(
             recorded_at,
             event.notes,
             event.confirmed_start,
+            event.proposed_start,
         ),
     )
 
@@ -923,6 +957,7 @@ def record_unresolved(
         "thread_id":            event.thread_id,
         "notes":                event.notes,
         "confirmed_start":      event.confirmed_start,
+        "proposed_start":       event.proposed_start,
     }, default=str)
     # One open row per source_doc_id: a retry keeps the original event and
     # recorded_at, and refreshes only why it is still unresolved.
@@ -1309,6 +1344,14 @@ def get_current_state(
     confirmed date.  A pending customer cancel shows as pending_action='cancel'
     and does not change the status.
 
+    Withdrawn acceptance (module docstring): while a calendar request_change
+    postdates the latest confirmed version, ``status`` is
+    'reschedule_pending' or 'reacceptance_pending', ``scheduled_date`` and
+    ``scheduled_start`` are None, ``withdrawn_date``/``withdrawn_start`` hold
+    the last confirmed slot (history, not in force) and
+    ``revision_date``/``revision_start`` the calendar's current, unaccepted
+    slot.  Email requests never set these.
+
     Returns None if the commitment does not exist.
     """
     row = conn.execute(
@@ -1328,12 +1371,14 @@ def get_current_state(
     # version — otherwise the confirmed change already superseded the proposal.
     latest_pending = _latest_version(conn, commitment_id, confirmed=False)
     pending = (
-        (latest_pending[5], latest_pending[2], latest_pending[8], latest_pending[10])
+        (latest_pending[5], latest_pending[2], latest_pending[8], latest_pending[10],
+         latest_pending[14], latest_pending[1], latest_pending[9])
         if latest_pending else None
     )
     # Suppress the proposal when it predates or equals the confirmed version
     if pending and confirmed and _order_key(pending[3]) <= _order_key(confirmed[10]):
         pending = None
+    revision = _open_calendar_revision(conn, commitment_id, confirmed)
 
     # Status from the latest confirmed version: a confirmed (business) cancel
     # leaves no current scheduled date; any other confirmed action schedules.
@@ -1346,6 +1391,12 @@ def get_current_state(
     else:
         status, scheduled_date = STATUS_SCHEDULED, confirmed[3]
         scheduled_start = confirmed[13]
+    withdrawn: Optional[tuple] = None
+    if status == STATUS_SCHEDULED and revision is not None:
+        withdrawn = (scheduled_date, scheduled_start)
+        same = revision[5] == scheduled_date and _same_start(revision[14], scheduled_start)
+        status = STATUS_REACCEPTANCE_PENDING if same else STATUS_RESCHEDULE_PENDING
+        scheduled_date, scheduled_start = None, None
 
     return {
         "id":             row[0],
@@ -1378,7 +1429,41 @@ def get_current_state(
         "pending_action":        pending[1] if pending else None,
         "pending_source_doc_id": pending[2] if pending else None,
         "pending_occurred_at":   pending[3] if pending else None,
+        "pending_proposed_start": pending[4] if pending else None,
+        "pending_actor_role":    pending[5] if pending else None,
+        "pending_source_kind":   pending[6] if pending else None,
+        # Withdrawn acceptance: the last confirmed slot (not in force) and the
+        # calendar's current slot awaiting the business (None otherwise).
+        "withdrawn_date":  withdrawn[0] if withdrawn else None,
+        "withdrawn_start": withdrawn[1] if withdrawn else None,
+        "revision_date":   revision[5] if withdrawn else None,
+        "revision_start":  revision[14] if withdrawn else None,
+        "revision_source_doc_id": revision[8] if withdrawn else None,
     }
+
+
+def _same_start(a: Optional[str], b: Optional[str]) -> bool:
+    if a is None or b is None:
+        return a == b
+    return utc_instant(a) == utc_instant(b)
+
+
+def _open_calendar_revision(conn: sqlite3.Connection, commitment_id: str,
+                            confirmed: Optional[tuple]) -> Optional[tuple]:
+    """The latest calendar request_change newer than the latest confirmed
+    version (a revision awaiting the business's acceptance), or None."""
+    marks = ",".join("?" * len(PROVIDER_SOURCE_KINDS))
+    rows = conn.execute(
+        f"SELECT {_VERSION_COLUMNS} FROM commitment_versions"
+        " WHERE commitment_id=? AND is_confirmed=0 AND action='request_change'"
+        f" AND source_kind IN ({marks})",
+        (commitment_id, *sorted(PROVIDER_SOURCE_KINDS))).fetchall()
+    if not rows:
+        return None
+    latest = max(rows, key=lambda r: (_order_key(r[10]), r[0]))
+    if confirmed is not None and _order_key(latest[10]) <= _order_key(confirmed[10]):
+        return None
+    return tuple(latest)
 
 
 def get_pending_proposal(
@@ -1403,6 +1488,7 @@ def get_pending_proposal(
         "occurred_at":          row[10],
         "recorded_at":          row[11],
         "notes":                row[12],
+        "proposed_start":       row[14],
     }
 
 
@@ -1415,7 +1501,7 @@ def get_all_versions(
         "SELECT version, actor_role, action, confirmed_date,"
         "       prior_confirmed_date, proposed_date, is_confirmed,"
         "       thread_id, source_doc_id, source_kind,"
-        "       occurred_at, recorded_at, notes, confirmed_start"
+        "       occurred_at, recorded_at, notes, confirmed_start, proposed_start"
         " FROM commitment_versions"
         " WHERE commitment_id=?"
         " ORDER BY version ASC",
@@ -1437,6 +1523,7 @@ def get_all_versions(
             "recorded_at":          r[11],
             "notes":                r[12],
             "confirmed_start":      r[13],
+            "proposed_start":       r[14],
         }
         for r in rows
     ]
