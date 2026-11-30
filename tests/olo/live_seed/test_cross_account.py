@@ -18,8 +18,10 @@ from __future__ import annotations
 import copy
 import email
 import json
+import os
 import sys
-from datetime import UTC, datetime
+import urllib.parse
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.policy import default as default_policy
 from pathlib import Path
@@ -50,6 +52,7 @@ class World:
         self.cust_mail: dict[str, dict] = {}
         self.cust_events: dict[str, dict] = {}
         self.n = 0
+        self.customer_files = ["INBOX"]  # where Google files the business's mail
 
     def next(self, prefix: str) -> str:
         self.n += 1
@@ -111,16 +114,13 @@ class Business:
     def profile_email(self) -> str:
         return ACCOUNT
 
-    def _live(self) -> dict:
-        return {
-            m.id: m
+    def search(self, q: str, *, trash: bool = False) -> list[str]:
+        term = q.strip('"').encode()
+        return [
+            m.id
             for m in self.w.google.gmail.messages.values()
-            if "TRASH" not in m.label_ids
-        }
-
-    def search(self, q: str) -> list[str]:
-        term = q.strip('"')
-        return [i for i in self._live() if term.encode() in self.w.biz._raw[i]]
+            if term in self.w.biz._raw[m.id] and (trash or "TRASH" not in m.label_ids)
+        ]
 
     def headers(self, msg_id: str) -> dict:
         m = self.w.google.gmail.messages[msg_id]
@@ -132,7 +132,7 @@ class Business:
     def send(self, raw: bytes, thread_id: Optional[str]) -> dict:
         raw = self.w.stamp(raw)
         sent = self.w.biz.insert_message(raw, ["SENT"], thread_id)
-        self.w.to_customer(raw, ["INBOX"])
+        self.w.to_customer(raw, list(self.w.customer_files))
         return sent
 
     def invite(self, resource: dict) -> dict:
@@ -169,12 +169,12 @@ class Customer:
     def profile_email(self) -> str:
         return REAL
 
-    def search(self, q: str) -> list[str]:
+    def search(self, q: str, *, trash: bool = False) -> list[str]:
         term = q.strip('"').encode()
         return [
             i
             for i, m in self.w.cust_mail.items()
-            if term in m["raw"] and "TRASH" not in m["labels"]
+            if term in m["raw"] and (trash or "TRASH" not in m["labels"])
         ]
 
     def headers(self, msg_id: str) -> dict:
@@ -359,8 +359,9 @@ def test_three_rounds_pass_calendar_for_real_and_gmail_formatting_only_as_simula
     assert (report["verdict"], code) == ("accepted_within_scope", 4)
 
     done = ca.cleanup(pair)
-    assert done["trashed"]["business"] > 0 and done["trashed"]["customer"] > 0
-    assert done["events_deleted"] == ["C4", "L1"]
+    assert done["messages"]["business"]["trashed"] > 0
+    assert done["messages"]["customer"]["trashed"] > 0
+    assert done["events_deleted"] == ["C4"]  # L1 was already cancelled in round 3
     state = json.loads(
         (evidence / f"cross_account_{RUN}.json").read_text(encoding="utf-8")
     )
@@ -380,19 +381,203 @@ def test_the_driver_never_writes_seeder_markers(world) -> None:
     )
 
 
-def test_a_stopped_round1_can_be_cleaned_up_but_not_rerun(world) -> None:
+def _copies(pair, subject: str, sender: str) -> dict:
+    """How many copies of one message each mailbox holds, Trash included."""
+    w = pair.biz._api.w
+    out = {"business": 0, "customer": 0}
+    for role, raws in (
+        ("business", list(w.biz._raw.values())),
+        ("customer", [m["raw"] for m in w.cust_mail.values()]),
+    ):
+        for raw in raws:
+            msg = email.message_from_bytes(raw)
+            if msg["Subject"] == subject and sender in (msg["From"] or ""):
+                out[role] += 1
+    return out
+
+
+G1 = af.tagged("G1", RUN, "order question")
+G4 = af.tagged("G4", RUN, "attachment")
+
+
+class GmailList:
+    """messages.list as Gmail documents it: Spam and Trash are left out unless
+    ``includeSpamTrash`` is set, and ``-in:trash`` in the query leaves Trash out."""
+
+    def __init__(self, mail: dict[str, list[str]]) -> None:
+        self.mail = mail
+
+    def __call__(self, method: str, url: str, body, content_type: str) -> dict:
+        parts = urllib.parse.urlsplit(url)
+        params = dict(urllib.parse.parse_qsl(parts.query))
+        assert (method, parts.path.rsplit("/", 1)[-1]) == ("GET", "messages")
+        spam_trash = params.get("includeSpamTrash") == "true"
+        no_trash = "-in:trash" in params.get("q", "")
+        return {
+            "messages": [
+                {"id": i}
+                for i, labels in self.mail.items()
+                if (spam_trash or not {"SPAM", "TRASH"} & set(labels))
+                and not (no_trash and "TRASH" in labels)
+            ]
+        }
+
+
+def test_the_driver_searches_spam_but_not_trash_through_the_gmail_api() -> None:
+    api = ca.GoogleAccount(
+        "token",
+        request=GmailList(
+            {"inbox": ["INBOX"], "spam": ["SPAM", "UNREAD"], "trash": ["TRASH"]}
+        ),
+    )
+    assert sorted(api.search(f'"{RUN}"')) == ["inbox", "spam"]
+    assert sorted(api.search(f'"{RUN}"', trash=True)) == ["inbox", "spam", "trash"]
+
+
+def test_mail_google_files_in_spam_is_found_and_recorded_as_spam(world) -> None:
     _, pair, _ = world
+    pair.biz._api.w.customer_files = ["SPAM", "UNREAD"]
+    r1 = ca.round1(pair)
+    labels = r1["observed"]["delivery_labels"]
+    assert "SPAM" in labels["G1 at the customer"]
+    assert "INBOX" not in labels["G1 at the customer"]  # never reported as Inbox
+    assert "SPAM" in labels["G1 answer at the customer"]
+    assert "INBOX" in labels["G1 reply at the business"]
+    assert r1["observed"]["business_spam"] == []
+    assert _copies(pair, G1, ACCOUNT) == {"business": 1, "customer": 1}
+
+
+def test_cleanup_reaches_spam_and_a_second_cleanup_writes_nothing(world) -> None:
+    _, pair, _ = world
+    pair.biz._api.w.customer_files = ["SPAM", "UNREAD"]
+    ca.round1(pair)
+    writes = pair.cust.writes + pair.biz.writes
+    dry = ca.cleanup(pair, dry_run=True)
+    assert dry["messages"]["customer"]["folders"]["spam"] == 2  # G1 and the answer
+    assert dry["events_to_delete"] == ["C4", "L1"]
+    assert pair.cust.writes + pair.biz.writes == writes  # a dry run writes nothing
+    assert "cleanup" not in pair.state["rounds"]
+
+    done = ca.cleanup(pair)
+    assert (
+        done["messages"]["customer"]["trashed"]
+        == dry["messages"]["customer"]["would_trash"]
+    )
+    assert done["events_deleted"] == ["C4", "L1"]
+    w = pair.biz._api.w
+    assert all(m["labels"] == ["TRASH"] for m in w.cust_mail.values())
+
+    writes = pair.cust.writes + pair.biz.writes
+    again = ca.cleanup(pair)
+    assert pair.cust.writes + pair.biz.writes == writes
+    for role in ("business", "customer"):
+        m = again["messages"][role]
+        assert m["trashed"] == 0 and m["already_in_trash"] == m["found"] > 0
+
+
+def test_a_round1_stopped_by_a_refusal_resumes_without_resending(world) -> None:
+    _, pair, _ = world
+    invite = pair.cust._api.invite
     pair.cust._api.invite = lambda resource: (_ for _ in ()).throw(
         af.ApiError(403, "forbidden")
     )
     with pytest.raises(af.ApiError):
         ca.round1(pair)
-    assert (
-        len(pair.state["created"]["business"]) == 2
-    )  # every write was recorded as it happened
-    with pytest.raises(af.AcceptanceSeedError, match="stopped part-way"):
+    steps = pair.state["steps"]
+    assert [s for s, e in steps.items() if e["state"] == "done"] == [
+        "G1",
+        "G1 reply",
+        "G1 answer",
+        "G4",
+    ]
+    assert "C4 invite" not in steps  # Google refused it, so nothing is pending
+    pair.cust._api.invite = invite
+    r1 = ca.round1(pair)
+    assert r1["resumed_after"] == ["G1", "G1 answer", "G1 reply", "G4"]
+    assert _copies(pair, G1, ACCOUNT) == {"business": 1, "customer": 1}
+    assert _copies(pair, "Re: " + G1, REAL) == {"business": 1, "customer": 1}
+    assert _copies(pair, G4, REAL) == {"business": 1, "customer": 1}
+    assert sorted(pair.state["created"]["events"]) == ["C4", "L1"]
+
+
+def test_a_send_whose_outcome_never_came_back_is_adopted_not_repeated(world) -> None:
+    _, pair, _ = world
+    send = pair.cust._api.send
+
+    def lost(raw, thread):  # Gmail accepted it; the response was lost
+        send(raw, thread)
+        raise TimeoutError("read timed out")
+
+    pair.cust._api.send = lost
+    with pytest.raises(TimeoutError):
         ca.round1(pair)
-    assert ca.cleanup(pair)["trashed"]["business"] == 4  # G1, both replies, G4
+    assert pair.state["steps"]["G1 reply"]["state"] == "started"
+    pair.cust._api.send = send
+    ca.round1(pair)
+    assert pair.state["steps"]["G1 reply"]["settled"] == "adopted the sender's copy"
+    assert _copies(pair, "Re: " + G1, REAL) == {"business": 1, "customer": 1}
+
+
+def test_an_invitation_whose_outcome_never_came_back_stops_the_resume(world) -> None:
+    _, pair, _ = world
+    invite = pair.cust._api.invite
+
+    def lost(resource):
+        invite(resource)
+        raise TimeoutError("read timed out")
+
+    pair.cust._api.invite = lost
+    with pytest.raises(TimeoutError):
+        ca.round1(pair)
+    pair.cust._api.invite = invite
+    with pytest.raises(af.AcceptanceSeedError, match="outcome is unknown"):
+        ca.round1(pair)
+    assert len(pair.biz._api.w.cust_events) == 1  # never invited twice
+
+
+def _legacy_g1(pair, *, saved: datetime, subject: str = G1) -> str:
+    """The state an earlier driver left: G1 sent and recorded, nothing after it."""
+    sent = pair.biz.send(
+        ca._mail(RUN, ACCOUNT, REAL, subject, "Your order 4471 ships on Friday."), None
+    )
+    pair.state = {
+        "run": RUN,
+        "created": {"business": [sent["id"]], "customer": [], "events": {}},
+    }
+    pair.save()
+    os.utime(pair.path, (saved.timestamp(), saved.timestamp()))
+    return sent["id"]
+
+
+def test_the_recorded_g1_is_verified_and_resumed_never_resent(world) -> None:
+    _, pair, _ = world
+    pair.biz._api.w.customer_files = ["SPAM", "UNREAD"]
+    g1 = _legacy_g1(pair, saved=T0 - timedelta(hours=1))
+    r1 = ca.round1(pair)
+    assert pair.state["steps"]["G1"] == {"state": "done", "id": g1}
+    assert r1["resumed_after"] == ["G1"]
+    assert "never sent" in pair.state["settled"]["G1 reply"]
+    assert "SPAM" in r1["observed"]["delivery_labels"]["G1 at the customer"]
+    assert _copies(pair, G1, ACCOUNT) == {"business": 1, "customer": 1}
+    assert _copies(pair, "Re: " + G1, REAL) == {"business": 1, "customer": 1}
+
+
+def test_a_resume_stops_while_the_next_write_could_still_be_settling(world) -> None:
+    _, pair, _ = world
+    _legacy_g1(pair, saved=T0 - timedelta(minutes=1))
+    with pytest.raises(af.AcceptanceSeedError, match="Gmail has no copy yet"):
+        ca.round1(pair)
+    assert _copies(pair, "Re: " + G1, REAL) == {"business": 0, "customer": 0}
+
+
+def test_a_recorded_g1_that_does_not_match_stops_the_resume(world) -> None:
+    _, pair, _ = world
+    _legacy_g1(pair, saved=T0 - timedelta(hours=1), subject=G1 + " (edited)")
+    with pytest.raises(
+        af.AcceptanceSeedError, match=r"does not match the journal \(subject\)"
+    ):
+        ca.round1(pair)
+    assert _copies(pair, G1, ACCOUNT) == {"business": 0, "customer": 0}  # not resent
 
 
 @pytest.mark.parametrize(

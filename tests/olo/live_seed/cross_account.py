@@ -13,9 +13,26 @@ a second, real Google account) act on each other through Gmail and Calendar:
            the cancellation)
   cleanup  trashes this run's messages in both accounts and deletes the
            customer's remaining C4 event without notifying anyone
+           (``--dry-run`` lists them and writes nothing)
 
 One round per invocation, in order: Olo's sync and the checks run between
 rounds (google_acceptance/run.py), so nothing advances on its own.
+
+Google files mail where it likes: a first message between two accounts can
+land in Spam.  The driver looks for delivered mail in every folder except
+Trash, and records the labels each message arrived with, so a Spam delivery
+is evidence, never an Inbox one (Olo skips Spam on purpose).
+
+Round 1 resumes.  Every write goes through a journal (``steps`` in the
+state file): ``started`` before the call, ``done`` with Google's id after.
+A rerun skips done steps after checking the recorded message is still the
+sender's, from the right sender to the right recipient with this run's
+header.  A step left ``started`` (the call's outcome never came back) is
+settled from the sender's own copy, which Gmail writes as it accepts the
+send: present, it is adopted; absent ``SETTLE`` after the call, it was never
+sent; otherwise, and always for an invitation, the driver stops rather than
+risk a duplicate.  A 4xx from Google is a refusal, so its step is cleared.
+Delivery delay never counts as evidence of anything.
 
 What is genuine and what is built here.  Delivery between the accounts,
 Gmail's own Message-IDs and threading, Calendar's invitations, iCalendar
@@ -32,7 +49,7 @@ id must be the seeder's form; writes and reads are budgeted per invocation;
 the waits for Google's delivery are bounded.  State (message and event ids
 only, no addresses or content) goes to ``$OLO_ACCEPTANCE_EVIDENCE/cross_account_<run>.json``.
 
-  python -m tests.olo.live_seed.cross_account --run-id R round1|round2|round3|cleanup|status
+  python -m tests.olo.live_seed.cross_account --run-id R round1|round2|round3|cleanup|status [--dry-run]
 """
 
 from __future__ import annotations
@@ -45,7 +62,8 @@ import os
 import sys
 import time
 import urllib.parse
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.policy import default as default_policy
@@ -59,13 +77,17 @@ HEADER = "X-Olo-Cross-Account"
 ROUNDS = ("round1", "round2", "round3", "cleanup")
 WAIT_TRIES, WAIT_SECONDS = 12, 10.0  # at most 2 minutes per delivery
 ATTACHMENT = ("olo-attachment.txt", "OLO-ATTACHMENT-TEXT\n")
+SETTLE = timedelta(minutes=10)  # long past any send Gmail accepted
 
 
 class Account(Protocol):
     """One Google account's Gmail and primary Calendar."""
 
     def profile_email(self) -> str: ...
-    def search(self, q: str) -> list[str]: ...
+    def search(self, q: str, *, trash: bool = False) -> list[str]:
+        """Messages matching *q* in every folder, Spam included; Trash only if *trash*."""
+        ...
+
     def headers(self, msg_id: str) -> dict: ...
     def raw(self, msg_id: str) -> bytes: ...
     def send(self, raw: bytes, thread_id: Optional[str]) -> dict: ...
@@ -79,8 +101,15 @@ class Account(Protocol):
 class GoogleAccount(af.GoogleWriteApi):
     """The seeder's write path plus real sends and notifying event writes."""
 
-    def search(self, q: str) -> list[str]:
-        query = urllib.parse.urlencode({"q": q, "maxResults": "20"})
+    def search(self, q: str, *, trash: bool = False) -> list[str]:
+        # messages.list leaves out Spam and Trash unless includeSpamTrash is set.
+        query = urllib.parse.urlencode(
+            {
+                "q": q if trash else f"{q} -in:trash",
+                "includeSpamTrash": "true",
+                "maxResults": "50",
+            }
+        )
         return [
             m["id"]
             for m in self._json("GET", f"{self.gmail}/messages?{query}").get("messages")
@@ -89,7 +118,8 @@ class GoogleAccount(af.GoogleWriteApi):
 
     def headers(self, msg_id: str) -> dict:
         names = "&".join(
-            f"metadataHeaders={h}" for h in ("Subject", "From", "Message-ID", HEADER)
+            f"metadataHeaders={h}"
+            for h in ("Subject", "From", "To", "Message-ID", HEADER)
         )
         msg = self._json(
             "GET", f"{self.gmail}/messages/{msg_id}?format=metadata&{names}"
@@ -176,6 +206,9 @@ class Pair:
     path: Path
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     sleep: Callable[[float], None] = time.sleep
+    #: Headers as first seen this invocation, by (account, id): the labels a
+    #: message arrived with, and one read per message however long a wait.
+    seen: dict = field(default_factory=dict)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,16 +318,46 @@ def _wait(pair: Pair, what: str, probe: Callable[[], Optional[object]]):
     )
 
 
-def _find(pair: Pair, api: Account, subject_has: str, frm: str) -> Optional[dict]:
-    """This run's message in *api*'s mailbox whose subject has *subject_has*, from *frm*."""
-    for mid in api.search(f'"{pair.run_id}"'):
-        h = api.headers(mid)
-        if (
-            subject_has in (h.get("subject") or "")
-            and parseaddr(h.get("from") or "")[1].lower() == frm
-        ):
-            return h
-    return None
+def _seen(pair: Pair, api: Account, mid: str) -> dict:
+    key = (id(api), mid)
+    if key not in pair.seen:
+        pair.seen[key] = api.headers(mid)
+    return pair.seen[key]
+
+
+def _sender(h: dict) -> str:
+    return parseaddr(h.get("from") or "")[1].lower()
+
+
+def _find_all(
+    pair: Pair, api: Account, subject: str, frm: str, *, trash: bool = False
+) -> list[dict]:
+    """This run's messages in *api*'s mailbox (any folder) with *subject*, from *frm*."""
+    return [
+        h
+        for h in (
+            _seen(pair, api, m) for m in api.search(f'"{pair.run_id}"', trash=trash)
+        )
+        if (h.get("subject") or "") == subject and _sender(h) == frm
+    ]
+
+
+def _find(pair: Pair, api: Account, subject: str, frm: str) -> Optional[dict]:
+    found = _find_all(pair, api, subject, frm)
+    return found[0] if found else None
+
+
+def _labels(h: dict) -> list[str]:
+    """The labels a message arrived with: Spam stays Spam in the record."""
+    return sorted(h.get("labels") or [])
+
+
+def _same_message(sent: dict, got: dict, what: str) -> None:
+    """The copy that arrived is the one that was sent (Gmail's Message-ID on both)."""
+    if not sent.get("message-id") or sent.get("message-id") != got.get("message-id"):
+        raise af.AcceptanceSeedError(
+            f"the {what} that arrived is not the one that was sent"
+        )
 
 
 def _suffix(message_id: Optional[str]) -> str:
@@ -313,10 +376,6 @@ def _done(pair: Pair, name: str) -> None:
     missing = [n for n in NEEDS[name] if n not in rounds]
     if missing:
         raise af.AcceptanceSeedError(f"{name} needs {missing[0]} first")
-    if name == "round1" and pair.state.get("created"):
-        raise af.AcceptanceSeedError(
-            "an earlier round1 stopped part-way: run cleanup, then use a new run id"
-        )
 
 
 def _created(pair: Pair, role: str, kind: str, value: str, key: str = "") -> str:
@@ -326,51 +385,226 @@ def _created(pair: Pair, role: str, kind: str, value: str, key: str = "") -> str
     )
     if kind == "event":
         made["events"][key] = value
-    else:
+    elif value not in made[role]:
         made[role].append(value)
     pair.save()
     return value
 
 
+#: Round 1's writes in order: step -> (who writes, what).
+ROUND1 = {
+    "G1": ("business", "message"),
+    "G1 reply": ("customer", "message"),
+    "G1 answer": ("business", "message"),
+    "G4": ("customer", "message"),
+    "C4 invite": ("customer", "event"),
+    "L1 invite": ("customer", "event"),
+}
+
+
+def _journal(pair: Pair) -> dict:
+    """The write journal, built once from a ``created`` record that predates it.
+
+    That older record logged each write as it returned and nothing before
+    it, so its writes are done and only the step after the last one can have
+    been under way: that step is ``started``, at the state file's last save.
+    """
+    if "steps" in pair.state:
+        return pair.state["steps"]
+    made = pair.state.get("created") or {}
+    queues = {r: list(made.get(r) or []) for r in ("business", "customer")}
+    events = made.get("events") or {}
+    steps, open_ = {}, False
+    for step, (role, kind) in ROUND1.items():
+        done = events.get(step.split()[0]) if kind == "event" else None
+        if kind == "message" and queues[role]:
+            done = queues[role].pop(0)
+        if done and open_:
+            raise af.AcceptanceSeedError(
+                "the recorded writes are not round 1's in order: stopping"
+            )
+        if done:
+            steps[step] = {"state": "done", "id": done}
+        elif not open_ and made:
+            saved = datetime.fromtimestamp(pair.path.stat().st_mtime, UTC)
+            steps[step] = {"state": "started", "at": saved.isoformat()}
+            open_ = True
+        else:
+            open_ = True
+    pair.state["steps"] = steps
+    return steps
+
+
+def _write(
+    pair: Pair,
+    step: str,
+    write: Callable[[], dict],
+    sender_copy: Optional[Callable[[], list[dict]]] = None,
+) -> str:
+    """*step*'s write, exactly once across invocations; Google's id for it."""
+    steps = _journal(pair)
+    entry = steps.get(step)
+    if entry and entry["state"] == "done":
+        return entry["id"]
+    if entry:
+        return _settle(pair, step, entry, sender_copy)
+    steps[step] = {"state": "started", "at": pair.now().isoformat()}
+    pair.save()
+    try:
+        out = write()
+    except af.ApiError as exc:
+        if 400 <= exc.status < 500:  # Google refused it: nothing was written
+            del steps[step]
+            pair.save()
+        raise
+    return _record(pair, step, out["id"])
+
+
+def _record(pair: Pair, step: str, value: str, how: str = "") -> str:
+    role, kind = ROUND1[step]
+    pair.state["steps"][step] = {
+        "state": "done",
+        "id": value,
+        "at": pair.now().isoformat(),
+        **({"settled": how} if how else {}),
+    }
+    return _created(pair, role, kind, value, step.split()[0])
+
+
+def _settle(
+    pair: Pair,
+    step: str,
+    entry: dict,
+    sender_copy: Optional[Callable[[], list[dict]]],
+) -> str:
+    """A write that was started and never recorded: Google's copy decides."""
+    if sender_copy is None:
+        raise af.AcceptanceSeedError(
+            f"{step} was started and its outcome is unknown: stopping rather than risk a duplicate"
+        )
+    copies = sender_copy()
+    if len(copies) == 1:
+        return _record(pair, step, copies[0]["id"], "adopted the sender's copy")
+    if copies:
+        raise af.AcceptanceSeedError(f"{step} was sent {len(copies)} times: stopping")
+    if pair.now() - datetime.fromisoformat(entry["at"]) < SETTLE:
+        raise af.AcceptanceSeedError(
+            f"{step} was started under {SETTLE} ago and Gmail has no copy yet: stopping"
+        )
+    del pair.state["steps"][step]
+    pair.state.setdefault("settled", {})[step] = (
+        f"never sent: no copy in the sender's mailbox {SETTLE} after it was started"
+    )
+    pair.save()
+    return ""
+
+
+def _send(
+    pair: Pair,
+    step: str,
+    api: Account,
+    frm: str,
+    to: str,
+    subject: str,
+    build: Callable[[], bytes],
+    thread: Optional[str],
+) -> dict:
+    """*step*'s message sent once, and the sender's copy checked against the journal."""
+
+    def copies() -> list[dict]:
+        return _find_all(pair, api, subject, frm, trash=True)
+
+    mid = _write(pair, step, lambda: api.send(build(), thread), copies)
+    if not mid:  # settled as never sent: send it now
+        mid = _write(pair, step, lambda: api.send(build(), thread), copies)
+    h = api.headers(mid)
+    wrong = [
+        what
+        for what, ok in (
+            ("subject", (h.get("subject") or "") == subject),
+            ("sender", _sender(h) == frm),
+            ("recipient", parseaddr(h.get("to") or "")[1].lower() == to),
+            ("run header", h.get(HEADER.lower()) == pair.run_id),
+            ("sent copy", "SENT" in (h.get("labels") or [])),
+            ("not trashed", "TRASH" not in (h.get("labels") or [])),
+        )
+        if not ok
+    ]
+    if wrong:
+        raise af.AcceptanceSeedError(
+            f"{step}'s recorded message does not match the journal ({', '.join(wrong)}): stopping"
+        )
+    return h
+
+
 def round1(pair: Pair) -> dict:
     _done(pair, "round1")
     r, biz, cust, B, C = pair.run_id, pair.biz, pair.cust, pair.business, pair.customer
-    g1 = tag("G1", r, "order question")
-    first = biz.send(_mail(r, B, C, g1, "Your order 4471 ships on Friday."), None)
-    _created(pair, "business", "message", first["id"])
+    resumed = sorted(s for s, e in _journal(pair).items() if e["state"] == "done")
+    g1, g4 = tag("G1", r, "order question"), tag("G4", r, "attachment")
+    re1 = "Re: " + g1
+    first = _send(
+        pair,
+        "G1",
+        biz,
+        B,
+        C,
+        g1,
+        lambda: _mail(r, B, C, g1, "Your order 4471 ships on Friday."),
+        None,
+    )
     got = _wait(pair, "G1 to the customer", lambda: _find(pair, cust, g1, B))
+    _same_message(first, got, "G1 email")
     first_text, first_h = _text(cust.raw(got["id"]))
-    reply = cust.send(
-        _mail(
+    reply = _send(
+        pair,
+        "G1 reply",
+        cust,
+        C,
+        B,
+        re1,
+        lambda: _mail(
             r,
             C,
             B,
-            "Re: " + g1,
+            re1,
             quoted("Could you confirm it ships on Friday?", first_text, first_h),
             parent=first_h,
         ),
         got["threadId"],
     )
-    _created(pair, "customer", "message", reply["id"])
-    back = _wait(
-        pair, "the customer's G1 reply", lambda: _find(pair, biz, "Re: " + g1, C)
-    )
+    back = _wait(pair, "the customer's G1 reply", lambda: _find(pair, biz, re1, C))
+    _same_message(reply, back, "customer's G1 reply")
     back_text, back_h = _text(biz.raw(back["id"]))
-    answer = biz.send(
-        _mail(
+    answer = _send(
+        pair,
+        "G1 answer",
+        biz,
+        B,
+        C,
+        re1,
+        lambda: _mail(
             r,
             B,
             C,
-            "Re: " + g1,
+            re1,
             quoted("Yes, it ships on Friday.", back_text, back_h),
             parent=back_h,
         ),
         back["threadId"],
     )
-    _created(pair, "business", "message", answer["id"])
-    g4 = tag("G4", r, "attachment")
-    fwd = cust.send(
-        _mail(
+    answered = _wait(
+        pair, "the business's G1 answer", lambda: _find(pair, cust, re1, B)
+    )
+    _same_message(answer, answered, "business's G1 answer")
+    fwd = _send(
+        pair,
+        "G4",
+        cust,
+        C,
+        B,
+        g4,
+        lambda: _mail(
             r,
             C,
             B,
@@ -381,7 +615,8 @@ def round1(pair: Pair) -> dict:
         ),
         None,
     )
-    _created(pair, "customer", "message", fwd["id"])
+    forwarded = _wait(pair, "G4 to the business", lambda: _find(pair, biz, g4, C))
+    _same_message(fwd, forwarded, "G4 email")
     start = pair.now().replace(minute=0, second=0, microsecond=0)
     events = {}
     for key, title, days, hour in (
@@ -389,18 +624,18 @@ def round1(pair: Pair) -> dict:
         ("L1", "consultation", 14, 15),
     ):
         s = (start + timedelta(days=days)).replace(hour=hour)
-        ev = cust.invite(
-            {
-                "summary": tag(key, r, title),
-                "start": {"dateTime": s.isoformat(), "timeZone": "UTC"},
-                "end": {
-                    "dateTime": (s + timedelta(hours=1)).isoformat(),
-                    "timeZone": "UTC",
-                },
-                "attendees": [{"email": B}],
-            }
+        resource = {
+            "summary": tag(key, r, title),
+            "start": {"dateTime": s.isoformat(), "timeZone": "UTC"},
+            "end": {
+                "dateTime": (s + timedelta(hours=1)).isoformat(),
+                "timeZone": "UTC",
+            },
+            "attendees": [{"email": B}],
+        }
+        events[key] = _write(
+            pair, f"{key} invite", lambda resource=resource: cust.invite(resource)
         )
-        events[key] = _created(pair, "customer", "event", ev["id"], key)
     seen = {
         k: _wait(
             pair,
@@ -409,21 +644,40 @@ def round1(pair: Pair) -> dict:
         )
         for k in events
     }
-    invitation = _wait(
-        pair,
-        "Google's L1 invitation email",
-        lambda: _find_invitation(pair, tag("L1", r, "consultation")),
-    )
+    invitations = {
+        k: _wait(
+            pair,
+            f"Google's {k} invitation email",
+            lambda k=k, title=title: _find_invitation(pair, tag(k, r, title)),
+        )
+        for k, title in (("C4", "site visit"), ("L1", "consultation"))
+    }
+    invitation = invitations["L1"]
+    labels = {
+        "G1 at the customer": _labels(got),
+        "G1 reply at the business": _labels(back),
+        "G1 answer at the customer": _labels(answered),
+        "G4 at the business": _labels(forwarded),
+        **{
+            f"{k} invitation at the business": _labels(h)
+            for k, h in invitations.items()
+        },
+    }
     record = {
         "at": pair.now().isoformat(),
+        "resumed_after": resumed,
         "sent": {
             "business": [first["id"], answer["id"]],
             "customer": [reply["id"], fwd["id"]],
         },
         "events": events,
         "observed": {
+            "delivery_labels": labels,
+            "business_spam": sorted(
+                k for k, v in labels.items() if "business" in k and "SPAM" in v
+            ),
             "gmail_message_id_domains": sorted(
-                {_suffix(h.get("message-id")) for h in (got, back)}
+                {_suffix(h.get("message-id")) for h in (got, back, answered, forwarded)}
             ),
             "threaded": {
                 "customer_reply": reply.get("threadId") == got["threadId"],
@@ -451,7 +705,7 @@ def round1(pair: Pair) -> dict:
 def _find_invitation(pair: Pair, title: str) -> Optional[dict]:
     """Google's invitation email for *title* in the business's mailbox (any sender)."""
     for mid in pair.biz.search(f'"{pair.run_id}"'):
-        h = pair.biz.headers(mid)
+        h = _seen(pair, pair.biz, mid)
         if title in (h.get("subject") or "") and (h.get("subject") or "").startswith(
             "Invitation"
         ):
@@ -521,6 +775,7 @@ def round3(pair: Pair) -> dict:
             "L1": {
                 "business_copy_status": copy.get("status"),
                 "cancellation_message_id_domain": _suffix(notice.get("message-id")),
+                "cancellation_labels_at_the_business": _labels(notice),
             },
         },
     }
@@ -540,37 +795,66 @@ def _cancelled(api: Account, event_id: str) -> Optional[dict]:
 def _find_cancellation(pair: Pair) -> Optional[dict]:
     title = tag("L1", pair.run_id, "consultation")
     for mid in pair.biz.search(f'"{pair.run_id}"'):
-        h = pair.biz.headers(mid)
+        h = _seen(pair, pair.biz, mid)
         subject = h.get("subject") or ""
         if title in subject and subject.lower().startswith(("canceled", "cancelled")):
             return h
     return None
 
 
-def cleanup(pair: Pair) -> dict:
-    """Trash (recoverable) this run's messages in both accounts; delete the
-    customer's remaining C4 event without notifications."""
-    _done(pair, "cleanup")
-    trashed = {}
+def _folder(labels: list[str]) -> str:
+    return next(
+        (f.lower() for f in ("TRASH", "SPAM", "INBOX", "SENT") if f in labels), "other"
+    )
+
+
+def cleanup(pair: Pair, *, dry_run: bool = False) -> dict:
+    """Trash (recoverable) this run's messages in both accounts, wherever Google
+    filed them; delete the customer's events still live, without notifications.
+
+    Repeatable: a message already in Trash is counted, not touched, so a
+    second run writes nothing.  *dry_run* lists and writes nothing.
+    """
+    messages = {}
     for role, api in (("business", pair.biz), ("customer", pair.cust)):
-        ids = [
-            m
-            for m in api.search(f'"{pair.run_id}"')
-            if f"acc {pair.run_id}" in (api.headers(m).get("subject") or "")
+        owned = [
+            h
+            for h in (
+                api.headers(m) for m in api.search(f'"{pair.run_id}"', trash=True)
+            )
+            if f"acc {pair.run_id}" in (h.get("subject") or "")
         ]
-        for m in ids:
-            api.trash(m)
-        trashed[role] = len(ids)
+        live = [h for h in owned if "TRASH" not in (h.get("labels") or [])]
+        if not dry_run:
+            for h in live:
+                api.trash(h["id"])
+        messages[role] = {
+            "found": len(owned),
+            "already_in_trash": len(owned) - len(live),
+            "trashed" if not dry_run else "would_trash": len(live),
+            "folders": dict(Counter(_folder(h.get("labels") or []) for h in live)),
+        }
     events = (pair.state.get("created") or {}).get("events") or {}
-    for eid in events.values():
-        pair.cust.cancel(eid, notify=False)
+    states = {
+        k: (pair.cust.get_event(eid) or {"status": "gone"}).get("status")
+        for k, eid in events.items()
+    }
+    live_events = sorted(
+        k for k, s in states.items() if s != "cancelled" and s != "gone"
+    )
+    if not dry_run:
+        for k in live_events:
+            pair.cust.cancel(events[k], notify=False)
     record = {
         "at": pair.now().isoformat(),
-        "trashed": trashed,
-        "events_deleted": sorted(events),
+        "dry_run": dry_run,
+        "messages": messages,
+        "events_before": states,
+        "events_deleted" if not dry_run else "events_to_delete": live_events,
     }
-    pair.state["rounds"]["cleanup"] = record
-    pair.save()
+    if not dry_run:
+        pair.state.setdefault("rounds", {})["cleanup"] = record
+        pair.save()
     return record
 
 
@@ -600,7 +884,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("step", choices=(*STEPS, "status"))
     ap.add_argument("--max-writes", type=int, default=12)
     ap.add_argument("--max-reads", type=int, default=150)
+    ap.add_argument(
+        "--dry-run", action="store_true", help="cleanup only: list, write nothing"
+    )
     args = ap.parse_args(argv)
+    if args.dry_run and args.step != "cleanup":
+        ap.error("--dry-run is for cleanup")
     env = os.environ
     evidence = Path(env["OLO_ACCEPTANCE_EVIDENCE"])
     path = evidence / f"cross_account_{af.check_run_id(args.run_id)}.json"
@@ -628,9 +917,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     try:
         check_identities(args.run_id, business, customer, biz, cust)
-        out = STEPS[args.step](
-            Pair(args.run_id, business, customer, biz, cust, state, path)
-        )
+        pair = Pair(args.run_id, business, customer, biz, cust, state, path)
+        out = cleanup(pair, dry_run=True) if args.dry_run else STEPS[args.step](pair)
     except (af.AcceptanceSeedError, af.ApiError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
