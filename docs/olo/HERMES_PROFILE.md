@@ -12,8 +12,8 @@ page records the boundary, how it is enforced, and what it does not cover.
 
 | Where | What runs there | Tools |
 |---|---|---|
-| Business profile (has `olo/olo.db`) | the business agent, on every platform (CLI, TUI, gateway, ACP, API server, cron agent jobs) | `olo_customer_context`; `olo_propose_reply` once an executor is connected |
-| Business profile, `hermes olo ...` | the operator's commands (setup, status, review, resolve, hindsight, replay, google, actions), scheduled `--no-agent` ingestion | not agent tools; unaffected |
+| Business agent's profile (linked to the ledger with `hermes olo link-ledger`; its own OS user since M4 batch 4) | the business agent, on every platform (CLI, TUI, gateway, ACP, API server, cron agent jobs) | `olo_customer_context`; `olo_propose_reply` once an executor is connected |
+| Ledger owner's profile (has `olo/olo.db`), `hermes olo ...` | the operator's corrections (setup, status, review, resolve, hindsight, replay, google), scheduled `--no-agent` ingestion; run from a root-owned install | not agent tools; a profile holding `olo.db` is restricted too, should an agent ever run there |
 | A separate trusted Hermes profile (no Olo database) | operator and developer agent work with general tools | Hermes defaults; the Olo guard does nothing there |
 
 ## Effective surface (measured offline, 2026-12-01)
@@ -71,7 +71,7 @@ A model that calls a tool it was not offered gets Hermes's "Unknown tool" error,
 
 ## Not covered
 
-- **The OS account.** These settings remove the agent's routes to olo.db, transcripts, `businesses/<id>/.env` and the read-only Google token. Every process of the OS user running Hermes can still read them. Write credentials are a different matter: they belong to the executor, a separate OS identity that the business user cannot read, impersonate or enrol an operator at (`docs/olo/m4/ACTION_BOUNDARY.md`, verified under real OS users).
+- **The OS account.** These settings remove the agent's routes to its tools' data. Since M4 batch 4, the OS enforces the important part: the agent runs as its own user, which can read the ledger but not write it, and cannot read the ledger owner's Google token or home. Write credentials belong to the executor, and approvals to operators; the agent's user can reach neither (`docs/olo/m4/ACTION_BOUNDARY.md`, verified under real OS users). The agent's user can still read the whole ledger and holds the business's Hindsight tenant key for recall.
 - **Hermes dispatch fail-open.** See enforcement 3 above.
 - **Long-lived chat sessions.** A gateway chat keeps earlier turns, including earlier tool results, in its context until Hermes resets or compresses the session. The tool's guidance says the ledger is authoritative at the time of the call. Nothing forces the model to call it again.
 - **Hermes updates.** A toolset added by a later Hermes version is not on the saved denylist until `--apply` or setup runs again. The guard blocks its tools at dispatch meanwhile, and the check reports it.
@@ -79,4 +79,4 @@ A model that calls a tool it was not offered gets Hermes's "Unknown tool" error,
 
 ## Actions (M4)
 
-The agent performs no action: `olo_customer_context` reports `"actions": "disabled"`. Since M4 batch 3 it can *propose* one: `olo_propose_reply` submits a draft reply to a customer's pending reschedule to the business's executor. The recipient and the ledger fingerprint come from the ledger, not from the agent, and the tool opens olo.db read-only. Nothing is created until the operator approves the exact draft with `hermes olo actions approve`, and nothing is ever sent. The workflow, the executor and the threat models it does and does not withstand are in `docs/olo/m4/ACTION_BOUNDARY.md`.
+The agent performs no action: `olo_customer_context` reports `"actions": "disabled"`. Since M4 batch 3 it can *propose* one: `olo_propose_reply` submits a draft reply to a customer's pending reschedule to the business's executor. The recipient and the ledger fingerprint come from the ledger, not from the agent: the executor reads them itself, and the agent's user can read the ledger but not write it. Nothing is created until an operator approves the exact draft with the root-owned `olo-operator` command, from an operator's own OS user, and nothing is ever sent. The workflow, the executor and the threat models it does and does not withstand are in `docs/olo/m4/ACTION_BOUNDARY.md`.

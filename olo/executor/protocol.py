@@ -7,8 +7,14 @@ refused.  Nothing in a request names a file, a command, code, a Gmail API
 method or a scope: the only effect an executor can have is the one operation
 below, on the content the operator approved.
 
-Stdlib only: the executor runs from a root-owned copy of this package with
-``python -I`` and imports nothing outside ``olo.executor``.
+A proposal names only the commitment and the text.  Everything else in the
+action (business, customer, recipient, Gmail thread and the ledger
+fingerprint) is read by the executor from the ledger itself and validated
+here (``draft``) before it is recorded; an execution carries no ledger state
+at all.
+
+Stdlib only: the executor runs from a root-owned copy of the ``olo`` package
+with ``python -I``.
 """
 
 from __future__ import annotations
@@ -103,7 +109,12 @@ class Draft:
 
 @dataclass(frozen=True)
 class Propose:
-    draft: Draft
+    """A draft reply the business agent asks for; the executor fills in the rest from the ledger."""
+
+    business_id: str
+    commitment_id: str
+    subject: str
+    body: str
 
 
 @dataclass(frozen=True)
@@ -119,7 +130,6 @@ class Approve:
 class Execute:
     business_id: str
     request_id: str
-    basis: str  # the ledger fingerprint read now, immediately before execution
 
 
 @dataclass(frozen=True)
@@ -147,24 +157,40 @@ class Pending:
 Request = Propose | Approve | Reject | Execute | Status | Pending
 
 
-def _propose(d: dict) -> Propose:
-    body = _text(d["body"], "body", max_len=10_000)
-    if _BODY_CONTROL.search(body):
-        raise ProtocolError("body: control characters")
-    subject = _text(d["subject"], "subject", max_len=200)
+def _subject(value: Any) -> str:
+    subject = _text(value, "subject", max_len=200)
     if _SUBJECT_CONTROL.search(subject):
         raise ProtocolError("subject: control characters")
+    return subject
+
+
+def _body(value: Any) -> str:
+    body = _text(value, "body", max_len=10_000)
+    if _BODY_CONTROL.search(body):
+        raise ProtocolError("body: control characters")
+    return body
+
+
+def _propose(d: dict) -> Propose:
     return Propose(
-        Draft(
-            business_id=_text(d["business_id"], "business_id", _BUSINESS),
-            contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
-            commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-            basis=_text(d["basis"], "basis", _HEX64),
-            recipient=_text(d["recipient"], "recipient", _EMAIL, max_len=254),
-            subject=subject,
-            body=body,
-            thread_id=_text(d["thread_id"], "thread_id", _THREAD),
-        )
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+    )
+
+
+def draft(d: dict) -> Draft:
+    """The action's fields (built by the executor from the ledger and the proposal), validated."""
+    return Draft(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        basis=_text(d["basis"], "basis", _HEX64),
+        recipient=_text(d["recipient"], "recipient", _EMAIL, max_len=254),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+        thread_id=_text(d["thread_id"], "thread_id", _THREAD),
     )
 
 
@@ -195,7 +221,6 @@ def _execute(d: dict) -> Execute:
     return Execute(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
         request_id=_text(d["request_id"], "request_id", _REQUEST),
-        basis=_text(d["basis"], "basis", _HEX64),
     )
 
 
@@ -209,18 +234,7 @@ def _status(d: dict) -> Status:
 #: op -> (exact keys besides "op", parser)
 _SHAPES = {
     "propose": (
-        frozenset(
-            {
-                "business_id",
-                "contact_id",
-                "commitment_id",
-                "basis",
-                "recipient",
-                "subject",
-                "body",
-                "thread_id",
-            }
-        ),
+        frozenset({"business_id", "commitment_id", "subject", "body"}),
         _propose,
     ),
     "approve": (
@@ -233,7 +247,7 @@ _SHAPES = {
         frozenset({"business_id", "request_id", "operator", "passphrase", "reason"}),
         _reject,
     ),
-    "execute": (frozenset({"business_id", "request_id", "basis"}), _execute),
+    "execute": (frozenset({"business_id", "request_id"}), _execute),
     "status": (frozenset({"business_id", "request_id"}), _status),
     "pending": (
         frozenset({"business_id"}),

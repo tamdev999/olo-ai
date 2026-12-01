@@ -7,7 +7,8 @@ Rules:
 - isolation_level=None (explicit transactions only).
 - Every write uses BEGIN IMMEDIATE … COMMIT; ROLLBACK on any exception.
 - One connection per runner; never share across threads.
-- File permissions: directory 0o700, file 0o600.
+- File permissions: directory 0o700, file 0o600; a shared ledger directory
+  (setgid, ``olo.executor.install.share_ledger``) keeps 2750 and its files 0640.
 
 No side effects at import time.
 """
@@ -26,7 +27,7 @@ from typing import Optional
 
 import zlib
 
-from olo.paths import db_path
+from olo.paths import SHARED_FILE_MODE, db_path, is_shared_dir, restrict_dir
 from olo.signals import (
     NormalizedSignal, ContentBlob,
     MAX_BATCH_BLOB_BYTES,
@@ -98,7 +99,8 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
 
     - **New directory** (did not exist): Olo creates it at 0o700.
     - **Existing directory owned by this process** (st_uid == geteuid()):
-      Olo chmods it to 0o700 to enforce the security invariant.
+      Olo chmods it to 0o700 to enforce the security invariant, or to 2750
+      when it is a shared ledger directory (setgid; group read, never write).
     - **Sticky + world-writable** (e.g. ``/tmp``): refused.  Such directories
       let any process unlink the DB file.
     - **Owned by a different uid**: refused.  Chmoding a foreign directory
@@ -131,9 +133,9 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
                     f"{parent_st.st_uid} (current uid={os.geteuid()}): "
                     f"{str(db.parent)!r}.  Use a path owned by this process."
                 )
-            # Existing directory owned by us: enforce 0700
+            # Existing directory owned by us: enforce 0700 (2750 when shared)
             db.parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(str(db.parent), 0o700)
+            restrict_dir(db.parent)
         else:
             # New directory: Olo creates it secured
             db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -141,8 +143,13 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
     else:
         db.parent.mkdir(parents=True, exist_ok=True)
 
+    shared = os.name != "nt" and is_shared_dir(db.parent.stat().st_mode)
     conn = sqlite3.connect(str(db), isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    if shared:
+        # Readers in the ledger group open it read-only and cannot create the -wal and -shm
+        # files; closing the last connection must not delete them (Python 3.12+).
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
 
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -151,7 +158,9 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
 
     # Set file permissions after creation
     if os.name != "nt":
-        os.chmod(str(db), 0o600)
+        wanted = SHARED_FILE_MODE if shared else 0o600
+        if _stat.S_IMODE(db.stat().st_mode) != wanted:
+            os.chmod(str(db), wanted)
 
     return conn
 

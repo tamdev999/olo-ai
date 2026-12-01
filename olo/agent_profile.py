@@ -1,7 +1,8 @@
 """olo/agent_profile.py — the business-agent profile: what a Hermes agent may use where a business's data lives.
 
-A Hermes profile that holds an Olo database (``$HERMES_HOME/olo/olo.db``) is a
-**business profile**.  Its agent answers about customers and commitments, so
+A Hermes profile that holds an Olo database (``$HERMES_HOME/olo/olo.db``), or
+reads one another OS identity owns (``olo/ledger.json``, written by ``hermes
+olo link-ledger``), is a **business profile**.  Its agent answers about customers and commitments, so
 it gets exactly Olo's tools (``ALLOWED_TOOLS``: the ledger read and the
 proposal of a reply for the operator to approve) and nothing that reads,
 writes or runs anything else: no terminal, file, code execution, browser,
@@ -216,9 +217,9 @@ def business_agent_guard(
     """``pre_tool_call`` hook: in a business profile, block every tool but the allowed ones."""
     if tool_name in ALLOWED_TOOLS:
         return None
-    from hermes_constants import get_hermes_home
+    from olo.paths import business_ledger
 
-    if not (get_hermes_home() / "olo" / "olo.db").is_file():
+    if business_ledger() is None:
         return None  # not a business profile
     logger.warning("olo business agent: blocked tool %s", tool_name)
     return {

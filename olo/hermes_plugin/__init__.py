@@ -87,13 +87,15 @@ PROPOSE_SCHEMA = {
 
 
 def _olo_db():
-    from hermes_constants import get_hermes_home
-    return get_hermes_home() / "olo" / "olo.db"
+    """The business ledger this profile reads (its own, or one linked by `hermes olo link-ledger`)."""
+    from olo.paths import business_ledger
+    return business_ledger()
 
 
 def _olo_available() -> bool:
-    """The active profile has an Olo database (opt-in: `hermes olo setup`)."""
-    return _olo_db().is_file()
+    """The active profile has a business ledger (opt-in: `hermes olo setup` or `link-ledger`)."""
+    db = _olo_db()
+    return db is not None and db.is_file()
 
 
 def _hindsight_factory():
@@ -125,7 +127,7 @@ def customer_context_tool(args: dict, **_kw) -> str:
     from olo.agent_context import customer_brief
 
     db = _olo_db()
-    if not db.is_file():
+    if db is None or not db.is_file():
         return json.dumps({"error": "Olo is not set up for this profile"})
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -141,17 +143,18 @@ def customer_context_tool(args: dict, **_kw) -> str:
 
 def _executor_connected() -> bool:
     """A business profile whose executor is connected (opt-in: `hermes olo actions connect`)."""
-    return _olo_available() and (_olo_db().parent / "executor.json").is_file()
+    from hermes_constants import get_hermes_home
+    return _olo_available() and (get_hermes_home() / "olo" / "executor.json").is_file()
 
 
 def propose_reply_tool(args: dict, **_kw) -> str:
     """Tool handler: propose a draft reply for the operator's approval (read-only ledger access)."""
-    import sqlite3
+    from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose
 
-    from olo.actions import ActionRefused, ExecutorUnavailable, propose
-
-    conn = sqlite3.connect(_olo_db().resolve().as_uri() + "?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
+    try:
+        conn = open_ledger()
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
     try:
         reply = propose(conn, str(args.get("commitment_id") or ""),
                         subject=str(args.get("subject") or ""), body=str(args.get("body") or ""))

@@ -1,19 +1,30 @@
-"""The executor process: one business, one OS identity, one Unix socket.
+"""The executor process: one business, one OS identity, two Unix sockets.
 
-Run as the executor's own OS user (never root, never the business's user),
-from a root-owned copy of this package with ``python -I`` (``install.py``).
-It refuses to start unless its store, outbox and credential directories are
-its own and closed to group and others, and its socket directory is closed
-to others.
+Run as the executor's own OS user (never root, never the business agent's or
+the ledger owner's user), from a root-owned copy of the ``olo`` package with
+``python -I`` (``install.py``).  It refuses to start unless its store, outbox
+and credential directories are its own and closed to group and others, its
+socket directories are closed to others, and the ledger it reads can be
+written by neither the executor nor any of its clients.
 
-Per connection: the peer's uid comes from the kernel (``SO_PEERCRED``) and
-must be one of the business's configured uids; then one request is parsed
-(``protocol.parse``) and handled.  The executor itself checks everything an
-execution depends on: the operator's passphrase against its own verifier,
-the approval's expiry and single use, the action hash, the business, and the
-ledger fingerprint it is given immediately before executing against the one
-the operator approved.  A client's word that something was approved counts
-for nothing.
+Two sockets, two roles, told apart by which socket a connection arrived on
+and checked against the uid the kernel supplies (``SO_PEERCRED``):
+
+* the **business** socket, for the business agent's uid: ``propose``,
+  ``status`` and ``pending``.  Proposing authorizes nothing.
+* the **operator** socket, for the operators' uids: ``status``, ``pending``,
+  ``approve``, ``reject`` and ``execute``.
+
+Every ledger fact an action depends on is read here, from the ledger
+(``olo.db``, owned by the ledger owner's identity and readable by the
+executor's group, never writable by it or its clients).  The recipient,
+customer, Gmail thread and fingerprint of a proposal, the context an
+operator reviews, and the fingerprint rechecked at approval and immediately
+before execution all come from that read, never from a client.  The
+operator's passphrase is checked against the executor's own verifier, the
+approval names the exact action hash and expires, and each request executes
+at most once.  A client's word about the ledger or an approval counts for
+nothing.
 """
 
 from __future__ import annotations
@@ -21,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import select
 import signal
 import socket
 import sqlite3
@@ -32,15 +44,47 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from olo.draft_action import (
+    DraftRefused,
+    customer_email,
+    draft_proposal,
+    ledger_basis,
+    ledger_context,
+)
 from olo.executor import protocol, store
 from olo.executor.outbox import LocalOutbox
+
+BUSINESS, OPERATOR = "business", "operator"
+
+#: What each socket accepts.
+_ROLE_OPS: dict[str, frozenset[type]] = {
+    BUSINESS: frozenset({protocol.Propose, protocol.Status, protocol.Pending}),
+    OPERATOR: frozenset(
+        {
+            protocol.Status,
+            protocol.Pending,
+            protocol.Approve,
+            protocol.Reject,
+            protocol.Execute,
+        }
+    ),
+}
+
+
+def _uids(raw: Any, what: str) -> frozenset[int]:
+    if not raw or not all(isinstance(u, int) and u > 0 for u in raw):
+        raise ValueError(f"{what} must list non-root uids")
+    return frozenset(raw)
 
 
 @dataclass(frozen=True)
 class Config:
     business_id: str
-    allowed_uids: frozenset[int]
+    allowed_uids: frozenset[int]  # the business agent's identity: the business socket
+    operator_uids: frozenset[int]  # the operators' identities: the operator socket
     socket: Path
+    operator_socket: Path
+    ledger: Path  # olo.db, owned by the ledger owner's identity, read-only here
     store: Path
     outbox: Optional[Path]
     credential: Optional[Path]
@@ -52,20 +96,81 @@ class Config:
         ttl = int(raw.get("approval_ttl_seconds", 900))
         if not 1 <= ttl <= 3600:
             raise ValueError("approval_ttl_seconds must be 1..3600")
-        uids = raw["allowed_uids"]
-        if not uids or not all(isinstance(u, int) and u > 0 for u in uids):
-            raise ValueError("allowed_uids must list the business's non-root uids")
+        allowed = _uids(raw["allowed_uids"], "allowed_uids")
+        operators = _uids(raw["operator_uids"], "operator_uids")
+        if allowed & operators:
+            raise ValueError("an operator uid cannot also be the business agent's uid")
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS
             ),
-            allowed_uids=frozenset(uids),
+            allowed_uids=allowed,
+            operator_uids=operators,
             socket=Path(raw["socket"]),
+            operator_socket=Path(raw["operator_socket"]),
+            ledger=Path(raw["ledger"]),
             store=Path(raw["store"]),
             outbox=Path(raw["outbox"]) if raw.get("outbox") else None,
             credential=Path(raw["credential"]) if raw.get("credential") else None,
             approval_ttl=timedelta(seconds=ttl),
         )
+
+
+class LedgerUnavailable(RuntimeError):
+    """The ledger could not be read now; nothing was decided."""
+
+
+def open_ledger(path: Path) -> sqlite3.Connection:
+    """A read-only connection to the ledger (the executor never writes it, and cannot)."""
+    try:
+        conn = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("SELECT 1 FROM olo_bindings LIMIT 1").fetchall()
+    except sqlite3.Error as exc:
+        raise LedgerUnavailable(f"the ledger cannot be read now: {exc}") from None
+    return conn
+
+
+def _ledger_problems(cfg: Config, me: int) -> list[str]:
+    """Why the ledger cannot be trusted as the authority, or []: every component of its path must
+    belong to root or the ledger's owner, a distinct identity, and be writable by no one else."""
+    found = []
+    ledger = cfg.ledger.resolve()
+    try:
+        owner = ledger.stat().st_uid
+    except OSError as exc:
+        return [f"ledger {ledger}: {exc.strerror or exc}"]
+    if owner in (0, me) or owner in cfg.allowed_uids | cfg.operator_uids:
+        found.append(
+            f"ledger {ledger} must belong to the ledger owner's own identity (uid {owner})"
+        )
+    # The -wal and -shm files hold the newest ledger pages and their index: as protected as the
+    # database itself.
+    journal = [p for p in (Path(f"{ledger}-wal"), Path(f"{ledger}-shm")) if p.exists()]
+    for p in [*journal, ledger, *ledger.parents]:
+        st = p.stat()
+        if st.st_uid not in (0, owner):
+            found.append(
+                f"{p} belongs to uid {st.st_uid}, not root or the ledger owner"
+            )
+        if st.st_mode & 0o022 and not (
+            stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
+        ):
+            found.append(f"{p} is writable by group or others")
+    if not found:
+        try:
+            conn = open_ledger(cfg.ledger)
+        except LedgerUnavailable as exc:
+            return [str(exc)]
+        row = conn.execute(
+            "SELECT value FROM olo_bindings WHERE name='business_id'"
+        ).fetchone()
+        conn.close()
+        if row is None or row[0] != cfg.business_id:
+            found.append(f"ledger {cfg.ledger} is not bound to {cfg.business_id}")
+    return found
 
 
 def self_check(cfg: Config) -> list[str]:
@@ -76,7 +181,7 @@ def self_check(cfg: Config) -> list[str]:
         found.append(
             "running as root: the executor needs its own unprivileged identity"
         )
-    if me in cfg.allowed_uids:
+    if me in cfg.allowed_uids | cfg.operator_uids:
         found.append(
             "running as a client uid: the executor must be a distinct identity"
         )
@@ -94,12 +199,15 @@ def self_check(cfg: Config) -> list[str]:
             found.append(
                 f"{what} {path} must be owned by uid {me} and closed to group and others"
             )
-    sock_dir = cfg.socket.parent.stat()
-    if sock_dir.st_uid != me or sock_dir.st_mode & 0o007:
-        found.append(
-            f"socket directory {cfg.socket.parent} must be owned by uid {me} and closed to others"
-        )
-    return found
+    for sock in (cfg.socket, cfg.operator_socket):
+        st = sock.parent.stat()
+        if st.st_uid != me or st.st_mode & 0o007:
+            found.append(
+                f"socket directory {sock.parent} must be owned by uid {me} and closed to others"
+            )
+    if cfg.socket.parent == cfg.operator_socket.parent:
+        found.append("the business and operator sockets need separate directories")
+    return found + _ledger_problems(cfg, me)
 
 
 class Executor:
@@ -116,10 +224,59 @@ class Executor:
             protocol.Pending: self._pending,
         }
 
+    # ── the ledger, read now ─────────────────────────────────────────────
+    def _read(self, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+        conn = open_ledger(self.cfg.ledger)
+        try:
+            return fn(conn)
+        except sqlite3.Error as exc:
+            raise LedgerUnavailable(f"the ledger cannot be read now: {exc}") from None
+        finally:
+            conn.close()
+
+    def _drift(self, action: dict[str, Any]) -> Optional[str]:
+        """Why the ledger no longer supports *action* (read now), or None when it does: the
+        commitment's fingerprint must be the one proposed, and the recipient still the
+        customer's one verified address."""
+
+        def check(conn: sqlite3.Connection) -> Optional[str]:
+            try:
+                if ledger_basis(conn, action["commitment_id"]) != action["basis"]:
+                    return ""
+                if customer_email(conn, action["contact_id"]) != action["recipient"]:
+                    return " (the customer's verified address changed)"
+            except DraftRefused as exc:
+                return f" ({exc})"
+            return None
+
+        return self._read(check)
+
+    def _context(self, action: dict[str, Any]) -> dict[str, Any]:
+        """What the operator is shown about the action's commitment, read from the ledger now
+        (``context`` None: the commitment is gone, or ``ledger_error`` says why it was not read)."""
+
+        def context(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+            try:
+                return ledger_context(conn, action["commitment_id"])
+            except DraftRefused:
+                return None
+
+        try:
+            ctx = self._read(context)
+        except LedgerUnavailable as exc:
+            return {"context": None, "ledger_current": False, "ledger_error": str(exc)}
+        return {
+            "context": ctx,
+            "ledger_current": ctx is not None
+            and ctx["basis"] == action["basis"]
+            and ctx["recipient"] == action["recipient"],
+        }
+
     # ── one request ──────────────────────────────────────────────────────
-    def handle(self, frame: bytes, peer_uid: int) -> dict[str, Any]:
-        if peer_uid not in self.cfg.allowed_uids:
-            store.event(self.db, "peer_refused", peer_uid=peer_uid)
+    def handle(self, frame: bytes, peer_uid: int, role: str) -> dict[str, Any]:
+        uids = self.cfg.allowed_uids if role == BUSINESS else self.cfg.operator_uids
+        if peer_uid not in uids:
+            store.event(self.db, "peer_refused", peer_uid=peer_uid, detail=role)
             return {
                 "ok": False,
                 "code": "peer_refused",
@@ -130,14 +287,24 @@ class Executor:
         except protocol.ProtocolError as exc:
             store.event(self.db, "request_refused", peer_uid=peer_uid, detail=str(exc))
             return {"ok": False, "code": "bad_request", "error": f"refused: {exc}"}
-        business = (
-            req.draft.business_id
-            if isinstance(req, protocol.Propose)
-            else req.business_id
-        )
-        if business != self.cfg.business_id:
+        if type(req) not in _ROLE_OPS[role]:
             store.event(
-                self.db, "cross_business_refused", peer_uid=peer_uid, detail=business
+                self.db,
+                "request_refused",
+                peer_uid=peer_uid,
+                detail=f"{type(req).__name__.lower()} on the {role} socket",
+            )
+            return {
+                "ok": False,
+                "code": "not_permitted",
+                "error": f"refused: {type(req).__name__.lower()} is not accepted from the {role}",
+            }
+        if req.business_id != self.cfg.business_id:
+            store.event(
+                self.db,
+                "cross_business_refused",
+                peer_uid=peer_uid,
+                detail=req.business_id,
             )
             return {
                 "ok": False,
@@ -148,6 +315,16 @@ class Executor:
         try:
             out = self._handlers[type(req)](req, peer_uid)
             self.db.execute("COMMIT")
+        except LedgerUnavailable as exc:
+            self.db.execute("ROLLBACK")
+            store.event(
+                self.db, "ledger_unavailable", peer_uid=peer_uid, detail=str(exc)
+            )
+            return {
+                "ok": False,
+                "code": "ledger_unavailable",
+                "error": f"refused: {exc}",
+            }
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
@@ -205,9 +382,24 @@ class Executor:
         return f"state {row['state']}" + (f"; {row['result']}" if row["result"] else "")
 
     def _propose(self, req: protocol.Propose, peer_uid: int) -> dict[str, Any]:
+        def proposal(conn: sqlite3.Connection) -> dict[str, Any]:
+            return draft_proposal(
+                conn, req.commitment_id, subject=req.subject, body=req.body
+            )
+
+        try:
+            fields = self._read(proposal)
+            if fields["business_id"] != self.cfg.business_id:
+                raise DraftRefused("the ledger is bound to another business")
+            draft = protocol.draft(fields)
+        except (DraftRefused, protocol.ProtocolError) as exc:
+            store.event(
+                self.db, "request_refused", peer_uid=peer_uid, detail=f"ledger: {exc}"
+            )
+            return {"ok": False, "code": "ledger_refused", "error": f"refused: {exc}"}
         request_id = "req_" + secrets.token_hex(16)
-        action = req.draft.action(request_id)
-        digest = req.draft.action_hash(request_id)
+        action = draft.action(request_id)
+        digest = draft.action_hash(request_id)
         now = store._iso(store.now_utc())
         # A revision replaces what the operator has not approved yet: an approval is only ever
         # for the one revision it names.
@@ -216,7 +408,7 @@ class Executor:
             for r in self.db.execute(
                 "SELECT request_id FROM requests WHERE state='proposed'"
                 " AND json_extract(action_json, '$.commitment_id')=?",
-                (req.draft.commitment_id,),
+                (draft.commitment_id,),
             )
         ]
         self.db.execute(
@@ -224,10 +416,10 @@ class Executor:
             " created_at, updated_at) VALUES (?,?,?,?,?,'proposed',?,?)",
             (
                 request_id,
-                req.draft.business_id,
+                draft.business_id,
                 protocol.canonical_json(action),
                 digest,
-                req.draft.basis,
+                draft.basis,
                 now,
                 now,
             ),
@@ -278,6 +470,15 @@ class Executor:
                 peer_uid,
                 "different_action",
                 "approval names a different action",
+            )
+        drift = self._drift(json.loads(row["action_json"]))
+        if drift is not None:
+            return self._refuse(
+                req.request_id,
+                peer_uid,
+                "stale",
+                f"ledger changed since the proposal{drift}",
+                final_from=("proposed",),
             )
         at, until = store.approval_window(self.cfg.approval_ttl)
         store.set_state(
@@ -362,12 +563,14 @@ class Executor:
             return self._refuse(
                 req.request_id, peer_uid, "expired", "approval expired", final_from=live
             )
-        if req.basis != row["basis"]:
+        action = json.loads(row["action_json"])
+        drift = self._drift(action)
+        if drift is not None:
             return self._refuse(
                 req.request_id,
                 peer_uid,
                 "stale",
-                "ledger changed since approval",
+                f"ledger changed since approval{drift}",
                 final_from=live,
             )
         if self.outbox is None:
@@ -389,9 +592,7 @@ class Executor:
         how = "adopted" if draft_id else "created"
         if draft_id is None:
             try:
-                draft_id = self.outbox.create(
-                    req.request_id, json.loads(row["action_json"])
-                )
+                draft_id = self.outbox.create(req.request_id, action)
             except OSError as exc:
                 store.event(
                     self.db,
@@ -440,10 +641,12 @@ class Executor:
                 (req.request_id,),
             )
         ]
+        action = json.loads(row["action_json"])
         return {
             "ok": True,
             **store.public(row),
-            "action": json.loads(row["action_json"]),
+            "action": action,
+            **self._context(action),
             "history": history,
         }
 
@@ -453,13 +656,11 @@ class Executor:
             f"SELECT * FROM requests WHERE state IN ({marks}) ORDER BY created_at",
             store.OPEN_STATES,
         ).fetchall()
-        return {
-            "ok": True,
-            "requests": [
-                {**store.public(r), "action": json.loads(r["action_json"])}
-                for r in rows
-            ],
-        }
+        out = []
+        for r in rows:
+            action = json.loads(r["action_json"])
+            out.append({**store.public(r), "action": action, **self._context(action)})
+        return {"ok": True, "requests": out}
 
 
 def _peer_uid(conn: socket.socket) -> int:
@@ -479,27 +680,40 @@ def _read_frame(conn: socket.socket) -> bytes:
     return buf.split(b"\n", 1)[0]
 
 
-def serve(cfg: Config) -> None:
-    executor = Executor(cfg)
-    if cfg.socket.exists() and stat.S_ISSOCK(cfg.socket.lstat().st_mode):
-        cfg.socket.unlink()
+def _listen(path: Path) -> socket.socket:
+    if path.exists() and stat.S_ISSOCK(path.lstat().st_mode):
+        path.unlink()
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(cfg.socket))
-    cfg.socket.chmod(
+    listener.bind(str(path))
+    path.chmod(
         0o666
     )  # who may connect is decided by the socket directory and SO_PEERCRED
     listener.listen(16)
+    return listener
+
+
+def serve(cfg: Config) -> None:
+    executor = Executor(cfg)
+    roles = {_listen(cfg.socket): BUSINESS, _listen(cfg.operator_socket): OPERATOR}
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    print(f"olo executor for {cfg.business_id} serving on {cfg.socket}", flush=True)
+    print(
+        f"olo executor for {cfg.business_id} serving the business on {cfg.socket}"
+        f" and the operator on {cfg.operator_socket}",
+        flush=True,
+    )
     while True:
-        conn, _ = listener.accept()
-        with conn:
-            conn.settimeout(10)
-            try:
-                reply = executor.handle(_read_frame(conn), _peer_uid(conn))
-            except (OSError, TimeoutError):
-                continue
-            conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
+        ready, _, _ = select.select(list(roles), [], [])
+        for listener in ready:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(10)
+                try:
+                    reply = executor.handle(
+                        _read_frame(conn), _peer_uid(conn), roles[listener]
+                    )
+                except (OSError, TimeoutError):
+                    continue
+                conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

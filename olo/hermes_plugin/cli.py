@@ -1291,11 +1291,12 @@ def handler(args: argparse.Namespace) -> None:
         return
     func = getattr(args, "func", None)
     if func is None and getattr(args, "olo_cmd", None) == "actions":
-        print("usage: hermes olo actions {connect,pending,inspect,approve,reject,execute,status}",
+        print("usage: hermes olo actions {connect,pending,status}",
               file=sys.stderr)
         sys.exit(1)
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
-              "operator,review,resolve,hindsight,retry,agent-profile,actions}", file=sys.stderr)
+              "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions}",
+              file=sys.stderr)
         sys.exit(1)
     func(args)

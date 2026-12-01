@@ -1,66 +1,45 @@
-"""olo/actions.py — the business side of the operator-approved draft (M4): propose, review, decide, run.
+"""olo/actions.py — the business agent's side of the operator-approved draft (M4): propose and look.
 
-Run as the business's OS user: by the ``hermes olo actions`` CLI and by the
-agent's ``olo_propose_reply`` tool.  Every request goes to the business's
-executor (``olo.executor``) over its Unix socket; the socket's path is
+Run as the business agent's OS user: by the agent's ``olo_propose_reply``
+tool and by ``hermes olo actions``.  Every request goes to the business's
+executor (``olo.executor``) over its business socket; the socket's path is
 recorded in ``<olo home>/executor.json`` by ``hermes olo actions connect``.
-Nothing here holds a credential or writes a draft: the executor decides,
-and keeps every request, approval and outcome in its own store.
+Nothing here holds a credential, decides or writes a draft.
 
-* ``propose``: a reply to a pending customer reschedule.  Recipient,
-  customer and ledger fingerprint come from the ledger
-  (``olo.draft_action.draft_proposal``), never from the caller.  A newer
-  proposal for the same commitment supersedes one not yet approved.
-* ``review``: one request as the executor recorded it, plus the ledger read
-  now.  The action is hashed here (canonical JSON) and must equal the
-  executor's hash, so the bytes displayed are the bytes an approval names.
-* ``approve``: refused here when the request is not awaiting approval or
-  the ledger moved since the proposal; then the executor checks the
-  operator's passphrase against its own verifier, the hash of the reviewed
-  bytes and single use.
-* ``execute``: the ledger fingerprint read now; the executor refuses an
-  expired approval or a changed ledger (both final) and writes at most one
-  draft per request.
-* ``reject``: authenticated and final.
+* ``propose``: a reply to a pending customer reschedule, naming only the
+  commitment and the text.  The executor reads the recipient, customer,
+  thread and ledger fingerprint from the ledger itself; a newer proposal for
+  the same commitment supersedes one not yet approved.
+* ``pending``, ``status``: what the executor holds, for this business.
 
-Refusals carry the executor's code (``ActionRefused.code``): rejected,
-superseded, expired, stale and already-executed requests are reported as
-such, and an unreachable executor raises ``ExecutorUnavailable``.
+Approval, rejection and execution are not available here: the executor
+accepts them only on its operator socket, from an operator's OS identity,
+through the root-owned ``olo-operator`` command (``olo.executor.operator``).
+
+Refusals carry the executor's code (``ActionRefused.code``); an unreachable
+executor raises ``ExecutorUnavailable``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from olo.draft_action import (
-    DraftRefused,
-    business_id,
-    draft_proposal,
-    ledger_basis,
-    ledger_context,
-)
+from olo.draft_action import business_id
 from olo.executor.client import ExecutorUnavailable, request
-from olo.executor.protocol import canonical_json
 
 __all__ = [
     "ActionRefused",
     "ExecutorUnavailable",
-    "Review",
-    "approvable",
-    "approve",
     "connect_executor",
-    "execute",
     "executor_socket",
+    "open_ledger",
     "pending",
     "propose",
-    "reject",
-    "review",
+    "status",
 ]
 
 
@@ -72,25 +51,23 @@ class ActionRefused(RuntimeError):
         self.code = code
 
 
-@dataclass(frozen=True)
-class Review:
-    """One request as the executor holds it, with the ledger as it stands now."""
+def open_ledger() -> sqlite3.Connection:
+    """A read-only connection to this profile's business ledger (``olo.paths.business_ledger``)."""
+    from olo.paths import business_ledger
 
-    request: dict[str, Any]
-    action_hash: str  # SHA-256 of the canonical action bytes, computed on this side
-    context: Optional[
-        dict[str, Any]
-    ]  # None when the commitment is no longer in the ledger
-
-    @property
-    def action(self) -> dict[str, Any]:
-        return self.request["action"]
-
-    @property
-    def ledger_current(self) -> bool:
-        return (
-            self.context is not None and self.context["basis"] == self.action["basis"]
+    ledger = business_ledger()
+    if ledger is None:
+        raise ActionRefused(
+            "no_ledger",
+            "this profile has no business ledger (hermes olo link-ledger, or hermes olo setup)",
         )
+    try:
+        conn = sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        business_id(conn)
+    except sqlite3.Error as exc:
+        raise ActionRefused("no_ledger", f"the ledger cannot be read: {exc}") from None
+    return conn
 
 
 def _settings() -> Path:
@@ -122,8 +99,8 @@ def connect_executor(
 ) -> list[dict[str, Any]]:
     """Record *socket_path* as this business's executor once it answers; return its open requests.
 
-    The socket's directory must belong to another OS user: an executor run under the business's
-    own identity would hold its write credential where the agent's user can read it."""
+    The socket's directory must belong to another OS user: an executor run under the business
+    agent's own identity would hold its write credential where the agent's user can read it."""
     if not socket_path.is_absolute():
         raise ActionRefused("bad_socket", "the executor socket path must be absolute")
     try:
@@ -152,12 +129,15 @@ def propose(
     conn: sqlite3.Connection, commitment_id: str, *, subject: str, body: str
 ) -> dict[str, Any]:
     """Submit a draft reply to *commitment_id*'s pending customer reschedule for approval."""
-    try:
-        proposal = draft_proposal(conn, commitment_id, subject=subject, body=body)
-    except DraftRefused as exc:
-        raise ActionRefused("ledger_refused", str(exc)) from None
-    proposal.pop("business_id")
-    return _call(conn, proposal)
+    return _call(
+        conn,
+        {
+            "op": "propose",
+            "commitment_id": commitment_id,
+            "subject": subject,
+            "body": body,
+        },
+    )
 
 
 def pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -165,83 +145,6 @@ def pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return _call(conn, {"op": "pending"})["requests"]
 
 
-def review(conn: sqlite3.Connection, request_id: str) -> Review:
-    reply = _call(conn, {"op": "status", "request_id": request_id})
-    digest = hashlib.sha256(canonical_json(reply["action"]).encode("utf-8")).hexdigest()
-    if digest != reply["action_hash"]:
-        raise ActionRefused(
-            "integrity",
-            "the executor's action does not match its own hash; do not approve",
-        )
-    try:
-        context = ledger_context(conn, reply["action"]["commitment_id"])
-    except DraftRefused:
-        context = None
-    return Review(request=reply, action_hash=digest, context=context)
-
-
-def approvable(rv: Review) -> None:
-    """Refuse, before any passphrase is used, what an approval could not stand on."""
-    state = rv.request["state"]
-    if state != "proposed":
-        detail = f"; {rv.request['result']}" if rv.request.get("result") else ""
-        raise ActionRefused(
-            state
-            if state in ("rejected", "superseded", "executed")
-            else "not_awaiting_approval",
-            f"{rv.request['request_id']} is not awaiting approval (state {state}{detail})",
-        )
-    if not rv.ledger_current:
-        raise ActionRefused(
-            "stale",
-            "the ledger changed since this draft was proposed; it cannot be approved."
-            " A new proposal is needed",
-        )
-
-
-def approve(
-    conn: sqlite3.Connection, rv: Review, operator: str, passphrase: str
-) -> dict[str, Any]:
-    """Approve exactly the reviewed action (its hash computed on this side).  ``execute`` runs it."""
-    approvable(rv)
-    return _call(
-        conn,
-        {
-            "op": "approve",
-            "request_id": rv.request["request_id"],
-            "action_hash": rv.action_hash,
-            "operator": operator,
-            "passphrase": passphrase,
-        },
-    )
-
-
-def execute(conn: sqlite3.Connection, request_id: str) -> dict[str, Any]:
-    """Run an approved request against the ledger as it stands now."""
-    action = _call(conn, {"op": "status", "request_id": request_id})["action"]
-    try:
-        basis = ledger_basis(conn, action["commitment_id"])
-    except DraftRefused as exc:
-        raise ActionRefused(
-            "stale", f"{exc}; the approved draft no longer applies"
-        ) from None
-    return _call(conn, {"op": "execute", "request_id": request_id, "basis": basis})
-
-
-def reject(
-    conn: sqlite3.Connection,
-    request_id: str,
-    operator: str,
-    passphrase: str,
-    reason: str,
-) -> dict[str, Any]:
-    return _call(
-        conn,
-        {
-            "op": "reject",
-            "request_id": request_id,
-            "operator": operator,
-            "passphrase": passphrase,
-            "reason": reason,
-        },
-    )
+def status(conn: sqlite3.Connection, request_id: str) -> dict[str, Any]:
+    """One request: its action, state, outcome, history and the ledger context read now."""
+    return _call(conn, {"op": "status", "request_id": request_id})

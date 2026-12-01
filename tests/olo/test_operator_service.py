@@ -1,6 +1,8 @@
-"""The executor as a systemd service (M4 batch 3): its identity, restart after SIGKILL with a
-request pending and with one claimed, an unavailable executor (brief step 10), and the
-reproduction of the ledger-integrity limit (docs/olo/m4/ACTION_BOUNDARY.md §5).
+"""The executor as a systemd service and the trusted installs around it (M4 batches 3 and 4):
+the service's identity, restart after SIGKILL with a request pending and with one claimed, an
+unavailable executor (brief step 10); the batch 3 reproduction of the ledger-integrity gap,
+re-run against the corrected design; the operator command's protection from the business
+agent; and the ledger owner running Hermes and ingestion from a root-owned install.
 
 Rig, identities and method: tests/olo/operator_rig.py.  Needs root, Linux and a
 running systemd (the WSL test host); skipped elsewhere, and none of this is evidence there.
@@ -9,25 +11,64 @@ running systemd (the WSL test host); skipped elsewhere, and none of this is evid
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Iterator
 
 import pytest
 
+from tests.olo.identities import (
+    LEDGER,
+    PROBE,
+    REPO,
+    TAMPER,
+    Business,
+    as_user,
+    chown_tree,
+    py,
+    run,
+    setpriv,
+)
 from tests.olo.operator_rig import (
     NEEDS_SYSTEMD,
     OPERATOR,
     PASSPHRASE,
     Rig,
     agent_proposes,
-    home_fixture,
     kill_and_wait_for_restart,
+    ledger_fixture,
     rig_fixture,
 )
-from tests.olo.test_executor_isolation import LEDGER, PROBE
 from tests.waiting import wait_until
 
 pytestmark = [pytest.mark.platforms("linux"), NEEDS_SYSTEMD]
+
+#: A pass of the real worker over a fake mailbox, as the ledger owner, from the root-owned
+#: install (argv: olo.db, the checkout: appended last, for the test's fake mailbox and model).
+INGEST = """
+import json, sys
+from pathlib import Path
+sys.path.append(sys.argv[2])
+import hermes_cli, olo.ledger, olo.runner, olo.store
+from olo.commitments import CommitmentStageConfig
+from olo.runner import run_source
+from tests.olo.test_s5_pipeline import Adapter, Model, answer, content
+body = "Confirmed: order ORD-2 moved from 2024-04-15 to 2024-04-20."
+adapter = Adapter()
+adapter.queue.append(content("m10", sent=True, body=body, day=10, thread="t2"))
+model = Model({body: answer("confirm_change", body.rstrip("."), key="ORD-2",
+                            confirmed="2024-04-20", prior="2024-04-15")})
+r = run_source(adapter, db_path=Path(sys.argv[1]), commitment=CommitmentStageConfig(model_fn=model))
+print(json.dumps({"status": r.status, "error": r.error,
+                  "code": [m.__file__ for m in (hermes_cli, olo.ledger, olo.runner, olo.store)]}))
+"""
+
+#: The agent's ledger read, as its tool runs it (argv: customer).
+CONTEXT = """
+import json, sys
+from olo.hermes_plugin import customer_context_tool
+print(customer_context_tool({"customer": sys.argv[1]}))
+"""
 
 
 @pytest.fixture(scope="module")
@@ -36,115 +77,286 @@ def rig() -> Iterator[Rig]:
 
 
 @pytest.fixture()
-def home(rig: Rig, monkeypatch) -> Iterator[Path]:
-    yield from home_fixture(rig, monkeypatch)
+def biz(rig: Rig, monkeypatch) -> Iterator[Business]:
+    yield from ledger_fixture(rig, monkeypatch)
+
+
+def _status_line(pid: str, field: str) -> list[str]:
+    line = next(
+        x
+        for x in Path(f"/proc/{pid}/status").read_text().splitlines()
+        if x.startswith(field)
+    )
+    return line.split()[1:]
 
 
 # ── 10: the service dies with a request pending, and with one claimed ─────────────────────────
 
 
 def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
-    rig: Rig, home: Path
+    rig: Rig, biz: Business
 ) -> None:
+    import grp
+
     pid = rig.show("MainPID")
-    uid = next(
-        line.split()[1].rstrip(":")
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines()
-        if line.startswith("Uid:")
-    )
-    assert int(uid) == rig.exe.pw_uid and rig.show("User") == rig.exe.pw_name
+    assert int(_status_line(pid, "Uid:")[0]) == biz.exe.pw_uid
+    assert rig.show("User") == biz.exe.pw_name
+    # Its user's supplementary groups: the ledger group, through which it reads the ledger.
+    assert str(grp.getgrnam(biz.ledger_group).gr_gid) in _status_line(pid, "Groups:")
     targets = [
-        rig.root / "credentials" / "gmail_compose.json",
-        rig.root / "state" / "exec.db",
-        rig.root / "state" / "outbox",
-        rig.cfg,
+        biz.root / "credentials" / "gmail_compose.json",
+        biz.root / "state" / "exec.db",
+        biz.root / "state" / "outbox",
+        biz.cfg,
     ]
-    assert rig.py(home, PROBE, *map(str, targets)) == {
+    assert py(biz.agent, PROBE, biz.agent_home, *map(str, targets)) == {
         str(t): "PermissionError" for t in targets
     }
 
     # Pending: proposed, then the service is killed; systemd restarts it and the request is there.
-    pending_id = agent_proposes(rig, home)["request_id"]
+    pending_id = agent_proposes(rig)["request_id"]
     kill_and_wait_for_restart(rig)
-    rc, listing = rig.cli(home, "pending")
+    rc, listing = rig.operator("pending")
     assert rc == 0 and pending_id in listing
-    rc, out = rig.cli(
-        home, "approve", pending_id, "--operator", OPERATOR, answer=PASSPHRASE
+    rc, out = rig.operator(
+        "approve", pending_id, "--operator", OPERATOR, answer=PASSPHRASE
     )
     assert rc == 0 and f"local:{pending_id}" in out
 
     # Claimed: the draft write fails after the claim, the service is killed, then retried.
-    claimed_id = agent_proposes(rig, home)["request_id"]
-    outbox = rig.root / "state" / "outbox"
+    claimed_id = agent_proposes(rig)["request_id"]
+    outbox = biz.root / "state" / "outbox"
     outbox.chmod(0o500)  # the executor's own directory, made unwritable to it by root
     try:
-        rc, out = rig.cli(
-            home, "approve", claimed_id, "--operator", OPERATOR, answer=PASSPHRASE
+        rc, out = rig.operator(
+            "approve", claimed_id, "--operator", OPERATOR, answer=PASSPHRASE
         )
         assert (
             rc == 1
             and "WRITE FAILED" in out
             and "approved, but no draft was created" in out
         )
-        with rig.exec_db() as db:
-            assert (
-                db.execute(
-                    "SELECT state FROM requests WHERE request_id=?", (claimed_id,)
-                ).fetchone()[0]
-                == "claimed"
-            )
+        assert biz.state(claimed_id) == "claimed"
         kill_and_wait_for_restart(rig)
     finally:
         outbox.chmod(0o700)
-    rc, out = rig.cli(home, "execute", claimed_id)
+    rc, out = rig.operator("execute", claimed_id)
     assert rc == 0 and f"Draft created (not sent): local:{claimed_id}" in out
-    assert len([p for p in rig.outbox() if p.stem == claimed_id]) == 1
-    rc, status = rig.cli(home, "status", claimed_id)
+    assert len([p for p in biz.outbox() if p.stem == claimed_id]) == 1
+    rc, status = rig.operator("status", claimed_id)
     assert all(e in status for e in ("claimed", "write_failed", "executed"))
 
     # Stopped: every command says so, and nothing is decided.
     rig.systemctl("stop", rig.unit)
     try:
-        rc, out = rig.cli(home, "pending")
+        rc, out = rig.operator("pending")
+        assert rc == 3 and "EXECUTOR UNAVAILABLE" in out
+        rc, out = rig.agent_cli("pending")
         assert rc == 3 and "EXECUTOR UNAVAILABLE" in out
     finally:
         rig.systemctl("start", rig.unit)
         wait_until(rig.serving, timeout=60)
-    assert "olo executor for agentturn serving" in rig.journal()
+    assert "olo executor for agentturn serving the business on" in rig.journal()
 
 
-# ── The integrity limit (docs/olo/m4/ACTION_BOUNDARY.md §5): a reproduction, not a guarantee ───
+# ── The batch 3 reproduction, re-run: the gap is closed ────────────────────────────────────────
 
 
-def test_reproduction_a_business_process_can_present_a_stale_ledger_as_current(
-    rig: Rig, home: Path
+def test_reproduction_a_business_process_can_no_longer_execute_against_a_changed_ledger(
+    rig: Rig, biz: Business
 ) -> None:
-    """The executor cannot read the ledger: it compares the fingerprint the business side sends
-    with the approved one, and the approved one is in every status reply.  The honest CLI reads
-    the ledger and refuses (test_a_ledger_change_before_approval_is_refused); any process of the
-    business's user that sends the approved fingerprint instead gets the approved draft written
-    after the ledger moved.  What it cannot do is change the draft's recipient or text, approve
-    it, or use the approval twice.  This is a blocker before Gmail writes are enabled."""
-    rid = agent_proposes(rig, home)["request_id"]
-    status = rig.raw(home, {"op": "status", "request_id": rid})
-    assert rig.raw(
-        home,
+    """Batch 3 showed that a process of the business's user could approve over the business
+    socket, move the ledger, and send the approved fingerprint to get the draft written after
+    the ledger moved.  The same steps now: the agent's identity can neither approve, nor write
+    the ledger, nor execute, nor supply a fingerprint, and when the ledger owner moves the
+    ledger the executor sees it itself."""
+    rid = agent_proposes(rig)["request_id"]
+    status = biz.agent_call({"op": "status", "request_id": rid})
+    approval = {
+        "op": "approve",
+        "request_id": rid,
+        "action_hash": status["action_hash"],
+        "operator": OPERATOR,
+        "passphrase": PASSPHRASE,
+    }
+    # 1. The approval, from the agent's identity, with the operator's passphrase: refused.
+    assert biz.agent_call(approval)["code"] == "not_permitted"
+    assert (
+        "Permission denied" in biz.agent_call(approval, sock=biz.op_sock)["unavailable"]
+    )
+    assert biz.state(rid) == "proposed"
+    # The operator approves (without executing yet).
+    assert biz.operator_call(approval)["ok"]
+
+    # 2. The agent's identity writes the ledger: refused by the kernel and by SQLite.
+    moved = as_user(
+        biz.agent,
+        [sys.executable, "-c", LEDGER, str(biz.owner_home), "confirm"],
+        biz.agent_home,
+    )
+    assert moved.returncode != 0
+    tampered = py(biz.agent, TAMPER, biz.agent_home, str(biz.ledger))
+    assert {k: v for k, v in tampered.items() if v == "ok"} == {"read": "ok"}
+    assert biz.basis() == status["action"]["basis"]
+
+    # 3. Execution with the approved fingerprint, from the agent's identity: refused.
+    with_basis = biz.agent_call(
+        {"op": "execute", "request_id": rid, "basis": status["action"]["basis"]}
+    )
+    assert with_basis["code"] == "bad_request"  # an execution carries no ledger state
+    assert (
+        biz.agent_call({"op": "execute", "request_id": rid})["code"] == "not_permitted"
+    )
+    assert biz.state(rid) == "approved"
+
+    # 4. The ledger owner moves the ledger (a legitimate change): the executor reads it itself.
+    assert biz.owner_py(LEDGER, str(biz.owner_home), "confirm") in (
+        "applied",
+        "updated",
+    )
+    rc, out = rig.operator("execute", rid)
+    assert rc == 1 and "STALE" in out and "ledger changed since approval" in out
+    assert biz.state(rid) == "refused"
+    assert not (biz.root / "state" / "outbox" / f"{rid}.json").exists()
+
+
+# ── The operator command cannot be altered by the business agent ──────────────────────────────
+
+
+def test_the_business_agent_cannot_alter_the_operator_command(
+    rig: Rig, biz: Business
+) -> None:
+    from olo.executor import install
+
+    code = biz.root / "code" / "olo"
+    targets = [
+        biz.root / "bin" / "olo-operator",
+        code / "executor" / "operator.py",
+        code / "executor" / "client.py",
+        code / "executor" / "protocol.py",
+        code / "draft_action.py",
+        biz.cfg,
+    ]
+    assert py(biz.agent, PROBE, biz.agent_home, *map(str, targets)) == {
+        str(t): "PermissionError" for t in targets
+    }
+    replace = as_user(
+        biz.agent,
+        [
+            sys.executable,
+            "-c",
+            "import os, sys; os.replace(sys.argv[1], sys.argv[1] + '.x')",
+            str(biz.root / "bin" / "olo-operator"),
+        ],
+        biz.agent_home,
+    )
+    assert replace.returncode != 0 and "PermissionError" in replace.stderr
+
+    # Code the agent's identity can write (the checkout is world-writable on this host) is never
+    # imported: a planted package on PYTHONPATH and in the working directory is ignored.
+    evil = rig.base / "evil"
+    (evil / "olo" / "executor").mkdir(parents=True)
+    (evil / "olo" / "__init__.py").write_text("print('PLANTED')\n")
+    (evil / "olo" / "executor" / "__init__.py").write_text("print('PLANTED')\n")
+    (evil / "olo" / "executor" / "operator.py").write_text(
+        "raise SystemExit('PLANTED')\n"
+    )
+    chown_tree(evil, biz.agent.pw_uid, biz.agent.pw_gid)
+    evil.chmod(0o755)
+    planted = run(
+        [*setpriv(biz.operator), biz.operator_cmd, "pending"],
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": str(evil)},
+        cwd=evil,
+    )
+    assert planted.returncode == 0 and "PLANTED" not in planted.stdout + planted.stderr
+    origins = run(
+        [
+            *setpriv(biz.operator),
+            *install.launch_argv(biz.root)[:3],
+            install._isolated(
+                biz.root / "code",
+                "import json, olo.executor.operator as o, olo.executor.client as c;"
+                " print(json.dumps([o.__file__, c.__file__]))",
+            ),
+        ],
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(evil)},
+        cwd=evil,
+    )
+    assert origins.returncode == 0, origins.stderr
+    assert all(
+        p.startswith(str(biz.root / "code") + "/") for p in json.loads(origins.stdout)
+    )
+
+
+# ── The ledger owner runs from a root-owned install ───────────────────────────────────────────
+
+
+def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_sees_it(
+    rig: Rig, biz: Business
+) -> None:
+    from olo.executor import install
+
+    hermes = install.install_app(rig.base / "trusted", python=sys.executable)
+    app = rig.base / "trusted" / "app"
+    owner_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(biz.owner_home),
+        "HERMES_HOME": str(biz.owner_home),
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+    }
+    targets = [hermes, app / "olo" / "ledger.py", app / "olo" / "runner.py"]
+    assert py(biz.agent, PROBE, biz.agent_home, *map(str, targets)) == {
+        str(t): "PermissionError" for t in targets
+    }
+
+    status = run([*setpriv(biz.owner), str(hermes), "olo", "status"], env=owner_env)
+    assert status.returncode == 0, status.stdout + status.stderr
+
+    # A proposal, approved; then the ledger owner's ingestion pass records the business's
+    # confirmation of ORD-2 from its mailbox.
+    rid = agent_proposes(rig)["request_id"]
+    assert biz.operator_call(
         {
             "op": "approve",
             "request_id": rid,
-            "action_hash": status["action_hash"],
+            "action_hash": biz.agent_call({"op": "status", "request_id": rid})[
+                "action_hash"
+            ],
             "operator": OPERATOR,
             "passphrase": PASSPHRASE,
-        },
+        }
     )["ok"]
-    # The business user writes the ledger directly: no operator, no executor involved.
-    assert rig.py(home, LEDGER, str(home), "confirm") in ("applied", "updated")
-    assert rig.py(home, LEDGER, str(home), "basis") != status["action"]["basis"]
-    done = rig.raw(
-        home, {"op": "execute", "request_id": rid, "basis": status["action"]["basis"]}
+    ingested = run(
+        [
+            *setpriv(biz.owner),
+            *install.launch_argv(biz.root)[:3],
+            install._isolated(app, INGEST),
+            str(biz.ledger),
+            str(REPO),
+        ],
+        env=owner_env,
     )
-    assert done["ok"] and done["draft_id"] == f"local:{rid}"
-    draft = json.loads((rig.root / "state" / "outbox" / f"{rid}.json").read_text())
-    assert {k: draft[k] for k in status["action"]} == status[
-        "action"
-    ]  # still exactly as approved
+    assert ingested.returncode == 0, ingested.stderr[-3000:]
+    result = json.loads(ingested.stdout.strip().splitlines()[-1])
+    assert result["status"] == "succeeded", result
+    assert all(p.startswith(str(app) + "/") for p in result["code"]), result["code"]
+
+    # The executor reads the change itself; the agent reads it through its link.
+    rc, out = rig.operator("execute", rid)
+    assert rc == 1 and "STALE" in out
+    brief = json.loads(
+        as_user(
+            biz.agent,
+            [sys.executable, "-c", CONTEXT, "alice@x.com"],
+            biz.agent_home,
+        )
+        .stdout.strip()
+        .splitlines()[-1]
+    )
+    ord2 = next(c for c in brief["current"] if c["key"] == "ORD-2")
+    assert ord2["status"] == "scheduled" and ord2["date"] == "2024-04-20"
+    # The ledger keeps its sharing after the owner's writes: group read, never write.
+    for p in (biz.ledger, Path(f"{biz.ledger}-wal"), Path(f"{biz.ledger}-shm")):
+        assert p.exists() and p.stat().st_mode & 0o777 == 0o640, p
+    assert (biz.ledger.parent.stat().st_mode & 0o7777) == 0o2750

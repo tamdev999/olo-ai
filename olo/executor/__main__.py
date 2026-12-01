@@ -1,11 +1,11 @@
 """``olo.executor`` entry points, run as the executor's identity (``install.launch_argv``).
 
-    serve <config.json>                         serve the business's socket
+    serve <config.json>                         serve the business and operator sockets
     enroll <config.json> <operator>             enrol an operator; passphrase on stdin
 
 Both run as the executor's user (``runuser -u <exec user> -- <launch_argv>``).
 Enrolment opens the executor's own store, which only that user can open: the
-business's user cannot enrol an operator.
+business agent's user cannot enrol an operator.
 """
 
 from __future__ import annotations

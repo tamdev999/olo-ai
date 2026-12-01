@@ -43,8 +43,8 @@ def test_only_a_pending_customer_reschedule_can_be_drafted(ledger) -> None:
     )
     assert proposal["recipient"] == turn.ALICE and proposal["business_id"] == turn.BIZ
     assert isinstance(
-        protocol.parse(protocol.canonical_json(proposal).encode()), protocol.Propose
-    )
+        protocol.draft(proposal), protocol.Draft
+    )  # what the executor records
     for key in (
         "ORD-1",
         "ORD-3",
