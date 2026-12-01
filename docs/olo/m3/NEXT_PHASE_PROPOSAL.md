@@ -1,6 +1,6 @@
 # Proposed next phase: M4, authoritative memory under real conditions
 
-**A proposal, not started.** No code, benchmark, holdout or integration work has begun.
+**A proposal.** Status 2026-12-01: M3 is closed (`M3_ACCEPTANCE_STATUS.md`) and M4 has begun with the business-agent execution boundary: the restricted business profile (`docs/olo/HERMES_PROFILE.md`, which also puts `olo_customer_context` one step from the question, WP1's agent-completion item, not yet shown live) and the action-boundary design (`docs/olo/m4/ACTION_BOUNDARY.md`). No benchmark, holdout or integration work has begun.
 
 **Inputs:**
 - the M3 acceptance status (`M3_ACCEPTANCE_STATUS.md`);

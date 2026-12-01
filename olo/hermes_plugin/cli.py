@@ -106,6 +106,8 @@ def _cmd_status(args: argparse.Namespace) -> None:
 
     _print_health(conn)
     conn.close()
+    from olo.hermes_plugin.cli_agent import report
+    report(apply=False)
 
 
 def _print_health(conn) -> None:
@@ -326,6 +328,12 @@ def _cmd_setup(args: argparse.Namespace) -> None:
     db = db_path()
     conn = connect(db)
     migrate(conn)
+    # Everything olo_customer_context reads exists before the first ingest run:
+    # contacts and identity conflicts, the ledger, the operator tables.
+    from olo.adapters.contacts import migrate_contacts
+    from olo.operator import migrate as migrate_ledger_and_operator
+    migrate_contacts(conn)
+    migrate_ledger_and_operator(conn)
 
     scripts_dir = get_hermes_home() / "scripts"
     scripts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -386,6 +394,9 @@ def _cmd_setup(args: argparse.Namespace) -> None:
     print(f"olo setup: DB migrated, shim installed at {shim_path}")
     if supervisor is not None:
         print(f"olo setup: Hindsight supervisor shim installed at {scripts_dir / supervisor[2]}")
+    # This profile now holds a business's data: its agent gets only the Olo read tools.
+    from olo.hermes_plugin.cli_agent import report
+    report(apply=True)
     print()
     if getattr(args, "schedule", False):
         from olo.hermes_plugin.schedule import ensure_job
@@ -1253,6 +1264,9 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     # Hindsight lifecycle and recovery: hindsight / retry (post-audit batch 4)
     from olo.hermes_plugin.cli_hindsight import register as _register_hindsight
     _register_hindsight(subs)
+    # the business agent's tool surface (M4)
+    from olo.hermes_plugin.cli_agent import register as _register_agent
+    _register_agent(subs)
 
 
 def handler(args: argparse.Namespace) -> None:
@@ -1275,6 +1289,6 @@ def handler(args: argparse.Namespace) -> None:
     func = getattr(args, "func", None)
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
-              "operator,review,resolve,hindsight,retry}", file=sys.stderr)
+              "operator,review,resolve,hindsight,retry,agent-profile}", file=sys.stderr)
         sys.exit(1)
     func(args)

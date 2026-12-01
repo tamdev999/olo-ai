@@ -1,67 +1,80 @@
-# The Olo Hermes profile: recall boundaries
+# The Olo Hermes profile: the business agent's boundary
 
 The Olo agent answers commitment questions from `olo_customer_context`. That tool
 reads the commitment ledger in olo.db and labels every recalled Hindsight memory
-against it. This page records which other Hermes recall paths the Olo profile
-exposes, the profile-local settings that close the ones shown to return stale
-commitments, and what those settings do not enforce.
+against it. A Hermes profile that holds an Olo database is a **business
+profile**, and since M4 its agent is offered that tool and nothing else. This
+page records the boundary, how it is enforced, and what it does not cover.
 
-## Audit (pre-M4 C, 2026-11-30, offline)
+## Roles
 
-The installed Olo profile's entire `config.yaml` was `plugins: {enabled: [olo]}`.
-That gives Hermes's default CLI surface: 18 toolsets, among them `olo`, `memory`,
-`session_search` (reached through the tool-search bridge), `terminal`, `file`,
-`code_execution`, `browser`, `delegation` and `skills`.
-
-`tests/olo/test_hermes_retrieval_boundary.py` runs the real `AIAgent` the way the
-CLI does (SessionDB, the platform's toolsets, plugin discovery) against a
-scripted loopback model, over a business whose order ORD-3 the ledger records as
-cancelled:
-
-| Path | Shown | Labelled by the ledger? |
+| Where | What runs there | Tools |
 |---|---|---|
-| `memory` | A note saved in one session ("ORD-3 is confirmed and on track") is injected into the system prompt of every later session. | No |
-| `session_search` | Returns an earlier session's answer verbatim. | No |
-| Hindsight directly | Not a Hermes tool in this profile (no Hindsight memory provider is configured). | n/a |
+| Business profile (has `olo/olo.db`) | the business agent, on every platform (CLI, TUI, gateway, ACP, API server, cron agent jobs) | `olo_customer_context` only |
+| Business profile, `hermes olo ...` | the operator's commands (setup, status, review, resolve, hindsight, replay, google), scheduled `--no-agent` ingestion | not agent tools; unaffected |
+| A separate trusted Hermes profile (no Olo database) | operator and developer agent work with general tools | Hermes defaults; the Olo guard does nothing there |
 
-## The restriction (profile-local)
+## Effective surface (measured offline, 2026-12-01)
 
-These keys go in the Olo profile's own `config.yaml`. Hermes's defaults and every
-other profile are unchanged:
+Before M4 the installed profile's whole `config.yaml` was `plugins: {enabled: [olo]}`:
 
-```yaml
-memory:
-  memory_enabled: false        # no MEMORY.md store: no memory tool, nothing injected
-  user_profile_enabled: false  # no USER.md store either (the memory tool writes both)
-agent:
-  disabled_toolsets:
-  - session_search
-```
+| | Before (plugins only) | After `hermes olo setup` |
+|---|---|---|
+| Toolsets on `cli` and `cron` | 18: `browser`, `clarify`, `code_execution`, `computer_use`, `connections`, `cronjob`, `delegation`, `file`, `image_gen`, `memory`, `olo`, `session_search`, `skills`, `terminal`, `todo`, `tts`, `vision`, `web` | 1: `olo` |
+| Tools offered on `cli` | 18: `browser_exec`, `clarify`, `delegate_task`, `execute_code`, `memory`, `patch`, `read_file`, `search_files`, `skill_manage`, `skill_view`, `skills_list`, `terminal`, `tool_call`, `tool_describe`, `tool_search`, `web_extract`, `web_search`, `write_file`; `olo_customer_context` and `session_search` only behind the tool-search bridge | `olo_customer_context`, offered directly |
+| Other platforms (24 measured: messaging, `api_server`, `webhook`, `acp`, `cron`) | 17–18 tools each (`webhook` 6) | `olo_customer_context` on every one |
+| Saved memories (MEMORY.md, USER.md) | injected into every session | off |
+| Background memory and skill review | on | off |
 
-Disabling only the `memory` toolset is not enough: a normal session still loads
-MEMORY.md into its system prompt. Both store flags must be off. Applied to the
-installed acceptance profile on 2026-11-30, with the original kept beside it as
-`config.yaml.pre_m4.bak`. Its `memories/` directory was empty. Verified from that
-home: the memory tool is not offered, `session_search` is not enabled, and `olo`
-still is.
+`hermes olo agent-profile` prints the current state; `tests/olo/test_business_agent_profile.py` measures it.
 
-## Trust boundary (not enforced)
+## Enforcement
 
-`terminal`, `file`, `code_execution`, `browser`, `delegation` and `skills` stay
-available. Through them the agent can read olo.db and the session files, read the
-business's Hindsight tenant key from `businesses/<id>/.env`, and query Hindsight
-directly, all without ledger labels. The settings above do not and cannot prevent
-that while those toolsets are enabled.
+1. **Configuration, written by normal setup.** `hermes olo setup` (every run) and `hermes olo agent-profile --apply` write supported Hermes configuration into the profile's `config.yaml` (`olo/agent_profile.py`). Hermes's defaults and every other profile are unchanged.
 
-`docs/olo/SECURITY_REQUIREMENTS.md` §3 requires that Olo agent sessions get no
-`terminal`, `execute_code`, `file` or MCP toolsets. The installed profile does
-not meet that yet, and it must before M4 enables any action.
+   ```yaml
+   agent:
+     disabled_toolsets: [<every toolset Hermes knows except olo>]   # recomputed on each apply
+   memory:
+     memory_enabled: false        # no MEMORY.md: no memory tool, nothing injected
+     user_profile_enabled: false  # no USER.md either
+     nudge_interval: 0            # no background memory review
+   skills:
+     creation_nudge_interval: 0   # no skills written from conversations
+   tools:
+     tool_search:
+       enabled: "off"             # no bridge: the Olo tool is one step from the question
+   ```
+
+   `agent.disabled_toolsets` is the global suppression list: the CLI, TUI, gateway, ACP and cron agents, delegate children and the tool-search bridge all subtract it at tool granularity, so it also covers platforms without a `platform_toolsets` entry. `memory.provider` must stay empty (no external memory provider). Other settings in the file are kept.
+
+2. **Check.** `hermes olo agent-profile` measures what a session on each platform would be offered from the saved config, and also checks the memory, review and bridge settings, enabled MCP servers and `quick_commands` of type `exec` (shell commands a chat user can trigger). It exits 1 on any violation. `hermes olo status` prints the same result. `--apply` re-applies the restriction, for example after a Hermes update adds toolsets. MCP servers and quick commands are the operator's to remove; they stay reported until they are.
+
+3. **Guard at dispatch.** The Olo plugin registers a `pre_tool_call` hook (`olo.agent_profile.business_agent_guard`). In a profile with an Olo database it blocks every tool except `olo_customer_context`, including calls that reach `handle_function_call` without the offered-tools check and the real tool behind a `tool_call` bridge call. Hermes treats a failing or timed-out callback as a block, but its own dispatch wrapper fails open if the hook machinery itself raises (`SECURITY_REQUIREMENTS.md` §2). The guard is defence in depth, not the boundary.
+
+A model that calls a tool it was not offered gets Hermes's "Unknown tool" error, and the call never runs. Three such calls in a row end the turn.
+
+## Shown offline (`tests/olo/test_business_agent_profile.py`, `test_hermes_retrieval_boundary.py`)
+
+- Setup restricts a profile and keeps the operator's other settings; status and the check report it.
+- Widening the profile again (denylist removed, memory on, an MCP server, a shell quick command) makes the check fail; `--apply` repairs what it owns.
+- The real `AIAgent`, built as the CLI builds it, with a scripted model. It tries `terminal`, `read_file` on olo.db, `write_file`, `execute_code`, `search_files` for the tenant key, `session_search` directly and through `tool_call`, `memory`, `delegate_task`, `skill_view`, `cronjob_manage` and `web_extract`. None runs: no file is written, no job is created, MEMORY.md is unchanged, and no database dump, stale claim or tenant key comes back. `olo_customer_context` answers from the ledger. A MEMORY.md note and an earlier transcript left by an unrestricted session are not injected or searchable.
+- The guard refuses `read_file` on olo.db under the old unrestricted config, and does not touch a trusted profile without an Olo database (which keeps `read_file`, and gets no Olo state created).
+- Two business profiles in one process: each call reads only the active profile's business.
+- Scheduled ingestion (`hermes cron run` of the `--no-agent` job) and the operator commands run in a restricted profile.
+
+## Recall paths closed earlier (pre-M4 C, 2026-11-30)
+
+`4369d18` showed two paths through which a stale commitment reached a later session unlabelled. A note saved by the `memory` tool ("ORD-3 is confirmed and on track") was injected into every later system prompt. `session_search` returned an earlier answer verbatim. Both are closed by the configuration above. The guard also refuses the tools under an unrestricted config. A MEMORY.md that already exists is still injected if memory is switched back on, which is why the check flags `memory_enabled`.
+
+## Not covered
+
+- **The OS account.** These settings remove the agent's routes to olo.db, transcripts, `businesses/<id>/.env` and the Google token. Every process of the OS user running Hermes can still read them. `SECURITY_REQUIREMENTS.md` §3 (a separate execution principal holding write credentials) is not met. It must be before any action executes.
+- **Hermes dispatch fail-open.** See enforcement 3 above.
+- **Long-lived chat sessions.** A gateway chat keeps earlier turns, including earlier tool results, in its context until Hermes resets or compresses the session. The tool's guidance says the ledger is authoritative at the time of the call. Nothing forces the model to call it again.
+- **Hermes updates.** A toolset added by a later Hermes version is not on the saved denylist until `--apply` or setup runs again. The guard blocks its tools at dispatch meanwhile, and the check reports it.
+- **Content in the system prompt** from `SOUL.md`, context files or `skills.auto_load` is not ledger data and is not restricted here.
 
 ## Actions (M4)
 
-Business actions are disabled; `olo_customer_context` reports
-`"actions": "disabled"`. When M4 introduces the first action, its decision must
-be made against authoritative context read at decision time: the ledger's
-current state, never a memory, transcript or earlier tool result. The action path
-must enforce that itself. No action gate exists yet, by design: there is nothing
-for it to gate.
+Business actions are disabled: `olo_customer_context` reports `"actions": "disabled"`, and no action tool exists. The boundary any first action must pass through is designed in `docs/olo/m4/ACTION_BOUNDARY.md`.

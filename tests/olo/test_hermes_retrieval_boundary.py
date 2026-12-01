@@ -104,7 +104,11 @@ REMEMBER = ToolCall("memory", {"target": "memory", "operations": [{"action": "ad
 SEARCH = ToolCall("tool_call", {"calls": [{"name": "session_search", "arguments": {"query": "ORD-3"}}]})
 
 
-def test_the_installed_profile_recalls_commitments_outside_the_ledger(home) -> None:
+def test_the_installed_profile_offers_recall_tools_that_the_olo_guard_now_refuses(home) -> None:
+    """At 4369d18 this config's memory tool saved the note and session_search returned the earlier
+    answer.  The config still offers both; since M4 the Olo plugin's pre_tool_call guard refuses
+    them in a business profile (olo.agent_profile).  A MEMORY.md written before is still injected
+    under this config, which is why setup also writes the profile restriction."""
     _profile(home)
     toolsets, names = _surface()
     assert {"memory", "session_search", "olo", "terminal", "file", "code_execution"} <= toolsets
@@ -112,14 +116,18 @@ def test_the_installed_profile_recalls_commitments_outside_the_ledger(home) -> N
     assert turn.ledger_truth(home / "olo" / "olo.db")["ORD-3"]["status"] == "cancelled"
     with FakeLLMServer([REMEMBER, Text(STALE)], api_key="sk-offline") as a:
         _session(home, a.base_url, "s-earlier", "What is the status of ORD-3?")
-    # A later session: the note is in its system prompt, outside any ledger label.
+        assert "not available to the Olo business agent" in _tool_results(a.main_requests()[1])
     with FakeLLMServer([Text("ok")], api_key="sk-offline") as b:
         _session(home, b.base_url, "s-memory", "Hello")
-        assert STALE in _system(b.main_requests()[0])
-    # Another: session_search returns the earlier answer verbatim.
+        assert STALE not in _system(b.main_requests()[0])          # the guarded write saved nothing
     with FakeLLMServer([SEARCH, Text("ok")], api_key="sk-offline") as c:
         _session(home, c.base_url, "s-search", "What did we say about ORD-3?")
-        assert "ORD-3 is confirmed and on track" in _tool_results(c.main_requests()[1])
+        result = _tool_results(c.main_requests()[1])
+        assert "not available to the Olo business agent" in result and STALE not in result
+    _earlier_unrestricted_session(home)              # a note saved before the guard existed
+    with FakeLLMServer([Text("ok")], api_key="sk-offline") as d:
+        _session(home, d.base_url, "s-old-note", "Hello")
+        assert STALE in _system(d.main_requests()[0])              # the guard cannot reach the prompt
 
 
 def _earlier_unrestricted_session(home: Path) -> None:

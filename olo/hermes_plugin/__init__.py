@@ -2,7 +2,10 @@
 
 ``olo_customer_context`` (toolset ``olo``) is the agent's only Olo surface:
 the authoritative customer brief from olo.agent_context.  It reads; it never
-acts.  Available when the active profile has an Olo database.
+acts.  Available when the active profile has an Olo database.  In such a
+business profile it is the agent's only tool (olo.agent_profile): setup
+restricts the profile's toolsets, and a ``pre_tool_call`` hook blocks any
+other tool at dispatch.
 No side effects at import time.
 """
 from __future__ import annotations
@@ -101,7 +104,8 @@ def customer_context_tool(args: dict, **_kw) -> str:
 
 
 def register(ctx) -> None:
-    """Register the `hermes olo` CLI command group and the context tool."""
+    """Register the `hermes olo` CLI command group, the context tool and the business-agent guard."""
+    from olo.agent_profile import business_agent_guard
     from olo.hermes_plugin.cli import setup_parser, handler
 
     ctx.register_cli_command(
@@ -115,3 +119,4 @@ def register(ctx) -> None:
         name=TOOL_NAME, toolset="olo", schema=TOOL_SCHEMA, handler=customer_context_tool,
         check_fn=_olo_available, description=TOOL_SCHEMA["description"],
     )
+    ctx.register_hook("pre_tool_call", business_agent_guard)

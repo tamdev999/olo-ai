@@ -1,0 +1,227 @@
+"""olo/agent_profile.py — the business-agent profile: what a Hermes agent may use where a business's data lives.
+
+A Hermes profile that holds an Olo database (``$HERMES_HOME/olo/olo.db``) is a
+**business profile**.  Its agent answers about customers and commitments, so
+it gets exactly the Olo read tools (``ALLOWED_TOOLS``) and nothing that reads,
+writes or runs anything else: no terminal, file, code execution, browser,
+delegation, skills, cron scheduling, web, messaging or MCP.  Saved Hermes
+memories and session recall are off, so no earlier note or answer reaches a
+later session outside the ledger's labels.  Operator and developer work runs
+elsewhere: the ``hermes olo`` CLI (not an agent tool, unaffected) in this
+profile, and a separate trusted Hermes profile with no Olo database for an
+agent with general tools.
+
+Enforcement, in order:
+
+1. ``restrict`` writes supported Hermes configuration into the profile:
+   ``agent.disabled_toolsets`` lists every toolset except the allowed ones.
+   Every agent entry point (CLI, TUI, gateway, ACP, cron, delegate children,
+   the tool-search bridge) subtracts that list at tool granularity, so it
+   holds on platforms that have no ``platform_toolsets`` entry.  Memory
+   stores, the external memory provider and the background memory/skill
+   review are switched off.  ``hermes olo setup`` applies it on every run;
+   ``hermes olo agent-profile --apply`` re-applies it (after a Hermes update
+   adds toolsets, the denylist is recomputed).
+2. ``violations`` measures the effective surface the way sessions resolve it
+   (``_get_platform_tools`` then the tool definitions) on every platform
+   Hermes knows, plus the memory, provider, review and MCP settings.
+   ``hermes olo agent-profile --check`` exits non-zero on any violation;
+   ``hermes olo status`` reports it.
+3. ``business_agent_guard`` (a ``pre_tool_call`` hook registered by the Olo
+   plugin) blocks any other tool at dispatch in a business profile, also on
+   paths that skip the offered-tools check.  Hermes runs a failing or hung
+   callback as a block, but its own dispatch wrapper fails open
+   (docs/olo/SECURITY_REQUIREMENTS.md §2): defence in depth, not the boundary.
+
+None of this isolates credentials from the OS account running Hermes
+(SECURITY_REQUIREMENTS §3): it removes the agent's routes to them.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "ALLOWED_TOOLS",
+    "ALLOWED_TOOLSETS",
+    "apply",
+    "business_agent_guard",
+    "denied_toolsets",
+    "platforms",
+    "restrict",
+    "surface",
+    "violations",
+]
+
+#: The business agent's whole tool surface.
+ALLOWED_TOOLSETS = ("olo",)
+ALLOWED_TOOLS = frozenset({"olo_customer_context"})
+
+#: Settings that keep earlier sessions' content out of later ones, and the tool one step away.
+_SETTINGS = {
+    (
+        "memory",
+        "memory_enabled",
+    ): False,  # no MEMORY.md: no memory tool, nothing injected
+    ("memory", "user_profile_enabled"): False,  # no USER.md either
+    (
+        "memory",
+        "provider",
+    ): "",  # no external memory provider (its recall is unlabelled)
+    ("memory", "nudge_interval"): 0,  # no background memory review
+    (
+        "skills",
+        "creation_nudge_interval",
+    ): 0,  # no background skill creation from conversations
+    # No tool-search bridge: the Olo tool is offered directly, one step from the question.
+    ("tools", "tool_search", "enabled"): "off",
+}
+
+
+def platforms() -> list[str]:
+    """Every platform a session can run on: the built-ins, each platform bundle
+    a plugin registered (``hermes-<platform>``), cron and ACP."""
+    from hermes_cli.platforms import PLATFORMS
+    from toolsets import get_toolset_names
+
+    bundles = {
+        name[len("hermes-") :]
+        for name in get_toolset_names()
+        if name.startswith("hermes-")
+    }
+    return sorted(set(PLATFORMS) | bundles | {"cron", "acp"})
+
+
+def denied_toolsets() -> list[str]:
+    """Every toolset Hermes knows, except the allowed ones, platform bundles
+    (``hermes-*``, whose tools the rest cover) and any whose tools include an
+    allowed tool."""
+    from toolsets import get_toolset_names, resolve_toolset
+
+    return sorted(
+        name
+        for name in get_toolset_names()
+        if name not in ALLOWED_TOOLSETS
+        and not name.startswith("hermes-")
+        and not set(resolve_toolset(name)) & ALLOWED_TOOLS
+    )
+
+
+def _get(config: dict, path: tuple[str, ...]) -> Any:
+    node: Any = config
+    for key in path:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node
+
+
+def restrict(config: dict) -> dict:
+    """*config* with the business-agent restriction applied (a new dict)."""
+    from agent.skill_utils import parse_config_string_list
+
+    out = copy.deepcopy(config)
+    for path, value in _SETTINGS.items():
+        node = out
+        for key in path[:-1]:
+            if not isinstance(node.get(key), dict):
+                node[key] = {}
+            node = node[key]
+        node[path[-1]] = value
+    agent = out.get("agent")
+    if not isinstance(agent, dict):
+        agent = out["agent"] = {}
+    kept = [
+        n
+        for n in parse_config_string_list(agent.get("disabled_toolsets"))
+        if n not in ALLOWED_TOOLSETS
+    ]
+    agent["disabled_toolsets"] = sorted(set(kept) | set(denied_toolsets()))
+    return out
+
+
+def apply() -> list[str]:
+    """Write the restriction into this profile's config.yaml; return what still violates it."""
+    from hermes_cli.config import load_config, save_config
+
+    save_config(restrict(load_config()))
+    return violations()
+
+
+def surface() -> dict[str, frozenset[str]]:
+    """The tool names a session on each platform is offered under this profile's saved config
+    (sessions read it from disk: the tool-search bridge setting included)."""
+    import model_tools
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.config import load_config
+    from hermes_cli.tools_config import _get_platform_tools
+
+    config = load_config()
+    disabled = (
+        parse_config_string_list(_get(config, ("agent", "disabled_toolsets"))) or None
+    )
+    out: dict[str, frozenset[str]] = {}
+    for platform in platforms():
+        enabled = sorted(_get_platform_tools(config, platform))
+        defs = model_tools.get_tool_definitions(
+            enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True
+        )
+        out[platform] = frozenset(d["function"]["name"] for d in defs)
+    return out
+
+
+def violations() -> list[str]:
+    """What lets this profile's agent past the boundary, or [] when nothing does."""
+    from hermes_cli.config import load_config
+    from hermes_cli.tools_config import enabled_mcp_server_names
+
+    config = load_config()
+    found: list[str] = []
+    offered = surface()
+    for platform, names in sorted(offered.items()):
+        extra = names - ALLOWED_TOOLS
+        if extra:
+            found.append(f"{platform}: offers {', '.join(sorted(extra))}")
+    if not ALLOWED_TOOLS <= offered.get("cli", frozenset()):
+        found.append(
+            "cli: olo_customer_context is not offered (is Olo set up in this profile?)"
+        )
+    for path, value in _SETTINGS.items():
+        actual = _get(config, path)
+        if actual != value:
+            found.append(f"{'.'.join(path)} is {actual!r}, must be {value!r}")
+    servers = sorted(enabled_mcp_server_names(config))
+    if servers:
+        found.append(f"MCP servers enabled: {', '.join(servers)}")
+    quick = config.get("quick_commands")
+    shell = sorted(
+        n
+        for n, c in (quick.items() if isinstance(quick, dict) else ())
+        if isinstance(c, dict) and c.get("type") == "exec"
+    )
+    if shell:  # typed in a chat, they run a shell command
+        found.append(f"quick_commands run shell commands: {', '.join(shell)}")
+    return found
+
+
+def business_agent_guard(
+    tool_name: str = "", args: Any = None, task_id: str = "", **_kw: Any
+):
+    """``pre_tool_call`` hook: in a business profile, block every tool but the allowed ones."""
+    if tool_name in ALLOWED_TOOLS:
+        return None
+    from hermes_constants import get_hermes_home
+
+    if not (get_hermes_home() / "olo" / "olo.db").is_file():
+        return None  # not a business profile
+    logger.warning("olo business agent: blocked tool %s", tool_name)
+    return {
+        "action": "block",
+        "message": (
+            f"{tool_name} is not available to the Olo business agent. This profile holds a "
+            "business's data; its agent reads customers and commitments only through "
+            "olo_customer_context."
+        ),
+    }
