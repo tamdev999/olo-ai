@@ -10,7 +10,14 @@ Request states:
 
     proposed --approve--> approved --execute--> claimed --(draft written)--> executed
         |                    |                     |
-        +--- refused <-------+---------------------+   (expired, stale basis, mismatch)
+        +--- refused <-------+---------------------+   (expired, stale basis)
+        |                    |
+        +--- rejected <------+     the operator said no (authenticated, with a reason)
+        |
+        +--- superseded            a newer proposal for the same commitment replaced it
+
+``refused``, ``rejected``, ``superseded`` and ``executed`` are final: nothing
+moves a request out of them, so no approval ever applies to another revision.
 
 ``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``,
 so two concurrent executes cannot both proceed.  A request left ``claimed``
@@ -51,7 +58,8 @@ CREATE TABLE IF NOT EXISTS requests (
     action_json  TEXT NOT NULL,
     action_hash  TEXT NOT NULL,
     basis        TEXT NOT NULL,
-    state        TEXT NOT NULL CHECK (state IN ('proposed','approved','claimed','executed','refused')),
+    state        TEXT NOT NULL CHECK (state IN ('proposed','approved','claimed','executed',
+                                               'refused','rejected','superseded')),
     created_at   TEXT NOT NULL,
     approved_by  TEXT,
     approved_at  TEXT,
@@ -160,6 +168,10 @@ def verify_operator(
         )
     )
     return ok
+
+
+#: Requests still waiting for the operator or for execution.
+OPEN_STATES = ("proposed", "approved", "claimed")
 
 
 def get(conn: sqlite3.Connection, request_id: str) -> Optional[sqlite3.Row]:

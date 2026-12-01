@@ -82,3 +82,33 @@ def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
     assert ledger_basis(ledger, cid) != before
     with pytest.raises(DraftRefused):
         draft_proposal(ledger, cid, subject="x", body="y", thread_id="")
+
+
+def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
+    cid = _cid(ledger, "ORD-2")
+    contact = get_current_state(ledger, cid)["contact_id"]
+    ledger.execute(
+        "UPDATE contact_identifiers SET revoked_at='2026-12-01T00:00:00Z'"
+        " WHERE contact_id=? AND identifier_type='email'",
+        (contact,),
+    )
+    ledger.commit()
+    with pytest.raises(DraftRefused, match="has 0 email addresses"):
+        draft_proposal(ledger, cid, subject="x", body="y", thread_id="")
+
+
+def test_the_reply_goes_in_the_customers_gmail_thread_only(ledger) -> None:
+    cid = _cid(ledger, "ORD-2")
+    assert (
+        get_current_state(ledger, cid)["thread_id"] == "t2"
+    )  # synthetic, not a Gmail id
+    assert draft_proposal(ledger, cid, subject="x", body="y")["thread_id"] == ""
+    ledger.execute(
+        "UPDATE commitment_versions SET thread_id='18c2f0a1b2c3d4e5' WHERE commitment_id=?",
+        (cid,),
+    )
+    ledger.commit()
+    assert (
+        draft_proposal(ledger, cid, subject="x", body="y")["thread_id"]
+        == "18c2f0a1b2c3d4e5"
+    )

@@ -1,4 +1,4 @@
-"""The executor's wire protocol: four closed request shapes, validated before anything else runs.
+"""The executor's wire protocol: six closed request shapes, validated before anything else runs.
 
 One request per connection: a single JSON object of at most ``MAX_FRAME`` bytes,
 newline-terminated.  Each operation has an exact key set; unknown keys, wrong
@@ -37,6 +37,11 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 _THREAD = re.compile(r"[0-9a-f]{0,32}")
 _SUBJECT_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def is_gmail_thread_id(value: str) -> bool:
+    """A Gmail ``threadId`` (lowercase hex) or "" for a new thread."""
+    return bool(_THREAD.fullmatch(value))
 
 
 class ProtocolError(ValueError):
@@ -118,12 +123,28 @@ class Execute:
 
 
 @dataclass(frozen=True)
+class Reject:
+    business_id: str
+    request_id: str
+    operator: str
+    passphrase: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Status:
     business_id: str
     request_id: str
 
 
-Request = Propose | Approve | Execute | Status
+@dataclass(frozen=True)
+class Pending:
+    """The business's requests still open: proposed, approved or claimed."""
+
+    business_id: str
+
+
+Request = Propose | Approve | Reject | Execute | Status | Pending
 
 
 def _propose(d: dict) -> Propose:
@@ -154,6 +175,19 @@ def _approve(d: dict) -> Approve:
         action_hash=_text(d["action_hash"], "action_hash", _HEX64),
         operator=_text(d["operator"], "operator", _OPERATOR),
         passphrase=_text(d["passphrase"], "passphrase", max_len=1024),
+    )
+
+
+def _reject(d: dict) -> Reject:
+    reason = _text(d["reason"], "reason", max_len=500)
+    if not reason.strip() or _SUBJECT_CONTROL.search(reason):
+        raise ProtocolError("reason: one non-empty line")
+    return Reject(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        request_id=_text(d["request_id"], "request_id", _REQUEST),
+        operator=_text(d["operator"], "operator", _OPERATOR),
+        passphrase=_text(d["passphrase"], "passphrase", max_len=1024),
+        reason=reason,
     )
 
 
@@ -195,8 +229,16 @@ _SHAPES = {
         ),
         _approve,
     ),
+    "reject": (
+        frozenset({"business_id", "request_id", "operator", "passphrase", "reason"}),
+        _reject,
+    ),
     "execute": (frozenset({"business_id", "request_id", "basis"}), _execute),
     "status": (frozenset({"business_id", "request_id"}), _status),
+    "pending": (
+        frozenset({"business_id"}),
+        lambda d: Pending(_text(d["business_id"], "business_id", _BUSINESS)),
+    ),
 }
 
 

@@ -485,9 +485,7 @@ def test_a_ledger_change_after_approval_refuses_the_draft(
     assert now != basis
     refused = _execute(world, home_a, rid, now)
     assert refused["error"] == "refused: ledger changed since approval"
-    assert (
-        "not approved (state refused)" in _execute(world, home_a, rid, basis)["error"]
-    )
+    assert "not approved (state refused" in _execute(world, home_a, rid, basis)["error"]
     assert (
         "not awaiting approval"
         in _approve(world, "ba", "a", home_a, reply, "opa", PASS_A)["error"]
@@ -569,7 +567,7 @@ def test_one_business_cannot_use_another_business_executor_or_operator(
     assert {"cross_business_refused", "peer_refused"} <= events
 
 
-def test_the_executor_accepts_only_its_four_requests(
+def test_the_executor_accepts_only_its_closed_request_shapes(
     world: World, home_a: Path
 ) -> None:
     good = _py(world.u["ba"], LEDGER, home_a, str(home_a), "propose")
@@ -603,9 +601,11 @@ def test_an_interrupted_execution_is_completed_without_a_second_draft(
     world: World, home_a: Path
 ) -> None:
     basis = _basis(world, home_a)
-    first, second = _proposed(world, home_a), _proposed(world, home_a)
-    for r in (first, second):
-        assert _approve(world, "ba", "a", home_a, r, "opa", PASS_A)["ok"]
+    # Each approved before the next proposal: a proposal supersedes one not yet approved.
+    first = _proposed(world, home_a)
+    assert _approve(world, "ba", "a", home_a, first, "opa", PASS_A)["ok"]
+    second = _proposed(world, home_a)
+    assert _approve(world, "ba", "a", home_a, second, "opa", PASS_A)["ok"]
     # The interruption is constructed in the store, not produced by a crash: claimed, nothing
     # written (first); claimed, draft already written but not recorded (second).
     with world.exec_db("a") as db:

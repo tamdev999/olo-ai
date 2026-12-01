@@ -2,7 +2,8 @@
 
 A Hermes profile that holds an Olo database (``$HERMES_HOME/olo/olo.db``) is a
 **business profile**.  Its agent answers about customers and commitments, so
-it gets exactly the Olo read tools (``ALLOWED_TOOLS``) and nothing that reads,
+it gets exactly Olo's tools (``ALLOWED_TOOLS``: the ledger read and the
+proposal of a reply for the operator to approve) and nothing that reads,
 writes or runs anything else: no terminal, file, code execution, browser,
 delegation, skills, cron scheduling, web, messaging or MCP.  Saved Hermes
 memories and session recall are off, so no earlier note or answer reaches a
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "ALLOWED_TOOLS",
     "ALLOWED_TOOLSETS",
+    "REQUIRED_TOOLS",
     "apply",
     "business_agent_guard",
     "denied_toolsets",
@@ -59,7 +61,9 @@ __all__ = [
 
 #: The business agent's whole tool surface.
 ALLOWED_TOOLSETS = ("olo",)
-ALLOWED_TOOLS = frozenset({"olo_customer_context"})
+ALLOWED_TOOLS = frozenset({"olo_customer_context", "olo_propose_reply"})
+#: Offered in every business profile; ``olo_propose_reply`` only once an executor is connected.
+REQUIRED_TOOLS = frozenset({"olo_customer_context"})
 
 #: Settings that keep earlier sessions' content out of later ones, and the tool one step away.
 _SETTINGS = {
@@ -184,7 +188,7 @@ def violations() -> list[str]:
         extra = names - ALLOWED_TOOLS
         if extra:
             found.append(f"{platform}: offers {', '.join(sorted(extra))}")
-    if not ALLOWED_TOOLS <= offered.get("cli", frozenset()):
+    if not REQUIRED_TOOLS <= offered.get("cli", frozenset()):
         found.append(
             "cli: olo_customer_context is not offered (is Olo set up in this profile?)"
         )
@@ -222,6 +226,6 @@ def business_agent_guard(
         "message": (
             f"{tool_name} is not available to the Olo business agent. This profile holds a "
             "business's data; its agent reads customers and commitments only through "
-            "olo_customer_context."
+            "olo_customer_context and proposes replies only through olo_propose_reply."
         ),
     }

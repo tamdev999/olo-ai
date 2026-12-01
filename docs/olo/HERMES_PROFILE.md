@@ -3,15 +3,17 @@
 The Olo agent answers commitment questions from `olo_customer_context`. That tool
 reads the commitment ledger in olo.db and labels every recalled Hindsight memory
 against it. A Hermes profile that holds an Olo database is a **business
-profile**, and since M4 its agent is offered that tool and nothing else. This
+profile**, and since M4 its agent is offered that tool and nothing else, plus,
+once an executor is connected (M4 batch 3), `olo_propose_reply`, which submits a
+draft reply for the operator's approval and creates or sends nothing. This
 page records the boundary, how it is enforced, and what it does not cover.
 
 ## Roles
 
 | Where | What runs there | Tools |
 |---|---|---|
-| Business profile (has `olo/olo.db`) | the business agent, on every platform (CLI, TUI, gateway, ACP, API server, cron agent jobs) | `olo_customer_context` only |
-| Business profile, `hermes olo ...` | the operator's commands (setup, status, review, resolve, hindsight, replay, google), scheduled `--no-agent` ingestion | not agent tools; unaffected |
+| Business profile (has `olo/olo.db`) | the business agent, on every platform (CLI, TUI, gateway, ACP, API server, cron agent jobs) | `olo_customer_context`; `olo_propose_reply` once an executor is connected |
+| Business profile, `hermes olo ...` | the operator's commands (setup, status, review, resolve, hindsight, replay, google, actions), scheduled `--no-agent` ingestion | not agent tools; unaffected |
 | A separate trusted Hermes profile (no Olo database) | operator and developer agent work with general tools | Hermes defaults; the Olo guard does nothing there |
 
 ## Effective surface (measured offline, 2026-12-01)
@@ -50,7 +52,7 @@ Before M4 the installed profile's whole `config.yaml` was `plugins: {enabled: [o
 
 2. **Check.** `hermes olo agent-profile` measures what a session on each platform would be offered from the saved config, and also checks the memory, review and bridge settings, enabled MCP servers and `quick_commands` of type `exec` (shell commands a chat user can trigger). It exits 1 on any violation. `hermes olo status` prints the same result. `--apply` re-applies the restriction, for example after a Hermes update adds toolsets. MCP servers and quick commands are the operator's to remove; they stay reported until they are.
 
-3. **Guard at dispatch.** The Olo plugin registers a `pre_tool_call` hook (`olo.agent_profile.business_agent_guard`). In a profile with an Olo database it blocks every tool except `olo_customer_context`, including calls that reach `handle_function_call` without the offered-tools check and the real tool behind a `tool_call` bridge call. Hermes treats a failing or timed-out callback as a block (shown for this guard), but its dispatch wrappers fail open if the hook machinery itself raises (`SECURITY_REQUIREMENTS.md` §2; reproduction and proposed core fix in `docs/olo/m4/HOOK_FAIL_OPEN.md`). The guard is defence in depth, not the boundary. A tool that is not offered is refused by the agent loop's name check before any hook runs, and that holds with the hook machinery broken (tested).
+3. **Guard at dispatch.** The Olo plugin registers a `pre_tool_call` hook (`olo.agent_profile.business_agent_guard`). In a profile with an Olo database it blocks every tool except `olo_customer_context` and `olo_propose_reply`, including calls that reach `handle_function_call` without the offered-tools check and the real tool behind a `tool_call` bridge call. Hermes treats a failing or timed-out callback as a block (shown for this guard), but its dispatch wrappers fail open if the hook machinery itself raises (`SECURITY_REQUIREMENTS.md` §2; reproduction and proposed core fix in `docs/olo/m4/HOOK_FAIL_OPEN.md`). The guard is defence in depth, not the boundary. A tool that is not offered is refused by the agent loop's name check before any hook runs, and that holds with the hook machinery broken (tested).
 
 A model that calls a tool it was not offered gets Hermes's "Unknown tool" error, and the call never runs. Three such calls in a row end the turn.
 
@@ -77,4 +79,4 @@ A model that calls a tool it was not offered gets Hermes's "Unknown tool" error,
 
 ## Actions (M4)
 
-Business actions are disabled: `olo_customer_context` reports `"actions": "disabled"`, and no action tool exists. The boundary any first action must pass through is designed in `docs/olo/m4/ACTION_BOUNDARY.md`.
+The agent performs no action: `olo_customer_context` reports `"actions": "disabled"`. Since M4 batch 3 it can *propose* one: `olo_propose_reply` submits a draft reply to a customer's pending reschedule to the business's executor. The recipient and the ledger fingerprint come from the ledger, not from the agent, and the tool opens olo.db read-only. Nothing is created until the operator approves the exact draft with `hermes olo actions approve`, and nothing is ever sent. The workflow, the executor and the threat models it does and does not withstand are in `docs/olo/m4/ACTION_BOUNDARY.md`.

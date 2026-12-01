@@ -1,11 +1,14 @@
-"""Olo AI Hermes plugin — the `hermes olo` CLI and the read-only customer context tool.
+"""Olo AI Hermes plugin — the `hermes olo` CLI and the business agent's two tools (toolset ``olo``).
 
-``olo_customer_context`` (toolset ``olo``) is the agent's only Olo surface:
-the authoritative customer brief from olo.agent_context.  It reads; it never
-acts.  Available when the active profile has an Olo database.  In such a
-business profile it is the agent's only tool (olo.agent_profile): setup
-restricts the profile's toolsets, and a ``pre_tool_call`` hook blocks any
-other tool at dispatch.
+``olo_customer_context`` reads the authoritative customer brief
+(olo.agent_context); it never acts.  Available when the active profile has an
+Olo database.  ``olo_propose_reply`` submits a reply to a customer's pending
+reschedule for the operator's approval (olo.actions.propose); it creates and
+sends nothing, and the recipient comes from the ledger.  Available once an
+executor is connected (``hermes olo actions connect``).  In a business profile
+these are the agent's only tools (olo.agent_profile): setup restricts the
+profile's toolsets, and a ``pre_tool_call`` hook blocks any other tool at
+dispatch.
 No side effects at import time.
 """
 from __future__ import annotations
@@ -46,6 +49,39 @@ TOOL_SCHEMA = {
             },
         },
         "required": ["customer"],
+    },
+}
+
+
+PROPOSE_NAME = "olo_propose_reply"
+
+PROPOSE_SCHEMA = {
+    "name": PROPOSE_NAME,
+    "description": (
+        "Propose a reply to a customer who asked to reschedule a commitment, for the business's "
+        "operator to review. Nothing is sent and nothing is created now: only if the operator "
+        "approves this exact text is an unsent draft created. The recipient is the customer's "
+        "verified address from the ledger. Only a commitment with a pending customer reschedule "
+        "(see olo_customer_context) can be answered; a newer proposal for the same commitment "
+        "replaces one the operator has not approved yet."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "commitment_id": {
+                "type": "string",
+                "description": "The commitment's id (commitment_id in olo_customer_context).",
+            },
+            "subject": {
+                "type": "string",
+                "description": "The reply's subject: one line, at most 200 characters.",
+            },
+            "body": {
+                "type": "string",
+                "description": "The reply's complete plain text, at most 10,000 characters.",
+            },
+        },
+        "required": ["commitment_id", "subject", "body"],
     },
 }
 
@@ -103,8 +139,39 @@ def customer_context_tool(args: dict, **_kw) -> str:
     return json.dumps(brief, default=str)
 
 
+def _executor_connected() -> bool:
+    """A business profile whose executor is connected (opt-in: `hermes olo actions connect`)."""
+    return _olo_available() and (_olo_db().parent / "executor.json").is_file()
+
+
+def propose_reply_tool(args: dict, **_kw) -> str:
+    """Tool handler: propose a draft reply for the operator's approval (read-only ledger access)."""
+    import sqlite3
+
+    from olo.actions import ActionRefused, ExecutorUnavailable, propose
+
+    conn = sqlite3.connect(_olo_db().resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        reply = propose(conn, str(args.get("commitment_id") or ""),
+                        subject=str(args.get("subject") or ""), body=str(args.get("body") or ""))
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    except ExecutorUnavailable:
+        return json.dumps({"error": "the business's executor is unavailable; nothing was proposed"})
+    finally:
+        conn.close()
+    return json.dumps({
+        "status": "proposed",
+        "request_id": reply["request_id"],
+        "recipient": reply["action"]["recipient"],
+        "replaces": reply["superseded"],
+        "note": "Waiting for the operator's approval. Nothing has been sent or created.",
+    })
+
+
 def register(ctx) -> None:
-    """Register the `hermes olo` CLI command group, the context tool and the business-agent guard."""
+    """Register the `hermes olo` CLI command group, the agent's tools and the business-agent guard."""
     from olo.agent_profile import business_agent_guard
     from olo.hermes_plugin.cli import setup_parser, handler
 
@@ -118,5 +185,9 @@ def register(ctx) -> None:
     ctx.register_tool(
         name=TOOL_NAME, toolset="olo", schema=TOOL_SCHEMA, handler=customer_context_tool,
         check_fn=_olo_available, description=TOOL_SCHEMA["description"],
+    )
+    ctx.register_tool(
+        name=PROPOSE_NAME, toolset="olo", schema=PROPOSE_SCHEMA, handler=propose_reply_tool,
+        check_fn=_executor_connected, description=PROPOSE_SCHEMA["description"],
     )
     ctx.register_hook("pre_tool_call", business_agent_guard)

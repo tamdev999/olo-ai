@@ -23,6 +23,7 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import stat
 import struct
 import sys
@@ -109,20 +110,26 @@ class Executor:
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
             protocol.Approve: self._approve,
+            protocol.Reject: self._reject,
             protocol.Execute: self._execute,
             protocol.Status: self._status,
+            protocol.Pending: self._pending,
         }
 
     # ── one request ──────────────────────────────────────────────────────
     def handle(self, frame: bytes, peer_uid: int) -> dict[str, Any]:
         if peer_uid not in self.cfg.allowed_uids:
             store.event(self.db, "peer_refused", peer_uid=peer_uid)
-            return {"ok": False, "error": "peer not authorised for this business"}
+            return {
+                "ok": False,
+                "code": "peer_refused",
+                "error": "peer not authorised for this business",
+            }
         try:
             req = protocol.parse(frame)
         except protocol.ProtocolError as exc:
             store.event(self.db, "request_refused", peer_uid=peer_uid, detail=str(exc))
-            return {"ok": False, "error": f"refused: {exc}"}
+            return {"ok": False, "code": "bad_request", "error": f"refused: {exc}"}
         business = (
             req.draft.business_id
             if isinstance(req, protocol.Propose)
@@ -132,7 +139,11 @@ class Executor:
             store.event(
                 self.db, "cross_business_refused", peer_uid=peer_uid, detail=business
             )
-            return {"ok": False, "error": "this executor serves another business"}
+            return {
+                "ok": False,
+                "code": "other_business",
+                "error": "this executor serves another business",
+            }
         self.db.execute("BEGIN IMMEDIATE")
         try:
             out = self._handlers[type(req)](req, peer_uid)
@@ -146,6 +157,7 @@ class Executor:
         self,
         request_id: str,
         peer_uid: int,
+        code: str,
         why: str,
         *,
         final_from: tuple[str, ...] = (),
@@ -161,13 +173,52 @@ class Executor:
         store.event(
             self.db, "refused", request_id=request_id, peer_uid=peer_uid, detail=why
         )
-        return {"ok": False, "error": f"refused: {why}", "request_id": request_id}
+        return {
+            "ok": False,
+            "code": code,
+            "error": f"refused: {why}",
+            "request_id": request_id,
+        }
+
+    def _operator(
+        self, request_id: str, operator: str, passphrase: str, peer_uid: int
+    ) -> Optional[dict[str, Any]]:
+        """None when *operator* may decide for this business, else the refusal."""
+        if store.verify_operator(self.db, self.cfg.business_id, operator, passphrase):
+            return None
+        store.event(
+            self.db,
+            "approval_denied",
+            request_id=request_id,
+            actor=operator,
+            peer_uid=peer_uid,
+        )
+        return {
+            "ok": False,
+            "code": "denied",
+            "error": "refused: operator not authorised",
+            "request_id": request_id,
+        }
+
+    @staticmethod
+    def _closed(row: sqlite3.Row) -> str:
+        return f"state {row['state']}" + (f"; {row['result']}" if row["result"] else "")
 
     def _propose(self, req: protocol.Propose, peer_uid: int) -> dict[str, Any]:
         request_id = "req_" + secrets.token_hex(16)
         action = req.draft.action(request_id)
         digest = req.draft.action_hash(request_id)
         now = store._iso(store.now_utc())
+        # A revision replaces what the operator has not approved yet: an approval is only ever
+        # for the one revision it names.
+        earlier = [
+            r["request_id"]
+            for r in self.db.execute(
+                "SELECT request_id FROM requests WHERE state='proposed'"
+                " AND json_extract(action_json, '$.commitment_id')=?",
+                (req.draft.commitment_id,),
+            )
+        ]
         self.db.execute(
             "INSERT INTO requests (request_id, business_id, action_json, action_hash, basis, state,"
             " created_at, updated_at) VALUES (?,?,?,?,?,'proposed',?,?)",
@@ -182,41 +233,51 @@ class Executor:
             ),
         )
         store.event(self.db, "proposed", request_id=request_id, peer_uid=peer_uid)
+        for old in earlier:
+            store.set_state(
+                self.db,
+                old,
+                "superseded",
+                expect=("proposed",),
+                result=f"superseded by {request_id}",
+            )
+            store.event(
+                self.db,
+                "superseded",
+                request_id=old,
+                peer_uid=peer_uid,
+                detail=request_id,
+            )
         return {
             "ok": True,
             "request_id": request_id,
             "action_hash": digest,
             "action": action,
+            "superseded": earlier,
         }
 
     def _approve(self, req: protocol.Approve, peer_uid: int) -> dict[str, Any]:
         row = store.get(self.db, req.request_id)
         if row is None:
-            return self._refuse(req.request_id, peer_uid, "no such request")
-        if not store.verify_operator(
-            self.db, self.cfg.business_id, req.operator, req.passphrase
-        ):
-            store.event(
-                self.db,
-                "approval_denied",
-                request_id=req.request_id,
-                actor=req.operator,
-                peer_uid=peer_uid,
+            return self._refuse(
+                req.request_id, peer_uid, "no_such_request", "no such request"
             )
-            return {
-                "ok": False,
-                "error": "refused: operator not authorised",
-                "request_id": req.request_id,
-            }
+        denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
+        if denied:
+            return denied
         if row["state"] != "proposed":
             return self._refuse(
                 req.request_id,
                 peer_uid,
-                f"not awaiting approval (state {row['state']})",
+                "not_awaiting_approval",
+                f"not awaiting approval ({self._closed(row)})",
             )
         if req.action_hash != row["action_hash"]:
             return self._refuse(
-                req.request_id, peer_uid, "approval names a different action"
+                req.request_id,
+                peer_uid,
+                "different_action",
+                "approval names a different action",
             )
         at, until = store.approval_window(self.cfg.approval_ttl)
         store.set_state(
@@ -238,10 +299,44 @@ class Executor:
         )
         return {"ok": True, "request_id": req.request_id, "expires_at": until}
 
+    def _reject(self, req: protocol.Reject, peer_uid: int) -> dict[str, Any]:
+        row = store.get(self.db, req.request_id)
+        if row is None:
+            return self._refuse(
+                req.request_id, peer_uid, "no_such_request", "no such request"
+            )
+        denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
+        if denied:
+            return denied
+        if not store.set_state(
+            self.db,
+            req.request_id,
+            "rejected",
+            expect=("proposed", "approved"),
+            result=f"rejected by {req.operator}: {req.reason}",
+        ):
+            return self._refuse(
+                req.request_id,
+                peer_uid,
+                "not_open",
+                f"cannot be rejected ({self._closed(row)})",
+            )
+        store.event(
+            self.db,
+            "rejected",
+            request_id=req.request_id,
+            actor=req.operator,
+            peer_uid=peer_uid,
+            detail=req.reason,
+        )
+        return {"ok": True, "request_id": req.request_id, "state": "rejected"}
+
     def _execute(self, req: protocol.Execute, peer_uid: int) -> dict[str, Any]:
         row = store.get(self.db, req.request_id)
         if row is None:
-            return self._refuse(req.request_id, peer_uid, "no such request")
+            return self._refuse(
+                req.request_id, peer_uid, "no_such_request", "no such request"
+            )
         if row["state"] == "executed":
             store.event(
                 self.db,
@@ -257,17 +352,21 @@ class Executor:
             }
         if row["state"] not in ("approved", "claimed"):
             return self._refuse(
-                req.request_id, peer_uid, f"not approved (state {row['state']})"
+                req.request_id,
+                peer_uid,
+                "not_approved",
+                f"not approved ({self._closed(row)})",
             )
         live = ("approved", "claimed")
         if store.expired(row):
             return self._refuse(
-                req.request_id, peer_uid, "approval expired", final_from=live
+                req.request_id, peer_uid, "expired", "approval expired", final_from=live
             )
         if req.basis != row["basis"]:
             return self._refuse(
                 req.request_id,
                 peer_uid,
+                "stale",
                 "ledger changed since approval",
                 final_from=live,
             )
@@ -275,6 +374,7 @@ class Executor:
             return self._refuse(
                 req.request_id,
                 peer_uid,
+                "no_writer",
                 "no draft writer configured (gmail.compose not granted)",
             )
         if row["state"] == "approved":
@@ -288,9 +388,25 @@ class Executor:
         draft_id = self.outbox.find(req.request_id)
         how = "adopted" if draft_id else "created"
         if draft_id is None:
-            draft_id = self.outbox.create(
-                req.request_id, json.loads(row["action_json"])
-            )
+            try:
+                draft_id = self.outbox.create(
+                    req.request_id, json.loads(row["action_json"])
+                )
+            except OSError as exc:
+                store.event(
+                    self.db,
+                    "write_failed",
+                    request_id=req.request_id,
+                    peer_uid=peer_uid,
+                    detail=f"{type(exc).__name__}: {exc.strerror or exc}",
+                )
+                return {
+                    "ok": False,
+                    "code": "write_failed",
+                    "error": "the draft could not be written; the approval stands and"
+                    " execution can be retried until it expires",
+                    "request_id": req.request_id,
+                }
         store.set_state(
             self.db, req.request_id, "executed", expect=("claimed",), result=draft_id
         )
@@ -313,6 +429,7 @@ class Executor:
         if row is None:
             return {
                 "ok": False,
+                "code": "no_such_request",
                 "error": "no such request",
                 "request_id": req.request_id,
             }
@@ -323,7 +440,26 @@ class Executor:
                 (req.request_id,),
             )
         ]
-        return {"ok": True, **store.public(row), "history": history}
+        return {
+            "ok": True,
+            **store.public(row),
+            "action": json.loads(row["action_json"]),
+            "history": history,
+        }
+
+    def _pending(self, req: protocol.Pending, peer_uid: int) -> dict[str, Any]:
+        marks = ",".join("?" * len(store.OPEN_STATES))
+        rows = self.db.execute(
+            f"SELECT * FROM requests WHERE state IN ({marks}) ORDER BY created_at",
+            store.OPEN_STATES,
+        ).fetchall()
+        return {
+            "ok": True,
+            "requests": [
+                {**store.public(r), "action": json.loads(r["action_json"])}
+                for r in rows
+            ],
+        }
 
 
 def _peer_uid(conn: socket.socket) -> int:

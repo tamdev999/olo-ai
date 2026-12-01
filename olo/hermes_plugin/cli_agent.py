@@ -28,9 +28,10 @@ def report(*, apply: bool) -> list[str]:
             print(f"  {line}")
         print("  Re-apply with: hermes olo agent-profile --apply")
     else:
+        offered = agent_profile.surface().get("cli", frozenset())
         print(
             f"olo agent-profile: restricted on {len(agent_profile.platforms())} platforms; "
-            f"the agent is offered only {', '.join(sorted(agent_profile.ALLOWED_TOOLS))}"
+            f"the agent is offered only {', '.join(sorted(offered))}"
         )
     return found
 

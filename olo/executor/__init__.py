@@ -8,7 +8,7 @@ the approval is live and the ledger is as it was when approved.  It never
 sends.  No Gmail write is implemented; the only writer is a local outbox.
 
 Modules:
-    protocol  the four request shapes, validation, the action hash (stdlib only)
+    protocol  the six request shapes, validation, the action hash (stdlib only)
     store     the executor's own database: operator verifiers, requests, events
     outbox    where an approved draft is written (local outbox; no Gmail call)
     server    the socket server: peer uid, validation, approval and state checks
@@ -16,6 +16,7 @@ Modules:
     install   root provisioning: directories, root-owned code copy, systemd unit
     __main__  ``serve`` and ``enroll``
 
-The business side builds a proposal from the ledger in ``olo.draft_action``.
+The business side builds a proposal from the ledger in ``olo.draft_action`` and talks to
+the executor through ``olo.actions`` (the agent's proposal tool, ``hermes olo actions``).
 Design and limits: docs/olo/m4/ACTION_BOUNDARY.md.
 """
