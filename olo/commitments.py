@@ -24,8 +24,11 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
                                   email whose UID names that customer's calendar
                                   event commitment: the event's own revisions
                                   record it (one move is one pending request)
-  stale_revision      skipped     calendar revision older than the one applied
-  recurring_series    skipped     calendar series master (no single date)
+  stale_revision      skipped     calendar revision older than the one applied, or
+                                  an occurrence revision not newer than the
+                                  business's acceptance of its series
+  (recurring_series)  skipped     before A2: a calendar series master; such
+                                  rows are re-queued once (now a commitment)
   rejected            unresolved  evidence failed verification (never written)
   ledger_unresolved   unresolved  no unique, evidenced commitment to update
   ledger_invalid      unresolved  event failed ledger validation
@@ -258,12 +261,15 @@ def reopen_calendar_signals(conn: sqlite3.Connection, source: str, now: str) -> 
 
     Until post-audit batch 3 calendar signals were tracked as 'skipped' and
     never processed; those rows (no outcome recorded) become pending once.
+    Until A2 a recurring series master was skipped as 'recurring_series';
+    it is a commitment now, so those rows become pending once too.
     """
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     conn.execute("BEGIN IMMEDIATE")
     n = conn.execute(
         "UPDATE signal_resolution SET commitment_status='pending', updated_at=?"
-        " WHERE source=? AND commitment_status='skipped' AND commitment_outcome IS NULL"
+        " WHERE source=? AND commitment_status='skipped'"
+        "   AND (commitment_outcome IS NULL OR commitment_outcome='recurring_series')"
         f"   AND signal_id IN (SELECT external_id FROM signals WHERE source=? AND kind IN ({marks}))",
         (now, source, source, *sorted(CALENDAR_EVENT_KINDS))).rowcount
     conn.execute("COMMIT")

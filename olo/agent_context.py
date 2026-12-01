@@ -10,8 +10,19 @@ confirmed date and time, pending customer requests (never confirmed),
 superseded dates.  A calendar meeting the customer changed after the
 business accepted it is 'reschedule_pending' (or 'reacceptance_pending' at
 the same slot): no date is in force, ``previous_slot`` is history and the
-``pending_request`` awaits the business's acceptance.  Hindsight memories are supporting narrative only, every
-one labelled by olo.current_state and grouped so that:
+``pending_request`` awaits the business's acceptance (``previous_slot.version``
+names the agreement that is no longer in force; ``same_slot_as_request``
+says the calendar slot itself did not change).
+
+Recurring meetings.  A ``recurring_series`` entry has no single date: its
+``recurrence`` (olo.series_state) gives the rule, the business's acceptance
+and, within the horizon (``horizon_days``, default 14), each occurrence as
+``in_force``, ``pending``, ``cancelled`` or ``unsettled``.  ``schedule``
+lists every slot in force in the horizon — one-off commitments, series
+occurrences and occurrences Google made events of their own — and
+``warnings`` names two commitments in force at the same start, or a series
+whose occurrences cannot be determined.  Hindsight memories are supporting
+narrative only, every one labelled by olo.current_state and grouped so that:
 
   supporting      agrees with the ledger's current state (versioned provenance)
   no_longer_true  states a superseded date or an earlier version (stale)
@@ -35,6 +46,7 @@ import logging
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 from olo.current_state import (
@@ -50,6 +62,8 @@ from olo.current_state import (
     customer_context,
     customer_state,
 )
+from olo.recurrence import occurrence_instant, window
+from olo.series_state import DEFAULT_HORIZON_DAYS, IN_FORCE, MAX_HORIZON_DAYS
 
 __all__ = ["customer_brief", "resolve_customer"]
 
@@ -64,7 +78,11 @@ _GUIDANCE = (
     "A 'pending_request' is the customer's proposal and is NOT confirmed. "
     "'reschedule_pending' or 'reacceptance_pending' means the customer changed a calendar "
     "meeting and the business has not accepted it: no slot is in force; never present the "
-    "'previous_slot' or the request as scheduled. Memories are "
+    "'previous_slot' or the request as scheduled. A 'recurring_series' has no single date: "
+    "only its 'recurrence.occurrences' marked 'in_force' are scheduled; 'pending' (moved by "
+    "the customer, not accepted), 'cancelled' and 'unsettled' occurrences are not in force. "
+    "'schedule.in_force' lists every slot in force within the horizon; beyond it, or when a "
+    "series' 'coverage' is not 'complete', never infer occurrence dates. Memories are "
     "narrative background: 'no_longer_true' memories describe superseded states and must not "
     "be repeated as current; 'uncertain' items are not facts; 'context' is background that "
     "states no commitment date or status. Business actions are disabled.")
@@ -119,6 +137,7 @@ def _commitment(s: CommitmentState) -> dict:
     sources = sorted({h["source_doc_id"] for h in s.history if h.get("source_doc_id")})
     out = {
         "commitment_id": s.commitment_id,
+        "kind": s.kind,
         "type": s.event_type,
         "key": s.business_key or None,
         "status": s.status,
@@ -131,10 +150,18 @@ def _commitment(s: CommitmentState) -> dict:
                                        if h.get("evidence_state") not in (None, "active")}),
     }
     if s.withdrawn_date:
-        out["previous_slot"] = {"date": s.withdrawn_date, "start": s.withdrawn_start,
-                                "in_force": False,
-                                "why": "the customer changed the calendar event after the "
-                                       "business accepted it; awaiting the business's acceptance"}
+        same = s.status == "reacceptance_pending"
+        out["previous_slot"] = {
+            "date": s.withdrawn_date, "start": s.withdrawn_start, "in_force": False,
+            "version": s.withdrawn_version, "same_slot_as_request": same,
+            "why": (f"the customer changed the calendar event after the business accepted it "
+                    f"(version {s.withdrawn_version}); "
+                    + ("the slot is unchanged but awaits the business's acceptance again"
+                       if same else "the new slot awaits the business's acceptance"))}
+    if s.recurrence is not None:
+        out["recurrence"] = s.recurrence
+    if s.series is not None:
+        out["series"] = s.series
     if s.pending_action:
         out["pending_request"] = {"action": s.pending_action, "date": s.pending_date,
                                   "start": s.pending_start, "by": s.pending_actor,
@@ -152,23 +179,78 @@ def _uncertain_ledger(conn: sqlite3.Connection, contact_id: str) -> list[dict]:
             for u in open_unresolved(conn) if u["contact_id"] == contact_id]
 
 
-def _warnings(current: list[dict]) -> list[str]:
+def _schedule(current: list[dict], now: datetime, days: int) -> dict:
+    """Every slot in force in ``[now, now + days)``: one-off commitments,
+    occurrences Google made events of their own, and series occurrences."""
+    lo, hi = window(now, days)
+    slots: list[dict] = []
+    for c in current:
+        if c["kind"] == "recurring_series":
+            slots += [{"date": o["date"], "start": o["start"], "kind": "series_occurrence",
+                       "type": c["type"], "commitment_id": c["commitment_id"], "key": c["key"],
+                       "original_start": o["original_start"]}
+                      for o in c["recurrence"]["occurrences"]
+                      if o["status"] == IN_FORCE and o.get("via") == "series"]
+        elif c["status"] == "scheduled" and c["date"]:
+            slots.append({"date": c["date"], "start": c["start"], "kind": c["kind"],
+                          "type": c["type"], "commitment_id": c["commitment_id"], "key": c["key"],
+                          **({"series_key": c["series"]["series_key"]} if c.get("series") else {})})
+    kept = []
+    for slot in slots:
+        instant = occurrence_instant(slot["start"] or "")
+        inside = (lo <= instant < hi if instant is not None else
+                  lo.date().isoformat() <= slot["date"] < hi.date().isoformat())
+        if inside:
+            kept.append(slot)
+    kept.sort(key=lambda x: (x["date"], occurrence_instant(x["start"] or "") or lo, x["commitment_id"]))
+    return {"from": lo.isoformat(), "to": hi.isoformat(), "days": days, "in_force": kept}
+
+
+def _warnings(current: list[dict], schedule: dict) -> list[str]:
     by_date: dict[tuple, list[str]] = defaultdict(list)
     for c in current:
         if c["status"] == "scheduled" and c["date"]:
             by_date[(c["type"], c["date"])].append(c["key"] or c["commitment_id"])
-    return [f"{len(ids)} {kind} commitments are on {day} ({', '.join(ids)}): refer to them "
-            "by key or commitment id, never by date alone"
-            for (kind, day), ids in sorted(by_date.items()) if len(ids) > 1]
+    out = [f"{len(ids)} {kind} commitments are on {day} ({', '.join(ids)}): refer to them "
+           "by key or commitment id, never by date alone"
+           for (kind, day), ids in sorted(by_date.items()) if len(ids) > 1]
+    by_slot: dict[str, list[dict]] = defaultdict(list)
+    for slot in schedule["in_force"]:
+        instant = occurrence_instant(slot["start"] or "")
+        if instant is not None:
+            by_slot[instant.isoformat()].append(slot)
+    for when, slots in sorted(by_slot.items()):
+        if len({x["commitment_id"] for x in slots}) > 1:
+            names = "; ".join(f"{x['kind'].replace('_', ' ')} {x['key'] or x['commitment_id']}"
+                              for x in slots)
+            out.append(f"same slot: {len(slots)} commitments are in force at {when} ({names}); "
+                       "the business has accepted both, so check with the business before "
+                       "relying on either")
+    for c in current:
+        rec = c.get("recurrence") or {}
+        if rec and rec["acceptance"]["in_force"] and rec["coverage"] not in ("complete",):
+            out.append(f"recurring series {c['key'] or c['commitment_id']}: "
+                       f"{rec.get('coverage_note', rec['coverage'])}; never assume its dates")
+        for o in rec.get("occurrences", []):
+            if o["status"] == "unsettled":
+                out.append(f"recurring series {c['key'] or c['commitment_id']}: the occurrence "
+                           f"originally at {o['original_start']} is unsettled ({o['note']})")
+    return out
 
 
 def customer_brief(conn: sqlite3.Connection, customer: str, question: str = "", *,
-                   client_factory: Optional[Callable[[str], Any]] = None) -> dict:
+                   client_factory: Optional[Callable[[str], Any]] = None,
+                   now: Optional[datetime] = None,
+                   horizon_days: Optional[int] = None) -> dict:
     """The agent-facing context for one customer (see the module docstring).
 
     ``client_factory(business_id)`` returns this business's Hindsight client;
-    None (projection not set up) omits memories.
+    None (projection not set up) omits memories.  ``horizon_days`` (1 to
+    MAX_HORIZON_DAYS, default 14) bounds recurring occurrences and the
+    schedule from ``now``.
     """
+    now = now or datetime.now(UTC)
+    days = min(max(int(horizon_days or DEFAULT_HORIZON_DAYS), 1), MAX_HORIZON_DAYS)
     who = resolve_customer(conn, customer)
     base = {"authority": "olo commitment ledger (olo.db)", "actions": "disabled",
             "guidance": _GUIDANCE, "identity": who}
@@ -184,7 +266,8 @@ def customer_brief(conn: sqlite3.Connection, customer: str, question: str = "", 
     if client_factory is not None and business and bank:
         try:
             ctx = customer_context(conn, client_factory(business), bank, contact_id,
-                                   question or "commitments, meetings, deliveries and requests")
+                                   question or "commitments, meetings, deliveries and requests",
+                                   now=now, horizon_days=days)
         except Exception as exc:  # health: allow BLE001 -- memory is optional, the ledger is not; logged with traceback
             _log.warning("customer memory unavailable; ledger-only context", exc_info=True)
             memory["status"] = f"unavailable: {type(exc).__name__}"
@@ -198,13 +281,15 @@ def customer_brief(conn: sqlite3.Connection, customer: str, question: str = "", 
                     **({"notes": list(m.notes)} if m.notes else {})})
             memory["excluded_other_scope"] = len(ctx.excluded)
     if states is None:
-        states = tuple(customer_state(conn, contact_id))
+        states = tuple(customer_state(conn, contact_id, now=now, horizon_days=days))
     current = [_commitment(s) for s in states]
+    schedule = _schedule(current, now, days)
     name = conn.execute("SELECT display_name FROM contacts WHERE id=?", (contact_id,)).fetchone()
     return {**base,
             "business": business,
             "customer": {"contact_id": contact_id, "name": name[0] if name else ""},
             "current": current,
             "uncertain_ledger": _uncertain_ledger(conn, contact_id),
-            "warnings": _warnings(current),
+            "schedule": schedule,
+            "warnings": _warnings(current, schedule),
             "memory": memory}

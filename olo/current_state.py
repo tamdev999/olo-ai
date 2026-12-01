@@ -11,7 +11,11 @@ customer:
 * ``current`` — the customer's commitments from the ledger (status, current
   confirmed date and version, earlier dates, any pending customer proposal,
   never confirmed until the business authorises it).  This, and only this,
-  is current operational truth.
+  is current operational truth.  Each is ``one_off``, a ``recurring_series``
+  (no single date: ``recurrence`` holds its rule, acceptance and the
+  occurrences in force, pending or cancelled within the horizon, from
+  olo.series_state) or a ``series_occurrence`` (an occurrence Google made
+  its own event; ``series`` names its series and original slot).
 * ``memories`` — recalled Hindsight memories (restricted to the customer's
   entity tag), each a ``LabelledMemory`` with ``authoritative=False``,
   labelled against the ONE commitment its provenance links it to:
@@ -55,7 +59,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Optional
 
 __all__ = [
@@ -125,6 +129,14 @@ class CommitmentState:
     #: The last confirmed slot when a calendar change withdrew it (not in force).
     withdrawn_date: Optional[str] = None
     withdrawn_start: Optional[str] = None
+    #: The confirmed version whose acceptance the calendar change withdrew.
+    withdrawn_version: Optional[int] = None
+    #: 'one_off' | 'recurring_series' | 'series_occurrence'
+    kind: str = "one_off"
+    #: A recurring series: olo.series_state.series_view (None otherwise).
+    recurrence: Optional[dict] = None
+    #: An occurrence: {"series_key", "series_commitment_id", "original_start"}.
+    series: Optional[dict] = None
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -133,12 +145,16 @@ class CommitmentState:
 
     def known_dates(self) -> set[str]:
         """Every date the ledger holds for this commitment (any version, and
-        the days its versions happened on)."""
+        the days its versions happened on), and a series' occurrence dates
+        in the window."""
         out = {d for d in (self.current_date, self.pending_date, *self.superseded_dates) if d}
         for h in self.history:
             out.update(d for d in (h.get("confirmed_date"), h.get("proposed_date")) if d)
             if h.get("occurred_at"):
                 out.add(str(h["occurred_at"])[:10])
+        for o in (self.recurrence or {}).get("occurrences", []):
+            out.update(d for d in (o.get("date"), o.get("original_date"),
+                                   (o.get("request") or {}).get("date")) if d)
         return out
 
     def version(self, n: int) -> dict:
@@ -192,42 +208,52 @@ def current_truth(context: CustomerContext) -> tuple[CommitmentState, ...]:
     return context.current
 
 
-def customer_state(conn: sqlite3.Connection, contact_id: str) -> list[CommitmentState]:
-    """The customer's commitments, from olo.db."""
+def customer_state(conn: sqlite3.Connection, contact_id: str, *,
+                   now: Optional[datetime] = None,
+                   horizon_days: Optional[int] = None) -> list[CommitmentState]:
+    """The customer's commitments, from olo.db.  A recurring series lists its
+    occurrences in ``[now, now + horizon_days)`` (olo.series_state)."""
     from olo.ledger import PROVIDER_SOURCE_KINDS, get_all_versions, get_current_state
     from olo.message_state import message_states
+    from olo.series_state import (
+        DEFAULT_HORIZON_DAYS,
+        occurrence_links,
+        series_commitments,
+        series_view,
+    )
 
+    now = now or datetime.now(UTC)
+    days = horizon_days or DEFAULT_HORIZON_DAYS
     mailbox = message_states(conn)
+    series_ids, occurrences = series_commitments(conn), occurrence_links(conn)
     out: list[CommitmentState] = []
     for (cid,) in conn.execute(
             "SELECT id FROM commitments WHERE contact_id=? ORDER BY created_at, id", (contact_id,)):
         st = get_current_state(conn, cid) or {}
         versions = get_all_versions(conn, cid)
-        current = st.get("scheduled_date")
-        earlier = set()
-        for v in versions:
-            if v["is_confirmed"] and v["version"] != st.get("version"):
-                earlier.update(d for d in (v["confirmed_date"], v["prior_confirmed_date"]) if d)
-        if st.get("status") == "cancelled" and st.get("prior_confirmed_date"):
-            earlier.add(st["prior_confirmed_date"])
-        if st.get("withdrawn_date"):
-            earlier.add(st["withdrawn_date"])
-        earlier.discard(current)
+        kind = ("recurring_series" if cid in series_ids else
+                "series_occurrence" if cid in occurrences else "one_off")
+        current = st.get("scheduled_date") if kind != "recurring_series" else None
         via = st.get("pending_source_kind")
         out.append(CommitmentState(
             commitment_id=cid, event_type=st.get("event_type") or "",
             business_key=st.get("business_key"), status=st.get("status"),
             current_date=current, current_version=st.get("version"),
-            superseded_dates=tuple(sorted(earlier)),
+            superseded_dates=_superseded_dates(st, versions, current),
             pending_action=st.get("pending_action"),
             pending_date=st.get("pending_proposed_date"),
-            current_start=st.get("scheduled_start"),
+            current_start=st.get("scheduled_start") if kind != "recurring_series" else None,
             pending_start=st.get("pending_proposed_start"),
             pending_actor=st.get("pending_actor_role"),
             pending_via=(None if not via else
                          "calendar" if via in PROVIDER_SOURCE_KINDS else "message"),
             withdrawn_date=st.get("withdrawn_date"),
             withdrawn_start=st.get("withdrawn_start"),
+            withdrawn_version=st.get("version") if st.get("withdrawn_date") else None,
+            kind=kind,
+            recurrence=(series_view(conn, cid, st, contact_id, now, days)
+                        if kind == "recurring_series" else None),
+            series=_series_ref(conn, contact_id, occurrences.get(cid)),
             history=tuple({**{k: v[k] for k in ("version", "actor_role", "action",
                                                  "confirmed_date", "confirmed_start",
                                                  "proposed_date", "is_confirmed",
@@ -237,6 +263,35 @@ def customer_state(conn: sqlite3.Connection, contact_id: str) -> list[Commitment
                            "evidence_state": _evidence_state(v["source_doc_id"], mailbox)}
                           for v in versions)))
     return out
+
+
+def _superseded_dates(st: dict, versions: list[dict], current: Optional[str]) -> tuple[str, ...]:
+    """Dates of earlier agreements that are no longer on the calendar.
+
+    A date still held — the one in force, or the slot of an open request
+    (the same slot awaiting re-acceptance after a calendar change) — is not
+    superseded even when an earlier agreement used it: ``withdrawn_*`` and
+    the version history say which agreement is no longer in force."""
+    earlier = set()
+    for v in versions:
+        if v["is_confirmed"] and v["version"] != st.get("version"):
+            earlier.update(d for d in (v["confirmed_date"], v["prior_confirmed_date"]) if d)
+    if st.get("status") == "cancelled" and st.get("prior_confirmed_date"):
+        earlier.add(st["prior_confirmed_date"])
+    if st.get("withdrawn_date"):
+        earlier.add(st["withdrawn_date"])
+    # A series' first date stays its agreement's date while scheduled.
+    earlier -= {current, st.get("scheduled_date"), st.get("pending_proposed_date")}
+    return tuple(sorted(d for d in earlier if d))
+
+
+def _series_ref(conn: sqlite3.Connection, contact_id: str,
+                link: Optional[tuple[str, str]]) -> Optional[dict]:
+    if link is None:
+        return None
+    from olo.calendar_commitments import series_commitment
+    return {"series_key": link[0], "original_start": link[1],
+            "series_commitment_id": series_commitment(conn, contact_id, link[0])}
 
 
 def _evidence_state(source_doc_id: Optional[str], mailbox: dict[str, str]) -> str:
@@ -516,12 +571,14 @@ def _label(results: list[dict], states: list[CommitmentState], ent_tag: str,
 
 
 def customer_context(conn: sqlite3.Connection, client: Any, bank_id: str, contact_id: str,
-                     query: str, *, types: Optional[list[str]] = None) -> CustomerContext:
+                     query: str, *, types: Optional[list[str]] = None,
+                     now: Optional[datetime] = None,
+                     horizon_days: Optional[int] = None) -> CustomerContext:
     """Ledger state, then the customer's recalled memories, each labelled
     against its own commitment.  Recall is restricted to the customer's
     entity tag; anything else returned is excluded and reported."""
     ent_tag = f"ent:{contact_id}"
-    states = customer_state(conn, contact_id)
+    states = customer_state(conn, contact_id, now=now, horizon_days=horizon_days)
     reply = client.recall(query, bank_id=bank_id, types=types, tags=[ent_tag],
                           tags_match="all_strict", include_source_facts=True) or {}
     source_docs = {fid: (f or {}).get("document_id")

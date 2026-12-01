@@ -303,6 +303,10 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
         ).fetchall()
     except sqlite3.OperationalError:
         return []                      # ledger not initialised yet
+    from olo.series_state import series_commitments
+    # A recurring series has no single date: its first slot is not "the"
+    # meeting date, and its occurrences are computed from olo.db only.
+    series = series_commitments(conn)
     items: list[dict] = []
     for c in commitments:
         cid, contact, event_type, key = c[0], c[1], c[2], c[3]
@@ -355,8 +359,10 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
                 f"Commitment ledger state (authoritative record: olo.db).\n"
                 f"Commitment {cid} · {event_type} · key {key or 'none'} · customer {contact}.\n"
                 f"Status as of version {version}: {status}"
-                + (f", date {date}" if date else ", no scheduled date")
+                + (f", recurring series, first occurrence {date}" if date and cid in series
+                   else f", date {date}" if date else ", no scheduled date")
                 + (f" at {start}" if date and start else "")
+                + ("; which occurrences are in force is read from olo.db" if cid in series else "")
                 + (f" (cancelled date {prior})" if cancelled and prior else "")
                 + f".\nVersion {version}: {action} by {actor} at {occurred}; {supersedes}.\n"
                 f"Supporting documents: {', '.join(supporting) or 'none'}."

@@ -437,11 +437,56 @@ own invitation email for such an event is not applied a second time
 confirmed slot. Only a date-and-time move was observed live; time-only, same-day
 and other edits are handled by the same rule but were not observed.
 
-**Recurring series (not covered).** An accepted recurring series has no single
-date, so it is not a dated commitment, and only its individually moved or
-cancelled occurrences become commitments. A regular accepted recurring meeting
-therefore does not appear in the customer context. This is a known gap (pre-M4
-A2, deferred); see `docs/olo/m3/A2_RECURRENCE_PROBE_PLAN.md`.
+In the same-slot case `superseded_dates` does not list the slot (it is still on
+the calendar, awaiting re-acceptance); `previous_slot.version` names the
+agreement no longer in force and `previous_slot.same_slot_as_request` is true.
+
+### Calendar Commitments: Recurring Series (A2)
+
+The A2 probe (2026-11-30, archive `m3_calendar_live_a1_a2`) observed: the
+business accepting a series master made every ordinary occurrence accepted;
+moving one occurrence produced its own event (`recurringEventId`,
+`originalStartTime`, `sequence` 1) and reset the business's response on that
+occurrence only; ending a series early (RRULE `UNTIL`) kept the business's
+acceptance and removed later dates with no cancellation events; a continuation
+created as a new series had its own id and `iCalUID` and needed its own
+acceptance; a cancelled occurrence arrived as a full resource, and accepting its
+series later flipped its response to `accepted` while it stayed cancelled.
+
+Olo's model:
+
+* An accepted series master is **one** ledger commitment (the recurring
+  agreement), marked by the alias `recurring:<key>`. Acceptance commits it; a
+  cancelled or declined master cancels it; a withdrawn acceptance makes it
+  `reschedule_pending`/`reacceptance_pending` (no occurrence in force); a rule
+  change the business's acceptance covers is a `reaffirm` citing the new rule.
+  No version is written per ordinary occurrence.
+* An occurrence Google returns as its own event, while the customer's series is
+  accepted and its rule produces the occurrence's original slot, starts its own
+  commitment with a `commit` at that slot (cited to the series acceptance), then
+  follows the single-event table above: moved and unaccepted is
+  `reschedule_pending` with the original slot as history; accepted at its new
+  slot is `confirm_change`; cancelled is `cancel`. A series that is not accepted
+  covers nothing: its occurrences commit only if the business accepts them.
+* `olo_customer_context` expands the rule of the series' version in force at
+  read time, within `horizon_days` (default 14, at most 90; a tool argument).
+  Each occurrence is `in_force`, `pending`, `cancelled` or `unsettled` (Google
+  changed it and the ledger has not applied that revision: never in force).
+  `schedule.in_force` lists every slot in force in the horizon (one-off,
+  occurrence and series), and `warnings` flags two commitments in force at the
+  same start.
+* Expansion uses `dateutil.rrule` (python-dateutil, already pinned in `uv.lock`
+  through the core `croniter` dependency) in the series' own time zone, so DST
+  keeps the local time. A rule it cannot read with certainty (a sub-daily
+  frequency, `COUNT` with `UNTIL`, a non-positive `INTERVAL`, `EXRULE`, an
+  `RDATE` with `TZID`, no time zone) is reported as `coverage:
+  unsupported_rule` with no occurrence listed.
+
+Not observed live: the business re-accepting a single moved occurrence (handled
+by the single-event rule and tested offline), Google's web "this and following"
+(only the API form was exercised), and deletion of a whole series through
+incremental sync. Databases written before A2 re-queue their skipped series
+masters (`recurring_series`) once.
 
 ### Purging Full Content
 

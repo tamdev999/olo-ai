@@ -16,7 +16,9 @@ TOOL_SCHEMA = {
     "description": (
         "Read Olo's authoritative business context for one customer: the commitment ledger's "
         "current commitments (status, confirmed date and start time, pending customer requests, "
-        "superseded dates), events awaiting an operator, and labelled supporting memories. "
+        "superseded dates), accepted recurring meetings with their occurrences in the horizon, "
+        "the slots in force and same-slot warnings, events awaiting an operator, and labelled "
+        "supporting memories. "
         "Read-only: it never contacts the customer or changes anything."
     ),
     "parameters": {
@@ -31,6 +33,13 @@ TOOL_SCHEMA = {
                 "type": "string",
                 "description": "Optional: what you want to know; used to recall supporting "
                                "memories. Commitments are always included.",
+            },
+            "horizon_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 90,
+                "description": "Optional: how many days ahead to list recurring occurrences and "
+                               "the schedule (default 14).",
             },
         },
         "required": ["customer"],
@@ -62,6 +71,14 @@ def _hindsight_factory():
     return factory
 
 
+def _horizon(raw: object) -> int | None:
+    """The tool's horizon_days, or None (default) when absent or not a number."""
+    try:
+        return int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def customer_context_tool(args: dict, **_kw) -> str:
     """Tool handler: the customer brief as JSON (read-only connection)."""
     import sqlite3
@@ -76,7 +93,8 @@ def customer_context_tool(args: dict, **_kw) -> str:
     try:
         brief = customer_brief(conn, str(args.get("customer") or ""),
                                str(args.get("question") or ""),
-                               client_factory=_hindsight_factory())
+                               client_factory=_hindsight_factory(),
+                               horizon_days=_horizon(args.get("horizon_days")))
     finally:
         conn.close()
     return json.dumps(brief, default=str)

@@ -321,9 +321,18 @@ def _series(ctx: Ctx, tag: str) -> list[dict]:
 
 
 def c5(ctx):
-    outcomes = _outcomes(ctx, _series(ctx, "C5"))
-    return ("recurring_series" in outcomes and "applied" in outcomes and "no_commitment" in outcomes,
-            {"outcomes": outcomes})
+    """A2: the business's series is one commitment, and each moved or
+    cancelled occurrence applies to its own commitment (never another's)."""
+    sigs = _series(ctx, "C5")
+    outcomes = _outcomes(ctx, sigs)
+    master = [o for s, o in zip(sigs, outcomes) if not s["payload"].get("recurring_event_id")]
+    occurrences = [(s, o) for s, o in zip(sigs, outcomes) if s["payload"].get("recurring_event_id")]
+    states = {_event_key(s): (_versions_for_key(ctx, _event_key(s)) or [{}])[-1].get("action")
+              for s, _ in occurrences}
+    ok = ("applied" in master and len(states) >= 2
+          and all(o == "applied" for _, o in occurrences)
+          and "cancel" in states.values() and "confirm_change" in states.values())
+    return ok, {"outcomes": outcomes, "occurrence_last_actions": sorted(map(str, states.values()))}
 
 
 def c6(ctx):

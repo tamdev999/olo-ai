@@ -71,7 +71,7 @@ Record what Google actually returned (`phase_b_observations.json`, redacted: has
 | C2 | Move it to another day; then to another time on the same day | `confirm_change` (new date); `confirm_change` (same date, new `confirmed_start`) | `updated` ordering; offsets |
 | C3 | Change only the title or description; add a second invitee from the business's own domain | `no_change` | — |
 | C4 | Customer invites the business; business does not respond, then accepts, then declines | `no_commitment` → `commit` → `cancel` | `attendees[self].responseStatus` |
-| C5 | Weekly recurring meeting; move one occurrence; cancel another | Series `recurring_series`; moved occurrence is its own commitment; cancelled occurrence is `no_commitment` | `recurringEventId` / `originalStartTime` shapes |
+| C5 | Weekly recurring meeting; move one occurrence; cancel another | Since A2: the series is one commitment (`applied`); the moved occurrence's commitment ends in `confirm_change`, the cancelled one's in `cancel` (before A2: series `recurring_series`, cancelled occurrence `no_commitment`) | `recurringEventId` / `originalStartTime` shapes |
 | C6 | Delete an event | The deletion stub inherits the customer; `cancel` | The minimal stub shape in incremental sync |
 | C7 | Expire the sync token (stored-token rewrite, as in the M2b failure stage) | 410 then full resync; nothing duplicated | 410 behaviour |
 | C8 | 300 events (an import) | Paginated; every calendar still synced each run | — |

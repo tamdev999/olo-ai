@@ -35,7 +35,6 @@ One revision against the commitment's current ledger state:
   ====================================  =========================================
   revision                              ledger
   ====================================  =========================================
-  recurring series master               recurring_series (no single date)
   older than the last applied revision  stale_revision (never rolls back)
   cancelled, or declined                cancel (prior = last confirmed date), or
                                         no_commitment / no_change when nothing
@@ -52,6 +51,8 @@ One revision against the commitment's current ledger state:
   bound, same date and start time       no_change
   bound, new start time, same day       confirm_change (confirmed_start changes)
   bound, new date                       confirm_change (prior = old date)
+  series master, bound, same first      reaffirm when its recurrence rule
+  slot                                  changed, else no_change
   ====================================  =========================================
 
 Provenance.  Acceptance, decline and the business's own events are the
@@ -71,16 +72,43 @@ recorded from email for the same customer is left unresolved for an
 operator: the same date alone neither links them nor justifies a second
 commitment.
 
-Recurring series.  A series master has no single date, so it is not a dated
-commitment.  Google returns each moved or cancelled occurrence as its own
-event (``recurringEventId`` + ``originalStartTime``), tracked as its own
-commitment under the occurrence's id.  A series and all its occurrences share
-one iCalendar UID (confirmed against live Google, 2026-11-27), so for them
-the UID names the series, not a meeting: it never links or aliases a
-recurring revision, and cancelling or moving one occurrence cannot reach
-another's commitment.  The occurrence's place in its series is recorded
-apart, as the alias ``series:<series key>@<original start>`` (basis
-``series_occurrence``), which no matcher consults.
+Recurring series (A2; live Google probe 2026-11-30).  A series master is one
+commitment, the recurring agreement, keyed by the series' event id and
+marked by the alias ``recurring:<key>`` (basis ``recurring_series``).  It
+follows the table above with the series' first slot as its date: the
+business's acceptance of the master commits it (Google marked every ordinary
+occurrence accepted with it), a cancelled or declined master cancels it, and
+a master whose acceptance Google withdrew is the customer's pending request.
+A bound master whose recurrence rule changed (shortening the series kept the
+business's acceptance live) is a ``reaffirm``: its evidence names the new
+rule.  The ledger never holds a version per occurrence; olo.series_state
+expands the rule of the version in force, at read time, in a bounded window.
+
+Google returns each moved or cancelled occurrence as its own event
+(``recurringEventId`` + ``originalStartTime``), tracked as its own commitment
+under the occurrence's id.  When the customer's series commitment is in force
+and its current rule produces the occurrence's original slot, that
+occurrence was already the business's commitment: its record starts with a
+``commit`` at the original slot, cited to the series acceptance
+(``<series version document>#<original start>``), and the occurrence's own
+revision then applies like any event's — moved without the business's
+response is ``reschedule_pending`` with the original slot history, accepted at
+its new slot is ``confirm_change``, cancelled is ``cancel``.  An occurrence
+revision not newer than the business's current acceptance of the series is
+not applied (stale_revision): Google re-sends occurrences with a later
+acceptance, and until then the read view shows the occurrence unsettled,
+never in force.  Each new acceptance of a series re-queues its occurrence
+revisions that found no commitment.
+
+A series and all its occurrences share one iCalendar UID (confirmed against
+live Google, 2026-11-27), so for them the UID names the series, not a
+meeting: it never links or aliases a recurring revision, and cancelling or
+moving one occurrence cannot reach another's commitment.  The occurrence's
+place in its series is recorded apart, as the alias ``series:<series
+key>@<original start>`` (basis ``series_occurrence``), which no matcher
+consults.  A new series created to continue another (Google's "this and
+following" through the API) has its own id and UID and nothing links it to
+the first: it needs its own acceptance.
 
 Ordering.  Revisions apply in Google's ``updated`` order: an older revision
 arriving after a newer one (a full resync after an expired sync token,
@@ -99,7 +127,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Optional
 
 from olo.ledger import (
@@ -113,6 +141,7 @@ from olo.ledger import (
     add_alias,
     alias_target,
     apply_event,
+    get_all_versions,
     get_current_state,
     record_unresolved,
     settle_unresolved,
@@ -132,6 +161,14 @@ __all__ = [
 ]
 
 CALENDAR_EVENT_KINDS: frozenset[str] = PROVIDER_SOURCE_KINDS
+
+#: Marks a commitment as a recurring series: alias ``recurring:<key>``.
+SERIES_ALIAS_PREFIX = "recurring:"
+SERIES_BASIS = "recurring_series"
+#: Records an occurrence's place in its series (never matched).
+OCCURRENCE_BASIS = "series_occurrence"
+
+_EPOCH = datetime.min.replace(tzinfo=UTC)
 
 OUTCOME_APPLIED = "applied"
 OUTCOME_NO_CHANGE = "no_change"
@@ -184,6 +221,7 @@ class Revision:
     series_key: str = ""            # the series' key, for an occurrence of one
     original_start: str = ""        # the occurrence's original slot, as Google gave it
     organiser: str = ""             # business | customer | "" (not in this revision)
+    recurrence: tuple[str, ...] = ()  # a series master's RFC 5545 lines
 
     @property
     def doc_id(self) -> str:
@@ -210,6 +248,8 @@ class Current:
     start: Optional[str] = None     # its start time, when known
     #: (date, start) of the calendar revision awaiting acceptance, if any
     revision: Optional[tuple[str, Optional[str]]] = None
+    #: a series' recurrence lines in its version in force (None: unknown)
+    recurrence: Optional[tuple[str, ...]] = None
 
     @property
     def held(self) -> bool:
@@ -276,6 +316,7 @@ def read_revision(doc: dict, calendar_id: str) -> Revision:
         series_key=event_key(calendar_id, series_id) if series_id else "",
         original_start=str(original.get("dateTime") or original.get("date") or ""),
         organiser=("business" if organiser_self else "customer") if named else "",
+        recurrence=tuple(str(x) for x in doc.get("recurrence") or []),
     )
 
 
@@ -293,10 +334,6 @@ def _start_time(when: object) -> Optional[str]:
 
 def decide(rev: Revision, cur: Optional[Current]) -> Step:
     """The ledger step for one revision (see the module table)."""
-    if rev.series:
-        return Step(OUTCOME_RECURRING_SERIES,
-                    "a recurring series has no single date; its moved or cancelled "
-                    "occurrences are tracked individually")
     if rev.updated is None:
         return Step(OUTCOME_NO_INPUT, "revision has no valid 'updated' time to order it by")
     if cur is not None and cur.latest is not None and utc_instant(rev.updated) < cur.latest:
@@ -327,6 +364,10 @@ def decide(rev: Revision, cur: Optional[Current]) -> Step:
             return Step(OUTCOME_APPLIED, "the business accepted the event again at its "
                         "last confirmed slot", action="reaffirm", confirmed_date=rev.date,
                         confirmed_start=rev.start)
+        if rev.series and cur.recurrence is not None and cur.recurrence != rev.recurrence:
+            return Step(OUTCOME_APPLIED, "the series' recurrence rule changed and the business's "
+                        f"acceptance stands ({'; '.join(rev.recurrence) or 'no rule'})",
+                        action="reaffirm", confirmed_date=rev.date, confirmed_start=rev.start)
         return Step(OUTCOME_NO_CHANGE,
                     "revision does not change the meeting's date or time "
                     "(attendees, title or notes only)")
@@ -365,7 +406,7 @@ def _withdrawn(rev: Revision, cur: Current) -> Step:
                 proposed_date=rev.date, proposed_start=rev.start)
 
 
-def _current(conn: sqlite3.Connection, commitment_id: str) -> Current:
+def _current(conn: sqlite3.Connection, commitment_id: str, *, series: bool = False) -> Current:
     state = get_current_state(conn, commitment_id) or {}
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     instants = [utc_instant(r[0]) for r in conn.execute(
@@ -377,7 +418,115 @@ def _current(conn: sqlite3.Connection, commitment_id: str) -> Current:
                    state.get("withdrawn_date") if withdrawn else state.get("scheduled_date"),
                    max(instants) if instants else None,
                    state.get("withdrawn_start") if withdrawn else state.get("scheduled_start"),
-                   (state["revision_date"], state.get("revision_start")) if withdrawn else None)
+                   (state["revision_date"], state.get("revision_start")) if withdrawn else None,
+                   _rule_in_force(conn, state) if series else None)
+
+
+def _rule_in_force(conn: sqlite3.Connection, state: dict) -> Optional[tuple[str, ...]]:
+    doc = version_document(conn, state.get("notes") or "")
+    return None if doc is None else tuple(str(x) for x in doc.get("recurrence") or [])
+
+
+def version_document(conn: sqlite3.Connection, notes: str) -> Optional[dict]:
+    """The calendar event resource a ledger version cites (its notes,
+    ``sig:<signal>``), or None when it cites no stored signal."""
+    if not notes.startswith("sig:"):
+        return None
+    row = conn.execute("SELECT source, payload FROM signals WHERE external_id=? ORDER BY id LIMIT 1",
+                       (notes[4:],)).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row[1]) if isinstance(row[1], str) else (row[1] or {})
+    return _event_document(conn, row[0], payload) or _document_from_payload(payload)
+
+
+def acceptance_in_force(versions: list[dict]) -> Optional[dict]:
+    """The version that began the business's current, uninterrupted
+    acceptance (no cancellation and no withdrawn calendar acceptance since),
+    or None when no acceptance is in force."""
+    since: Optional[dict] = None
+    for v in sorted(versions, key=lambda v: (utc_instant(v["occurred_at"]) or _EPOCH, v["version"])):
+        ended = v["is_confirmed"] and v["action"] == "cancel"
+        withdrawn = v["action"] == "request_change" and v["source_kind"] in PROVIDER_SOURCE_KINDS
+        if ended or withdrawn:
+            since = None
+        elif v["is_confirmed"] and since is None:
+            since = v
+    return since
+
+
+@dataclass(frozen=True)
+class SeriesCover:
+    """The customer's series acceptance that covers one occurrence."""
+    commitment_id: str
+    acceptance: dict          # the ledger version that began the acceptance in force
+
+
+def series_commitment(conn: sqlite3.Connection, contact_id: str, series_key: str) -> Optional[str]:
+    row = conn.execute("SELECT id FROM commitments WHERE contact_id=? AND event_type='meeting'"
+                       " AND business_key=?", (contact_id, series_key)).fetchone()
+    return row[0] if row else None
+
+
+def _series_cover(conn: sqlite3.Connection, rev: Revision, contact_id: str) -> Optional[SeriesCover]:
+    """The series acceptance covering *rev*'s original slot: the customer's
+    series commitment is scheduled and its rule in force produces that slot."""
+    from olo.recurrence import read_series
+    if not rev.series_key or not rev.original_start or rev.original_date is None:
+        return None
+    cid = series_commitment(conn, contact_id, rev.series_key)
+    state = get_current_state(conn, cid) if cid else None
+    if not state or state.get("status") != STATUS_SCHEDULED:
+        return None
+    acceptance = acceptance_in_force(get_all_versions(conn, cid))
+    doc = version_document(conn, state.get("notes") or "")
+    if acceptance is None or doc is None:
+        return None
+    rule = read_series(doc)
+    if rule.error or not rule.includes(rev.original_start):
+        return None
+    return SeriesCover(cid, acceptance)
+
+
+def _covered_commit(rev: Revision, cover: SeriesCover, contact_id: str) -> LedgerEvent:
+    """The occurrence's original slot, as the series acceptance bound it."""
+    a = cover.acceptance
+    return LedgerEvent(
+        event_type="meeting", contact_id=contact_id, business_key=rev.key,
+        source_doc_id=f"{a['source_doc_id']}#{rev.original_start}", source_kind=a["source_kind"],
+        occurred_at=a["occurred_at"], actor_role="business", action="commit",
+        confirmed_date=rev.original_date, thread_id=rev.key, notes=a["notes"],
+        confirmed_start=_start_time({"dateTime": rev.original_start}))
+
+
+def _not_after_acceptance(rev: Revision, cover: SeriesCover) -> bool:
+    """*rev* cannot tell the occurrence's state under the acceptance in force.
+
+    An occurrence revision older than the acceptance predates it; one at the
+    same instant that is neither accepted nor ended would be outranked by
+    the acceptance it coincides with (the ledger orders a pending request
+    after a confirmed version only when it is newer)."""
+    inst, since = utc_instant(rev.updated), utc_instant(cover.acceptance["occurred_at"])
+    if inst is None or since is None or inst < since:
+        return True
+    return inst == since and not (rev.bound or rev.declined or rev.status == "cancelled")
+
+
+def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_id: str,
+                               now: str, why: str) -> int:
+    """Re-queue this customer's revisions of the series' occurrences that
+    found no commitment, so a new acceptance of the series decides them."""
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    return conn.execute(
+        "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
+        " commitment_reason='re-queued: ' || ?"
+        " WHERE contact_id=? AND commitment_outcome IN (?, ?) AND signal_id IN ("
+        f"   SELECT external_id FROM signals WHERE kind IN ({marks})"
+        "    AND json_extract(payload, '$.recurring_event_id')=?"
+        "    AND json_extract(payload, '$.calendar_id')=?)",
+        (now, why, contact_id, OUTCOME_NO_COMMITMENT, OUTCOME_STALE,
+         *sorted(CALENDAR_EVENT_KINDS), payload.get("event_id"), payload.get("calendar_id"))
+    ).rowcount
 
 
 def _owners(conn: sqlite3.Connection, rev: Revision) -> list[tuple[str, str, str]]:
@@ -506,6 +655,46 @@ def _document_from_payload(payload: dict) -> dict:
     }
 
 
+def _cover_occurrence(conn: sqlite3.Connection, rev: Revision, contact_id: str,
+                      now: str) -> tuple[Optional[str], Optional[Step]]:
+    """``(commitment, step)`` for an occurrence with no commitment of its own.
+
+    When the customer's accepted series covers its original slot, the
+    occurrence's commitment is created there (the series acceptance bound
+    it) and returned; a revision that cannot tell the occurrence's state
+    under that acceptance gets a stale step.  ``(None, None)``: no series
+    covers it, and it is decided as an event of its own."""
+    cover = _series_cover(conn, rev, contact_id)
+    if cover is None:
+        return None, None
+    if _not_after_acceptance(rev, cover):
+        return None, Step(
+            OUTCOME_STALE, f"this revision of an occurrence of series {rev.series_key} is not "
+            f"newer than the business's acceptance in force "
+            f"({cover.acceptance['source_doc_id']}); a later revision of the occurrence decides it")
+    event = _covered_commit(rev, cover, contact_id)
+    if waiting_on(conn, event):
+        return None, None
+    applied = apply_event(conn, event, recorded_at=now)
+    if applied.outcome != OutcomeKind.CREATED or not applied.commitment_id:
+        return None, None
+    add_alias(conn, f"series:{rev.series_key}@{rev.original_start}", applied.commitment_id,
+              OCCURRENCE_BASIS, event.source_doc_id, now)
+    return applied.commitment_id, None
+
+
+def _series_applied(conn: sqlite3.Connection, rev: Revision, step: Step, commitment_id: str,
+                    payload: dict, contact_id: str, now: str) -> str:
+    """Mark the series commitment; a new acceptance re-queues the occurrence
+    revisions that found no commitment.  Returns a note for the reason."""
+    add_alias(conn, f"{SERIES_ALIAS_PREFIX}{rev.key}", commitment_id, SERIES_BASIS, rev.doc_id, now)
+    if step.action not in ("commit", "reaffirm", "confirm_change"):
+        return ""
+    n = requeue_series_occurrences(conn, payload, contact_id, now,
+                                   f"series {rev.key} accepted ({rev.doc_id})")
+    return f"; re-queued {n} occurrence revision(s) of the series" if n else ""
+
+
 def process_calendar_signal(
     conn: sqlite3.Connection,
     source: str,
@@ -539,11 +728,21 @@ def process_calendar_signal(
         linked = mine is not None and _named(conn, mine) != rev.key
         if linked:
             add_alias(conn, rev.key, mine, "provider_key", rev.doc_id, now)
-        step = decide(rev, _current(conn, mine) if mine else None)
+        early: Optional[Step] = None
+        covered = False
+        if mine is None and not others and rev.series_key:
+            mine, early = _cover_occurrence(conn, rev, contact_id, now)
+            covered = mine is not None
+        step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
         commitment_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
         version: Optional[int] = None
         reason = step.reason
         outcome = step.outcome
+        if covered:
+            reason = (f"the business's acceptance of series {rev.series_key} covered the "
+                      f"occurrence's original slot {rev.original_start} (recorded as v1); {reason}")
+            if step.outcome == OUTCOME_NO_CHANGE:
+                outcome, version = OUTCOME_APPLIED, 1
         if step.action is not None:
             event = LedgerEvent(
                 event_type="meeting", contact_id=contact_id, business_key=rev.key,
@@ -558,7 +757,8 @@ def process_calendar_signal(
             )
             waits = waiting_on(conn, event) if mine is None else []
             clash = (_same_day_from_another_source(conn, contact_id, step.confirmed_date)
-                     if mine is None and step.action == "commit" and not waits else [])
+                     if mine is None and step.action == "commit" and not waits
+                     and not rev.series else [])
             if waits:
                 # An earlier revision of this event is still undecided.
                 reason = (f"an earlier revision of {rev.key} awaits an operator "
@@ -597,7 +797,10 @@ def process_calendar_signal(
                 if (commitment_id and rev.series_key and rev.original_start
                         and outcome == OUTCOME_APPLIED):
                     add_alias(conn, f"series:{rev.series_key}@{rev.original_start}",
-                              commitment_id, "series_occurrence", rev.doc_id, now)
+                              commitment_id, OCCURRENCE_BASIS, rev.doc_id, now)
+                if commitment_id and rev.series and outcome == OUTCOME_APPLIED:
+                    reason += _series_applied(conn, rev, step, commitment_id, payload,
+                                              contact_id, now)
         record(conn, source, signal_id, STATUS_OF[outcome], outcome, reason, now,
                commitment_id=commitment_id, version=version, attempted=False)
         conn.execute("COMMIT")

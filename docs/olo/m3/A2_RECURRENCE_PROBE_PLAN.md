@@ -1,6 +1,9 @@
 # A2: recurring-series coverage (deferred) and a bounded Google probe
 
-Status: not implemented and not accepted. This plan needs its own approval.
+Status: superseded. The probe ran on 2026-11-30 (archive
+`m3_calendar_live_a1_a2`) and A2 is implemented: see `docs/olo/GOOGLE.md`,
+"Calendar Commitments: Recurring Series (A2)". The text below is the original
+plan, kept unchanged.
 
 ## The gap
 

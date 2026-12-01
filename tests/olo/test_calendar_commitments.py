@@ -150,7 +150,13 @@ def _cur(**kw) -> Current:
     (_rev(bound=False), None, "no_commitment", None),
     (_rev(status="tentative"), None, "no_commitment", None),
     (_rev(bound=False, declined=True), _cur(), "applied", "cancel"),
-    (_rev(series=True), None, "recurring_series", None),
+    # A2: an accepted series master is the recurring agreement (no longer skipped).
+    (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY",)), None, "applied", "commit"),
+    (_rev(series=True, bound=False, recurrence=("RRULE:FREQ=WEEKLY",)), None, "no_commitment", None),
+    (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY;COUNT=2",)),
+     _cur(recurrence=("RRULE:FREQ=WEEKLY",)), "applied", "reaffirm"),
+    (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY",)),
+     _cur(recurrence=("RRULE:FREQ=WEEKLY",)), "no_change", None),
     (_rev(updated="2026-11-18T10:00:00.000000Z", date="2027-02-01"), _cur(), "stale_revision", None),
     (_rev(updated=None), None, "no_input", None),
     (_rev(date=None), None, "no_input", None),
@@ -247,7 +253,8 @@ class TestCalendarPipeline:
             cal.put(event("s1", "2027-01-08", updated="2026-11-20T10:00:00.000Z",
                           recurrence=["RRULE:FREQ=WEEKLY;COUNT=6"]))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(0,)]
+            # A2: the business's own series is one recurring commitment.
+            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
             # One occurrence moves a day; another is cancelled.
             moved = event("s1_20270115T200000Z", "2027-01-16", updated="2026-11-21T10:00:00.000Z",
                           recurringEventId="s1",
@@ -258,10 +265,14 @@ class TestCalendarPipeline:
             cal.put(moved, gone)
             cal.run()
             cid = cal.commitment("s1_20270115T200000Z")
-            assert cal.versions(cid) == [("commit", "2027-01-16", "2027-01-15")]
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
-            assert [o for _, o in cal.outcomes()] == [
-                "recurring_series", "applied", "no_commitment"]
+            # The series acceptance bound the original slot; the move changes it.
+            assert cal.versions(cid) == [("commit", "2027-01-15", None),
+                                         ("confirm_change", "2027-01-16", "2027-01-15")]
+            gone_cid = cal.commitment("s1_20270122T200000Z")
+            assert cal.versions(gone_cid) == [("commit", "2027-01-22", None),
+                                              ("cancel", None, "2027-01-22")]
+            assert cal.query("SELECT COUNT(*) FROM commitments") == [(3,)]
+            assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
 
     def test_older_revision_delivered_late_never_rolls_back(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -397,8 +408,11 @@ class TestRecurringOccurrenceIdentity:
                                 status="cancelled"))
             cal.run()
             assert cal.state(moved)["status"] == STATUS_SCHEDULED
-            assert cal.versions(moved) == [("commit", "2026-12-12", "2026-12-11")]
-            assert [o for _, o in cal.outcomes()] == ["recurring_series", "applied", "no_commitment"]
+            # A2: its history starts at the slot the series acceptance bound.
+            assert cal.versions(moved) == [("commit", "2026-12-11", None),
+                                           ("confirm_change", "2026-12-12", "2026-12-11")]
+            assert cal.state(cal.commitment("s1_20261218T200000Z"))["status"] == STATUS_CANCELLED
+            assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
             assert cal.query("SELECT COUNT(*) FROM commitment_aliases WHERE alias LIKE 'ical:%'") == [(0,)]
 
     def test_a_minimal_cancellation_stub_finds_only_its_own_occurrence(self, tmp_path) -> None:
@@ -442,9 +456,13 @@ class TestRecurringOccurrenceIdentity:
             cal.put(_occurrence("2026-12-14", "2026-12-11", updated="2026-11-22T10:00:00.000Z"))
             cal.run()
             moved = cal.commitment("s1_20261211T200000Z")
-            assert cal.versions(moved) == [("commit", "2026-12-12", "2026-12-11"),
+            # A2: each history starts at the slot the series acceptance bound.
+            assert cal.versions(moved) == [("commit", "2026-12-11", None),
+                                           ("confirm_change", "2026-12-12", "2026-12-11"),
                                            ("confirm_change", "2026-12-14", "2026-12-12")]
-            assert cal.versions(other) == [("commit", "2026-12-18", None)]
+            # Moved an hour the same day: a change of start, original slot kept.
+            assert cal.versions(other) == [("commit", "2026-12-18", None),
+                                           ("confirm_change", "2026-12-18", "2026-12-18")]
             # The series association is kept apart from the occurrence's identity.
             series = cal.query("SELECT alias, commitment_id, basis FROM commitment_aliases"
                                " WHERE alias LIKE 'series:%' ORDER BY alias")
