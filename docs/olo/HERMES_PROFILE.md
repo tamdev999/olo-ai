@@ -50,7 +50,7 @@ Before M4 the installed profile's whole `config.yaml` was `plugins: {enabled: [o
 
 2. **Check.** `hermes olo agent-profile` measures what a session on each platform would be offered from the saved config, and also checks the memory, review and bridge settings, enabled MCP servers and `quick_commands` of type `exec` (shell commands a chat user can trigger). It exits 1 on any violation. `hermes olo status` prints the same result. `--apply` re-applies the restriction, for example after a Hermes update adds toolsets. MCP servers and quick commands are the operator's to remove; they stay reported until they are.
 
-3. **Guard at dispatch.** The Olo plugin registers a `pre_tool_call` hook (`olo.agent_profile.business_agent_guard`). In a profile with an Olo database it blocks every tool except `olo_customer_context`, including calls that reach `handle_function_call` without the offered-tools check and the real tool behind a `tool_call` bridge call. Hermes treats a failing or timed-out callback as a block, but its own dispatch wrapper fails open if the hook machinery itself raises (`SECURITY_REQUIREMENTS.md` §2). The guard is defence in depth, not the boundary.
+3. **Guard at dispatch.** The Olo plugin registers a `pre_tool_call` hook (`olo.agent_profile.business_agent_guard`). In a profile with an Olo database it blocks every tool except `olo_customer_context`, including calls that reach `handle_function_call` without the offered-tools check and the real tool behind a `tool_call` bridge call. Hermes treats a failing or timed-out callback as a block (shown for this guard), but its dispatch wrappers fail open if the hook machinery itself raises (`SECURITY_REQUIREMENTS.md` §2; reproduction and proposed core fix in `docs/olo/m4/HOOK_FAIL_OPEN.md`). The guard is defence in depth, not the boundary. A tool that is not offered is refused by the agent loop's name check before any hook runs, and that holds with the hook machinery broken (tested).
 
 A model that calls a tool it was not offered gets Hermes's "Unknown tool" error, and the call never runs. Three such calls in a row end the turn.
 
@@ -69,7 +69,7 @@ A model that calls a tool it was not offered gets Hermes's "Unknown tool" error,
 
 ## Not covered
 
-- **The OS account.** These settings remove the agent's routes to olo.db, transcripts, `businesses/<id>/.env` and the Google token. Every process of the OS user running Hermes can still read them. `SECURITY_REQUIREMENTS.md` §3 (a separate execution principal holding write credentials) is not met. It must be before any action executes.
+- **The OS account.** These settings remove the agent's routes to olo.db, transcripts, `businesses/<id>/.env` and the read-only Google token. Every process of the OS user running Hermes can still read them. Write credentials are a different matter: they belong to the executor, a separate OS identity that the business user cannot read, impersonate or enrol an operator at (`docs/olo/m4/ACTION_BOUNDARY.md`, verified under real OS users).
 - **Hermes dispatch fail-open.** See enforcement 3 above.
 - **Long-lived chat sessions.** A gateway chat keeps earlier turns, including earlier tool results, in its context until Hermes resets or compresses the session. The tool's guidance says the ledger is authoritative at the time of the call. Nothing forces the model to call it again.
 - **Hermes updates.** A toolset added by a later Hermes version is not on the saved denylist until `--apply` or setup runs again. The guard blocks its tools at dispatch meanwhile, and the check reports it.

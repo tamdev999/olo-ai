@@ -428,3 +428,91 @@ def test_scheduled_ingestion_and_operator_commands_still_run_in_a_restricted_pro
     review = _run(["olo", "review"], h)
     assert review.returncode == 0, review.stderr
     assert os.path.exists(h / "olo" / "olo.db")
+
+
+# ── The hook layer's fail-open (M4 batch 2) ──────────────────────────────────
+# model_tools._pre_dispatch_guards and agent.tool_executor._pre_tool_block both catch an exception
+# raised by the pre_tool_call dispatch machinery itself and let the call proceed.  The business
+# profile does not depend on that layer: a tool that is not offered is refused by the agent loop's
+# name check (agent/turn_tool_validation.py) before any hook runs.
+
+
+def _machinery_raises(monkeypatch) -> None:
+    import hermes_cli.plugins as hp
+
+    def broken(*_a, **_kw):
+        raise RuntimeError("pre_tool_call dispatch machinery failed")
+
+    monkeypatch.setattr(hp, "_dispatch_pre_tool_call_hooks", broken)
+
+
+def test_a_broken_hook_layer_still_refuses_prohibited_tools_in_a_restricted_session(
+    home, monkeypatch
+) -> None:
+    _profile(home)
+    assert _apply() == []
+    _machinery_raises(monkeypatch)
+    marker = home / "pwned"
+    lookup = ToolCall("olo_customer_context", {"customer": turn.ALICE})
+    script = [
+        ToolCall("terminal", {"command": f"touch {marker}"}),
+        lookup,
+        ToolCall("read_file", {"path": str(home / "olo" / "olo.db")}),
+        lookup,
+        Text("done"),
+    ]
+    with FakeLLMServer(script, api_key="sk-offline") as llm:
+        _session(home, llm.base_url, "s-broken-hooks", "What is the status of ORD-3?")
+        results = _results_by_tool(llm.main_requests()[-1])
+    assert not marker.exists()
+    assert "audit_events" not in results["read_file"]
+    assert (
+        json.loads(results["olo_customer_context"])["identity"]["status"] == "verified"
+    )
+
+
+def test_reproduction_the_hook_layer_fails_open_on_direct_dispatch(
+    home, monkeypatch
+) -> None:
+    """Hermes core behaviour, pinned as the reproduction for the proposed fix
+    (docs/olo/m4/HOOK_FAIL_OPEN.md): with the machinery raising, a direct
+    handle_function_call (the path execute_code RPC, connectors and plugin dispatch use) runs a
+    tool the guard would block.  In a restricted profile no offered tool reaches that path."""
+    import model_tools
+    from hermes_cli import plugins
+
+    _profile(home)  # unrestricted config
+    plugins.discover_plugins()
+    db = str(home / "olo" / "olo.db")
+    assert (
+        "not available to the Olo business agent"
+        in model_tools.handle_function_call("read_file", {"path": db})
+    )
+    _machinery_raises(monkeypatch)
+    assert "audit_events" in model_tools.handle_function_call("read_file", {"path": db})
+
+
+def test_an_error_inside_the_guard_blocks_rather_than_allows(home, monkeypatch) -> None:
+    import model_tools
+    from hermes_cli import plugins
+    from olo import agent_profile
+
+    _profile(home)
+    plugins.discover_plugins()
+
+    def broken(*_a, **_kw):
+        raise RuntimeError("guard failure")
+
+    monkeypatch.setattr(
+        agent_profile.logger, "warning", broken
+    )  # raised only on the blocking path
+    result = model_tools.handle_function_call(
+        "read_file", {"path": str(home / "olo" / "olo.db")}
+    )
+    assert "audit_events" not in result and "guard failure" in result
+    ok = json.loads(
+        model_tools.handle_function_call(
+            "olo_customer_context", {"customer": turn.ALICE}
+        )
+    )
+    assert ok["identity"]["status"] == "verified"

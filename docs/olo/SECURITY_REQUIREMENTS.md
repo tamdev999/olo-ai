@@ -3,6 +3,14 @@
 **Status:** Documentation only. None of the requirements below are implemented
 in M1. Each requirement includes its source reference.
 
+**M4 status (2026-12-01).** For the first action, an operator-approved Gmail
+draft: §1 (the approval binds the complete action hash, is single-use and
+expires) and §3 (a separate executor identity holds the write credential) are
+implemented and verified offline under real OS users. §2 has been reproduced;
+Olo does not depend on the hook layer. The hook layer itself still fails open
+(`docs/olo/m4/HOOK_FAIL_OPEN.md`). §4 has no network endpoint: approval is
+local. See `docs/olo/m4/ACTION_BOUNDARY.md`. No Gmail write exists.
+
 ---
 
 ## 1. Approvals bind the complete action
