@@ -213,45 +213,44 @@ def _mime_body(part: dict) -> str:
 
 _DROP_HTML_RE = re.compile(
     r"<!--.*?-->|<(head|style|script|title)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
-#: Where mail clients start the quoted original in HTML: Gmail, Outlook,
-#: Apple Mail / Thunderbird citations.
+#: Where the quoted original starts in HTML: a mail client's quote container
+#: (Gmail, Outlook, Thunderbird, Yahoo, Proton) or any ``<blockquote>``.
 _HTML_QUOTE_START_RE = re.compile(
-    r"<div\b[^>]*\bclass=[\"'][^\"']*\bgmail_quote\b"
+    r"<div\b[^>]*\bclass=[\"'][^\"']*\b(?:gmail_quote|moz-cite-prefix|yahoo_quoted"
+    r"|protonmail_quote)\b"
     r"|<div\b[^>]*\bid=[\"'](?:divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)[\"']"
-    r"|<div\b[^>]*\bclass=[\"'][^\"']*\bmoz-cite-prefix\b"
-    r"|<blockquote\b[^>]*\btype=[\"']cite[\"']",
+    r"|<blockquote\b",
     re.IGNORECASE)
-_BLOCKQUOTE_RE = re.compile(r"<blockquote\b[^>]*>(.*?)</blockquote>", re.IGNORECASE | re.DOTALL)
-_BREAK_TAG_RE = re.compile(r"<\s*(br|/p|/div|/li|/tr|/h[1-6]|hr)\b[^>]*>", re.IGNORECASE)
+_BREAK_TAG_RE = re.compile(r"<\s*(br|/p|/div|/li|/tr|/h[1-6]|hr|/?blockquote)\b[^>]*>",
+                           re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _html_to_text(markup: str) -> str:
     """Plain text from HTML.
 
-    Document head, styles, scripts and comments are dropped.  Quoted
-    originals become ``>``-quoted lines: everything from a mail client's
-    quote container (Gmail ``gmail_quote``, Outlook ``divRplyFwdMsg``,
-    citation blocks) onward, and any ``<blockquote>``.
+    Document head, styles, scripts and comments are dropped.  Everything from
+    the first quote (a mail client's quote container: Gmail ``gmail_quote``,
+    Outlook ``divRplyFwdMsg``, a citation; or any ``<blockquote>``) onward
+    becomes ``>``-quoted lines, never the author's text.  Quotes are not
+    paired by their closing tags (independent audit V7): a nested quote, or a
+    stray ``</blockquote>`` in the quoted message, then cannot end the quote
+    early and pass quoted words off as the author's.  The cost is that text
+    the author writes below a quote, inline, is not taken as authored either.
     """
     markup = _DROP_HTML_RE.sub("", markup)
     m = _HTML_QUOTE_START_RE.search(markup)
     authored, quoted = (markup[:m.start()], markup[m.start():]) if m else (markup, "")
 
-    def quote(m: re.Match[str]) -> str:
-        inner = _html_to_text(m.group(1))
-        return "\n" + "\n".join("> " + line for line in inner.splitlines()) + "\n"
-
     def flat(fragment: str) -> str:
-        text = _BLOCKQUOTE_RE.sub(quote, fragment)
-        text = _BREAK_TAG_RE.sub("\n", text)
+        text = _BREAK_TAG_RE.sub("\n", fragment)
         text = html.unescape(_TAG_RE.sub("", text)).replace("\xa0", " ")
         lines = [line.rstrip() for line in text.splitlines()]
         return "\n".join(lines).strip()
 
     out = flat(authored)
     if quoted:
-        q = flat(_BLOCKQUOTE_RE.sub(lambda mm: mm.group(1), quoted))
+        q = re.sub(r"\n{3,}", "\n\n", flat(quoted))
         out += "\n" + "\n".join("> " + line if line else ">" for line in q.splitlines())
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 

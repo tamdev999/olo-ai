@@ -892,19 +892,18 @@ def test_p1a_purge_content_requires_confirm() -> None:
 
 # ── P1-F: soft-stop page_token does not replay processed messages ─────────────
 
-def test_p1f_budget_softStop_encodes_skip_count() -> None:
+def test_p1f_budget_soft_stop_resumes_after_the_ingested_message() -> None:
     """P1-F: when blob budget is exceeded, returned page_token encodes skip count.
 
     Before fix: the soft-stop returned the same page_token, causing all messages
     on the page to be re-fetched on resume (expensive re-processing; dedup via
     external_id still works but wastes network calls and format=full fetches).
 
-    After fix: the returned page_token is "skip:N:REAL_TOKEN" where N is the
-    number of already-committed messages. On resume, the first N stubs are
-    skipped without calling get_message_full.
+    After fix: the batch resumes on the same page after the last message it
+    ingested, and sends Gmail only Gmail's own page token (audit V5: the old
+    "skip:N:TOKEN" marker reached messages.list as pageToken).
     """
-    from olo.adapters.gmail_full import run_backfill_batch, _BATCH_BLOB_BUDGET_BYTES
-    from olo.adapters import SourceError
+    from olo.adapters.gmail_full import run_backfill_batch
 
     # Build a client that returns two messages; second exceeds budget
     class _FakeMsg:
@@ -915,8 +914,14 @@ def test_p1f_budget_softStop_encodes_skip_count() -> None:
     # Track which message IDs get_message_full was called with
     fetched_ids: list[str] = []
 
+    sent_tokens: list = []
+
     class _FakeClient:
         def list_messages(self, params):
+            # One page, no nextPageToken: Gmail would refuse any pageToken (audit V5).
+            token = dict(params).get("pageToken")
+            sent_tokens.append(token)
+            assert token is None, f"pageToken Gmail never issued: {token!r}"
             return {"messages": [{"id": "m1"}, {"id": "m2"}]}
 
         def get_message_full(self, msg_id):
@@ -965,16 +970,18 @@ def test_p1f_budget_softStop_encodes_skip_count() -> None:
     finally:
         _gf._BATCH_BLOB_BUDGET_BYTES = original_budget
 
-    # If budget was hit, next_pt should encode skip count
-    if next_pt and next_pt.startswith("skip:"):
-        parts = next_pt.split(":", 2)
-        assert len(parts) == 3
-        assert parts[1].isdigit(), f"P1-F: skip count is not integer: {parts[1]!r}"
-        skip_n = int(parts[1])
-        assert skip_n > 0, f"P1-F: skip count must be > 0, got {skip_n}"
-    # If budget was not hit (messages too small to trigger), test is inconclusive
-    # but should not crash
-    assert isinstance(signals, list)
+    # The budget was hit after m1.  (This used to be checked only inside
+    # ``if next_pt.startswith("skip:")``, "inconclusive but should not crash" otherwise.)
+    assert [s.payload["message_id"] for s in signals] == ["m1"] and not done
+
+    fetched_ids.clear()
+    resumed, next_pt2, done2 = run_backfill_batch(
+        source="gmail_test", client=client, conn=None, run_id="r2", after_epoch=0,
+        page_token=next_pt, resume_history_id="1000", mode="bootstrap", limit=10,
+    )
+    assert fetched_ids == ["m2"] and done2 and next_pt2 is None
+    assert [s.payload["message_id"] for s in resumed] == ["m2"]
+    assert sent_tokens == [None, None]
 
 
 # ── P1-G: revoke token on post-verification failure ───────────────────────────

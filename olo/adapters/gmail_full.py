@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Optional
 
@@ -349,6 +350,51 @@ def _get_expired_cursor_from_audit(source: str, conn) -> Optional[str]:
         return None
 
 
+_RESUME_PREFIX = "olo-resume:"
+
+
+@dataclass(frozen=True)
+class PagePosition:
+    """Where a backfill batch starts: a messages.list page (Gmail's token, None for
+    the first) and, after a batch stopped part-way through it, the last message
+    already taken from that page.
+
+    Only ``token`` ever reaches Gmail.  The backfill cursor carries a position
+    inside a page as ``olo-resume:<message id>:<token>``.  Resuming after a
+    message id, not after a count, survives messages deleted from the page
+    between batches; a message added to the page meanwhile arrived after the
+    backfill began, so the incremental sync from ``resume_history_id`` takes it.
+    """
+
+    token: Optional[str]
+    after_id: Optional[str] = None
+
+    @classmethod
+    def parse(cls, cursor_token: Optional[str]) -> PagePosition:
+        if not cursor_token:
+            return cls(None)
+        if cursor_token.startswith(_RESUME_PREFIX):
+            after_id, _, token = cursor_token[len(_RESUME_PREFIX):].partition(":")
+            return cls(token or None, after_id or None)
+        if cursor_token.startswith("skip:"):
+            # Saved before the audit fix (V5): "skip:<count>:<token>".  A count
+            # from the top of the page is unsafe once the page has changed, so
+            # the page is read again; ingestion deduplicates what it already has.
+            parts = cursor_token.split(":", 2)
+            return cls((parts[2] if len(parts) == 3 else "") or None)
+        return cls(cursor_token)
+
+    def encode(self) -> str:
+        return f"{_RESUME_PREFIX}{self.after_id or ''}:{self.token or ''}"
+
+    def remaining(self, stubs: list[dict]) -> list[dict]:
+        """The page's stubs after ``after_id``; all of them if it has left the page."""
+        ids = [s["id"] for s in stubs]
+        if self.after_id in ids:
+            return stubs[ids.index(self.after_id) + 1:]
+        return stubs
+
+
 def run_backfill_batch(
     source: str,
     client,
@@ -367,12 +413,14 @@ def run_backfill_batch(
     - Only emits email.content (not email.received/sent — avoids conflicts),
       plus an invitation's email.calendar (olo.adapters.gmail_calendar).
     - At most *limit* signals: a message's signals are never split, and a
-      full batch stops mid-page (skip-encoded page token).
+      full batch stops mid-page (``PagePosition``: Gmail's token for the page
+      and the last message ingested from it).
     - Skips 404 messages (deleted since listing).
     - done=True when no next page token.
+    - A page token Gmail refuses raises (GoogleRequestRefused): the run fails
+      and the cursor stays, rather than starting the mailbox again.
     """
-    from olo.store import _audit
-
+    position = PagePosition.parse(page_token)
     params: list[tuple[str, str]] = [
         ("includeSpamTrash", "false"),
         ("maxResults", str(min(limit, 500))),
@@ -381,60 +429,26 @@ def run_backfill_batch(
     # Only add the filter when we have a meaningful positive epoch value.
     if after_epoch and after_epoch > 0:
         params.insert(0, ("q", f"after:{after_epoch}"))
-    if page_token:
-        params.append(("pageToken", page_token))
+    if position.token:
+        params.append(("pageToken", position.token))
 
     resp = client.list_messages(params)
-    messages = resp.get("messages") or []
+    stubs = [s for s in (resp.get("messages") or []) if s.get("id")]
     next_pt = resp.get("nextPageToken")
 
     signals: list[NormalizedSignal] = []
     batch_blob_bytes = 0
-    # P1-F: on a budget-triggered soft-stop, we return the CURRENT page_token
-    # so the caller re-enters the same messages.list page on the next batch.
-    # To avoid replaying already-processed messages, we store a skip_count in
-    # the page_token wrapper when soft-stopping mid-page. The caller passes
-    # skip_count back via page_token; we decode it here.
-    # Format: when page_token is "skip:N:REAL_TOKEN" we skip the first N stubs.
-    skip_count = 0
-    real_page_token = page_token
-    if page_token and page_token.startswith("skip:"):
-        parts = page_token.split(":", 2)
-        if len(parts) == 3 and parts[1].isdigit():
-            skip_count = int(parts[1])
-            real_page_token = parts[2] if parts[2] else None
-
-    # Re-fetch with the real (un-prefixed) page_token
-    if real_page_token != page_token:
-        params_real: list[tuple[str, str]] = [
-            ("includeSpamTrash", "false"),
-            ("maxResults", str(min(limit, 500))),
-        ]
-        if after_epoch and after_epoch > 0:
-            params_real.insert(0, ("q", f"after:{after_epoch}"))
-        if real_page_token:
-            params_real.append(("pageToken", real_page_token))
-        resp = client.list_messages(params_real)
-        messages = resp.get("messages") or []
-        next_pt = resp.get("nextPageToken")
-
-    processed_count = 0
-    for msg_stub in messages:
-        msg_id = msg_stub.get("id", "")
-        if not msg_id:
-            continue
-        # P1-F: skip already-committed stubs from a previous soft-stop
-        if processed_count < skip_count:
-            processed_count += 1
-            continue
-        processed_count += 1
+    last_id = position.after_id
+    for msg_stub in position.remaining(stubs):
+        msg_id = msg_stub["id"]
         if len(signals) >= limit:
             # The limit is reached mid-page: stop before fetching this stub.
-            return signals, f"skip:{processed_count - 1}:{real_page_token or ''}", False
+            return signals, PagePosition(position.token, last_id).encode(), False
 
         # P0-C: Only 404 (get_message_full returns None) is skippable.
         raw_msg = client.get_message_full(msg_id)
         if not raw_msg:
+            last_id = msg_id
             continue  # 404 — deleted since listing; skip gracefully
 
         from olo.adapters.gmail_calendar import calendar_signal
@@ -446,17 +460,15 @@ def run_backfill_batch(
         blob_bytes = sum(len(b.data) for s in sigs for b in (s.blobs or ()))
         over_bytes = batch_blob_bytes + blob_bytes > _BATCH_BLOB_BUDGET_BYTES
         if signals and (over_bytes or len(signals) + len(sigs) > limit):
-            # P1-F: Soft stop — return what we have. Encode the number of stubs
-            # already processed on this page (404s included; not this one) so
-            # the next call skips them.  An invitation adds its email.calendar
-            # signal, so stubs, not signals, are counted, and the signal limit
-            # stops mid-page here rather than dropping the page's remaining stubs.
-            # Format: "skip:{processed_stubs}:{real_page_token_or_empty}"
-            encoded_pt = f"skip:{processed_count - 1}:{real_page_token or ''}"
-            return signals, encoded_pt, False
+            # Soft stop before this message: the next batch reads the same
+            # page and starts after the last message taken from it.  An
+            # invitation adds its email.calendar signal, so the signal limit
+            # can stop mid-page too.
+            return signals, PagePosition(position.token, last_id).encode(), False
 
         signals.extend(sigs)
         batch_blob_bytes += blob_bytes
+        last_id = msg_id
 
     done = next_pt is None
     return signals, next_pt, done

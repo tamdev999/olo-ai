@@ -58,6 +58,11 @@ class FakeGmailState:
     attachments: dict[tuple[str, str], object] = field(default_factory=dict)
     attachment_requests: list[tuple[str, str]] = field(default_factory=list)
     message_fetches: int = 0
+    # messages.list: every pageToken received (None for a first page), and the
+    # tokens this fake issued, each bound to its query and offset.  Like Gmail,
+    # a token the server did not issue for that query is a 400, never page 1.
+    list_page_tokens: list = field(default_factory=list)
+    issued_list_tokens: dict[str, tuple[str, int]] = field(default_factory=dict)
     # Gmail issues new attachmentIds on every fetch (the old ones keep
     # working); True serves each full fetch's ids with a fresh ``~n`` suffix.
     rotate_attachment_ids: bool = False
@@ -791,20 +796,26 @@ class _FakeGoogleHandler(http.server.BaseHTTPRequestHandler):
             and (spam_trash or not {"SPAM", "TRASH"} & set(msg.label_ids))
         ]
 
-        # Apply page_token offset
+        gmail = self.__class__.gmail
+        gmail.list_page_tokens.append(page_token_in)
         offset = 0
-        if page_token_in:
-            try:
-                offset = int(page_token_in.replace("ml_", ""))
-            except (ValueError, AttributeError):
-                offset = 0
+        if page_token_in is not None:
+            issued = gmail.issued_list_tokens.get(page_token_in)
+            if issued is None or issued[0] != q:
+                self._send_json(
+                    {"error": {"code": 400, "message": "Invalid pageToken",
+                               "errors": [{"reason": "invalidArgument",
+                                           "domain": "global"}]}}, 400)
+                return
+            offset = issued[1]
 
         all_msgs = all_msgs[offset:]
         page = all_msgs[:max_results]
         next_page_token = None
         if len(all_msgs) > max_results:
             next_offset = offset + max_results
-            next_page_token = f"ml_{next_offset}"
+            next_page_token = f"{len(gmail.issued_list_tokens) + 1:020d}"
+            gmail.issued_list_tokens[next_page_token] = (q, next_offset)
 
         resp: dict = {}
         if page:

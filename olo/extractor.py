@@ -14,9 +14,11 @@ Verifiable      — supporting_passage must appear verbatim in the FULL original
                   signal text (not the potentially-windowed prompt text); unverifiable
                   extractions are rejected outright.
 Speaker from transcript — for call.transcript, actor_role is confirmed by finding
-                  which Agent:/Customer: segment contains the supporting_passage.
-                  If the transcript uses speaker markers but the passage cannot be
-                  attributed, the event is left unresolved (returns None).
+                  which Agent:/Customer: turn contains the supporting_passage
+                  (_find_speaker_for_passage).  If the transcript labels its
+                  speakers but the passage cannot be attributed with certainty
+                  (before any label, said by both, or a turn that may have
+                  ended before it), the event is left unresolved (returns None).
 Long-transcript safe — a keyword-density window finds the most commitment-dense
                   section for the prompt while verification always uses the full text.
 Reject-not-guess — confidence < 0.7 → None; unattributable speaker → None.
@@ -93,9 +95,13 @@ _CONFIDENCE_THRESHOLD: float = 0.7
 _MAX_SIGNAL_CHARS: int = 4_000
 _WINDOW_STEP:      int = 200
 
-# Speaker marker regex — matches "Agent:" or "Customer:" as whole words
-# anywhere in a transcript (including mid-sentence after punctuation).
-_SPEAKER_RE = re.compile(r"\b(Agent|Customer)\s*:", re.IGNORECASE)
+# Speaker labels.  A label starts a line, or, in a transcript written on one
+# line, follows the end of a sentence as a label is written ("…? Agent: …").
+# "The travel agent: confirmed …" is the speaker's words, not a label
+# (independent audit V7).
+_LINE_LABEL_RE = re.compile(r"^[ \t]*(Agent|Customer)[ \t]*:", re.IGNORECASE | re.MULTILINE)
+_MID_LABEL_RE = re.compile(r"(?<=[.!?…])[\"'”’)]*[ \t]+(Agent|Customer)[ \t]*:")
+_SPEAKER_ROLE = {"agent": "business", "customer": "customer"}
 
 # Keywords used to locate the most commitment-dense window in long transcripts
 _COMMITMENT_KW = (
@@ -321,39 +327,65 @@ def _extract_relevant_window(text: str, max_chars: int = _MAX_SIGNAL_CHARS) -> s
 
 # ── Speaker attribution from transcript markers ───────────────────────────────
 
+@dataclass(frozen=True)
+class _Label:
+    pos: int
+    role: str          # "business" | "customer"
+    line_start: bool
+
+
+def _speaker_labels(text: str) -> list[_Label]:
+    found = [_Label(m.start(1), _SPEAKER_ROLE[m.group(1).lower()], True)
+             for m in _LINE_LABEL_RE.finditer(text)]
+    found += [_Label(m.start(1), _SPEAKER_ROLE[m.group(1).lower()], False)
+              for m in _MID_LABEL_RE.finditer(text)]
+    return sorted(found, key=lambda label: label.pos)
+
+
 def _has_speaker_markers(text: str) -> bool:
-    """True if the text contains ``Agent:`` or ``Customer:`` labelling."""
-    return bool(_SPEAKER_RE.search(text))
+    """True if the text labels its speakers ``Agent:`` / ``Customer:``."""
+    return bool(_speaker_labels(text))
+
+
+def _possible_speakers(labels: list[_Label], start: int, end: int, one_per_line: bool) -> set[str]:
+    """Who may have said ``text[start:end]``: the speaker of the turn it is in,
+    and of any label that may end that turn before *end*."""
+    if one_per_line:
+        # Each line is a turn; a label inside one may be a missed line break.
+        turns = [label for label in labels if label.line_start and label.pos <= start]
+    else:
+        turns = [label for label in labels if label.pos <= start]
+    if not turns:
+        return set()
+    turn = turns[-1]
+    return {turn.role} | {label.role for label in labels if turn.pos < label.pos < end}
 
 
 def _find_speaker_for_passage(transcript: str, passage: str) -> Optional[str]:
-    """Return the speaker role for the given passage in the transcript.
+    """The speaker role ("business" for Agent, "customer") of *passage*, or
+    None when the transcript does not settle it.
 
-    Finds the last ``Agent:`` or ``Customer:`` marker that precedes the
-    passage's position in the transcript.
-
-    Returns:
-        "business"  — passage is in an Agent: segment
-        "customer"  — passage is in a Customer: segment
-        None        — passage not in transcript, or no marker precedes it
-                      (passage occurs before the first speaker label)
+    A transcript written one turn per line (two or more line-start labels)
+    takes its turns from line starts only; one written on a single line also
+    from labels that follow the end of a sentence.  The passage is attributed
+    only when every reading agrees: each place it occurs, and each label that
+    could end its turn before the passage does (a line holding a second
+    label, or a passage crossing into the next turn).  None also when the
+    passage is not in the transcript or comes before any label.
     """
     if not passage or passage not in transcript:
         return None
-
-    pos = transcript.find(passage)
-    last_speaker: Optional[str] = None
-
-    for m in _SPEAKER_RE.finditer(transcript):
-        if m.start() <= pos:
-            last_speaker = m.group(1).lower()
-        else:
-            break  # markers are ordered; none after pos can apply
-
-    if last_speaker is None:
-        return None  # passage is before any speaker label
-
-    return "business" if last_speaker == "agent" else "customer"
+    labels = _speaker_labels(transcript)
+    one_per_line = sum(label.line_start for label in labels) >= 2
+    roles: set[str] = set()
+    at = transcript.find(passage)
+    while at >= 0:
+        here = _possible_speakers(labels, at, at + len(passage), one_per_line)
+        if not here:
+            return None
+        roles |= here
+        at = transcript.find(passage, at + 1)
+    return roles.pop() if len(roles) == 1 else None
 
 
 # ── Prompt template ───────────────────────────────────────────────────────────

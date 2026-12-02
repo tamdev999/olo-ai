@@ -355,6 +355,11 @@ The `--upgrade` flag:
 After upgrading, the next Gmail run enters **backfill mode**: it uses `messages.list` to
 scan backwards from the current time and emit `email.content` signals for existing messages.
 Backfill continues across multiple runs (cursor carries the `{"phase":"backfill",...}` JSON).
+A batch that fills up part-way through a `messages.list` page saves Gmail's token for that
+page and the last message it took; the next batch reads the same page again and starts after
+that message (from the top of the page if the message has since left it; ingestion drops what
+it already has). Only Gmail's own page tokens are sent to Gmail. A page token Gmail refuses
+fails the run, visibly, with the cursor unchanged; backfill never silently restarts.
 
 ```bash
 # Verify after upgrade:
@@ -478,9 +483,20 @@ Olo's model:
 * Expansion uses `dateutil.rrule` (python-dateutil, already pinned in `uv.lock`
   through the core `croniter` dependency) in the series' own time zone, so DST
   keeps the local time. A rule it cannot read with certainty (a sub-daily
-  frequency, `COUNT` with `UNTIL`, a non-positive `INTERVAL`, `EXRULE`, an
-  `RDATE` with `TZID`, no time zone) is reported as `coverage:
-  unsupported_rule` with no occurrence listed.
+  frequency or `BYHOUR`/`BYMINUTE`/`BYSECOND`, a limiting part on a daily or
+  weekly rule other than plain `BYDAY` weekdays on a weekly one, `COUNT` with
+  `UNTIL`, `COUNT` above 1,000, a non-positive or non-numeric `COUNT` or
+  `INTERVAL`, a rule that produces no occurrence within 100 years, `EXRULE`,
+  an `RDATE` with `TZID`, no time zone) is reported as `coverage:
+  unsupported_rule` with no occurrence listed, and the customer's other
+  commitments are read as usual.
+* The rule is customer data, so every expansion is bounded: each RRULE is
+  ended no later than 100 years after the series starts before it is walked
+  (`COUNT` becomes the `UNTIL` of its last occurrence), the last occurrence is
+  found without listing the others, and an occurrence whose original slot lies
+  before the series or past those 100 years is not taken to be covered by the
+  series acceptance. A series still running at that horizon lists no
+  occurrence past it and reports `coverage: truncated` for a window reaching it.
 
 Not observed live: the business re-accepting a single moved occurrence (handled
 by the single-event rule and tested offline), Google's web "this and following"

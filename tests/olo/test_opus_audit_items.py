@@ -477,13 +477,14 @@ class TestItem5LargeMessageProgress:
     """Large messages must not stall forward progress in incremental or backfill."""
 
     def test_backfill_soft_stop_does_not_replay_processed_messages(self) -> None:
-        """P1-F: skip:N encoding prevents replaying already-committed messages.
+        """P1-F: a soft stop resumes after the messages already ingested.
 
         Before fix: soft-stop returned raw page_token, causing N redundant
         get_message_full calls for already-processed messages on resume.
 
-        After fix: "skip:N:REAL_TOKEN" is returned; on resume, first N stubs
-        are skipped without calling get_message_full.
+        The batch resumes on the same page after the last message it took, and
+        Gmail is sent only its own page tokens (audit V5: the "skip:N:TOKEN"
+        marker this test used to accept reached messages.list as pageToken).
         """
         import base64, olo.adapters.gmail_full as _gf
 
@@ -515,8 +516,14 @@ class TestItem5LargeMessageProgress:
                 }
             }
 
+        sent_tokens: list = []
+
         class _FakeClient:
             def list_messages(self, params):
+                # One page and no nextPageToken: Gmail would refuse any pageToken (V5).
+                token = dict(params).get("pageToken")
+                sent_tokens.append(token)
+                assert token is None, f"pageToken Gmail never issued: {token!r}"
                 return {"messages": [{"id": "m1"}, {"id": "m2"}, {"id": "m3"}]}
             def get_message_full(self, msg_id):
                 return _fake_full(msg_id)
@@ -536,31 +543,30 @@ class TestItem5LargeMessageProgress:
         finally:
             _gf._BATCH_BLOB_BUDGET_BYTES = orig_budget
 
-        # Soft-stop should encode skip count
-        if next_pt1 and next_pt1.startswith("skip:"):
-            parts = next_pt1.split(":", 2)
-            assert len(parts) == 3
-            skip_n = int(parts[1])
-            assert skip_n >= 1, "skip count must be at least 1 (m1 was committed)"
+        # The budget stopped the batch after m1, part-way through the page.  (This used to be
+        # checked only inside ``if next_pt1.startswith("skip:")``, and the client ignored
+        # pageToken, so the test could not see the marker being sent to Gmail.)
+        assert [s.payload["message_id"] for s in signals1] == ["m1"] and not done1
+        assert next_pt1 is not None
 
-            # Second call: should skip m1, start from m2
-            fetch_calls.clear()
-            orig_budget2 = _gf._BATCH_BLOB_BUDGET_BYTES
-            _gf._BATCH_BLOB_BUDGET_BYTES = 10 * 1024 * 1024  # large budget for resume
-            try:
-                signals2, next_pt2, done2 = run_backfill_batch(
-                    source="test", client=client, conn=None, run_id="r2",
-                    after_epoch=0, page_token=next_pt1, resume_history_id="1000",
-                    mode="bootstrap", limit=10,
-                )
-            finally:
-                _gf._BATCH_BLOB_BUDGET_BYTES = orig_budget2
-
-            # m1 must NOT have been re-fetched
-            assert "m1" not in fetch_calls, (
-                f"P1-F FAIL: m1 was re-fetched on resume. "
-                f"fetched_ids={fetch_calls}"
+        # Second call: should skip m1, start from m2
+        fetch_calls.clear()
+        orig_budget2 = _gf._BATCH_BLOB_BUDGET_BYTES
+        _gf._BATCH_BLOB_BUDGET_BYTES = 10 * 1024 * 1024  # large budget for resume
+        try:
+            signals2, next_pt2, done2 = run_backfill_batch(
+                source="test", client=client, conn=None, run_id="r2",
+                after_epoch=0, page_token=next_pt1, resume_history_id="1000",
+                mode="bootstrap", limit=10,
             )
+        finally:
+            _gf._BATCH_BLOB_BUDGET_BYTES = orig_budget2
+
+        # m1 must NOT have been re-fetched
+        assert fetch_calls == ["m2", "m3"], (
+            f"P1-F FAIL: resume did not start after m1. fetched_ids={fetch_calls}"
+        )
+        assert done2 and sent_tokens == [None, None]
 
     def test_incremental_source_error_propagates_does_not_advance_checkpoint(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -255,7 +255,7 @@ def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str
         "time_zone": rule.time_zone if rule is not None else "",
         "first_start": (first.start or first.date) if first else None,
         "last_start": (last.start or last.date) if last else None,
-        "ends": rule.ends() if rule is not None else {},
+        "ends": rule.ends() if usable else {},
         "acceptance": {"in_force": in_force, "status": state.get("status"),
                        "version": state.get("version"),
                        "accepted_at": accepted["occurred_at"] if accepted else None,
