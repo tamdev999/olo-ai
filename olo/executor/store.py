@@ -16,9 +16,12 @@ Request states:
         |
         +--- superseded            a newer proposal for the same commitment replaced it
 
-``refused``, ``rejected``, ``superseded``, ``executed`` and
-``reconciliation_required`` are final for the executor: nothing moves a
-request out of them, so no approval ever applies to another revision.
+``refused``, ``rejected``, ``superseded`` and ``executed`` are final: nothing
+moves a request out of them, so no approval ever applies to another revision.
+``reconciliation_required`` is final for the executor's own processing; only
+an operator's ``reconcile`` (authenticated, bound to its OS user) moves it, and
+only to what the outbox then verifies: ``executed`` for the approved draft,
+complete, or ``refused`` when nothing is there (never a new write).
 
 ``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``
 and committed before the draft is written, so it means "a draft may exist".
@@ -56,6 +59,7 @@ CREATE TABLE IF NOT EXISTS operators (
     iterations  INTEGER NOT NULL,
     enrolled_at TEXT NOT NULL,
     revoked_at  TEXT,
+    uid         INTEGER,   -- the one OS user who may decide as this operator (NULL: re-enrol)
     PRIMARY KEY (business_id, actor)
 );
 CREATE TABLE IF NOT EXISTS requests (
@@ -110,6 +114,9 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=FULL")
     conn.executescript(_DDL)
     _migrate_states(conn)
+    if "uid" not in {r[1] for r in conn.execute("PRAGMA table_info(operators)")}:
+        # Enrolled before operators were bound to an OS user: refused until re-enrolled.
+        conn.execute("ALTER TABLE operators ADD COLUMN uid INTEGER")
     return conn
 
 
@@ -154,15 +161,18 @@ def _derive(passphrase: str, salt: bytes, iterations: int) -> bytes:
 
 
 def enroll(
-    conn: sqlite3.Connection, business_id: str, actor: str, passphrase: str
+    conn: sqlite3.Connection, business_id: str, actor: str, passphrase: str, *, uid: int
 ) -> None:
-    """Enrol (or re-key) an operator.  Only the executor's identity or root can open this store,
-    so enrolment is an OS-level act, never something the business user can do."""
+    """Enrol (or re-key) operator *actor*, who decides from OS user *uid* only.  Only the
+    executor's identity or root can open this store, so enrolment is an OS-level act, never
+    something the business user can do."""
     if len(passphrase) < MIN_PASSPHRASE:
         raise ValueError(f"passphrase must be at least {MIN_PASSPHRASE} characters")
     salt = secrets.token_bytes(16)
     conn.execute(
-        "INSERT OR REPLACE INTO operators VALUES (?,?,?,?,?,?,NULL)",
+        "INSERT OR REPLACE INTO operators"
+        " (business_id, actor, salt, key_hash, iterations, enrolled_at, revoked_at, uid)"
+        " VALUES (?,?,?,?,?,?,NULL,?)",
         (
             business_id,
             actor,
@@ -170,34 +180,43 @@ def enroll(
             _derive(passphrase, salt, ITERATIONS),
             ITERATIONS,
             _iso(now_utc()),
+            uid,
         ),
     )
-    event(conn, "operator_enrolled", actor=actor, detail=business_id)
+    event(conn, "operator_enrolled", actor=actor, detail=f"{business_id}; uid {uid}")
 
 
 def verify_operator(
-    conn: sqlite3.Connection, business_id: str, actor: str, passphrase: str
+    conn: sqlite3.Connection,
+    business_id: str,
+    actor: str,
+    passphrase: str,
+    *,
+    peer_uid: int,
 ) -> bool:
-    """True for an enrolled, unrevoked operator of *business_id* with the right passphrase and
-    fewer than LOCKOUT_FAILURES failures in LOCKOUT_WINDOW.  Every refusal is recorded."""
+    """True for an enrolled, unrevoked operator of *business_id*, deciding from the OS user it
+    is bound to, with the right passphrase, and fewer than LOCKOUT_FAILURES failures in
+    LOCKOUT_WINDOW from that user (audit P3: the name an operator types is checked against
+    the uid the kernel reports, and another operator's failures cannot lock it out)."""
     since = _iso(now_utc() - LOCKOUT_WINDOW)
     failures = conn.execute(
-        "SELECT COUNT(*) FROM events WHERE event='approval_denied' AND actor=? AND at>=?",
-        (actor, since),
+        "SELECT COUNT(*) FROM events WHERE event='approval_denied' AND actor=?"
+        " AND peer_uid=? AND at>=?",
+        (actor, peer_uid, since),
     ).fetchone()[0]
     row = conn.execute(
-        "SELECT salt, key_hash, iterations FROM operators"
+        "SELECT salt, key_hash, iterations, uid FROM operators"
         " WHERE business_id=? AND actor=? AND revoked_at IS NULL",
         (business_id, actor),
     ).fetchone()
-    ok = (
+    return (
         failures < LOCKOUT_FAILURES
         and row is not None
+        and row["uid"] == peer_uid
         and hmac.compare_digest(
             _derive(passphrase, row["salt"], row["iterations"]), row["key_hash"]
         )
     )
-    return ok
 
 
 #: Requests still waiting for the operator or for execution, or needing an operator to look.

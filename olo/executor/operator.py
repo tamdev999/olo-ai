@@ -11,6 +11,9 @@ which runs this module from the executor's root-owned code copy with
     olo-operator execute ID                      retry an approved request: a draft already
                                                  created is checked and recorded, never
                                                  written twice
+    olo-operator reconcile ID --operator NAME    for a request in reconciliation_required:
+                                                 record what the outbox now verifies (the
+                                                 approved draft: executed; nothing: refused)
     olo-operator status ID                       state, outcome and the executor's history
 
 Everything shown comes from the executor over the operator socket, which only
@@ -32,7 +35,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import hashlib
-import json
 import sys
 import unicodedata
 from pathlib import Path
@@ -48,8 +50,8 @@ _STATE_NOTES = {
     "claimed": "execution started and its outcome is not recorded: a draft may exist."
     " `olo-operator execute {}` checks the outbox first and never writes a second draft",
     "reconciliation_required": "the outbox holds something that is not this request's"
-    " approved draft, or could not be read: inspect the executor's outbox; the executor"
-    " will neither write nor adopt a draft for this request",
+    " approved draft, or could not be read.  Inspect the executor's outbox, then"
+    " `olo-operator reconcile {}` records only what it verifies; nothing is retried",
 }
 
 
@@ -104,86 +106,102 @@ def approvable(rv: dict[str, Any]) -> None:
         )
 
 
-def visible(text: str) -> tuple[str, int]:
-    """*text* with every invisible or formatting character escaped, and how many there were."""
+def visible(text: str, *, lines: bool = False) -> tuple[str, int]:
+    """*text* with every control, invisible or formatting character escaped (ESC and the rest
+    of C0/C1, bidirectional overrides and isolates, zero-width and line/paragraph separators,
+    carriage returns, tabs), and how many there were.  With *lines* (a draft's body), newlines
+    are its layout and stay."""
     out, hidden = [], 0
+    keep = "\n" if lines else ""
     for ch in text:
-        if ch not in "\n\t" and unicodedata.category(ch) in _INVISIBLE:
+        if ch not in keep and unicodedata.category(ch) in _INVISIBLE:
             out.append(f"\\u{{{ord(ch):04x}}}")
             hidden += 1
+        elif (
+            ch == "\\"
+        ):  # so that a typed "\u{200b}" never reads as an escaped character
+            out.append("\\\\")
         else:
             out.append(ch)
     return "".join(out), hidden
+
+
+def _say(text: str = "", *, err: bool = False) -> None:
+    """Every line this command prints goes through here (independent audit V8): what reaches
+    the operator's terminal is visible text, whatever the executor, the ledger or a customer
+    put in a field.  A line never carries a newline of its own, so nothing can forge one."""
+    (sys.stderr if err else sys.stdout).write(visible(text)[0] + "\n")
 
 
 def _show_context(rv: dict[str, Any]) -> None:
     ctx, action = rv["context"], rv["action"]
     if ctx is None:
         why = rv.get("ledger_error") or "the commitment is no longer in the ledger"
-        print(f"Ledger      {why}: cannot be approved")
+        _say(f"Ledger      {why}: cannot be approved")
         return
     move = f"{ctx['in_force'] or '-'} → {ctx['requested'] or '-'}"
     if ctx["requested_start"]:
         move += f" (start {ctx['requested_start']})"
-    print(f"Customer    {ctx['customer']}")
-    print(
+    _say(f"Customer    {ctx['customer']}")
+    _say(
         f"Commitment  {ctx['commitment']} ({ctx['type']})  id {action['commitment_id']}"
     )
     if ctx["pending_reschedule"]:
-        print(
+        _say(
             f"Reschedule  {ctx['requested_by']} asked to move {move}"
             f"  (asked {ctx['requested_at'] or '-'}; status {ctx['status']})"
         )
     else:
-        print(f"Reschedule  NONE PENDING NOW (status {ctx['status']})")
+        _say(f"Reschedule  NONE PENDING NOW (status {ctx['status']})")
     current = (
         "unchanged since the proposal"
         if ctx["basis"] == action["basis"]
         else "CHANGED since the proposal: cannot be approved"
     )
-    print(
+    _say(
         f"Ledger      version {ctx['latest_version']}"
         f" (latest confirmed {ctx['confirmed_version']}); {current}"
     )
     if ctx["recipient"] != action["recipient"]:
-        now, _ = visible(ctx["recipient"] or "no single verified address")
-        print(
+        now = ctx["recipient"] or "no single verified address"
+        _say(
             f"Address     the customer's verified address is now {now}: cannot be approved"
         )
 
 
 def show(rv: dict[str, Any]) -> None:
     action = rv["action"]
-    print(BANNER)
-    print(
+    _say(BANNER)
+    _say(
         f"  {OPERATION}: an unsent draft in the business's mailbox. Nothing is sent to anyone."
     )
-    print()
-    print(
+    _say()
+    _say(
         f"Request     {rv['request_id']}  state {rv['state']}  proposed {rv['created_at']}"
     )
     if rv.get("result"):
-        print(f"Outcome     {rv['result']}")
-    print(f"Business    {action['business_id']}")
+        _say(f"Outcome     {rv['result']}")
+    _show_evidence(rv)
+    _say(f"Business    {action['business_id']}")
     _show_context(rv)
-    print()
-    recipient, r_hidden = visible(action["recipient"])
-    subject, s_hidden = visible(action["subject"])
-    body, b_hidden = visible(action["body"])
-    print(f"To          {recipient}")
-    print(f"Subject     {subject}")
-    print(f"Thread      {action['thread_id'] or '(new thread)'}")
-    print("Body        (every line, verbatim, between the bars)")
+    _say()
+    recipient, subject, body = action["recipient"], action["subject"], action["body"]
+    r_hidden, s_hidden = visible(recipient)[1], visible(subject)[1]
+    b_hidden = visible(body, lines=True)[1]
+    _say(f"To          {recipient}")
+    _say(f"Subject     {subject}")
+    _say(f"Thread      {action['thread_id'] or '(new thread)'}")
+    _say("Body        (every line, verbatim, between the bars)")
     for line in body.split("\n"):
-        print(f"  | {line}")
+        _say(f"  | {line}")
     hidden = r_hidden + s_hidden + b_hidden
     if hidden:
-        print(
+        _say(
             f"WARNING     {hidden} invisible or formatting character(s), shown escaped above"
         )
-    print()
-    print(f"Action hash {rv['action_hash']}")
-    print(
+    _say()
+    _say(f"Action hash {rv['action_hash']}")
+    _say(
         "            an approval binds to exactly these bytes; any other revision needs its own"
     )
 
@@ -199,39 +217,37 @@ def _passphrase(prompt: str) -> str:
 
 
 def _fail(code: str, message: str, status: int = 1) -> NoReturn:
-    print(f"olo-operator: {code.upper().replace('_', ' ')}: {message}", file=sys.stderr)
+    _say(f"olo-operator: {code.upper().replace('_', ' ')}: {message}", err=True)
     raise SystemExit(status)
 
 
 def _report_execution(reply: dict[str, Any]) -> None:
     if reply["duplicate"]:
-        print(
+        _say(
             f"Already executed: draft {reply['draft_id']} exists; nothing new was written."
         )
     elif reply.get("recovered"):
-        print(
+        _say(
             f"Recovered: draft {reply['draft_id']} had been created (not sent) by an interrupted"
             " execution; it was checked and recorded, and nothing new was written."
         )
     else:
-        print(f"Draft created (not sent): {reply['draft_id']}")
+        _say(f"Draft created (not sent): {reply['draft_id']}")
 
 
 def _pending(s: Session, args: argparse.Namespace) -> None:
     rows = s.call({"op": "pending"})["requests"]
-    print(f"Open draft requests for {s.business_id}: {len(rows)}")
+    _say(f"Open draft requests for {s.business_id}: {len(rows)}")
     for r in rows:
         a = r["action"]
         ledger = "" if r["ledger_current"] else "  LEDGER CHANGED"
-        recipient, _ = visible(a["recipient"])
-        subject, _ = visible(a["subject"])
-        print(
-            f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  to {recipient}"
+        _say(
+            f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  to {a['recipient']}"
             f"  commitment {a['commitment_id']}"
-            f"  subject {json.dumps(subject, ensure_ascii=False)}{ledger}"
+            f"  subject “{a['subject']}”{ledger}"
         )
     if rows:
-        print("Inspect one with: olo-operator inspect <request id>")
+        _say("Inspect one with: olo-operator inspect <request id>")
 
 
 def _inspect(s: Session, args: argparse.Namespace) -> None:
@@ -240,24 +256,25 @@ def _inspect(s: Session, args: argparse.Namespace) -> None:
 
 def _status(s: Session, args: argparse.Namespace) -> None:
     rv = s.review(args.request_id)
-    print(f"{rv['request_id']}  state {rv['state']}")
+    _say(f"{rv['request_id']}  state {rv['state']}")
     for key in ("approved_by", "approved_at", "expires_at", "result"):
         if rv.get(key):
-            print(f"  {key.replace('_', ' ')}: {rv[key]}")
+            _say(f"  {key.replace('_', ' ')}: {rv[key]}")
     note = _STATE_NOTES.get(rv["state"])
     if note:
-        print(f"  {note.format(rv['request_id'])}")
-    print("History")
+        _say(f"  {note.format(rv['request_id'])}")
+    _show_evidence(rv)
+    _say("History")
     for e in rv["history"]:
         who = f" by {e['actor']}" if e["actor"] else ""
         detail = f": {e['detail']}" if e["detail"] else ""
-        print(f"  {e['at']}  {e['event']}{who}{detail}")
+        _say(f"  {e['at']}  {e['event']}{who}{detail}")
 
 
 def _approve(s: Session, args: argparse.Namespace) -> None:
     rv = s.review(args.request_id)
     show(rv)
-    print()
+    _say()
     approvable(rv)
     passphrase = _passphrase(
         f"Approve this draft exactly as shown? Passphrase for operator {args.operator}: "
@@ -271,9 +288,7 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
             "passphrase": passphrase,
         }
     )
-    print(
-        f"Approved by {args.operator}; the approval expires {approved['expires_at']}."
-    )
+    _say(f"Approved by {args.operator}; the approval expires {approved['expires_at']}.")
     try:
         reply = s.call({"op": "execute", "request_id": rv["request_id"]})
     except Refused as exc:
@@ -294,9 +309,56 @@ def _execute(s: Session, args: argparse.Namespace) -> None:
     _report_execution(s.call({"op": "execute", "request_id": args.request_id}))
 
 
+_EVIDENCE = {
+    "valid": "the approved draft, complete and exactly as approved",
+    "absent": "no draft under this request",
+    "invalid": "something that is not this request's approved draft",
+    "unknown": "could not be read",
+}
+
+
+def _show_evidence(rv: dict[str, Any]) -> None:
+    ev = rv.get("evidence")
+    if ev:
+        why = f" ({ev['why']})" if ev.get("why") else ""
+        _say(f"Outbox      {_EVIDENCE.get(ev['outbox'], ev['outbox'])}{why}")
+
+
+def _reconcile(s: Session, args: argparse.Namespace) -> None:
+    """Record what the outbox verifies for a request whose outcome was undetermined."""
+    rv = s.review(args.request_id)
+    show(rv)
+    _say()
+    if rv["state"] != "reconciliation_required":
+        raise Refused(
+            "not_unresolved",
+            f"{rv['request_id']} is not awaiting reconciliation (state {rv['state']})",
+        )
+    passphrase = _passphrase(
+        f"Record what the outbox verifies? Passphrase for operator {args.operator}: "
+    )
+    reply = s.call(
+        {
+            "op": "reconcile",
+            "request_id": rv["request_id"],
+            "operator": args.operator,
+            "passphrase": passphrase,
+        }
+    )
+    if reply["state"] == "executed":
+        _say(
+            f"Recorded executed: draft {reply['draft_id']} is the approved draft, verified."
+        )
+    else:
+        _say(
+            "Recorded refused: no draft exists for this request. The approval does not carry"
+            " over; a new proposal is needed."
+        )
+
+
 def _reject(s: Session, args: argparse.Namespace) -> None:
     show(s.review(args.request_id))
-    print()
+    _say()
     passphrase = _passphrase(
         f"Reject this draft? Passphrase for operator {args.operator}: "
     )
@@ -309,7 +371,7 @@ def _reject(s: Session, args: argparse.Namespace) -> None:
             "reason": args.reason,
         }
     )
-    print(
+    _say(
         f"Rejected by {args.operator}: {args.request_id} can no longer be approved or executed."
     )
 
@@ -344,6 +406,13 @@ def _parser() -> argparse.ArgumentParser:
     rj.add_argument("--operator", required=True)
     rj.add_argument("--reason", required=True)
     rj.set_defaults(fn=_reject)
+    rc = sub.add_parser(
+        "reconcile",
+        help="Record what the outbox verifies for an undetermined request (passphrase prompted)",
+    )
+    rc.add_argument("request_id")
+    rc.add_argument("--operator", required=True)
+    rc.set_defaults(fn=_reconcile)
     return p
 
 
@@ -351,9 +420,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     """``<operator socket> <business id> <command> ...`` (the first two fixed by the launcher)."""
     args = list(argv if argv is not None else sys.argv[1:])
     if len(args) < 2:
-        print(
-            "usage: olo-operator is installed by olo.executor.install", file=sys.stderr
-        )
+        _say("usage: olo-operator is installed by olo.executor.install", err=True)
         return 2
     session = Session(Path(args[0]), args[1])
     parsed = _parser().parse_args(args[2:])

@@ -142,6 +142,17 @@ class Reject:
 
 
 @dataclass(frozen=True)
+class Reconcile:
+    """An operator asks the executor to read the outbox again for a request in
+    ``reconciliation_required`` and record what it verifies (never a new write)."""
+
+    business_id: str
+    request_id: str
+    operator: str
+    passphrase: str
+
+
+@dataclass(frozen=True)
 class Status:
     business_id: str
     request_id: str
@@ -154,7 +165,7 @@ class Pending:
     business_id: str
 
 
-Request = Propose | Approve | Reject | Execute | Status | Pending
+Request = Propose | Approve | Reject | Execute | Reconcile | Status | Pending
 
 
 def _subject(value: Any) -> str:
@@ -224,6 +235,15 @@ def _execute(d: dict) -> Execute:
     )
 
 
+def _reconcile(d: dict) -> Reconcile:
+    return Reconcile(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        request_id=_text(d["request_id"], "request_id", _REQUEST),
+        operator=_text(d["operator"], "operator", _OPERATOR),
+        passphrase=_text(d["passphrase"], "passphrase", max_len=1024),
+    )
+
+
 def _status(d: dict) -> Status:
     return Status(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
@@ -248,6 +268,10 @@ _SHAPES = {
         _reject,
     ),
     "execute": (frozenset({"business_id", "request_id"}), _execute),
+    "reconcile": (
+        frozenset({"business_id", "request_id", "operator", "passphrase"}),
+        _reconcile,
+    ),
     "status": (frozenset({"business_id", "request_id"}), _status),
     "pending": (
         frozenset({"business_id"}),

@@ -117,9 +117,14 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
                             f"{coverage.get('calendars', '?')} streams still pending")
 
         resolved, unresolved, failed = identity
-        _upsert(conn, source, "identity", now, "degraded" if failed else "ok",
-                {"resolved": resolved, "unresolved": unresolved, "failed": failed}, None)
-        if failed:
+        id_err = stage_errors.get("identity")
+        _upsert(conn, source, "identity", now,
+                "failed" if id_err else ("degraded" if failed else "ok"),
+                {"resolved": resolved, "unresolved": unresolved, "failed": failed,
+                 **({"error": id_err[:300]} if id_err else {})}, None)
+        if id_err:
+            degraded.append(f"identity failed (its signals stay pending): {id_err[:160]}")
+        elif failed:
             degraded.append(f"identity: {failed} signals failed resolution")
 
         for stage, enabled, counts, keys in (
@@ -225,8 +230,10 @@ def backlog(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, Any
                 conn, "SELECT COUNT(*) FROM unresolved_matches"
                       " WHERE resolved_at IS NULL AND blocked_by != '[]'"),
         },
-        "operators": _scalar(
-            conn, "SELECT COUNT(*) FROM operator_credentials WHERE revoked_at IS NULL"),
+        # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
+        # attached to *conn*, how many operators there are is unknown, not zero.
+        "operators": _count_or_none(
+            conn, "SELECT COUNT(*) FROM opsec.operator_credentials WHERE revoked_at IS NULL"),
         "processing": processing(conn, max_attempts=max_attempts),
     }
 
@@ -259,6 +266,14 @@ def processing(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, 
         "awaiting_operator": {k: op[k] for k in ("ledger_unresolved", "identity_ambiguous",
                                                   "identifier_conflicts")},
     }
+
+
+def _count_or_none(conn: sqlite3.Connection, sql: str) -> Optional[int]:
+    """A count, or None when its table cannot be read on *conn*."""
+    try:
+        return int(conn.execute(sql).fetchone()[0] or 0)
+    except sqlite3.OperationalError:
+        return None
 
 
 def _rows(conn: sqlite3.Connection, sql: str) -> list:

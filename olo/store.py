@@ -156,7 +156,8 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA synchronous=FULL")
 
-    # Set file permissions after creation
+    # Set file permissions after creation.  SQLite gives the -wal and -shm files the
+    # database's own mode whatever the umask, so they follow (test_ledger_secrets.py).
     if os.name != "nt":
         wanted = SHARED_FILE_MODE if shared else 0o600
         if _stat.S_IMODE(db.stat().st_mode) != wanted:

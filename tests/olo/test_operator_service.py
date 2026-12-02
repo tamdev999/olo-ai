@@ -29,6 +29,7 @@ from tests.olo.identities import (
     py,
     run,
     setpriv,
+    stage_source,
 )
 from tests.olo.operator_rig import (
     NEEDS_SYSTEMD,
@@ -38,6 +39,7 @@ from tests.olo.operator_rig import (
     agent_proposes,
     kill_and_wait_for_restart,
     ledger_fixture,
+    no_passphrase_anywhere,
     rig_fixture,
 )
 from tests.waiting import wait_until
@@ -203,6 +205,38 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
     assert "olo executor for agentturn serving the business on" in rig.journal()
 
 
+# ── An undetermined outcome, settled by the operator from what the outbox verifies ───────────
+
+
+def test_the_operator_reconciles_an_undetermined_request_with_the_installed_command(
+    rig: Rig, biz: Business
+) -> None:
+    rid = agent_proposes(rig)["request_id"]
+    rc, out = rig.operator("approve", rid, "--operator", OPERATOR, answer=PASSPHRASE)
+    assert rc == 0, out
+    draft = biz.root / "state" / "outbox" / f"{rid}.json"
+    good = draft.read_bytes()
+    # What an interrupted execution with something else under the request's name leaves.
+    draft.write_bytes(b'{"partial')
+    with biz.exec_db() as db:
+        db.execute(
+            "UPDATE requests SET state='claimed', result=NULL WHERE request_id=?",
+            (rid,),
+        )
+    rc, out = rig.operator("execute", rid)
+    assert rc == 1 and "RECONCILIATION REQUIRED" in out
+    rc, status = rig.operator("status", rid)
+    assert "Outbox      something that is not this request's approved draft" in status
+    rc, out = rig.operator("reconcile", rid, "--operator", OPERATOR, answer=PASSPHRASE)
+    assert rc == 1 and "UNRESOLVED" in out and draft.read_bytes() == b'{"partial'
+    draft.write_bytes(good)  # the operator restores the executor's draft
+    rc, out = rig.operator("reconcile", rid, "--operator", OPERATOR, answer=PASSPHRASE)
+    assert rc == 0 and f"Recorded executed: draft local:{rid}" in out, out
+    rc, status = rig.operator("status", rid)
+    assert "state executed" in status and f"reconciled by {OPERATOR}" in status
+    no_passphrase_anywhere(rig, out, status)
+
+
 # ── The business agent's user cannot take the executor down or hold up the operator ──────────
 
 
@@ -362,12 +396,10 @@ def test_the_business_agent_cannot_alter_the_operator_command(
     origins = run(
         [
             *setpriv(biz.operator),
-            *install.launch_argv(biz.root)[:3],
-            install._isolated(
-                biz.root / "code",
-                "import json, olo.executor.operator as o, olo.executor.client as c;"
-                " print(json.dumps([o.__file__, c.__file__]))",
-            ),
+            str(install.trusted_python(biz.root)),
+            "-c",
+            "import json, olo.executor.operator as o, olo.executor.client as c;"
+            " print(json.dumps([o.__file__, c.__file__]))",
         ],
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(evil)},
         cwd=evil,
@@ -386,7 +418,9 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
 ) -> None:
     from olo.executor import install
 
-    hermes = install.install_app(rig.base / "trusted", python=sys.executable)
+    hermes = install.install_app(
+        rig.base / "trusted", python=sys.executable, source=stage_source(biz.source)
+    )
     app = rig.base / "trusted" / "app"
     owner_env = {
         "PATH": "/usr/bin:/bin",
@@ -420,8 +454,9 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
     ingested = run(
         [
             *setpriv(biz.owner),
-            *install.launch_argv(biz.root)[:3],
-            install._isolated(app, INGEST),
+            str(install.trusted_python(rig.base / "trusted")),
+            "-c",
+            INGEST,
             str(biz.ledger),
             str(REPO),
         ],

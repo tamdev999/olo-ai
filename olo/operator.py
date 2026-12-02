@@ -9,8 +9,11 @@ could construct.  Those stay DenyAll.  This module is the concrete,
 authorized mechanism beside them.
 
 Authorization.  An operator enrols a passphrase for this business
-(``hermes olo operator enroll``); olo.db keeps only a salted PBKDF2-SHA256
-hash.  The first operator of a business may enrol on their own (bootstrap);
+(``hermes olo operator enroll``); only a salted PBKDF2-SHA256 hash is kept,
+in the ledger owner's private store (``olo.paths.operator_secrets_path``,
+0600 in a 0700 directory), never in olo.db, which the business agent's group
+can read (audit V9; ``attach_secrets`` moves older ones out).  The first
+operator of a business may enrol on their own (bootstrap);
 every later enrolment and every revocation needs a current operator's grant.
 ``authorize`` exchanges the passphrase for an ``OperatorGrant``: a random
 secret, stored hashed, valid for GRANT_TTL.  Each decision re-verifies the
@@ -76,8 +79,11 @@ GRANT_TTL = timedelta(minutes=15)
 MIN_PASSPHRASE = 12
 _ITERATIONS = 600_000
 
-_DDL = """\
-CREATE TABLE IF NOT EXISTS operator_credentials (
+#: The secrets: passphrase verifiers and grant hashes, in the owner-only store
+#: (``olo.paths.operator_secrets_path``), attached to the ledger's connection as ``opsec``.
+_SECRET_TABLES = ("operator_credentials", "operator_grants")
+_SECRET_DDL = """\
+CREATE TABLE IF NOT EXISTS {schema}operator_credentials (
     actor        TEXT PRIMARY KEY,
     salt         BLOB NOT NULL,
     key_hash     BLOB NOT NULL,
@@ -86,13 +92,16 @@ CREATE TABLE IF NOT EXISTS operator_credentials (
     enrolled_by  TEXT NOT NULL,
     revoked_at   TEXT
 );
-CREATE TABLE IF NOT EXISTS operator_grants (
+CREATE TABLE IF NOT EXISTS {schema}operator_grants (
     grant_id     TEXT PRIMARY KEY,
     actor        TEXT NOT NULL,
     secret_hash  TEXT NOT NULL,
     issued_at    TEXT NOT NULL,
     expires_at   TEXT NOT NULL
 );
+"""
+#: The decisions stay in olo.db, beside the ledger they changed.
+_DDL = """\
 CREATE TABLE IF NOT EXISTS operator_decisions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     decided_at   TEXT NOT NULL,
@@ -115,10 +124,56 @@ CREATE TRIGGER IF NOT EXISTS operator_decisions_no_delete
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    """Create the operator tables (and the ledger's).  Idempotent."""
+    """Create the operator tables (and the ledger's), and attach the owner-only store of
+    operator secrets to *conn*.  Idempotent."""
     migrate_ledger(conn)
     conn.executescript(_DDL)
     conn.commit()
+    attach_secrets(conn)
+
+
+def attach_secrets(conn: sqlite3.Connection, path=None) -> None:
+    """Attach the operator secrets (``olo.paths.operator_secrets_path``) to *conn* as
+    ``opsec``; the queries name the tables unqualified, and only ``opsec`` has them.
+
+    A ledger written before the move (independent audit V9: the business agent's group
+    can read olo.db) has its verifiers and grants moved there, then the ledger is
+    rewritten (``secure_delete``, VACUUM) and its write-ahead log truncated, so that no
+    copy of them stays in a file the group can read."""
+    import os
+
+    from olo.paths import operator_secrets_path
+
+    if any(r[1] == "opsec" for r in conn.execute("PRAGMA database_list")):
+        return
+    path = path or operator_secrets_path()
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    conn.execute("ATTACH DATABASE ? AS opsec", (str(path),))
+    conn.executescript(_SECRET_DDL.format(schema="opsec."))
+    old = [r[0] for r in conn.execute(
+        "SELECT name FROM main.sqlite_master WHERE type='table' AND name IN (?, ?)",
+        _SECRET_TABLES)]
+    if not old:
+        return
+    conn.execute("PRAGMA main.secure_delete=ON")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for table in old:
+            conn.execute(f"INSERT OR IGNORE INTO opsec.{table} SELECT * FROM main.{table}")
+            conn.execute(f"DROP TABLE main.{table}")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("VACUUM main")
+    busy = conn.execute("PRAGMA main.wal_checkpoint(TRUNCATE)").fetchone()[0]
+    if busy:
+        raise RuntimeError(
+            "the operator verifiers were moved out of olo.db, but its write-ahead log could"
+            " not be truncated while a reader held it: run the command again when the"
+            " executor and the agent are idle")
 
 
 @dataclass(frozen=True)

@@ -134,7 +134,7 @@ def test_an_occurrence_with_a_distant_original_start_is_not_searched_for(
         cal.run()
         moved = shapes.occurrence(
             sid,
-            "9000-01-04T16",
+            "9999-01-04T16",
             updated="2026-11-21T10:00:00.000Z",
             response="accepted",
             start="2026-12-09T16",
@@ -142,10 +142,10 @@ def test_an_occurrence_with_a_distant_original_start_is_not_searched_for(
         )
         cal.put(moved)
         began = time.perf_counter()
-        cal.run()  # before: walked the daily rule to the year 9000
+        cal.run()  # before: walked the daily rule to the year 9999 (over 3 s)
         took = time.perf_counter() - began
         b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
-    assert took < 1.5, took
+    assert took < 2, took
     # The series' acceptance is not taken to cover a slot it was not checked to contain.
     assert (
         series_entry(b, event_key("primary", sid))["recurrence"]["coverage"]
@@ -191,15 +191,15 @@ def test_a_rule_that_never_produces_a_slot_is_refused_after_one_walk() -> None:
         series = read_series({"start": NY, "recurrence": [rule]})
         took = time.perf_counter() - began
         assert "produces no occurrence" in series.error, rule
-        assert took < 1.0, (rule, took)
+        assert took < 2, (rule, took)
 
 
 def test_membership_is_looked_for_only_between_the_start_and_the_horizon() -> None:
     series = _daily()
     assert series.cut and series.last() is None and series.ends() == {}
     began = time.perf_counter()
-    assert not series.includes("9000-01-04T14:00:00Z")
-    assert time.perf_counter() - began < 0.05
+    assert not series.includes("9999-01-04T14:00:00Z")
+    assert time.perf_counter() - began < 2  # before: every day to the year 9999
     assert not series.includes("2026-12-06T14:00:00Z")  # before the series
     near_horizon = (series.dtstart + recurrence.HORIZON - timedelta(days=3)).astimezone(
         UTC

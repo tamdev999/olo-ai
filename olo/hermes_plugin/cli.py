@@ -104,6 +104,8 @@ def _cmd_status(args: argparse.Namespace) -> None:
                 f" batches={r['batches']} inserted={r['inserted']}{err}"
             )
 
+    from olo.operator import attach_secrets
+    attach_secrets(conn)  # the owner's own store; moves verifiers out of an older olo.db
     _print_health(conn)
     conn.close()
     from olo.hermes_plugin.cli_agent import report
@@ -142,7 +144,8 @@ def _print_health(conn) -> None:
           + (" (hermes olo retry)" if any(proc["permanent"].values()) else ""))
     if b["unresolved_ledger"]["open"]:
         print(f"    unresolved_ledger={_json.dumps(b['unresolved_ledger'], sort_keys=True)}"
-              f" operators={b['operators']} (review: hermes olo review)")
+              f" operators={'unknown' if b['operators'] is None else b['operators']}"
+              " (review: hermes olo review)")
     from olo.hindsight_service import service_status
     try:
         hs = service_status(conn)

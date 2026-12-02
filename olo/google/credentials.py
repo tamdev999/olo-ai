@@ -268,11 +268,14 @@ def expiry_status(
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
 def _cred_dir() -> Path:
+    """``olo/credentials/google``, each level created 0700: in a shared ledger directory
+    (setgid, group-readable) an intermediate made with the default mode was briefly listable by
+    the ledger group (audit V9)."""
     d = olo_home() / "credentials" / "google"
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.name != "nt":
-        os.chmod(d, 0o700)
-        os.chmod(d.parent, 0o700)
+    for level in (d.parent, d):
+        level.mkdir(mode=0o700, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(level, 0o700)
     return d
 
 

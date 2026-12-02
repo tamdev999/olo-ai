@@ -19,6 +19,8 @@ root and its owner.
 
     <root>/code/olo/                 root:root 0755/0644   the code the executor and the
                                                            operator command run
+    <root>/bin/olo-boot.py           root:root 0644        the trusted start (olo.executor.boot)
+    <root>/bin/python3               root:root 0755        the trusted interpreter
     <root>/bin/olo-operator          root:root 0755        the operator's command
     <root>/state/                    exec 0700             exec.db, outbox/
     <root>/credentials/              exec 0700             the future Gmail write credential
@@ -26,14 +28,20 @@ root and its owner.
     <root>/op/                       exec:<operator group> 0750  the operators' socket
     <root>/executor.json             root:exec 0640        configuration
 
-``install_app`` puts a root-owned copy of this checkout and a ``hermes``
-launcher where the ledger owner runs it.
+``install_app`` puts a root-owned copy of a checkout's runtime, the same
+``bin/olo-boot.py`` and ``bin/python3``, and a ``hermes`` launcher where the
+ledger owner runs it.
 
-Code is always run from root-owned copies with ``python -I`` (no
-PYTHONPATH, no user site, no current directory): the checkout under
-``/mnt/c`` is writable by every WSL user, so a trusted identity importing
-from it could be made to run the business agent's code.  ``systemd_unit``
-gives the executor's command to systemd, which restarts it if it dies.
+Code is always run from root-owned copies through ``olo-boot.py`` with
+``python -I -S`` (independent audit V1): no PYTHONPATH, no user site, no
+script directory, and no ``site`` module, so no ``.pth`` file (an editable
+install's import hook, a path entry) and no ``sitecustomize`` takes effect.
+The checkout under ``/mnt/c`` is writable by every WSL user, so a trusted
+identity importing from it could be made to run the business agent's code.
+Installing copies only from a source that is root's alone
+(``untrusted_source``): stage a verified copy of the checkout first.
+``systemd_unit`` gives the executor's command to systemd, which restarts it
+if it dies.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ import grp
 import json
 import os
 import pwd
+import re
 import shlex
 import shutil
 import stat
@@ -91,21 +100,111 @@ def _root_owned(dest: Path) -> None:
             p.chmod(0o755 if p.is_dir() else 0o644)
 
 
-def _copy_code(dest: Path) -> None:
+def _copy_code(dest: Path, source: Path) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     shutil.copytree(
-        _PACKAGE,
+        source / "olo",
         dest / "olo",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        symlinks=True,
     )
     _root_owned(dest)
 
 
-def _launcher(path: Path, python: str, code: str, *fixed: str) -> None:
-    """A root-owned shell script that runs *code* in an isolated interpreter."""
-    argv = " ".join(shlex.quote(a) for a in (python, "-I", "-c", code, *fixed))
+def untrusted_source(source: Path, entries: Sequence[Path]) -> list[str]:
+    """Why code copied from *source* could carry someone else's changes, or [] (audit V1).
+
+    Installing runs as root and is the step that makes code trusted, so its source must
+    already be root's alone: *source* and its ancestors, and every file and directory under
+    *entries*, owned by root and writable by no group or other, with no symbolic link (one
+    would copy, or point, outside what was checked).  A checkout under ``/mnt/c`` (mode 0777
+    in WSL) fails; copy it to a root-owned directory and verify the commit first."""
+    from olo.executor.boot import untrusted
+
+    found = untrusted(str(source))
+    for entry in entries:
+        for p in [entry, *(entry.rglob("*") if entry.is_dir() else ())]:
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                found.append(f"{p} is a symbolic link")
+            elif st.st_uid != 0:
+                found.append(f"{p} belongs to uid {st.st_uid}")
+            elif st.st_mode & 0o022:
+                found.append(f"{p} is writable by group or others")
+            if len(found) >= 20:
+                return found
+    return found
+
+
+def _verified(source: Path, entries: Sequence[Path]) -> None:
+    found = untrusted_source(source, entries)
+    if found:
+        raise ValueError(f"refusing to install from {source}: " + "; ".join(found[:20]))
+
+
+def site_packages(python: str) -> list[str]:
+    """*python*'s site-packages, asked without running ``site`` (which would run every ``.pth``
+    file it finds, as root)."""
+    out = subprocess.run(
+        [
+            python,
+            "-I",
+            "-S",
+            "-c",
+            "import json, sysconfig; p = sysconfig.get_paths();"
+            " print(json.dumps([p['purelib'], p['platlib']]))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    return list(dict.fromkeys(json.loads(out.stdout)))
+
+
+def _boot(
+    dest: Path, code_dir: Path, python: str, site_dirs: Optional[Sequence[str]]
+) -> Path:
+    """Install ``bin/olo-boot.py`` (``olo.executor.boot`` with its trusted path) and
+    ``bin/python3`` (the trusted interpreter, as cron jobs and child processes see it) under
+    *dest*, root-owned; return the boot file.  Refuses an interpreter or site-packages that
+    anyone but root could change."""
+    from olo.executor import boot
+
+    trusted = [str(code_dir), *(site_dirs or site_packages(python))]
+    found = [p for d in [python, *trusted[1:]] for p in boot.untrusted(d)]
+    if found:
+        raise ValueError(
+            "refusing an interpreter anyone but root can change: " + "; ".join(found)
+        )
+    (dest / "bin").mkdir(exist_ok=True)
+    _own(dest / "bin", 0, 0, 0o755)
+    wrapper = dest / "bin" / "python3"
+    source = Path(boot.__file__).read_text(encoding="utf-8")
+    source = re.sub(
+        r"^TRUSTED: list = \[\].*$",
+        f"TRUSTED: list = {trusted!r}",
+        source,
+        flags=re.MULTILINE,
+    )
+    source = re.sub(
+        r'^PYTHON_WRAPPER = "".*$',
+        f"PYTHON_WRAPPER = {str(wrapper)!r}",
+        source,
+        flags=re.MULTILINE,
+    )
+    target = dest / "bin" / "olo-boot.py"
+    target.write_text(source, encoding="utf-8")
+    _own(target, 0, 0, 0o644)
+    _launcher(wrapper, python, target, "python")
+    return target
+
+
+def _launcher(path: Path, python: str, boot: Path, *fixed: str) -> None:
+    """A root-owned shell script that runs *boot* (``-I -S``) with *fixed* arguments first."""
+    argv = " ".join(shlex.quote(str(a)) for a in (python, "-I", "-S", boot, *fixed))
     path.write_text(
         "#!/bin/sh\n# Installed by olo.executor.install; root-owned, do not edit.\n"
         f'exec {argv} "$@"\n',
@@ -114,16 +213,10 @@ def _launcher(path: Path, python: str, code: str, *fixed: str) -> None:
     _own(path, 0, 0, 0o755)
 
 
-def _isolated(code_dir: Path, entry: str) -> str:
-    """Python that imports only from *code_dir* (and the interpreter's own root-owned
-    site-packages, minus any editable-install redirect), then runs *entry*."""
-    return (
-        "import sys; "
-        "sys.meta_path[:] = [f for f in sys.meta_path"
-        " if '__editable__' not in getattr(f, '__module__', '')]; "
-        "sys.path[:] = [p for p in sys.path if '__editable__' not in p]; "
-        f"sys.path.insert(0, {str(code_dir)!r}); {entry}"
-    )
+def trusted_python(dest: Path) -> Path:
+    """The trusted interpreter of an install: ``python3 -c CODE`` / ``-m MOD`` / ``SCRIPT``
+    inside the boundary ``olo-boot.py`` enforces."""
+    return dest / "bin" / "python3"
 
 
 def _user(name: str) -> pwd.struct_passwd:
@@ -191,6 +284,7 @@ def share_ledger(
             "--init-groups",
             sys.executable,
             "-I",
+            "-S",  # stdlib only: no site, so no .pth or sitecustomize runs as the owner
             "-c",
             "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]);"
             " c.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True);"
@@ -226,10 +320,15 @@ def provision(
     outbox: bool,
     approval_ttl_seconds: int = 900,
     python: Optional[str] = None,
+    source: Optional[Path] = None,
+    site_dirs: Optional[Sequence[str]] = None,
 ) -> Path:
-    """Lay out one business's executor under *root*; return its config path."""
+    """Lay out one business's executor under *root*; return its config path.  The code is
+    copied from *source* (default: this checkout), which must be root's alone."""
     if os.geteuid() != 0:
         raise PermissionError("provisioning needs root")
+    source = source or _CHECKOUT
+    _verified(source, [source / "olo"])
     ex, agent = _user(exec_user), _user(agent_user)
     operators = [_user(n) for n in operator_users]
     ledger_owner = ledger.stat().st_uid
@@ -241,7 +340,7 @@ def provision(
         )
     root.mkdir(parents=True, exist_ok=True)
     _own(root, 0, 0, 0o755)
-    _copy_code(root / "code")
+    _copy_code(root / "code", source)
     for name in ("state", "credentials"):
         (root / name).mkdir(exist_ok=True)
         _own(root / name, ex.pw_uid, ex.pw_gid, 0o700)
@@ -252,15 +351,13 @@ def provision(
     _own(root / "run", ex.pw_uid, agent.pw_gid, 0o750)
     (root / "op").mkdir(exist_ok=True)
     _own(root / "op", ex.pw_uid, grp.getgrnam(operator_group).gr_gid, 0o750)
-    (root / "bin").mkdir(exist_ok=True)
-    _own(root / "bin", 0, 0, 0o755)
+    python = python or sys.executable
+    boot = _boot(root, root / "code", python, site_dirs)
     _launcher(
         root / "bin" / "olo-operator",
-        python or sys.executable,
-        _isolated(
-            root / "code",
-            "from olo.executor.operator import main; sys.exit(main(sys.argv[1:]))",
-        ),
+        python,
+        boot,
+        "operator",
         str(root / "op" / "operator.sock"),
         business_id,
     )
@@ -287,53 +384,64 @@ def provision(
     return cfg
 
 
-def install_app(dest: Path, *, python: Optional[str] = None) -> Path:
-    """A root-owned copy of this checkout's runtime under *dest*/app and a ``hermes`` launcher
+def runtime_entries(source: Path) -> list[Path]:
+    """What of a checkout is the runtime (what ``install_app`` copies)."""
+    return [
+        e
+        for e in sorted(source.iterdir())
+        if not e.name.startswith(".")
+        and e.name not in _NOT_RUNTIME
+        and e.name not in ("node_modules", "__pycache__")
+        and (e.is_dir() or e.is_file())
+    ]
+
+
+def install_app(
+    dest: Path,
+    *,
+    python: Optional[str] = None,
+    source: Optional[Path] = None,
+    site_dirs: Optional[Sequence[str]] = None,
+) -> Path:
+    """A root-owned copy of a checkout's runtime under *dest*/app and a ``hermes`` launcher
     (*dest*/bin/hermes) that imports only from it; return the launcher.  The ledger owner runs
-    Hermes and Olo (ingestion, ``hermes olo ...``, the cron shims ``hermes olo setup`` writes)
-    through it."""
+    Hermes and Olo (ingestion, ``hermes olo ...``, the cron shims ``hermes olo setup`` writes,
+    which then run through *dest*/bin/python3) through it.  *source* (default: this checkout)
+    must be root's alone; nothing is copied otherwise."""
     if os.geteuid() != 0:
         raise PermissionError("installing needs root")
+    source = source or _CHECKOUT
+    entries = runtime_entries(source)
+    _verified(source, entries)
     app = dest / "app"
     if app.exists():
         shutil.rmtree(app)
     app.mkdir(parents=True)
     skip = shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules")
-    for entry in _CHECKOUT.iterdir():
-        if entry.name.startswith(".") or entry.name in _NOT_RUNTIME:
-            continue
+    for entry in entries:
         if entry.is_dir():
-            shutil.copytree(entry, app / entry.name, ignore=skip)
-        elif entry.is_file():
-            shutil.copy2(entry, app / entry.name)
+            shutil.copytree(entry, app / entry.name, ignore=skip, symlinks=True)
+        else:
+            shutil.copy2(entry, app / entry.name, follow_symlinks=False)
     _own(dest, 0, 0, 0o755)
     _root_owned(app)
-    (dest / "bin").mkdir(exist_ok=True)
-    _own(dest / "bin", 0, 0, 0o755)
+    python = python or sys.executable
+    boot = _boot(dest, app, python, site_dirs)
     launcher = dest / "bin" / "hermes"
-    _launcher(
-        launcher,
-        python or sys.executable,
-        _isolated(
-            app,
-            "sys.argv[0] = 'hermes'; from hermes_cli.main import main; sys.exit(main())",
-        ),
-    )
+    _launcher(launcher, python, boot, "hermes")
     return launcher
 
 
 def launch_argv(
     root: Path, *module_args: str, python: Optional[str] = None
 ) -> list[str]:
-    """The isolated interpreter command for ``olo.executor`` from the root-owned copy."""
+    """The trusted interpreter command for ``olo.executor`` from the root-owned copy."""
     return [
         python or sys.executable,
         "-I",
-        "-c",
-        _isolated(
-            root / "code",
-            "from olo.executor.__main__ import main; sys.exit(main(sys.argv[1:]))",
-        ),
+        "-S",
+        str(root / "bin" / "olo-boot.py"),
+        "executor",
         *module_args,
     ]
 

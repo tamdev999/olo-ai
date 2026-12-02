@@ -45,6 +45,12 @@ server.serve(cfg)
 
 class Served:
     def __init__(self, world: World) -> None:
+        import os
+
+        from olo.executor import store
+
+        # Both sockets are this test's uid here: the operator decides from it.
+        store.enroll(world.ex.db, BIZ, "ops", PASS, uid=os.getuid())
         world.ex.db.close()
         self.world = world
         self.run = Path(tempfile.mkdtemp(prefix="olo-ipc-"))  # AF_UNIX paths are short

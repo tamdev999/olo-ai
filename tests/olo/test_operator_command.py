@@ -65,7 +65,7 @@ class Executor:
             approval_ttl=timedelta(seconds=1),
         )
         enrol = store.connect(self.cfg.store)
-        store.enroll(enrol, turn.BIZ, "ops", PASS)
+        store.enroll(enrol, turn.BIZ, "ops", PASS, uid=os.getuid())
         enrol.close()
         self.stop = threading.Event()
         self.roles = {}

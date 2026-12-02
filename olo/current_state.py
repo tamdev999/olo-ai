@@ -172,8 +172,8 @@ class LabelledMemory:
     link: str
     notes: tuple[str, ...] = ()
     authoritative: bool = False
-    #: Mailbox state of the source message when it is no longer active
-    #: ('trash' | 'spam' | 'deleted'); None when active or not an email.
+    #: Mailbox state of the source message when it is not recorded active
+    #: ('trash' | 'spam' | 'deleted' | 'unknown'); None when active or not an email.
     source_state: Optional[str] = None
 
     def as_dict(self) -> dict:
@@ -294,10 +294,14 @@ def _series_ref(conn: sqlite3.Connection, contact_id: str,
             "series_commitment_id": series_commitment(conn, contact_id, link[0])}
 
 
-def _evidence_state(source_doc_id: Optional[str], mailbox: dict[str, str]) -> str:
+def _evidence_state(source_doc_id: Optional[str], mailbox: Optional[dict[str, str]]) -> str:
+    """The mailbox state of a version's source email: ``unknown`` when it was never recorded,
+    is ambiguous between accounts, or cannot be read; ``active`` only when recorded so."""
+    from olo.message_state import UNKNOWN
+
     doc = source_doc_id or ""
     if doc.startswith("gmail:"):
-        return mailbox.get(doc[len("gmail:"):], "active")
+        return UNKNOWN if mailbox is None else mailbox.get(doc[len("gmail:"):], UNKNOWN)
     return "active"
 
 
@@ -458,11 +462,17 @@ def _date_label(text: str, s: CommitmentState, years: set[int]) -> tuple[str, li
     return CONSISTENT, notes
 
 
-def _source_state(r: dict, source_docs: dict, messages: dict, mailbox: dict) -> Optional[str]:
-    """Worst mailbox state among the result's own document and its sources."""
+def _source_state(r: dict, source_docs: dict, messages: dict,
+                  mailbox: Optional[dict]) -> Optional[str]:
+    """Worst mailbox state among the result's own document and its source emails; None when
+    every source email is recorded active (or none is an email).  ``unknown`` when a source
+    email's state was never recorded, is ambiguous or cannot be read."""
+    from olo.message_state import UNKNOWN
+
     docs = [r.get("document_id")] + [source_docs.get(f) for f in r.get("source_fact_ids") or []]
-    states = {mailbox.get(messages.get(d or ""), "active") for d in docs if d}
-    for worst in ("deleted", "trash", "spam"):
+    mids = [messages[d] for d in docs if d and d in messages]
+    states = {UNKNOWN if mailbox is None else mailbox.get(m, UNKNOWN) for m in mids}
+    for worst in ("deleted", "trash", "spam", UNKNOWN):
         if worst in states:
             return worst
     return None
@@ -480,15 +490,19 @@ def label_memories(results: list[dict], states: list[CommitmentState], ent_tag: 
     or marked as spam; the label itself is unchanged (evidence is history,
     not a retraction)."""
     links, source_docs = links or {}, source_docs or {}
-    messages, mailbox = messages or {}, mailbox or {}
+    messages = messages or {}
     labelled = _label(results, states, ent_tag, links, source_docs)
     out: list[LabelledMemory] = []
     for m, r in zip(labelled[0], [r for r in results if not _other_customer(r, ent_tag)]):
         state = _source_state(r, source_docs, messages, mailbox)
         if state:
+            note = ("the source email's mailbox state is unknown (not recorded, or not"
+                    " readable now); never assume it is still in the mailbox"
+                    if state == "unknown" else
+                    f"source email is {state} in the mailbox; kept as history, not a"
+                    " retraction")
             m = LabelledMemory(m.text, m.type, m.document_id, m.label, m.commitment_id, m.link,
-                               m.notes + (f"source email is {state} in the mailbox; kept as "
-                                          "history, not a retraction",), False, state)
+                               m.notes + (note,), False, state)
         out.append(m)
     return out, labelled[1]
 

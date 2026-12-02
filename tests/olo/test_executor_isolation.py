@@ -223,12 +223,14 @@ def test_the_business_agent_can_neither_decide_nor_reach_secrets_nor_write_the_l
     enrol = run(
         [
             *setpriv(a.agent),
-            *install.launch_argv(root, "enroll", str(a.cfg), "intruder"),
+            *install.launch_argv(
+                root, "enroll", str(a.cfg), "intruder", a.agent.pw_name
+            ),
         ],
         input="intruder-passphrase\n",
         env={"PATH": "/usr/bin:/bin"},
     )
-    assert enrol.returncode != 0
+    assert enrol.returncode != 0 and "Permission denied" in enrol.stderr
     with a.exec_db() as db:
         assert [r["actor"] for r in db.execute("SELECT actor FROM operators")] == [
             "opa"

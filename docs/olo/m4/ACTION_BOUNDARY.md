@@ -19,7 +19,9 @@
 | root | Provisioning; nothing at run time | Everything (trusted) |
 
 Host facts that shape the design:
-- `/mnt/c` (the Windows drive, including this checkout) is a 9p mount with mode 777: every WSL user can write it. No trusted identity runs code from it. The executor and the operator command run from `<root>/code`, and the ledger owner runs from `install_app`'s copy. Each is root-owned and run with `python -I`, which ignores `PYTHONPATH`, the user's site-packages and the current directory. The copies are always run with `python -I`; for the operator command and the executor, the launcher also drops any editable-install redirect.
+- `/mnt/c` (the Windows drive, including this checkout) is a 9p mount with mode 777: every WSL user can write it. No trusted identity runs code from it. The executor and the operator command run from `<root>/code`, and the ledger owner runs from `install_app`'s copy. Each is root-owned and started through `<install>/bin/olo-boot.py` (`olo.executor.boot`) with `python -I -S` (audit V1). `-I` ignores `PYTHONPATH`, the user's site-packages and the script's directory. `-S` skips the `site` module, so no `.pth` file runs or adds a path: an editable install's import hook, a path entry pointing at the checkout, a `sitecustomize`. The boot puts exactly the code copy, the standard library and the interpreter's site-packages on the path as plain directories. It refuses to start if any of them, or the interpreter, or an ancestor of either, is not root's or is writable by group or others.
+- **The ledger owner's cron jobs** run the same way. `<install>/bin/python3` is the same boot in interpreter form (`-c`, `-m`, a script), and the boot gives it as `sys.executable`. So `hermes olo setup --schedule`, run through `<install>/bin/hermes`, pins every job to it, and so does any process Hermes starts from there. A shim written from an install refuses to run under any other interpreter (detection only: by its first line `site` has already run; the protection is the job's interpreter, which only the owner can change).
+- **Installing** copies only from a source that is root's alone: owned by root, writable by no group or other, with no symbolic link, ancestors included (`install.untrusted_source`). The `/mnt/c` checkout fails that test. Stage a root-owned copy of a verified commit first (`git clone` as root, check the commit), then pass it as `source=`. Installing never runs the interpreter with `site` either: site-packages are found with `sysconfig` under `-I -S`.
 - Hermes locks its home directory to 0700 on every start. The ledger therefore does not live in the owner's home: `share_ledger` moves the owner's `olo/` directory to a root-provided location, and the home keeps a symlink to it.
 
 ## 2. What the OS enforces
@@ -64,8 +66,11 @@ Each connection's peer uid comes from the kernel (`SO_PEERCRED`). A business-soc
 | `inspect ID` | Shows the complete request, as below. |
 | `approve ID --operator NAME` | Shows the same as `inspect`. If the request is not awaiting approval or the ledger has moved, it refuses without asking for the passphrase. Otherwise it asks for the passphrase, approves the hash of the displayed bytes, and executes at once. |
 | `reject ID --operator NAME --reason TEXT` | Authenticated and final. |
-| `execute ID` | Retries an approved request whose draft was not created (executor down, or the write failed). No passphrase: the executor rechecks everything. |
-| `status ID` | State, outcome and the executor's append-only history. |
+| `execute ID` | Retries an approved request whose draft was not created (executor down, or the write failed). No passphrase: the executor rechecks everything, and a draft already created is checked and recorded, never written twice. |
+| `reconcile ID --operator NAME` | For a request in `reconciliation_required` only: shows the approved action, the reason and what the outbox holds now, then, with the passphrase, records only what the outbox verifies. The approved draft, complete: `executed`. Nothing under the request: `refused`, and the approval does not carry over (a new proposal is needed). Anything else: unchanged (`UNRESOLVED`). Nothing is ever written or retried. |
+| `status ID` | State, outcome, the outbox's evidence for a request whose outcome is open, and the executor's append-only history. |
+
+Every line `olo-operator` prints goes through one function that escapes every control, invisible and formatting character (ANSI escapes, carriage returns, bidirectional overrides and isolates, zero-width and separator characters, tabs) and every backslash, so nothing a customer, the ledger or the executor put in a field can recolour, clear, reorder or forge a line on the operator's terminal (audit V8). A draft body keeps its line breaks, one printed line per body line.
 
 Every piece of information `inspect` and `approve` show comes from the executor, over the operator socket:
 - the banner **CREATE GMAIL DRAFT — DO NOT SEND**;
@@ -155,11 +160,11 @@ It has no command that decides anything.
 
 As root, once per business:
 1. **Create the identities.** `useradd --system --user-group --no-create-home --shell /usr/sbin/nologin` for the executor and the agent; the ledger owner is the existing business user. Create a ledger group containing the agent and the executor, and an operator group containing each operator's login.
-2. **Install the trusted code** for the ledger owner with `install.install_app(<dir>)`. Run every one of the owner's commands through `<dir>/bin/hermes`, and re-run `hermes olo setup ...` through it so the cron shims pin the root-owned install, not the checkout.
+2. **Install the trusted code** for the ledger owner with `install.install_app(<dir>, source=<root-owned clone of a verified commit>)`. Run every one of the owner's commands through `<dir>/bin/hermes`, and re-run `hermes olo setup ... --schedule` through it, so the cron jobs pin `<dir>/bin/python3` and the shims pin the root-owned install, not the checkout. Upgrades repeat this from a new verified clone; nothing is copied from `/mnt/c`.
 3. **Share the ledger** with `install.share_ledger(<owner home>, <ledger dir>, owner=..., group=<ledger group>)`. `<ledger dir>` must be new, in a directory only root can write (for example `/var/lib/olo/<business>/ledger`).
 4. **Provision the executor** with `install.provision(<root>, <business>, exec_user=..., agent_user=..., operator_users=[...], operator_group=..., ledger=<ledger dir>/olo.db, outbox=...)`. `<root>` goes under `/var/lib`, because the unit's `PrivateTmp` hides the temporary directory.
 5. **Install the service.** Write `install.systemd_unit(...)` to `/etc/systemd/system/`, then run `systemctl enable --now`.
-6. **Enrol each operator** as the executor's user: `runuser -u <exec user> -- <launch_argv> enroll <config> <operator>`, with the passphrase on stdin.
+6. **Enrol each operator** as the executor's user: `runuser -u <exec user> -- <launch_argv> enroll <config> <operator> <operator's login>`, with the passphrase on stdin. The operator name is bound to that login's uid: a decision in its name is accepted only from that uid, and lockout counts failures per name and uid, so one operator cannot lock out another (audit P3). Operators enrolled before the binding are refused until enrolled again.
 7. **Set up the agent** in its own Hermes home, as the agent's user: `hermes olo link-ledger <ledger dir>/olo.db`, then `hermes olo actions connect --socket <root>/run/executor.sock`. For recall, root copies `hindsight_port_registry.json` and `businesses/<id>/.env` from the owner's home into the agent's, owned by the agent with mode 0600.
 8. **Operators** run `<root>/bin/olo-operator` from their own logins.
 

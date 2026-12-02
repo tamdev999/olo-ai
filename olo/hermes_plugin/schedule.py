@@ -10,8 +10,11 @@ Every scheduled Olo job is a no-agent Hermes cron job running a shim from
 
 Shims pin the checkout that installed them ahead of anything else on
 ``sys.path`` and refuse to run another copy, and jobs pin the interpreter
-that ran setup, so cron runs this code with these dependencies.  Creation is
-idempotent by job name: re-running setup updates the job in place.
+that ran setup, so cron runs this code with these dependencies.  Run from a
+trusted install, that interpreter (``sys.executable``) is the install's
+``bin/python3``, which starts every job with ``python -I -S`` through
+``olo-boot.py`` (audit V1).  Creation is idempotent by job name: re-running
+setup updates the job in place.
 """
 from __future__ import annotations
 
@@ -32,6 +35,13 @@ import os
 import sys
 
 _repo_root = {repo_root}
+# Written from a trusted install (olo.executor.install), a shim runs only as its
+# cron job does: through <install>/bin/python3 (python -I -S, olo-boot.py), where
+# no .pth file, sitecustomize or PYTHONPATH took effect before this line.
+if (os.path.exists(os.path.join(os.path.dirname(_repo_root), "bin", "olo-boot.py"))
+        and not (sys.flags.isolated and sys.flags.no_site)):
+    raise SystemExit("olo shim: not run by the trusted install's bin/python3; "
+                     "re-run hermes olo setup --schedule from the install")
 # Always the checkout that installed this shim, ahead of any other copy an
 # editable install or PYTHONPATH could put first (a stale one ran in WSL).
 sys.path.insert(0, _repo_root)

@@ -463,7 +463,7 @@ class GcalAdapter(MonitorAdapter):
         # calendarList has no usable sync token yet (bootstrap, a further page,
         # or a list sync that never completed): list again before events.
         list_pending = not isinstance(list_state, dict) or bool(list_state.get("page_token")) \
-            or not list_state.get("sync_token")
+            or not list_state.get("sync_token") or bool(list_state.get("queued"))
 
         if list_pending or not cycle:
             # calendarList: bootstrap, a further page, or the start of a new cycle.
@@ -476,7 +476,8 @@ class GcalAdapter(MonitorAdapter):
             else:
                 cycle = [c for c in cycle if c in cals] + sorted(c for c in cals if c not in cycle)
             new_comp["cycle"] = cycle
-            list_more = bool((new_comp.get("list") or {}).get("page_token"))
+            new_list = new_comp.get("list") or {}
+            list_more = bool(new_list.get("page_token") or new_list.get("queued"))
             return self._cycle_batch(result.signals, new_comp, has_more=bool(cycle) or list_more)
 
         cal_id = cycle[0]
@@ -523,41 +524,47 @@ class GcalAdapter(MonitorAdapter):
             sync_token = list_state.get("sync_token")
             page_token = list_state.get("page_token")
 
-        try:
-            resp = self._do_calendar_list_request(client, sync_token, page_token)
-        except CalendarSyncTokenExpired:
-            # 410: restart calendarList full sync
-            resp = self._do_calendar_list_request(client, None, None)
-            sync_token = None
-
-        items = resp.get("items") or []
-        next_page_token = resp.get("nextPageToken")
-        next_sync_token = resp.get("nextSyncToken")
+        # Changes an earlier page held beyond that batch's limit (audit V10): emitted before
+        # anything new is asked of Google; the cursor's tokens already point past their page.
+        queued = list(list_state.get("queued") or []) if isinstance(list_state, dict) else []
+        if queued:
+            items, next_page_token, next_sync_token = queued, page_token, sync_token
+        else:
+            try:
+                resp = self._do_calendar_list_request(client, sync_token, page_token)
+            except CalendarSyncTokenExpired:
+                # 410: restart calendarList full sync
+                resp = self._do_calendar_list_request(client, None, None)
+                sync_token = None
+            items = resp.get("items") or []
+            next_page_token = resp.get("nextPageToken")
+            next_sync_token = resp.get("nextSyncToken")
 
         # Build signals for new/removed calendars
         # Compare discovered calendar IDs to existing cals_state
         old_cal_ids: set[str] = set((comp.get("cals") or {}).keys())
-        new_cal_ids: set[str] = {item.get("id", "") for item in items if item.get("id")}
 
         signals: list[NormalizedSignal] = []
+        rest: list[dict] = []
 
         if sync_token is not None:
-            # Incremental calendarList update: items are changes only
-            for item in items:
+            # Incremental calendarList update: items are changes only.  At most *limit*
+            # signals; the page's later items wait in the cursor (``queued``), so none is
+            # dropped and a calendar is registered only with the signal that announces it.
+            for i, item in enumerate(items):
                 cal_id = item.get("id", "")
                 if not cal_id:
                     continue
                 deleted = item.get("deleted", False)
-                if deleted:
-                    if cal_id in old_cal_ids:
-                        signals.append(_calendar_to_signal(
-                            item, self.source, "calendar.calendar.removed", fetch_time
-                        ))
-                else:
-                    if cal_id not in old_cal_ids:
-                        signals.append(_calendar_to_signal(
-                            item, self.source, "calendar.calendar.added", fetch_time
-                        ))
+                kind = ("calendar.calendar.removed" if deleted and cal_id in old_cal_ids
+                        else "calendar.calendar.added"
+                        if not deleted and cal_id not in old_cal_ids else None)
+                if kind is not None and len(signals) >= limit:
+                    rest = items[i:]
+                    break
+                if kind is not None:
+                    signals.append(_calendar_to_signal(item, self.source, kind, fetch_time))
+            items = items[: len(items) - len(rest)]
         # On full sync (sync_token was None) we don't emit added signals for
         # the initial discovery; we just register the calendars.
 
@@ -638,6 +645,8 @@ class GcalAdapter(MonitorAdapter):
             new_list = {"sync_token": sync_token, "page_token": next_page_token}
         else:
             new_list = {"sync_token": sync_token, "page_token": None}
+        if rest:
+            new_list["queued"] = rest
 
         new_comp = {
             "v": _CURSOR_V2,
@@ -645,18 +654,16 @@ class GcalAdapter(MonitorAdapter):
             "cals": new_comp_cals,
         }
 
-        # has_more: True if there are more calendarList pages or calendar events pending
-        has_more = bool(next_page_token) or any(
+        # has_more: True if there are more calendarList pages, queued changes or calendar
+        # events pending
+        has_more = bool(next_page_token) or bool(rest) or any(
             isinstance(c, dict) and (c.get("phase") == "full" or c.get("page_token"))
             for c in new_comp_cals.values()
         )
 
         if signals:
-            # Fix 6: Never truncate calendar.calendar.added/removed signals.
-            # signals[:limit] would silently drop added calendars that are already
-            # registered in new_comp_cals, making them invisible forever since the
-            # cursor records them as known. Emit all signals; the runner handles
-            # batches larger than limit by processing the next iteration.
+            # Never more than *limit* (the runner refuses more, audit V10), never dropped:
+            # what did not fit is ``queued`` above, its calendars not yet registered.
             return FetchBatch(
                 signals=tuple(signals),
                 next_cursor=json.dumps(new_comp),

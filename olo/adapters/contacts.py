@@ -1360,62 +1360,69 @@ def load_contact_index(
 
     Use ``get_identifier_conflicts()`` to inspect outstanding disputes.
 
-    Returns empty dicts when the contacts tables do not yet exist.
+    Returns empty dicts when the contacts tables do not exist yet.  Any other failure
+    to read them raises (independent audit V10): an index read as empty would make
+    every known customer look new, and a dispute table read as empty would let a
+    contested identifier attribute signals.
     """
     identifier_map: dict[tuple[str, str], str] = {}
     contact_info: dict[str, tuple[str, str]] = {}
-    try:
-        # Load all ACTIVE (non-revoked) identifiers.
-        # Group by (type, value): if multiple distinct contacts claim the same
-        # identifier it is a structural conflict and must be excluded
-        # (fail-closed on disputes) even when identifier_conflicts has no row.
-        _structural_conflicts: set[tuple[str, str]] = set()
-        rows = conn.execute(
-            "SELECT identifier_type, identifier_value, contact_id"
-            " FROM contact_identifiers"
-            " WHERE revoked_at IS NULL"
+    if not _tables_exist(conn, "contact_identifiers", "contacts"):
+        return identifier_map, contact_info
+    # Load all ACTIVE (non-revoked) identifiers.
+    # Group by (type, value): if multiple distinct contacts claim the same
+    # identifier it is a structural conflict and must be excluded
+    # (fail-closed on disputes) even when identifier_conflicts has no row.
+    _structural_conflicts: set[tuple[str, str]] = set()
+    rows = conn.execute(
+        "SELECT identifier_type, identifier_value, contact_id"
+        " FROM contact_identifiers"
+        " WHERE revoked_at IS NULL"
+    ).fetchall()
+    for row in rows:
+        key = (row[0], row[1])
+        if key in _structural_conflicts:
+            continue
+        if key in identifier_map:
+            if identifier_map[key] != row[2]:
+                # Same identifier claimed by a different contact.
+                _structural_conflicts.add(key)
+                del identifier_map[key]
+        else:
+            identifier_map[key] = row[2]
+
+    # P1 fix: also exclude identifiers with any UNRESOLVED entry in the
+    # index.  When a dispute is active, neither claimant may use the
+    # identifier for automatic attribution.  Undisputed identifiers are
+    # unaffected.  After an authorised resolution, the identifier is
+    # re-included for the winning contact.
+    if _tables_exist(conn, "identifier_conflicts"):
+        contested_rows = conn.execute(
+            "SELECT DISTINCT identifier_type, identifier_value"
+            " FROM identifier_conflicts"
+            " WHERE resolved_contact_id IS NULL"
         ).fetchall()
-        for row in rows:
-            key = (row[0], row[1])
-            if key in _structural_conflicts:
-                continue
-            if key in identifier_map:
-                if identifier_map[key] != row[2]:
-                    # Same identifier claimed by a different contact.
-                    _structural_conflicts.add(key)
-                    del identifier_map[key]
-            else:
-                identifier_map[key] = row[2]
+        for id_type, id_value in contested_rows:
+            identifier_map.pop((id_type, id_value), None)
 
-        # P1 fix: also exclude identifiers with any UNRESOLVED entry in the
-        # index.  When a dispute is active, neither claimant may use the
-        # identifier for automatic attribution.  Undisputed identifiers are
-        # unaffected.  After an authorised resolution, the identifier is
-        # re-included for the winning contact.
-        try:
-            contested_rows = conn.execute(
-                "SELECT DISTINCT identifier_type, identifier_value"
-                " FROM identifier_conflicts"
-                " WHERE resolved_contact_id IS NULL"
-            ).fetchall()
-            for id_type, id_value in contested_rows:
-                identifier_map.pop((id_type, id_value), None)
-        except sqlite3.OperationalError:
-            pass  # table may not exist on old DBs
-
-        rows = conn.execute(
-            "SELECT c.id, c.display_name, COALESCE(o.name, '')"
-            " FROM contacts c"
-            " LEFT JOIN organizations o ON o.id = c.organization_id"
-        ).fetchall()
-        for row in rows:
-            contact_info[row[0]] = (row[1], row[2])
-
-    except sqlite3.OperationalError:
-        # Tables do not exist — returns empty maps safely.
-        pass
+    rows = conn.execute(
+        "SELECT c.id, c.display_name, COALESCE(o.name, '')"
+        " FROM contacts c"
+        " LEFT JOIN organizations o ON o.id = c.organization_id"
+    ).fetchall()
+    for row in rows:
+        contact_info[row[0]] = (row[1], row[2])
 
     return identifier_map, contact_info
+
+
+def _tables_exist(conn: sqlite3.Connection, *names: str) -> bool:
+    """All of *names* are tables in *conn*'s main database (a read error raises)."""
+    marks = ",".join("?" * len(names))
+    found = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({marks})", names
+    ).fetchone()[0]
+    return found == len(names)
 
 
 # ---------------------------------------------------------------------------
@@ -1879,12 +1886,13 @@ def load_own_identifiers(conn: sqlite3.Connection) -> frozenset[tuple[str, str]]
     message in it is evidence.  Returns an empty set when no signals exist.
     """
     own: set[tuple[str, str]] = set()
-    try:
-        rows = conn.execute(
-            "SELECT kind, payload FROM signals WHERE kind IN ('email.sent', 'email.content')"
-        ).fetchall()
-    except sqlite3.OperationalError:
+    if not _tables_exist(conn, "signals"):
         return frozenset()
+    # A failed read raises: an empty set would let the business's own address be taken
+    # for a customer's (audit V10).
+    rows = conn.execute(
+        "SELECT kind, payload FROM signals WHERE kind IN ('email.sent', 'email.content')"
+    ).fetchall()
     for kind, raw in rows:
         try:
             payload = json.loads(raw) if isinstance(raw, str) else (raw or {})

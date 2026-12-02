@@ -194,3 +194,6 @@ def register(ctx) -> None:
         check_fn=_executor_connected, description=PROPOSE_SCHEMA["description"],
     )
     ctx.register_hook("pre_tool_call", business_agent_guard)
+    # A toolset a Hermes update added is denied from the next process start on.
+    from olo.agent_profile import reapply_if_stale
+    reapply_if_stale()

@@ -27,7 +27,8 @@ import json
 import sqlite3
 from typing import Iterable, Optional
 
-__all__ = ["ACTIVE", "DELETED", "SPAM", "TRASH", "apply_signals", "message_states", "state_of"]
+__all__ = ["ACTIVE", "DELETED", "SPAM", "TRASH", "UNKNOWN", "apply_signals", "message_states",
+           "state_of"]
 
 ACTIVE, TRASH, SPAM, DELETED = "active", "trash", "spam", "deleted"
 
@@ -104,11 +105,22 @@ def state_of(conn: sqlite3.Connection, source: str, message_id: str) -> Optional
     return row[0] if row else None
 
 
-def message_states(conn: sqlite3.Connection) -> dict[str, str]:
-    """message id -> state for every message whose state is not ``active``."""
+#: A message whose mailbox state is not known: not recorded, recorded differently in two
+#: accounts, or not readable.  Never reported as ``active``.
+UNKNOWN = "unknown"
+
+
+def message_states(conn: sqlite3.Connection) -> Optional[dict[str, str]]:
+    """message id -> recorded state of every message, or None when the states cannot be
+    read (then nothing is known, not everything active).
+
+    A ledger cites a message as ``gmail:<message id>``, without its account, so a message
+    id two accounts recorded in different states is ``unknown`` (audit: a state of one
+    mailbox must not be reported for another's message)."""
     try:
         rows = conn.execute(
-            "SELECT message_id, state FROM gmail_message_state WHERE state != 'active'").fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    return {r[0]: r[1] for r in rows}
+            "SELECT message_id, GROUP_CONCAT(DISTINCT state) FROM gmail_message_state"
+            " GROUP BY message_id").fetchall()
+    except sqlite3.Error:
+        return None
+    return {r[0]: (r[1] if "," not in r[1] else UNKNOWN) for r in rows}

@@ -52,11 +52,28 @@ if [[ ! "$BUSINESS_ID" =~ ^[a-z0-9][a-z0-9\-]{0,62}[a-z0-9]$ ]]; then
     exit 1
 fi
 
+if [[ "$PROVIDER" != "none" && "$PROVIDER" != "deepseek" ]]; then
+    echo "ERROR: --provider must be none or deepseek" >&2
+    exit 1
+fi
+
+if [[ -n "${HINDSIGHT_PORT:-}" && ! "${HINDSIGHT_PORT}" =~ ^[0-9]{1,5}$ ]]; then
+    echo "ERROR: HINDSIGHT_PORT must be a port number" >&2
+    exit 1
+fi
+
+# Everything this script creates is the owner's alone: the venv (inside the ledger's
+# directory, which the ledger group can read), the port registry, the business's home
+# and its .env (audit V9/V11).
+umask 077
+
 # ── Per-business paths ───────────────────────────────────────────────────────
 BUSINESS_HOME="${HERMES_HOME}/businesses/${BUSINESS_ID}"
 VENV="${HERMES_HOME}/olo/hindsight-venv"
 REGISTRY_FILE="${HERMES_HOME}/hindsight_port_registry.json"
 REGISTRY_LOCK="${REGISTRY_FILE}.lock"
+# Every package version the venv may hold (pip freeze of the accepted venv).
+LOCK_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirements-hindsight.lock"
 
 # pg0 instance name; stored at $HOME/.pg0/olo-<BUSINESS_ID>/
 PG0_INSTANCE="olo-${BUSINESS_ID}"
@@ -78,28 +95,30 @@ FORK_INSTALL="hindsight-api-slim @ git+${FORK_URL}@${PINNED_SHA}#subdirectory=hi
 # where two concurrent setup.sh runs could both select the same port before
 # either writes the registry.
 _allocate_and_register() {
-    local requested="${HINDSIGHT_PORT:-}"
     (
         flock -x 9
 
-        # Read existing registry
-        local existing="{}"
-        if [[ -f "$REGISTRY_FILE" ]]; then
-            existing=$(cat "$REGISTRY_FILE")
-        fi
-
         # Allocate / validate port, then immediately write the registry —
-        # all within the same lock.
-        "${_PYTHON:-python3}" - <<PYEOF
-import json, socket, sys
+        # all within the same lock.  Values reach Python as arguments, never as
+        # source text (audit V11: a quote in the registry or HINDSIGHT_PORT was code).
+        "${_PYTHON:-python3}" - "$REGISTRY_FILE" "${HINDSIGHT_PORT:-}" "$BUSINESS_ID" \
+            "$BANK_ID" <<'PYEOF'
+import json, pathlib, socket, sys
 
-try:
-    reg = json.loads('''${existing}''')
-except Exception:
-    reg = {}
-
-requested = '${requested}'
-biz_id    = '${BUSINESS_ID}'
+reg_path = pathlib.Path(sys.argv[1])
+requested, biz_id, bank_id = sys.argv[2:5]
+reg = {}
+if reg_path.exists():
+    # An unreadable registry is an error, never an empty one: rewriting it would
+    # hand other businesses' ports out again.
+    try:
+        reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"ERROR: cannot read {reg_path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(reg, dict):
+        print(f"ERROR: {reg_path} is not a JSON object", file=sys.stderr)
+        sys.exit(1)
 
 if requested:
     # Explicit port: fail if another business already owns it
@@ -134,9 +153,7 @@ else:
                 sys.exit(1)
 
 # Write the registry entry atomically (still inside the flock)
-import pathlib
-reg[biz_id] = {"port": port, "bank_id": '${BANK_ID}'}
-reg_path = pathlib.Path('${REGISTRY_FILE}')
+reg[biz_id] = {"port": port, "bank_id": bank_id}
 reg_path.parent.mkdir(parents=True, exist_ok=True)
 reg_path.write_text(json.dumps(reg, indent=2))
 print(port)
@@ -174,15 +191,17 @@ if HOME="${BUSINESS_HOME}" "$VENV/bin/pip" show hindsight-api-slim &>/dev/null; 
         echo "[setup] hindsight-api-slim 1.2.1 already installed — checking provenance…"
     else
         echo "[setup] Upgrading hindsight-api-slim from $INSTALLED to 1.2.1"
-        HOME="${BUSINESS_HOME}" "$VENV/bin/pip" install "${FORK_INSTALL}" --quiet
+        HOME="${BUSINESS_HOME}" "$VENV/bin/pip" install "${FORK_INSTALL}" -c "$LOCK_FILE" --quiet
     fi
 else
     echo "[setup] Installing hindsight-api-slim from ${FORK_URL:0:40}… SHA ${PINNED_SHA:0:12}"
-    HOME="${BUSINESS_HOME}" "$VENV/bin/pip" install "${FORK_INSTALL}" --quiet
+    # Every dependency at the version the accepted venv had (audit V11): the lock is a
+    # constraints file, so nothing resolves to whatever the index serves today.
+    HOME="${BUSINESS_HOME}" "$VENV/bin/pip" install "${FORK_INSTALL}" -c "$LOCK_FILE" --quiet
 fi
 
 # ── Verify fork provenance ───────────────────────────────────────────────────
-DIST_INFO=$("$VENV/bin/python3" - <<PYEOF
+DIST_INFO=$("$VENV/bin/python3" -I - <<'PYEOF'
 import importlib.metadata, pathlib, json, sys
 try:
     dist = importlib.metadata.Distribution.from_name('hindsight-api-slim')
@@ -215,6 +234,39 @@ if [[ "$ACTUAL_COMMIT" != "$PINNED_SHA" ]]; then
     echo "ERROR: direct_url commit '${ACTUAL_COMMIT:0:12}' ≠ pinned '${PINNED_SHA:0:12}'" >&2; exit 1
 fi
 echo "[setup] Provenance OK: tamdev999/olo-persistentmemory @ ${PINNED_SHA:0:12}"
+
+# ── Verify the venv holds the locked set, and nothing else ──────────────────────
+# A venv with a package the lock does not name, or at another version, is refused:
+# it is not the environment that was accepted.  (Versions only: the lock carries no
+# hashes, so the package index is still trusted for their content.)
+"$VENV/bin/python3" -I - "$LOCK_FILE" <<'PYEOF'
+import importlib.metadata, re, sys
+
+def norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+want = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.split("#", 1)[0].strip()
+    if line:
+        name, _, version = line.partition("==")
+        want[norm(name)] = version
+bad = []
+for dist in importlib.metadata.distributions():
+    name = norm(dist.metadata["Name"] or "")
+    if name in ("pip", "setuptools", "wheel"):
+        continue
+    if name not in want:
+        bad.append(f"{name} {dist.version} is not in the lock")
+    elif dist.version != want[name]:
+        bad.append(f"{name} {dist.version}, locked {want[name]}")
+if bad:
+    print("ERROR: the Hindsight venv differs from requirements-hindsight.lock: "
+          + "; ".join(sorted(bad)[:20]), file=sys.stderr)
+    sys.exit(1)
+PYEOF
+HOME="${BUSINESS_HOME}" "$VENV/bin/pip" check
+echo "[setup] Dependencies match requirements-hindsight.lock"
 
 # ── Resolve pinned embedding-model path ─────────────────────────────────────
 # Pin via ONNX_MODEL_PATH (local path) rather than a nonexistent REVISION var.
@@ -268,8 +320,7 @@ HINDSIGHT_API_LLM_EXTRA_BODY='{\"thinking\":{\"type\":\"disabled\"}}'"
 fi
 
 # ── Write per-business .env ───────────────────────────────────────────────────
-# Created 0600 from the start: the file holds the tenant key.
-umask 077
+# Created 0600 from the start (umask 077 above): the file holds the tenant key.
 cat > "$ENV_FILE" <<DOTENV
 # Hindsight configuration for business: ${BUSINESS_ID}
 # Generated by olo/m3/hindsight/setup.sh

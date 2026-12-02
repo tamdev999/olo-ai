@@ -42,6 +42,7 @@ None of this isolates credentials from the OS account running Hermes
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from typing import Any
 
@@ -148,11 +149,51 @@ def restrict(config: dict) -> dict:
 
 
 def apply() -> list[str]:
-    """Write the restriction into this profile's config.yaml; return what still violates it."""
+    """Write the restriction into this profile's config.yaml, record which toolsets Hermes
+    had then (``reapply_if_stale``); return what still violates it."""
     from hermes_cli.config import load_config, save_config
+    from olo.paths import private_dir
+    from toolsets import get_toolset_names
 
     save_config(restrict(load_config()))
+    known = private_dir("olo_private") / "agent_toolsets.json"
+    known.write_text(json.dumps(sorted(get_toolset_names())), encoding="utf-8")
     return violations()
+
+
+def reapply_if_stale() -> list[str]:
+    """In a business profile, deny each toolset Hermes gained since the restriction was
+    applied; return those.
+
+    The denylist is computed when it is applied, so a toolset a Hermes update adds would be
+    offered until it is applied again.  The Olo plugin calls this when it loads, before any
+    session reads the configuration it builds its tools from (audit P3: the guard at
+    dispatch is an allowlist, but Hermes's dispatch wrapper fails open).  Only new toolsets
+    are denied: a change someone made to the saved list stays for ``--check`` to report."""
+    from hermes_cli.config import load_config, save_config
+    from hermes_constants import get_hermes_home
+    from olo.paths import business_ledger
+
+    known_path = get_hermes_home() / "olo_private" / "agent_toolsets.json"
+    if business_ledger() is None or not known_path.is_file():
+        return []
+    known = set(json.loads(known_path.read_text(encoding="utf-8")))
+    new = [n for n in denied_toolsets() if n not in known]
+    if new:
+        logger.warning(
+            "olo: business profile: denying toolsets added since the"
+            " restriction was applied: %s",
+            ", ".join(new),
+        )
+        config = load_config()
+        agent = config.setdefault("agent", {})
+        from agent.skill_utils import parse_config_string_list
+
+        saved = parse_config_string_list(agent.get("disabled_toolsets"))
+        agent["disabled_toolsets"] = sorted(set(saved) | set(new))
+        save_config(config)
+        known_path.write_text(json.dumps(sorted(known | set(new))), encoding="utf-8")
+    return new
 
 
 def surface() -> dict[str, frozenset[str]]:

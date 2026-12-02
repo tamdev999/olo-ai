@@ -371,18 +371,13 @@ def retry_identity_resolution(
     from olo.signals import format_utc
 
     # Load fresh contact index (picks up any contacts added since last run)
+    # A failed read raises (audit V10): never an empty index or own-address set.
     if identifier_map is None:
-        try:
-            from olo.adapters.contacts import load_contact_index
-            identifier_map, _ = load_contact_index(conn)
-        except Exception:
-            identifier_map = {}
+        from olo.adapters.contacts import load_contact_index
+        identifier_map, _ = load_contact_index(conn)
     if own_identifiers is None:
-        try:
-            from olo.adapters.contacts import load_own_identifiers
-            own_identifiers = load_own_identifiers(conn)
-        except Exception:
-            own_identifiers = frozenset()
+        from olo.adapters.contacts import load_own_identifiers
+        own_identifiers = load_own_identifiers(conn)
 
     # Auxiliary records are never customer-identity work (olo.store).
     from olo.store import settle_auxiliary_identities
@@ -467,7 +462,12 @@ def run_source(
     With neither config, behaviour is unchanged and nothing is written to
     the ledger or Hindsight.
 
-    Returns a RunResult; never raises (all exceptions are caught and recorded).
+    Returns a RunResult.  A failure after the lease is taken (a fetch, a write, the
+    identity index that cannot be read) is recorded as a failed run, with its stage
+    health, and then re-raised, so a scheduled job fails visibly; only a busy lease
+    returns quietly (``skipped_busy``).  An error escaping the identity stage, or the
+    commitment or projection stage, is recorded as that stage's failure and the run
+    reports itself degraded; the signals involved stay pending for the next run.
     """
     source = adapter.source
     effective_owner = owner or _default_owner()
@@ -478,26 +478,14 @@ def run_source(
     # S3: also create the contact identity tables (idempotent, same session).
     # run_source is the entry point for real signal processing; contacts tables
     # must exist before the identity stage creates counterparty contacts.
-    try:
-        from olo.adapters.contacts import migrate_contacts as _mc
-        _mc(conn)
-    except Exception:
-        pass  # contacts module unavailable; identity stage handles gracefully
-
-    # Load contact index once per run for the identity stage.
-    # Best-effort: if the contacts table doesn't exist yet, identifier_map is empty.
-    try:
-        from olo.adapters.contacts import load_contact_index
-        identifier_map, _contact_info = load_contact_index(conn)
-    except Exception:
-        identifier_map = {}
-    # The business's own addresses (learned from stored sent mail) are never
-    # counterparties; extended per batch from newly ingested sent mail.
-    try:
-        from olo.adapters.contacts import load_own_identifiers, own_identifiers_of
-        own_identifiers = own_identifiers | load_own_identifiers(conn)
-    except Exception:
-        own_identifiers_of = None  # type: ignore[assignment]
+    from olo.adapters.contacts import (
+        load_contact_index,
+        load_own_identifiers,
+        migrate_contacts,
+        own_identifiers_of,
+    )
+    migrate_contacts(conn)
+    identifier_map: dict = {}
 
     # 2. Acquire lease
     try:
@@ -556,6 +544,13 @@ def run_source(
             return RunHealth(degraded=(f"health not recorded: {type(exc).__name__}",))
 
     try:
+        # 2a. The Rolodex as it stands, and the business's own addresses (never
+        # counterparties; extended per batch from newly ingested sent mail).  A read
+        # that fails fails the run (audit V10): an empty index would turn every known
+        # customer into a new contact and hide every identifier conflict.
+        identifier_map, _contact_info = load_contact_index(conn)
+        own_identifiers = own_identifiers | load_own_identifiers(conn)
+
         # 2b. Recovery (S5): recreate tracking rows lost to an interrupted
         # ingest and resume every signal still pending from earlier runs.
         backfilled, (r, u, f) = _recover_pending(
@@ -655,13 +650,12 @@ def run_source(
                 if _fault:
                     _fault("before_identity")
 
-                if own_identifiers_of is not None:
-                    for s in batch.signals:
-                        try:
-                            own_identifiers = own_identifiers | own_identifiers_of(
-                                s.kind, s.payload)
-                        except Exception:
-                            pass
+                for s in batch.signals:
+                    try:
+                        own_identifiers = own_identifiers | own_identifiers_of(
+                            s.kind, s.payload)
+                    except Exception:  # health: allow BLE001 -- one malformed payload
+                        pass
                 try:
                     r, u, f = _run_identity_stage(
                         conn, batch.signals, source, identifier_map, clock,
@@ -670,8 +664,11 @@ def run_source(
                     id_resolved   += r
                     id_unresolved += u
                     id_failed     += f
-                except Exception:
-                    pass  # identity stage errors are recorded per-signal; batch continues
+                except Exception as exc:  # health: allow BLE001 -- recorded, run degraded
+                    # Per-signal errors are recorded by the stage; one escaping it leaves
+                    # the batch's signals pending (the next run's recovery resumes them)
+                    # and is reported, never passed over as success.
+                    ds["errors"]["identity"] = f"{type(exc).__name__}: {exc}"
 
                 if _fault:
                     _fault("after_resolution")

@@ -201,6 +201,26 @@ def identities(
             run(["groupdel", g])
 
 
+def stage_source(dest: Path) -> Path:
+    """A root-owned copy of this checkout's runtime at *dest*, as an administrator stages a
+    verified commit before installing (the installer refuses the world-writable checkout)."""
+    from olo.executor.install import runtime_entries
+
+    if dest.is_dir():
+        return dest
+    dest.mkdir(parents=True)
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules")
+    for entry in runtime_entries(REPO):
+        if entry.is_dir():
+            shutil.copytree(entry, dest / entry.name, ignore=skip)
+        else:
+            shutil.copy2(entry, dest / entry.name)
+    for p in [dest, *dest.rglob("*")]:
+        os.lchown(p, 0, 0)
+        p.chmod(p.stat().st_mode & 0o755)
+    return dest
+
+
 def roles(key: str) -> tuple[list[str], dict[str, list[str]]]:
     """The users and the ledger group of business *key* (for ``identities``)."""
     users = [f"{key}own", f"{key}agt", f"{key}exe", f"{key}op"]
@@ -224,6 +244,7 @@ class Business:
         )  # the owner's olo/, moved out of its home
         self.ledger = self.ledger_dir / "olo.db"
         self.cfg = self.root / "executor.json"
+        self.source = base / "staged-source"  # shared by the businesses of one base
 
     # ── the ledger owner ──────────────────────────────────────────────────
     @contextmanager
@@ -305,6 +326,7 @@ class Business:
             ledger=self.ledger,
             outbox=True,
             approval_ttl_seconds=ttl,
+            source=stage_source(self.source),
         )
         cred = self.root / "credentials" / "gmail_compose.json"
         cred.write_text(json.dumps(PLACEHOLDER), encoding="utf-8")
@@ -317,7 +339,9 @@ class Business:
         r = run(
             [
                 *setpriv(self.exe),
-                *install.launch_argv(self.root, "enroll", str(self.cfg), operator),
+                *install.launch_argv(
+                    self.root, "enroll", str(self.cfg), operator, self.operator.pw_name
+                ),
             ],
             input=passphrase + "\n",
             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
@@ -393,8 +417,9 @@ class Business:
         r = run(
             [
                 *setpriv(self.operator),
-                *install.launch_argv(self.root, python=sys.executable)[:3],
-                install._isolated(self.root / "code", CLIENT),
+                str(install.trusted_python(self.root)),
+                "-c",
+                CLIENT,
                 str(sock or self.op_sock),
                 json.dumps({"business_id": self.business_id, **payload}),
             ],

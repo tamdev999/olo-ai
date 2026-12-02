@@ -70,6 +70,7 @@ _ROLE_OPS: dict[str, frozenset[type]] = {
             protocol.Approve,
             protocol.Reject,
             protocol.Execute,
+            protocol.Reconcile,
         }
     ),
 }
@@ -224,6 +225,7 @@ class Executor:
             protocol.Approve: self._approve,
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,
+            protocol.Reconcile: self._reconcile_request,
             protocol.Status: self._status,
             protocol.Pending: self._pending,
         }
@@ -370,8 +372,11 @@ class Executor:
     def _operator(
         self, request_id: str, operator: str, passphrase: str, peer_uid: int
     ) -> Optional[dict[str, Any]]:
-        """None when *operator* may decide for this business, else the refusal."""
-        if store.verify_operator(self.db, self.cfg.business_id, operator, passphrase):
+        """None when *operator*, deciding from *peer_uid*, may decide for this business, else
+        the refusal."""
+        if store.verify_operator(
+            self.db, self.cfg.business_id, operator, passphrase, peer_uid=peer_uid
+        ):
             return None
         store.event(
             self.db,
@@ -776,6 +781,108 @@ class Executor:
             "action": action,
             **self._context(action),
             "history": history,
+            **self._evidence(row),
+        }
+
+    def _evidence(self, row: sqlite3.Row) -> dict[str, Any]:
+        """What the outbox holds now for a request whose outcome is open, read only."""
+        if (
+            row["state"] not in ("claimed", "reconciliation_required")
+            or self.outbox is None
+        ):
+            return {}
+        effect = self.outbox.find(row["request_id"], row["action_hash"])
+        return {"evidence": {"outbox": effect.state, "why": effect.why}}
+
+    def _reconcile_request(
+        self, req: protocol.Reconcile, peer_uid: int
+    ) -> dict[str, Any]:
+        """An operator's look at a request whose outcome could not be determined: the outbox is
+        read again and only what it verifies is recorded.  The approved draft, complete:
+        ``executed``.  Nothing under its name: ``refused`` (the approval does not carry
+        over; a new proposal is needed), never a new write.  Anything else: unchanged."""
+        row = store.get(self.db, req.request_id)
+        if row is None:
+            return self._refuse(
+                req.request_id, peer_uid, "no_such_request", "no such request"
+            )
+        denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
+        if denied:
+            return denied
+        if row["state"] != "reconciliation_required" or self.outbox is None:
+            return self._refuse(
+                req.request_id,
+                peer_uid,
+                "not_unresolved",
+                f"nothing to reconcile ({self._closed(row)})",
+            )
+        effect = self.outbox.find(req.request_id, row["action_hash"])
+        evidence = {"outbox": effect.state, "why": effect.why}
+        by = f"reconciled by {req.operator}"
+        if effect.state == "valid":
+            store.set_state(
+                self.db,
+                req.request_id,
+                "executed",
+                expect=("reconciliation_required",),
+                result=effect.draft_id,
+            )
+            store.event(
+                self.db,
+                "executed",
+                request_id=req.request_id,
+                actor=req.operator,
+                peer_uid=peer_uid,
+                detail=f"{by}: the approved draft, verified",
+            )
+            return {
+                "ok": True,
+                "request_id": req.request_id,
+                "state": "executed",
+                "draft_id": effect.draft_id,
+                "evidence": evidence,
+            }
+        if effect.state == "absent":
+            why = (
+                f"{by}: no draft exists under this request; the approval does not carry"
+                " over, a new proposal is needed"
+            )
+            store.set_state(
+                self.db,
+                req.request_id,
+                "refused",
+                expect=("reconciliation_required",),
+                result=f"refused: {why}",
+            )
+            store.event(
+                self.db,
+                "refused",
+                request_id=req.request_id,
+                actor=req.operator,
+                peer_uid=peer_uid,
+                detail=why,
+            )
+            return {
+                "ok": True,
+                "request_id": req.request_id,
+                "state": "refused",
+                "evidence": evidence,
+            }
+        store.event(
+            self.db,
+            "reconcile_unresolved",
+            request_id=req.request_id,
+            actor=req.operator,
+            peer_uid=peer_uid,
+            detail=f"{effect.state}: {effect.why}",
+        )
+        return {
+            "ok": False,
+            "code": "unresolved",
+            "request_id": req.request_id,
+            "error": f"refused: the outbox still does not show this request's approved"
+            f" draft ({effect.state}: {effect.why}); nothing was recorded",
+            "evidence": evidence,
         }
 
     def _pending(self, req: protocol.Pending, peer_uid: int) -> dict[str, Any]:

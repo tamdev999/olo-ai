@@ -64,6 +64,24 @@ def olo_home() -> Path:
     return path
 
 
+def private_dir(*parts: str) -> Path:
+    """A directory under the Hermes home that only its owner can open (0700), created level by
+    level at that mode: never inside the ledger directory, which its group can read."""
+    path = get_hermes_home()
+    for part in parts:
+        path = path / part
+        path.mkdir(mode=0o700, exist_ok=True)
+        if os.name != "nt" and stat.S_IMODE(path.stat().st_mode) != 0o700:
+            os.chmod(path, 0o700)
+    return path
+
+
+def operator_secrets_path() -> Path:
+    """The ledger owner's store of operator passphrase verifiers and grants (``olo.operator``):
+    owner-only, outside the ledger the business agent's group reads (independent audit V9)."""
+    return private_dir("olo_private") / "operators.db"
+
+
 def db_path() -> Path:
     """Return the path to the Olo SQLite database.
 

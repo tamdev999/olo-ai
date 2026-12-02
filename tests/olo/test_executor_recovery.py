@@ -80,7 +80,7 @@ class World:
         )
         self.cfg = server.Config.load(self.cfg_path)
         self.ex = server.Executor(self.cfg)
-        store.enroll(self.ex.db, BIZ, "ops", PASS)
+        store.enroll(self.ex.db, BIZ, "ops", PASS, uid=OPERATOR)
 
     def _event(
         self, key: str, doc: str, hour: int, actor: str, action: str, **dates: str
