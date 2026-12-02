@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Iterator
 
@@ -81,6 +82,32 @@ def biz(rig: Rig, monkeypatch) -> Iterator[Business]:
     yield from ledger_fixture(rig, monkeypatch)
 
 
+#: What a process of the business agent's user can do to its socket (argv: socket, business):
+#: six requests abandoned before their replies, then as many stalled half-requests as it can
+#: hold open, held until stdin closes.
+HARASS = """
+import json, socket, sys
+path, business = sys.argv[1:3]
+frame = json.dumps({"op": "pending", "business_id": business}).encode() + b"\\n"
+for _ in range(6):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(path)
+    s.sendall(frame)
+    s.close()
+held = []
+for _ in range(20):
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(path)
+        s.sendall(b'{"op": "pro')
+        held.append(s)
+    except OSError:
+        break
+print(len(held), flush=True)
+sys.stdin.read()
+"""
+
+
 def _status_line(pid: str, field: str) -> list[str]:
     line = next(
         x
@@ -134,7 +161,7 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
         assert (
             rc == 1
             and "WRITE FAILED" in out
-            and "approved, but no draft was created" in out
+            and "approved, but the draft is not recorded as created" in out
         )
         assert biz.state(claimed_id) == "claimed"
         kill_and_wait_for_restart(rig)
@@ -145,6 +172,23 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
     assert len([p for p in biz.outbox() if p.stem == claimed_id]) == 1
     rc, status = rig.operator("status", claimed_id)
     assert all(e in status for e in ("claimed", "write_failed", "executed"))
+
+    # A complete draft whose recording was lost, an expired approval, a restart: recovered.
+    lost_id = agent_proposes(rig)["request_id"]
+    rc, out = rig.operator(
+        "approve", lost_id, "--operator", OPERATOR, answer=PASSPHRASE
+    )
+    assert rc == 0, out
+    with biz.exec_db() as db:  # as if killed between the draft and its record
+        db.execute(
+            "UPDATE requests SET state='claimed', result=NULL,"
+            " expires_at='2020-01-01T00:00:00+00:00' WHERE request_id=?",
+            (lost_id,),
+        )
+    kill_and_wait_for_restart(rig)
+    rc, status = rig.operator("status", lost_id)
+    assert rc == 0 and "state executed" in status and "executed: recovered" in status
+    assert len([p for p in biz.outbox() if p.stem == lost_id]) == 1
 
     # Stopped: every command says so, and nothing is decided.
     rig.systemctl("stop", rig.unit)
@@ -157,6 +201,52 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
         rig.systemctl("start", rig.unit)
         wait_until(rig.serving, timeout=60)
     assert "olo executor for agentturn serving the business on" in rig.journal()
+
+
+# ── The business agent's user cannot take the executor down or hold up the operator ──────────
+
+
+def test_the_business_agent_cannot_stop_the_service_or_hold_up_the_operator(
+    rig: Rig, biz: Business
+) -> None:
+    """Audit V2, under real users and systemd: before, each abandoned request killed the
+    executor (BrokenPipeError; five restarts in ten seconds stop the unit for good), and each
+    stalled connection held the loop, operator socket included, for ten seconds."""
+    import subprocess
+
+    from tests.olo.identities import env as user_env
+
+    pid, restarts = rig.show("MainPID"), rig.show("NRestarts")
+    rid = agent_proposes(rig)["request_id"]
+    harass = subprocess.Popen(
+        [
+            *setpriv(biz.agent),
+            sys.executable,
+            "-c",
+            HARASS,
+            str(biz.sock),
+            biz.business_id,
+        ],
+        env=user_env(biz.agent_home),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        held = int(harass.stdout.readline())
+        assert held >= 1  # stalled half-requests, still open
+        began = time.monotonic()
+        rc, out = rig.operator(
+            "approve", rid, "--operator", OPERATOR, answer=PASSPHRASE
+        )
+        took = time.monotonic() - began
+        assert rc == 0 and f"Draft created (not sent): local:{rid}" in out, out
+        assert took < 30, took  # before: ten seconds per stalled connection ahead of it
+    finally:
+        harass.stdin.close()
+        harass.wait(timeout=30)
+    assert rig.show("MainPID") == pid  # the same process: never killed, never restarted
+    assert rig.show("NRestarts") == restarts
 
 
 # ── The batch 3 reproduction, re-run: the gap is closed ────────────────────────────────────────

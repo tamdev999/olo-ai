@@ -30,6 +30,7 @@ nothing.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import select
@@ -39,7 +40,8 @@ import sqlite3
 import stat
 import struct
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,9 +54,11 @@ from olo.draft_action import (
     ledger_context,
 )
 from olo.executor import protocol, store
-from olo.executor.outbox import LocalOutbox
+from olo.executor.outbox import LocalOutbox, OutboxConflict
 
 BUSINESS, OPERATOR = "business", "operator"
+# Unconfigured: Python's last-resort handler writes to stderr, which systemd keeps.
+logger = logging.getLogger(__name__)
 
 #: What each socket accepts.
 _ROLE_OPS: dict[str, frozenset[type]] = {
@@ -275,8 +279,14 @@ class Executor:
     # ── one request ──────────────────────────────────────────────────────
     def handle(self, frame: bytes, peer_uid: int, role: str) -> dict[str, Any]:
         uids = self.cfg.allowed_uids if role == BUSINESS else self.cfg.operator_uids
+        # A refusal the business side (or any peer) can repeat at will is logged once a minute.
+        log = (
+            store.refusal_event
+            if role == BUSINESS or peer_uid not in uids
+            else store.event
+        )
         if peer_uid not in uids:
-            store.event(self.db, "peer_refused", peer_uid=peer_uid, detail=role)
+            log(self.db, "peer_refused", peer_uid=peer_uid, detail=role)
             return {
                 "ok": False,
                 "code": "peer_refused",
@@ -285,10 +295,10 @@ class Executor:
         try:
             req = protocol.parse(frame)
         except protocol.ProtocolError as exc:
-            store.event(self.db, "request_refused", peer_uid=peer_uid, detail=str(exc))
+            log(self.db, "request_refused", peer_uid=peer_uid, detail=str(exc))
             return {"ok": False, "code": "bad_request", "error": f"refused: {exc}"}
         if type(req) not in _ROLE_OPS[role]:
-            store.event(
+            log(
                 self.db,
                 "request_refused",
                 peer_uid=peer_uid,
@@ -300,7 +310,7 @@ class Executor:
                 "error": f"refused: {type(req).__name__.lower()} is not accepted from the {role}",
             }
         if req.business_id != self.cfg.business_id:
-            store.event(
+            log(
                 self.db,
                 "cross_business_refused",
                 peer_uid=peer_uid,
@@ -382,6 +392,25 @@ class Executor:
         return f"state {row['state']}" + (f"; {row['result']}" if row["result"] else "")
 
     def _propose(self, req: protocol.Propose, peer_uid: int) -> dict[str, Any]:
+        replaces = (
+            self.db.execute(
+                "SELECT 1 FROM requests WHERE state='proposed'"
+                " AND json_extract(action_json, '$.commitment_id')=? LIMIT 1",
+                (req.commitment_id,),
+            ).fetchone()
+            is not None
+        )
+        limit = store.proposal_limit(self.db, replaces=replaces)
+        if limit:
+            store.refusal_event(
+                self.db, "proposal_limit", peer_uid=peer_uid, detail=limit
+            )
+            return {
+                "ok": False,
+                "code": "too_many_proposals",
+                "error": f"refused: {limit}",
+            }
+
         def proposal(conn: sqlite3.Connection) -> dict[str, Any]:
             return draft_proposal(
                 conn, req.commitment_id, subject=req.subject, body=req.body
@@ -393,7 +422,7 @@ class Executor:
                 raise DraftRefused("the ledger is bound to another business")
             draft = protocol.draft(fields)
         except (DraftRefused, protocol.ProtocolError) as exc:
-            store.event(
+            store.refusal_event(
                 self.db, "request_refused", peer_uid=peer_uid, detail=f"ledger: {exc}"
             )
             return {"ok": False, "code": "ledger_refused", "error": f"refused: {exc}"}
@@ -550,14 +579,31 @@ class Executor:
                 "request_id": req.request_id,
                 "draft_id": row["result"],
                 "duplicate": True,
+                "recovered": False,
             }
         if row["state"] not in ("approved", "claimed"):
+            code = (
+                row["state"]
+                if row["state"] == "reconciliation_required"
+                else "not_approved"
+            )
+            return self._refuse(
+                req.request_id, peer_uid, code, f"not approved ({self._closed(row)})"
+            )
+        if self.outbox is None:
             return self._refuse(
                 req.request_id,
                 peer_uid,
-                "not_approved",
-                f"not approved ({self._closed(row)})",
+                "no_writer",
+                "no draft writer configured (gmail.compose not granted)",
             )
+        # 'claimed' means a draft may already exist: what the outbox holds is settled first,
+        # and only a draft that definitely does not exist is subject to the approval and the
+        # ledger again (audit V4).
+        if row["state"] == "claimed":
+            settled = self._reconcile(row, peer_uid)
+            if settled is not None:
+                return settled
         live = ("approved", "claimed")
         if store.expired(row):
             return self._refuse(
@@ -573,13 +619,6 @@ class Executor:
                 f"ledger changed since approval{drift}",
                 final_from=live,
             )
-        if self.outbox is None:
-            return self._refuse(
-                req.request_id,
-                peer_uid,
-                "no_writer",
-                "no draft writer configured (gmail.compose not granted)",
-            )
         if row["state"] == "approved":
             store.set_state(self.db, req.request_id, "claimed", expect=("approved",))
             store.event(
@@ -588,42 +627,131 @@ class Executor:
         # The claim is committed before the write, so an interruption leaves 'claimed' behind.
         self.db.execute("COMMIT")
         self.db.execute("BEGIN IMMEDIATE")
-        draft_id = self.outbox.find(req.request_id)
-        how = "adopted" if draft_id else "created"
-        if draft_id is None:
-            try:
-                draft_id = self.outbox.create(req.request_id, action)
-            except OSError as exc:
-                store.event(
-                    self.db,
-                    "write_failed",
-                    request_id=req.request_id,
-                    peer_uid=peer_uid,
-                    detail=f"{type(exc).__name__}: {exc.strerror or exc}",
-                )
-                return {
-                    "ok": False,
-                    "code": "write_failed",
-                    "error": "the draft could not be written; the approval stands and"
-                    " execution can be retried until it expires",
-                    "request_id": req.request_id,
-                }
-        store.set_state(
-            self.db, req.request_id, "executed", expect=("claimed",), result=draft_id
+        try:
+            effect = self.outbox.create(req.request_id, action)
+        except OutboxConflict as exc:
+            return self._unreconciled(req.request_id, peer_uid, str(exc))
+        except OSError as exc:
+            store.event(
+                self.db,
+                "write_failed",
+                request_id=req.request_id,
+                peer_uid=peer_uid,
+                detail=f"{type(exc).__name__}: {exc.strerror or exc}",
+            )
+            return {
+                "ok": False,
+                "code": "write_failed",
+                "error": "the draft write did not complete. Executing again first reads what"
+                " the outbox holds: the approved draft, complete, is recorded; with none,"
+                " one is written while the approval stands",
+                "request_id": req.request_id,
+            }
+        return self._executed(
+            req.request_id,
+            peer_uid,
+            effect.draft_id,
+            "adopted" if effect.adopted else "created",
         )
+
+    def _reconcile(
+        self, row: sqlite3.Row, peer_uid: Optional[int]
+    ) -> Optional[dict[str, Any]]:
+        """Settle a 'claimed' request from what the outbox holds: the reply, or None when no
+        draft exists (a write may then be authorised)."""
+        effect = self.outbox.find(row["request_id"], row["action_hash"])
+        if effect.state == "valid":
+            return self._executed(
+                row["request_id"], peer_uid, effect.draft_id, "recovered"
+            )
+        if effect.state == "absent":
+            return None
+        return self._unreconciled(
+            row["request_id"], peer_uid, f"{effect.state}: {effect.why}"
+        )
+
+    def _executed(
+        self, request_id: str, peer_uid: Optional[int], draft_id: str, how: str
+    ) -> dict[str, Any]:
+        if not store.set_state(
+            self.db, request_id, "executed", expect=("claimed",), result=draft_id
+        ):
+            # Another execution of this request recorded its outcome first.
+            row = store.get(self.db, request_id)
+            store.event(
+                self.db, "duplicate_execute", request_id=request_id, peer_uid=peer_uid
+            )
+            return {
+                "ok": row["state"] == "executed",
+                "request_id": request_id,
+                "code": row["state"],
+                "error": self._closed(row),
+                "draft_id": row["result"],
+                "duplicate": True,
+                "recovered": False,
+            }
         store.event(
-            self.db,
-            "executed",
-            request_id=req.request_id,
-            peer_uid=peer_uid,
-            detail=how,
+            self.db, "executed", request_id=request_id, peer_uid=peer_uid, detail=how
         )
         return {
             "ok": True,
-            "request_id": req.request_id,
+            "request_id": request_id,
             "draft_id": draft_id,
             "duplicate": False,
+            "recovered": how == "recovered",
         }
+
+    def _unreconciled(
+        self, request_id: str, peer_uid: Optional[int], why: str
+    ) -> dict[str, Any]:
+        """The outbox holds something that is not the approved draft, or cannot be read: whether
+        the draft exists is not known, so nothing is written, adopted or refused."""
+        store.set_state(
+            self.db,
+            request_id,
+            "reconciliation_required",
+            expect=("claimed",),
+            result=f"reconciliation required: {why}",
+        )
+        store.event(
+            self.db,
+            "reconciliation_required",
+            request_id=request_id,
+            peer_uid=peer_uid,
+            detail=why,
+        )
+        return {
+            "ok": False,
+            "code": "reconciliation_required",
+            "error": f"refused: the outbox does not show this request's approved draft ({why});"
+            " nothing was written. An operator must inspect the outbox",
+            "request_id": request_id,
+        }
+
+    def reconcile(self) -> dict[str, int]:
+        """At start: remove a killed writer's temporary files and settle every 'claimed' request
+        from the outbox, writing nothing (a request with no draft stays 'claimed')."""
+        if self.outbox is None:
+            return {}
+        counts = {"swept": self.outbox.sweep()}
+        claimed = self.db.execute(
+            "SELECT * FROM requests WHERE state='claimed'"
+        ).fetchall()
+        for row in claimed:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                reply = self._reconcile(row, None)
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            key = (
+                "pending"
+                if reply is None
+                else ("recovered" if reply["ok"] else reply["code"])
+            )
+            counts[key] = counts.get(key, 0) + 1
+        return counts
 
     def _status(self, req: protocol.Status, peer_uid: int) -> dict[str, Any]:
         row = store.get(self.db, req.request_id)
@@ -670,14 +798,113 @@ def _peer_uid(conn: socket.socket) -> int:
     return struct.unpack("3i", creds)[1]
 
 
-def _read_frame(conn: socket.socket) -> bytes:
-    buf = b""
-    while b"\n" not in buf and len(buf) <= protocol.MAX_FRAME:
-        chunk = conn.recv(8192)
-        if not chunk:
-            break
-        buf += chunk
-    return buf.split(b"\n", 1)[0]
+#: Seconds a connection may take to deliver its one request, per role, and connections each role
+#: may hold open at once (audit V2): a business client that connects and stalls is dropped, and
+#: never holds up the operator's socket, which is served by the same loop.
+DEADLINE = {BUSINESS: 2.0, OPERATOR: 10.0}
+MAX_CONNECTIONS = {BUSINESS: 8, OPERATOR: 8}
+#: Seconds a reply may take to leave; a client that does not read it loses it, nothing else.
+SEND_TIMEOUT = 2.0
+
+
+@dataclass
+class _Conn:
+    sock: socket.socket
+    role: str
+    deadline: float
+    buf: bytearray = field(default_factory=bytearray)
+
+
+class Server:
+    """One loop over both listening sockets and every open connection, none of them blocking.
+
+    A request is handled only once its newline arrives; a connection that ends
+    or times out first is closed with nothing done.  A frame over
+    ``protocol.MAX_FRAME`` is refused.  Any failure on one connection (reset,
+    broken pipe, timeout, an error while handling it) closes that connection
+    only, and the executor goes on serving: an outcome a client did not
+    receive is in the store, for ``status`` or a repeated ``execute``.
+    """
+
+    def __init__(self, executor: Executor, listeners: dict[socket.socket, str]) -> None:
+        self.executor = executor
+        self.listeners = listeners
+        self.conns: dict[socket.socket, _Conn] = {}
+        for listener in listeners:
+            listener.setblocking(False)
+
+    def run(self, stop: Callable[[], bool] = lambda: False) -> None:
+        while not stop():
+            self.step(0.5)
+
+    def step(self, wait: float) -> None:
+        now = time.monotonic()
+        for c in [c for c in self.conns.values() if c.deadline <= now]:
+            self._close(c)
+        if self.conns:
+            wait = min(
+                wait, max(0.0, min(c.deadline for c in self.conns.values()) - now)
+            )
+        ready, _, _ = select.select([*self.listeners, *self.conns], [], [], wait)
+        for sock in ready:
+            if sock in self.listeners:
+                self._accept(sock)
+            elif sock in self.conns:
+                self._receive(self.conns[sock])
+
+    def _accept(self, listener: socket.socket) -> None:
+        try:
+            sock, _ = listener.accept()
+        except OSError:
+            return
+        role = self.listeners[listener]
+        if sum(c.role == role for c in self.conns.values()) >= MAX_CONNECTIONS[role]:
+            sock.close()
+            return
+        sock.setblocking(False)
+        self.conns[sock] = _Conn(sock, role, time.monotonic() + DEADLINE[role])
+
+    def _receive(self, c: _Conn) -> None:
+        try:
+            chunk = c.sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            self._close(c)
+            return
+        if not chunk:  # the client ended before its newline: nothing is done
+            self._close(c)
+            return
+        c.buf += chunk
+        if b"\n" in c.buf:
+            self._answer(c, bytes(c.buf.split(b"\n", 1)[0]))
+        elif len(c.buf) > protocol.MAX_FRAME:
+            self._answer(c, bytes(c.buf))  # refused as too large
+
+    def _answer(self, c: _Conn, frame: bytes) -> None:
+        del self.conns[c.sock]
+        try:
+            try:
+                reply = self.executor.handle(frame, _peer_uid(c.sock), c.role)
+            except Exception:
+                # Contained to this one request: its open transaction rolled back.
+                logger.exception("olo executor: a request failed; it goes on serving")
+                reply = {
+                    "ok": False,
+                    "code": "internal_error",
+                    "error": "the executor could not finish this request; `status` shows what"
+                    " it recorded (an execution may be left claimed, and is reconciled first)",
+                }
+            c.sock.settimeout(SEND_TIMEOUT)
+            c.sock.sendall(json.dumps(reply).encode("utf-8") + b"\n")
+        except OSError:
+            pass  # the client left or does not read: the outcome is in the store
+        finally:
+            c.sock.close()
+
+    def _close(self, c: _Conn) -> None:
+        self.conns.pop(c.sock, None)
+        c.sock.close()
 
 
 def _listen(path: Path) -> socket.socket:
@@ -694,26 +921,16 @@ def _listen(path: Path) -> socket.socket:
 
 def serve(cfg: Config) -> None:
     executor = Executor(cfg)
+    settled = executor.reconcile()
     roles = {_listen(cfg.socket): BUSINESS, _listen(cfg.operator_socket): OPERATOR}
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(
         f"olo executor for {cfg.business_id} serving the business on {cfg.socket}"
-        f" and the operator on {cfg.operator_socket}",
+        f" and the operator on {cfg.operator_socket}"
+        + (f"; reconciled at start: {settled}" if any(settled.values()) else ""),
         flush=True,
     )
-    while True:
-        ready, _, _ = select.select(list(roles), [], [])
-        for listener in ready:
-            conn, _ = listener.accept()
-            with conn:
-                conn.settimeout(10)
-                try:
-                    reply = executor.handle(
-                        _read_frame(conn), _peer_uid(conn), roles[listener]
-                    )
-                except (OSError, TimeoutError):
-                    continue
-                conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
+    Server(executor, roles).run()
 
 
 def main(argv: Optional[list[str]] = None) -> int:

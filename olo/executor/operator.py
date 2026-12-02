@@ -8,8 +8,9 @@ which runs this module from the executor's root-owned code copy with
     olo-operator inspect ID                      the complete draft, its ledger context, its hash
     olo-operator approve ID --operator NAME      approve exactly what is shown, then create it
     olo-operator reject ID --operator NAME --reason TEXT
-    olo-operator execute ID                      retry an approved request whose draft was not
-                                                 created
+    olo-operator execute ID                      retry an approved request: a draft already
+                                                 created is checked and recorded, never
+                                                 written twice
     olo-operator status ID                       state, outcome and the executor's history
 
 Everything shown comes from the executor over the operator socket, which only
@@ -42,7 +43,14 @@ from olo.executor.protocol import OPERATION, canonical_json
 
 BANNER = "CREATE GMAIL DRAFT — DO NOT SEND"
 _INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Zl", "Zp"}
-_FINAL_STATES = ("rejected", "superseded", "executed")
+_FINAL_STATES = ("rejected", "superseded", "executed", "reconciliation_required")
+_STATE_NOTES = {
+    "claimed": "execution started and its outcome is not recorded: a draft may exist."
+    " `olo-operator execute {}` checks the outbox first and never writes a second draft",
+    "reconciliation_required": "the outbox holds something that is not this request's"
+    " approved draft, or could not be read: inspect the executor's outbox; the executor"
+    " will neither write nor adopt a draft for this request",
+}
 
 
 class Refused(RuntimeError):
@@ -200,6 +208,11 @@ def _report_execution(reply: dict[str, Any]) -> None:
         print(
             f"Already executed: draft {reply['draft_id']} exists; nothing new was written."
         )
+    elif reply.get("recovered"):
+        print(
+            f"Recovered: draft {reply['draft_id']} had been created (not sent) by an interrupted"
+            " execution; it was checked and recorded, and nothing new was written."
+        )
     else:
         print(f"Draft created (not sent): {reply['draft_id']}")
 
@@ -231,6 +244,9 @@ def _status(s: Session, args: argparse.Namespace) -> None:
     for key in ("approved_by", "approved_at", "expires_at", "result"):
         if rv.get(key):
             print(f"  {key.replace('_', ' ')}: {rv[key]}")
+    note = _STATE_NOTES.get(rv["state"])
+    if note:
+        print(f"  {note.format(rv['request_id'])}")
     print("History")
     for e in rv["history"]:
         who = f" by {e['actor']}" if e["actor"] else ""
@@ -261,12 +277,14 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
     try:
         reply = s.call({"op": "execute", "request_id": rv["request_id"]})
     except Refused as exc:
-        _fail(exc.code, f"approved, but no draft was created: {exc}")
+        _fail(exc.code, f"approved, but the draft is not recorded as created: {exc}")
     except ExecutorUnavailable as exc:
         _fail(
             "executor_unavailable",
-            f"approved, but no draft was created yet: {exc}. Retry with"
-            f" `olo-operator execute {rv['request_id']}` before the approval expires.",
+            f"approved, but the executor's answer was not received: {exc}."
+            f" `olo-operator status {rv['request_id']}` shows what it recorded;"
+            f" `olo-operator execute {rv['request_id']}` first checks for a draft already"
+            " created and never writes a second one.",
             status=3,
         )
     _report_execution(reply)
@@ -306,7 +324,11 @@ def _parser() -> argparse.ArgumentParser:
     for name, fn, text in (
         ("inspect", _inspect, "Show a request's complete draft and ledger context"),
         ("status", _status, "Show a request's state, outcome and history"),
-        ("execute", _execute, "Retry creating the draft of an approved request"),
+        (
+            "execute",
+            _execute,
+            "Retry an approved request (an existing draft is recorded)",
+        ),
     ):
         sp = sub.add_parser(name, help=text)
         sp.add_argument("request_id")

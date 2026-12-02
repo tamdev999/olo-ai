@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import shutil
-import socket
 import sqlite3
 import tempfile
 import threading
@@ -76,30 +74,17 @@ class Executor:
             (self.cfg.operator_socket, server.OPERATOR),
         ):
             path.parent.mkdir()
-            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            listener.bind(str(path))
-            listener.listen(4)
-            self.roles[listener] = role
+            self.roles[server._listen(path)] = role
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
     def _loop(self) -> None:
-        """As ``server.serve``: one thread, both sockets."""
+        """``server.serve``'s loop, in one thread (its sqlite connection is made here)."""
         from olo.executor import server
 
         ex = server.Executor(self.cfg)
-        while not self.stop.is_set():
-            ready, _, _ = select.select(list(self.roles), [], [], 0.2)
-            for listener in ready:
-                conn, _ = listener.accept()
-                with conn:
-                    conn.settimeout(10)
-                    reply = ex.handle(
-                        server._read_frame(conn),
-                        server._peer_uid(conn),
-                        self.roles[listener],
-                    )
-                    conn.sendall(json.dumps(reply).encode() + b"\n")
+        ex.reconcile()
+        server.Server(ex, self.roles).run(self.stop.is_set)
 
     def call(self, payload: dict, *, operator: bool = True) -> dict:
         from olo.executor.client import request

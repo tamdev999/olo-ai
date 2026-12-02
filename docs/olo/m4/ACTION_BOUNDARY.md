@@ -60,7 +60,7 @@ Each connection's peer uid comes from the kernel (`SO_PEERCRED`). A business-soc
 
 | Command | What it does |
 |---|---|
-| `pending` | Lists open requests (proposed, approved or claimed): recipient, commitment, subject, and `LEDGER CHANGED` where it applies. |
+| `pending` | Lists open requests (proposed, approved, claimed or reconciliation_required): recipient, commitment, subject, and `LEDGER CHANGED` where it applies. |
 | `inspect ID` | Shows the complete request, as below. |
 | `approve ID --operator NAME` | Shows the same as `inspect`. If the request is not awaiting approval or the ledger has moved, it refuses without asking for the passphrase. Otherwise it asks for the passphrase, approves the hash of the displayed bytes, and executes at once. |
 | `reject ID --operator NAME --reason TEXT` | Authenticated and final. |
@@ -112,11 +112,13 @@ It has no command that decides anything.
 | **Propose** | The agent's `olo_propose_reply`, or any process of the agent's identity, on the business socket | The request names only `commitment_id`, `subject` and `body`. The executor reads the ledger: there must be a pending customer reschedule, exactly one verified, unrevoked and undisputed address, and a matching business binding. It takes the customer, recipient, Gmail thread and fingerprint from the ledger and validates them (`protocol.draft`). It assigns `request_id`, hashes the complete action and records it `proposed`. Any earlier *proposed* request for the same commitment becomes `superseded`. |
 | **Approve** | An operator, on the operator socket | The executor checks the passphrase against its own verifier, that the request is `proposed`, the exact hash, and **the ledger now**: the same fingerprint and the same verified address. Otherwise the request is refused, finally. The approval expires after `approval_ttl_seconds` (default 900). |
 | **Reject** | An operator, on the operator socket | Authenticated, from `proposed` or `approved`; final, with the reason recorded. |
-| **Execute** | An operator, on the operator socket (`approve` runs it at once) | The request must be `approved` or `claimed` and the approval unexpired. The executor reads **the ledger now** (same fingerprint, same verified address). The request carries no ledger state; a `basis` field is refused as malformed. The claim is committed before the write. The draft is written under the idempotency key with `sent: false`. A failed write is recorded and leaves the request `claimed` for a retry. |
-| **Duplicate or retry** | Anyone | `executed` returns the recorded draft id and writes nothing. A `claimed` request completes on the next execute, adopting a draft already written under its key. |
-| **Audit** | The executor | Append-only `events`: proposed, superseded, approval_denied, approved, rejected, claimed, write_failed, executed, duplicate_execute, refused, peer_refused, cross_business_refused, request_refused, ledger_unavailable. |
+| **Execute** | An operator, on the operator socket (`approve` runs it at once) | The request must be `approved` or `claimed`. A `claimed` request is reconciled first (below). Otherwise the approval must be unexpired, and the executor reads **the ledger now** (same fingerprint, same verified address). The request carries no ledger state; a `basis` field is refused as malformed. The claim is committed before the write. The draft is written complete to a private temporary file, fsynced, then hard-linked to its final name (which never replaces an existing draft), and the directory is fsynced: the final name holds the whole draft or nothing. A failed write is recorded and leaves the request `claimed`. |
+| **Reconcile** | The executor, on `execute` of a `claimed` request and at every start | `claimed` means a draft may exist. The outbox is read first: a draft counts only if it is a regular file whose complete JSON names the request and the action hash and hashes to it. The approved draft is recorded `executed` (recovered) whatever the approval's expiry or the ledger now say, since it exists. Something else under its name, or an outbox that cannot be read, makes the request `reconciliation_required`: nothing is written, adopted or refused, and an operator must inspect the outbox. Only a draft that definitely does not exist leads on to the expiry and ledger checks and a write. |
+| **Duplicate or retry** | Anyone | `executed` returns the recorded draft id and writes nothing. Two executions racing for one request publish one draft: the second adopts the first's only if it is the same action. |
+| **Audit** | The executor | Append-only `events`: proposed, superseded, approval_denied, approved, rejected, claimed, write_failed, executed (created, adopted or recovered), reconciliation_required, duplicate_execute, refused, peer_refused, cross_business_refused, request_refused, proposal_limit, ledger_unavailable. Refusals on the business socket are logged once a minute per peer, so the agent cannot fill the log. |
+| **Limits** | The executor | Both sockets are served by one loop that blocks on none of them. A request is handled only when its newline arrives; one that ends first is dropped with nothing done. A connection has 2 s (business) or 10 s (operator) to send its request; each socket holds at most 8 connections; frames over 64 KiB are refused; a reply that cannot be sent within 2 s is dropped, and the outcome stays in the store. A failure on one connection closes only that connection. At most 50 proposals await a decision (a revision replaces its own) and 200 are made per hour. |
 
-`refused`, `rejected`, `superseded` and `executed` are final. An approval therefore never applies to another revision, another recipient or a later ledger state.
+`refused`, `rejected`, `superseded`, `executed` and `reconciliation_required` are final. An approval therefore never applies to another revision, another recipient or a later ledger state.
 
 ## 5. Ledger integrity
 
@@ -165,7 +167,8 @@ Shown in `test_operator_service.py`, on the WSL host, with a non-secret placehol
 - **Identity and access.** The service runs as the executor's uid with the ledger group. The agent's user gets `PermissionError` on the credential, the store, the outbox and the configuration.
 - **Finding proposals.** `olo-operator pending` lists them; so does the agent's `hermes olo actions pending`.
 - **No automatic approval.** Nothing is approved without an operator uid and passphrase, and `approve` will not read a passphrase from a pipe.
-- **Restart.** After a `SIGKILL`, systemd restarts the service (`NRestarts` increments) with a pending request intact. A request left claimed by a failed write survives a kill and completes once on retry. A stopped executor is reported as `EXECUTOR UNAVAILABLE` (exit 3) on both sides.
+- **Restart.** After a `SIGKILL`, systemd restarts the service (`NRestarts` increments) with a pending request intact. A request left claimed by a failed write survives a kill and completes once on retry. One killed between its draft and its record, with its approval expired meanwhile, is recorded `executed` (recovered) by the restarted service before it serves anyone. A stopped executor is reported as `EXECUTOR UNAVAILABLE` (exit 3) on both sides.
+- **Hostile clients.** A process of the agent's user abandons six requests before their replies and holds stalled half-requests open; the operator approves at once, and the service is the same process (`NRestarts` unchanged).
 - **The ledger owner's install.** The owner runs `hermes olo status` and an ingestion pass of the real worker from the root-owned install. Every Olo and Hermes module loaded comes from it; only the test's fake mailbox and model come from the checkout. The ledger keeps its sharing after the owner's writes. The executor sees the change and refuses the approved draft as `STALE`, and the agent reads the new date.
 
 ## 7. Verification (offline, WSL, real OS identities)
@@ -179,8 +182,10 @@ Shown in `test_operator_service.py`, on the WSL host, with a non-secret placehol
 - an expired approval is refused;
 - cross-business access is refused: sockets, business id, the other operator's name and passphrase, the other ledger, and root as a peer;
 - nine hostile request shapes are refused, among them a chosen recipient, a supplied fingerprint, and an execute carrying a fingerprint;
-- an interrupted execution completes without a second draft;
-- a `SIGKILL`ed executor resumes from its store.
+- an interrupted execution completes without a second draft: with no draft it writes one; with its complete draft, after the approval expired and the owner changed the ledger, it is recovered; with a partial file under its name it is `reconciliation_required`;
+- a `SIGKILL`ed executor resumes from its store, and records at start a draft it had written.
+
+**`tests/olo/test_executor_recovery.py` and `test_executor_ipc.py`** (any uid; audit V2–V4) kill a child executor with `os._exit` before the draft file exists, mid-write, in fsync, right after publication and before the record, each with and without expiry and a ledger change, then restart it; they fail the write, fsync and link; they leave an empty, truncated, mismatched or symlinked draft; they race four executes and eight writers; and they run the real `serve` on Unix sockets against clients that leave before the reply, stall, flood, omit the newline or send oversized and malformed frames.
 
 **`tests/olo/test_operator_actions.py`, `test_operator_decisions.py`, `test_operator_service.py`** (batches 3 and 4) share one rig (`tests/olo/operator_rig.py`), with one business and the executor under systemd:
 - The agent is the real `AIAgent` on a scripted loopback model. It runs as its own user and recalls the business's Hindsight (memory status `ok`).
@@ -208,5 +213,5 @@ Shown in `test_operator_service.py`, on the WSL host, with a non-secret placehol
 ## 8. Before requesting `gmail.compose`
 
 1. **Install §6 on the real host.** On the M3 host, the business user still runs everything from `/mnt/c` in one identity. This batch changes code and tests only; it does not migrate that profile.
-2. **A Gmail draft writer** behind the `LocalOutbox` interface: `find` by idempotency key, then `create` once, with `write_failed` on API errors. Test it against a recorded-shape fake first. This can be built now.
+2. **A Gmail draft writer** behind the `LocalOutbox` interface: `find` by idempotency key and action hash (`absent`, `valid`, `invalid` or `unknown`), then `create` once. The local outbox's guarantees rest on an atomic local link; Gmail has none. A `drafts.create` whose response is lost may or may not have made a draft, so the writer must put the idempotency key and action hash in the draft, search for them before any retry, and report `unknown` (→ `reconciliation_required`) whenever Gmail cannot say. Remote exactly-once is not solved by this batch. Test it against a recorded-shape fake first. This can be built now.
 3. **A separate OAuth grant for the executor only**, stored under `<root>/credentials/`: not the seeder's token, and not the `gmail.readonly` file. This needs a Google consent with `gmail.compose`, which is a separate approval.

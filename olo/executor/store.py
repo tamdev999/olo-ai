@@ -9,21 +9,27 @@ the approval and the execution record exist only here, never in olo.db.
 Request states:
 
     proposed --approve--> approved --execute--> claimed --(draft written)--> executed
-        |                    |                     |
-        +--- refused <-------+---------------------+   (expired, stale basis)
-        |                    |
+        |                    |                     |   \
+        +--- refused <-------+---------------------+    +--> reconciliation_required
+        |                    |     (expired, stale basis: only once no draft exists)
         +--- rejected <------+     the operator said no (authenticated, with a reason)
         |
         +--- superseded            a newer proposal for the same commitment replaced it
 
-``refused``, ``rejected``, ``superseded`` and ``executed`` are final: nothing
-moves a request out of them, so no approval ever applies to another revision.
+``refused``, ``rejected``, ``superseded``, ``executed`` and
+``reconciliation_required`` are final for the executor: nothing moves a
+request out of them, so no approval ever applies to another revision.
 
-``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``,
-so two concurrent executes cannot both proceed.  A request left ``claimed``
-by an interrupted executor is recovered by the next execute: the outbox is
-searched for the request's idempotency key first, and a draft found there is
-adopted, not written again.
+``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``
+and committed before the draft is written, so it means "a draft may exist".
+A ``claimed`` request is reconciled before anything else (independent audit
+V4): the outbox is read for that exact draft first.  The approved draft,
+complete, is recorded ``executed`` (recovered) whatever the approval's expiry
+or the ledger say now: the effect happened.  Something there that is not that
+draft, or an outbox that cannot be read, is ``reconciliation_required``: an
+operator looks; nothing is written or refused.  Only a draft that definitely
+does not exist is subject to the approval's expiry and the ledger, again,
+before a write.
 """
 
 from __future__ import annotations
@@ -59,7 +65,8 @@ CREATE TABLE IF NOT EXISTS requests (
     action_hash  TEXT NOT NULL,
     basis        TEXT NOT NULL,
     state        TEXT NOT NULL CHECK (state IN ('proposed','approved','claimed','executed',
-                                               'refused','rejected','superseded')),
+                                               'refused','rejected','superseded',
+                                               'reconciliation_required')),
     created_at   TEXT NOT NULL,
     approved_by  TEXT,
     approved_at  TEXT,
@@ -76,6 +83,7 @@ CREATE TABLE IF NOT EXISTS events (
     peer_uid   INTEGER,
     detail     TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS events_by_name ON events (event, at);
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
     BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -101,7 +109,29 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
     conn.executescript(_DDL)
+    _migrate_states(conn)
     return conn
+
+
+def _migrate_states(conn: sqlite3.Connection) -> None:
+    """A store created before ``reconciliation_required`` existed: rebuild ``requests`` with the
+    new CHECK (SQLite cannot alter one), rows unchanged, in one transaction."""
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='requests'"
+    ).fetchone()[0]
+    if "reconciliation_required" in sql:
+        return
+    create = _DDL.split("CREATE TABLE IF NOT EXISTS requests", 1)[1].split(";", 1)[0]
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("CREATE TABLE requests_v2" + create)
+        conn.execute("INSERT INTO requests_v2 SELECT * FROM requests")
+        conn.execute("DROP TABLE requests")
+        conn.execute("ALTER TABLE requests_v2 RENAME TO requests")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def event(
@@ -170,8 +200,45 @@ def verify_operator(
     return ok
 
 
-#: Requests still waiting for the operator or for execution.
-OPEN_STATES = ("proposed", "approved", "claimed")
+#: Requests still waiting for the operator or for execution, or needing an operator to look.
+OPEN_STATES = ("proposed", "approved", "claimed", "reconciliation_required")
+
+#: The agent's proposals awaiting a decision at most, and per rolling hour (audit V2): an agent
+#: cannot fill the operator's queue or the executor's store.
+MAX_OPEN_PROPOSALS = 50
+MAX_PROPOSALS_PER_HOUR = 200
+#: A refusal the business side can repeat at will is recorded once per peer and window.
+REFUSAL_LOG_WINDOW = timedelta(minutes=1)
+
+
+def proposal_limit(conn: sqlite3.Connection, *, replaces: bool) -> str:
+    """Why another proposal is refused now, or "".  One that *replaces* its commitment's
+    proposal awaiting a decision does not add to the queue."""
+    open_now = conn.execute(
+        "SELECT COUNT(*) FROM requests WHERE state='proposed'"
+    ).fetchone()[0]
+    if not replaces and open_now >= MAX_OPEN_PROPOSALS:
+        return f"{open_now} proposals already await a decision (at most {MAX_OPEN_PROPOSALS})"
+    since = _iso(now_utc() - timedelta(hours=1))
+    recent = conn.execute(
+        "SELECT COUNT(*) FROM requests WHERE created_at>=?", (since,)
+    ).fetchone()[0]
+    if recent >= MAX_PROPOSALS_PER_HOUR:
+        return f"{recent} proposals in the last hour (at most {MAX_PROPOSALS_PER_HOUR})"
+    return ""
+
+
+def refusal_event(
+    conn: sqlite3.Connection, name: str, *, peer_uid: int, detail: str = ""
+) -> None:
+    """``event``, unless the same refusal of the same peer was recorded within the window."""
+    since = _iso(now_utc() - REFUSAL_LOG_WINDOW)
+    seen = conn.execute(
+        "SELECT 1 FROM events WHERE event=? AND peer_uid=? AND at>=? LIMIT 1",
+        (name, peer_uid, since),
+    ).fetchone()
+    if seen is None:
+        event(conn, name, peer_uid=peer_uid, detail=detail)
 
 
 def get(conn: sqlite3.Connection, request_id: str) -> Optional[sqlite3.Row]:

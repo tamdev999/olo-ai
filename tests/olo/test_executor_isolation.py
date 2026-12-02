@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 import pytest
 
@@ -430,47 +430,101 @@ def test_the_executor_accepts_only_its_closed_request_shapes(
         assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == before
 
 
+def _claimed(biz: Business, n: int) -> list[dict]:
+    """*n* approved requests left 'claimed', as an executor killed mid-execution leaves them
+    (each approved before the next proposal: a proposal supersedes one not yet approved)."""
+    out = []
+    for _ in range(n):
+        reply = _propose(biz)
+        assert _approve(biz, reply, "opa", PASS_A)["ok"]
+        out.append(reply)
+    with biz.exec_db() as db:
+        db.executemany(
+            "UPDATE requests SET state='claimed' WHERE request_id=?",
+            [(r["request_id"],) for r in out],
+        )
+    return out
+
+
+def _draft_in_outbox(biz: Business, reply: dict, data: Optional[bytes] = None) -> Path:
+    """The executor's draft of *reply*, written as the executor would have (or *data*)."""
+    from olo.executor.outbox import draft_bytes
+
+    path = biz.root / "state" / "outbox" / f"{reply['request_id']}.json"
+    path.write_bytes(
+        data
+        if data is not None
+        else draft_bytes(reply["request_id"], reply["action"], reply["action_hash"])
+    )
+    os.chown(path, biz.exe.pw_uid, biz.exe.pw_gid)
+    path.chmod(0o600)
+    return path
+
+
 def test_an_interrupted_execution_is_completed_without_a_second_draft(
     world: World, a: Business
 ) -> None:
-    # Each approved before the next proposal: a proposal supersedes one not yet approved.
-    first = _propose(a)
-    assert _approve(a, first, "opa", PASS_A)["ok"]
-    second = _propose(a)
-    assert _approve(a, second, "opa", PASS_A)["ok"]
-    # The interruption is constructed in the store, not produced by a crash: claimed, nothing
-    # written (first); claimed, draft already written but not recorded (second).
+    # The interruption is constructed in the store and the outbox (the crash points themselves
+    # are killed for real in test_executor_recovery.py): claimed with no draft (first), with
+    # its complete draft (second), with something else under its name (third).
+    first, second, third = _claimed(a, 3)
+    written = _draft_in_outbox(a, second)
+    before = written.read_bytes()
+    junk = _draft_in_outbox(a, third, b'{"idempotency_key": "')
+    one = _execute(a, first["request_id"])
+    assert one["ok"] and not one["recovered"]
+    # Meanwhile the approval expires and the ledger owner legitimately confirms the change:
+    # neither undoes a draft that exists.
     with a.exec_db() as db:
         db.execute(
-            "UPDATE requests SET state='claimed' WHERE request_id IN (?,?)",
-            (first["request_id"], second["request_id"]),
+            "UPDATE requests SET expires_at='2020-01-01T00:00:00+00:00' WHERE request_id=?",
+            (second["request_id"],),
         )
-    stray = a.root / "state" / "outbox" / f"{second['request_id']}.json"
-    stray.write_text(
-        json.dumps(
-            {
-                "idempotency_key": second["request_id"],
-                "sent": False,
-                "written": "before",
-            }
-        )
-    )
-    os.chown(stray, a.exe.pw_uid, a.exe.pw_gid)
-    one = _execute(a, first["request_id"])
+    assert a.owner_py(LEDGER, str(a.owner_home), "confirm") in ("applied", "updated")
     two = _execute(a, second["request_id"])
-    assert one["ok"] and two["ok"]
-    assert (
-        json.loads(stray.read_text())["written"] == "before"
-    )  # adopted, not rewritten
+    assert two["ok"] and two["recovered"] and written.read_bytes() == before
+    three = _execute(a, third["request_id"])
+    assert three["code"] == "reconciliation_required"
+    assert junk.read_bytes() == b'{"idempotency_key": "'
+    assert a.state(third["request_id"]) == "reconciliation_required"
     with a.exec_db() as db:
         details = dict(
             db.execute(
                 "SELECT request_id, detail FROM events WHERE event='executed'"
-                " AND request_id IN (?,?)",
-                (first["request_id"], second["request_id"]),
+                " AND request_id IN (?,?,?)",
+                (first["request_id"], second["request_id"], third["request_id"]),
             ).fetchall()
         )
-    assert details == {first["request_id"]: "created", second["request_id"]: "adopted"}
+    assert details == {
+        first["request_id"]: "created",
+        second["request_id"]: "recovered",
+    }
+    assert len([p for p in a.outbox() if p.stem == second["request_id"]]) == 1
+
+
+def test_a_killed_executor_records_at_start_the_draft_it_had_written(
+    world: World, a: Business
+) -> None:
+    [req] = _claimed(a, 1)
+    _draft_in_outbox(a, req)
+    world.kill(a)
+    with a.exec_db() as db:  # the approval expires while it is down
+        db.execute(
+            "UPDATE requests SET expires_at='2020-01-01T00:00:00+00:00' WHERE request_id=?",
+            (req["request_id"],),
+        )
+    world.start(
+        a
+    )  # as its own user, from its root-owned code: it settles before serving
+    status = a.operator_call({"op": "status", "request_id": req["request_id"]})
+    assert (
+        status["state"] == "executed"
+        and status["result"] == f"local:{req['request_id']}"
+    )
+    assert [(e["event"], e["detail"]) for e in status["history"]][-1] == (
+        "executed",
+        "recovered",
+    )
 
 
 def test_a_dead_executor_executes_nothing_and_resumes_from_its_store(
