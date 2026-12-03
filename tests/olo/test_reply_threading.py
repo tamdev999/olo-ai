@@ -26,7 +26,7 @@ from olo.draft_action import DraftRefused, reply_target
 from olo.signals import canonical_json, format_utc
 from olo.store import ensure_signal_resolution, record_identity_resolved
 from tests.olo.test_executor_recovery import AGENT, PASS
-from tests.olo.test_gmail_draft_writer import MAILBOX, SOURCE, GmailWorld, gmail
+from tests.olo.test_gmail_draft_writer import MAILBOX, SOURCE, GmailWorld, strict_fake
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -38,6 +38,11 @@ T_A, T_B = "18c2f0a1b2c3d4a0", "18c2f0a1b2c3d4b0"
 
 def _gid(n: int) -> str:
     return f"18c2f0a1b2c3{n:04x}"
+
+
+@pytest.fixture()
+def gmail():
+    yield from strict_fake()
 
 
 @pytest.fixture()

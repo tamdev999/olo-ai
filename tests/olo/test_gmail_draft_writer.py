@@ -155,8 +155,9 @@ print(json.dumps(reply))
 """
 
 
-@pytest.fixture()
-def gmail():
+def strict_fake():
+    """The fake Gmail for one test; on teardown, asserts nothing was sent and only the writer's
+    four calls were made (the ``gmail`` fixture here and in ``test_reply_threading``)."""
     srv = FakeGmailServer(MAILBOX)
     with srv as fake:
         fake.api = srv.api
@@ -168,6 +169,11 @@ def gmail():
         assert (method, rest) in _ALLOWED or (
             method == "GET" and rest.startswith("drafts/") and rest.count("/") == 1
         ), (method, path)
+
+
+@pytest.fixture()
+def gmail():
+    yield from strict_fake()
 
 
 @pytest.fixture()
@@ -538,10 +544,27 @@ def test_a_draft_changed_in_gmail_is_never_recorded_as_never_created(
     assert gmail.creates() == 1
 
 
+#: What a person does in Gmail to a draft Olo created.
+_PERSON = {
+    "unchanged": lambda g, d: None,
+    "edited": lambda g, d: g.edit(d, g.drafts[d].raw.replace(b"12th", b"14th")),
+    "header_stripped": lambda g, d: g.strip(d, "In-Reply-To", "Message-ID"),
+    "sent": lambda g, d: g.send(d),
+    "deleted": lambda g, d: g.delete(d),
+}
+
+
 @pytest.mark.parametrize(
-    "change", ["edited", "header_stripped", "sent", "deleted", None]
+    "change, found",
+    [
+        ("unchanged", "recorded"),
+        ("header_stripped", "recorded"),  # by its id, its content still matches
+        ("edited", "invalid"),
+        ("sent", "gone"),
+        ("deleted", "gone"),
+    ],
 )
-def test_a_draft_gmail_named_is_read_by_its_id(world, gmail, change) -> None:
+def test_a_draft_gmail_named_is_read_by_its_id(world, gmail, change, found) -> None:
     """A draft whose id Gmail gave is looked up by that id: unchanged it is recorded; edited,
     sent or deleted it is ``invalid`` or ``gone``, never absent, never refused."""
     rid, draft_id = _created_unread(world, gmail)
@@ -551,26 +574,14 @@ def test_a_draft_gmail_named_is_read_by_its_id(world, gmail, change) -> None:
         "outcome": "created",
         "draft_id": f"gmail:{draft_id}",
     }
-    if change == "edited":
-        raw = gmail.drafts[draft_id].raw
-        gmail.edit(draft_id, raw.replace(b"12th", b"14th"))
-    elif change == "header_stripped":
-        gmail.strip(draft_id, "In-Reply-To", "Message-ID")
-    elif change == "sent":
-        gmail.send(draft_id)
-    elif change == "deleted":
-        gmail.delete(draft_id)
+    _PERSON[change](gmail, draft_id)
     calls = len(gmail.calls)
     reply = world.reconcile(rid)
-    if (
-        change is None or change == "header_stripped"
-    ):  # by its id, its content still matches
+    if found == "recorded":
         assert reply["ok"] and reply["draft_id"] == f"gmail:{draft_id}", reply
     else:
         assert reply["code"] == "unresolved", reply
-        assert reply["evidence"]["outbox"] == (
-            "invalid" if change == "edited" else "gone"
-        )
+        assert reply["evidence"]["outbox"] == found
         assert world.status(rid)["state"] == "reconciliation_required"
     lists = [
         c for c in gmail.calls[calls:] if c == ("GET", "/gmail/v1/users/me/drafts")
