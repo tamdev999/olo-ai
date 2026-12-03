@@ -210,3 +210,40 @@ def test_the_update_check_leaves_a_trusted_profile_alone(tmp_path, llm) -> None:
     assert _TOOL in _first_session(h, llm, "chat")
     assert _config(h)["agent"]["disabled_toolsets"] == ["tts"]
     assert not (h / "olo_private").exists()
+
+
+# ── A record that cannot be read (Neon F3) ───────────────────────────────────
+
+
+def _corrupt(h: Path, how: str) -> None:
+    record = h / "olo_private" / "agent_toolsets.json"
+    if how == "truncated":  # a write cut short
+        record.write_text(record.read_text()[:7])
+    elif how == "not_a_list":
+        record.write_text(json.dumps({"web": True}))
+    else:  # not a file: it can be neither read nor replaced
+        record.unlink()
+        record.mkdir()
+
+
+@pytest.mark.parametrize("how", ["truncated", "not_a_list", "not_a_file"])
+def test_a_business_profile_whose_record_is_unreadable_offers_only_olo_tools(
+    tmp_path, llm, how
+) -> None:
+    """Before the fix the plugin's ``register`` raised on the record, so Hermes disposed of
+    the Olo tools and the business-agent guard, and the update's toolsets were offered."""
+    from olo.agent_profile import ALLOWED_TOOLS
+
+    h = _home(tmp_path, llm, business=True)
+    group = _update(h, record="updated")
+    _corrupt(h, how)
+    first = _first_session(h, llm, "chat")
+    assert "olo_customer_context" in first  # the plugin loaded, its guard with it
+    assert first <= ALLOWED_TOOLS, sorted(first - ALLOWED_TOOLS)
+    assert group <= set(_config(h)["agent"]["disabled_toolsets"])
+    record = h / "olo_private" / "agent_toolsets.json"
+    if how != "not_a_file":
+        assert group <= set(json.loads(record.read_text()))  # rewritten whole
+    assert [p.name for p in record.parent.glob(".agent_toolsets.json.*")] == []
+    check = _run(["olo", "agent-profile"], h)
+    assert check.returncode == 0, check.stdout + check.stderr

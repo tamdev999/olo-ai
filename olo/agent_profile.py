@@ -44,6 +44,8 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -156,9 +158,43 @@ def apply() -> list[str]:
     from toolsets import get_toolset_names
 
     save_config(restrict(load_config()))
-    known = private_dir("olo_private") / "agent_toolsets.json"
-    known.write_text(json.dumps(sorted(get_toolset_names())), encoding="utf-8")
+    _write_record(private_dir("olo_private") / _RECORD, set(get_toolset_names()))
     return violations()
+
+
+#: Under ``olo_private``: the toolsets Hermes had when the restriction was last applied.
+_RECORD = "agent_toolsets.json"
+
+
+def _read_record(path: Path) -> set[str] | None:
+    """The recorded toolset names, or None when there is no record or it cannot be read as
+    one (truncated, not a list of names, not a file): then what is new cannot be told."""
+    try:
+        names = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("olo: unreadable %s (%s): treated as no record", path, exc)
+        return None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        logger.warning(
+            "olo: %s is not a list of toolset names: treated as no record", path
+        )
+        return None
+    return set(names)
+
+
+def _write_record(path: Path, names: set[str]) -> None:
+    """Replace the record in one rename, never leaving a partial file (Neon F3)."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(sorted(names)))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def reapply_if_stale() -> list[str]:
@@ -173,7 +209,7 @@ def reapply_if_stale() -> list[str]:
 
     A profile restricted before the record existed, or never restricted, has none, so what
     is new cannot be told (audit N4): the whole restriction (``restrict``) is applied, then
-    the record is written."""
+    the record is written.  So is one whose record cannot be read (Neon F3)."""
     from agent.skill_utils import parse_config_string_list
     from hermes_cli.config import load_config, save_config
     from olo.paths import business_ledger, private_dir
@@ -181,10 +217,11 @@ def reapply_if_stale() -> list[str]:
 
     if business_ledger() is None:
         return []
-    known_path = private_dir("olo_private") / "agent_toolsets.json"
-    recorded = known_path.is_file()
-    if recorded:
-        known = set(json.loads(known_path.read_text(encoding="utf-8")))
+    known_path = private_dir("olo_private") / _RECORD
+    record = _read_record(known_path)
+    recorded = record is not None
+    if record is not None:
+        known = record
         if not [n for n in denied_toolsets() if n not in known]:
             return []
     config = load_config()
@@ -208,9 +245,7 @@ def reapply_if_stale() -> list[str]:
         )
         agent["disabled_toolsets"] = sorted(set(saved) | set(new))
         save_config(config)
-    known_path.write_text(
-        json.dumps(sorted(known | set(get_toolset_names()))), encoding="utf-8"
-    )
+    _write_record(known_path, known | set(get_toolset_names()))
     return new
 
 

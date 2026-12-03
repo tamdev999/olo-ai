@@ -14,6 +14,7 @@ No side effects at import time.
 from __future__ import annotations
 
 import json
+import logging
 
 TOOL_NAME = "olo_customer_context"
 
@@ -196,4 +197,10 @@ def register(ctx) -> None:
     ctx.register_hook("pre_tool_call", business_agent_guard)
     # A toolset a Hermes update added is denied from the next process start on.
     from olo.agent_profile import reapply_if_stale
-    reapply_if_stale()
+    try:
+        reapply_if_stale()
+    except Exception:
+        # Raising here would make Hermes dispose of every registration above, the guard
+        # included (Neon F3); the profile stays as it was and --check reports it.
+        logging.getLogger("olo").exception(
+            "olo: could not re-apply the business-agent restriction")

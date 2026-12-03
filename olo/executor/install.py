@@ -140,8 +140,10 @@ def _release(dest: Path, link: str, entries: Sequence[Path]) -> Path:
         previous = releases / f"before-{new.name}"
         os.rename(current, previous)
     os.replace(tmp, current)
+    # Compared resolved: under a linked *dest* the link's target and releases/<id> differ.
+    keep = {new.resolve(), previous.resolve() if previous else None}
     for old in releases.iterdir():
-        if old not in (new, previous):
+        if old.resolve() not in keep:
             shutil.rmtree(old)
     return current
 
@@ -199,16 +201,36 @@ def site_packages(python: str) -> list[str]:
 
 def _trusted_site(python: str, site_dirs: Optional[Sequence[str]]) -> list[str]:
     """*python*'s site-packages (or *site_dirs*), refused, before anything is copied, when
-    anyone but root could change them or the interpreter (``olo.executor.boot.untrusted``)."""
+    anyone but root could change them or the interpreter (``olo.executor.boot.untrusted``).
+
+    The interpreter is judged before it is run to ask for its site-packages (Neon F1): as
+    root, an interpreter someone else can replace would run their code.  So is the
+    ``pyvenv.cfg`` it reads at startup (beside it or one level up), which can name another
+    standard library."""
+    config = [
+        c
+        for c in (
+            os.path.join(os.path.dirname(python), "pyvenv.cfg"),
+            os.path.join(os.path.dirname(os.path.dirname(python)), "pyvenv.cfg"),
+        )
+        if os.path.lexists(c)
+    ]
+    _refuse_untrusted([python, *config])
+    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+        raise ValueError(f"{python} is not an executable interpreter")
+    site = list(site_dirs or site_packages(python))
+    _refuse_untrusted(site)
+    return site
+
+
+def _refuse_untrusted(paths: Sequence[str]) -> None:
     from olo.executor.boot import untrusted
 
-    site = list(site_dirs or site_packages(python))
-    found = [p for d in [python, *site] for p in untrusted(d)]
+    found = [p for d in paths for p in untrusted(d)]
     if found:
         raise ValueError(
             "refusing an interpreter anyone but root can change: " + "; ".join(found)
         )
-    return site
 
 
 def _boot(dest: Path, code_dir: Path, python: str, site: Sequence[str]) -> Path:

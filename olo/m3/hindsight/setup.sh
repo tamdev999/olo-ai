@@ -32,6 +32,10 @@
 
 set -euo pipefail
 
+# The venv's pip and python run without -I: none of the caller's PYTHONPATH, PYTHONHOME or
+# other PYTHON* settings may reach them (Neon F3: code from PYTHONPATH ran as the owner).
+while read -r _var; do unset "$_var"; done < <(compgen -e | grep '^PYTHON' || true)
+
 BUSINESS_ID="${1:-}"
 PROVIDER="${2:---provider=none}"
 PROVIDER="${PROVIDER#--provider=}"

@@ -209,6 +209,42 @@ def test_the_host_python_never_imports_from_where_setup_is_run(
     assert not home.marker.exists(), home.marker.read_text()
 
 
+#: pip as installed in a venv: a script its python runs without -I (PYTHONPATH applies).
+PY_PIP = """#!{python}
+import pathlib, sys
+with open({log!r}, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1:2] == ["show"]:
+    if not pathlib.Path({installed!r}).exists():
+        sys.exit(1)
+    print("Name: hindsight-api-slim\\nVersion: 1.2.1")
+"""
+
+
+def test_the_venv_never_imports_from_the_callers_pythonpath(
+    home: Home, tmp_path
+) -> None:
+    """Neon F3: setup ran the venv's pip with the caller's PYTHONPATH, so a
+    ``sitecustomize`` there ran as the ledger owner."""
+    pip = home.venv / "bin" / "pip"
+    pip.write_text(
+        PY_PIP.format(
+            python=home.venv / "bin" / "python3",
+            log=str(home.pip_log),
+            installed=str(home.installed),
+        )
+    )
+    plant = tmp_path / "plant"
+    plant.mkdir()
+    (plant / "sitecustomize.py").write_text(
+        f"import pathlib; pathlib.Path({str(home.marker)!r}).write_text('sitecustomize')\n"
+    )
+    r = home.run(PYTHONPATH=str(plant))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "show hindsight-api-slim" in home.pip_log.read_text()  # pip ran
+    assert not home.marker.exists(), home.marker.read_text()
+
+
 def test_what_an_earlier_setup_left_readable_is_made_private(home: Home) -> None:
     """Task 4 P5: a venv, registry or lock made before ``umask 077`` (an earlier version) kept
     its group/other access; the registry's other entries survive the rewrite."""

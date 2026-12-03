@@ -521,3 +521,237 @@ def test_the_unattended_scheduler_runs_the_jobs_inside_the_boundary_across_a_res
         run(["systemctl", "daemon-reload"])
         run(["systemctl", "reset-failed", service])
     assert clean.ran() == {}
+
+
+# ── Neon F1: an interpreter is judged before the installer runs it ───────────
+
+#: An interpreter that leaves a marker if anything runs it, then behaves as python.
+INTERPRETER = '#!/bin/sh\necho "$(id -u)" > {mark}\nexec {python} "$@"\n'
+
+
+def _interpreters(box: Box) -> dict[str, str]:
+    """Interpreters the installer must refuse without running, by case."""
+    base = box.base / "f1"
+    if base.exists():
+        shutil.rmtree(base)
+    (base / "bin").mkdir(parents=True)
+    base.chmod(0o755)
+
+    def script(path: Path, case: str) -> Path:
+        mark = box.marks / f"interpreter-{case}"
+        path.write_text(INTERPRETER.format(mark=mark, python=sys.executable))
+        path.chmod(0o755)
+        return path
+
+    attacker = script(box.evil / "python-f1", "attacker")
+    os.chown(attacker, box.agent.pw_uid, box.agent.pw_gid)
+    # A root-owned link in a root-owned directory, to the attacker's interpreter.
+    (base / "bin" / "python-linked").symlink_to(attacker)
+    # The attacker's link to a root-owned interpreter (which leaves a marker if run).
+    rooted = script(base / "bin" / "python-root", "attacker-link")
+    their_link = box.evil / "python-f1-link"
+    their_link.unlink(missing_ok=True)
+    their_link.symlink_to(rooted)
+    os.lchown(their_link, box.agent.pw_uid, box.agent.pw_gid)
+    # A root-owned venv whose pyvenv.cfg (read at startup) the attacker can rewrite.
+    venv = base / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).parent}\n")
+    os.chown(venv / "pyvenv.cfg", box.agent.pw_uid, box.agent.pw_gid)
+    script(venv / "bin" / "python3", "pyvenv")
+    return {
+        "attacker": str(attacker),
+        "root-link-to-attacker": str(base / "bin" / "python-linked"),
+        "attacker-link-to-root": str(their_link),
+        "attacker-pyvenv-cfg": str(venv / "bin" / "python3"),
+        "missing-under-root": str(base / "bin" / "no-such-python"),
+        "missing-under-attacker": str(box.evil / "no-such-python"),
+    }
+
+
+@pytest.fixture(scope="module")
+def provision_ids(box: Box):
+    with identities(["f1ex", "f1op"], {"f1ops": ["f1op"]}) as ids:
+        ledger = box.base / "f1-ledger"
+        ledger.mkdir(exist_ok=True)
+        (ledger / "olo.db").touch()
+        os.chown(ledger / "olo.db", box.owner.pw_uid, box.owner.pw_gid)
+        yield ids, ledger / "olo.db"
+
+
+def _install_kw(box: Box, provision_ids, entry: str) -> dict:
+    """The production call of *entry*: no ``site_dirs`` (the interpreter is asked)."""
+    if entry == "install_app":
+        return {"source": box.base / "staged"}
+    ids, ledger = provision_ids
+    return {
+        "business_id": "f1",
+        "exec_user": ids.users["f1ex"].pw_name,
+        "agent_user": box.agent.pw_name,
+        "operator_users": [ids.users["f1op"].pw_name],
+        "operator_group": ids.groups["f1ops"],
+        "ledger": ledger,
+        "outbox": True,
+        "source": box.base / "staged",
+    }
+
+
+@pytest.mark.parametrize("entry", ["install_app", "provision"])
+def test_the_installer_never_runs_an_interpreter_it_has_not_trusted(
+    clean: Box, provision_ids, entry: str
+) -> None:
+    """Before the fix ``_trusted_site`` ran the interpreter, as root, to ask for its
+    site-packages, then judged it: whenever ``site_dirs`` was not given (production)."""
+    from olo.executor import install
+
+    for case, python in _interpreters(clean).items():
+        dest = clean.base / f"f1-{entry}-{case}"
+        with pytest.raises(
+            ValueError, match="refusing an interpreter|not an executable"
+        ):
+            getattr(install, entry)(
+                dest, python=python, **_install_kw(clean, provision_ids, entry)
+            )
+        assert clean.ran() == {}, case  # never run, refusal included
+        assert not dest.exists(), case  # refused before anything was laid out
+
+
+@pytest.mark.parametrize("entry", ["install_app", "provision"])
+def test_the_installer_asks_a_trusted_interpreter_for_its_site_packages(
+    clean: Box, provision_ids, entry: str
+) -> None:
+    from olo.executor import install
+
+    dest = clean.base / f"f1-{entry}-trusted"
+    getattr(install, entry)(dest, **_install_kw(clean, provision_ids, entry))
+    python3 = str(install.trusted_python(dest))
+    r = clean.as_owner(python3, "-c", "import json, sys; print(json.dumps(sys.path))")
+    assert r.returncode == 0, r.stderr[-2000:]
+    path = json.loads(r.stdout.strip().splitlines()[-1])
+    assert set(install.site_packages(sys.executable)) <= set(path)
+    assert clean.ran() == {}
+
+
+# ── Neon F2: a scheduled job keeps the release it started with ───────────────
+
+#: The scheduled job's body (after the shim's preamble): records the modules it has loaded,
+#: waits on a FIFO (the test switches the release meanwhile), imports more, records again.
+F2_BODY = """
+import json, os, sys
+_dir = {dir!r}
+
+def _seen(stage):
+    files = sorted({{os.path.realpath(m.__file__) for m in list(sys.modules.values())
+                    if isinstance(getattr(m, "__file__", None), str)}})
+    with open(os.path.join(_dir, f"{{stage}}-{{os.getpid()}}.json"), "w") as f:
+        json.dump({{"pin": os.path.realpath(sys.path[0]), "files": files}}, f)
+
+_seen("started")
+with open(os.path.join(_dir, "go")) as _fifo:
+    _fifo.read()
+import cron.jobs, hermes_cli.config, olo.adapters.gmail_full, olo.commitments, olo.extractor
+import olo.hindsight_service, olo.runner
+_seen("done")
+"""
+
+#: Run as the ledger owner by the install's python3: the shim, as setup writes them, and its
+#: no-agent job (argv: the shim's name, the results directory).
+F2_JOB = """
+import json, os, sys
+from pathlib import Path
+from olo.hermes_plugin import schedule
+p = Path(os.environ["HERMES_HOME"]) / "scripts" / sys.argv[1]
+p.parent.mkdir(exist_ok=True)
+schedule.write_shim(p, schedule.shim_source(schedule.code_root(),
+                                            {body}.format(dir=sys.argv[2])))
+print(json.dumps(schedule.ensure_job("olo-f2-probe", "every 1h", p.name)[0]))
+"""
+
+
+def _release_of(path: str, releases: str) -> str:
+    assert path.startswith(releases + "/"), path
+    return path[len(releases) + 1 :].split("/", 1)[0]
+
+
+def _stage(results: Path, stage: str, seen: set[str]) -> dict:
+    def fresh() -> list[Path]:
+        return [p for p in results.glob(f"{stage}-*.json") if p.name not in seen]
+
+    wait_until(lambda: fresh(), timeout=120, what=f"the scheduled job's {stage} record")
+    [p] = fresh()
+    seen.add(p.name)
+    return json.loads(p.read_text())
+
+
+def test_a_scheduled_job_keeps_its_release_across_an_upgrade_and_a_restart(
+    clean: Box,
+) -> None:
+    """The systemd timer's ``hermes cron tick`` runs a shim, which loads more of Olo and
+    Hermes after the install switched to a new release.  Before the fix the shim put the
+    install's ``app`` link first on ``sys.path``, so those imports came from the new release
+    in a process started on the old one."""
+    from olo.executor import install
+
+    results = clean.base / "f2"
+    results.mkdir()
+    results.chmod(0o1777)
+    os.mkfifo(results / "go")
+    (results / "go").chmod(0o666)
+    made = clean.as_owner(
+        str(clean.trusted_python),
+        "-c",
+        F2_JOB.format(body=repr(F2_BODY)),
+        "olo_f2_probe.py",
+        str(results),
+    )
+    assert made.returncode == 0, made.stderr[-3000:]
+    job = json.loads(made.stdout.strip().splitlines()[-1])
+    releases = os.path.realpath(clean.install / "releases")
+    units = install.scheduler_units(
+        clean.install, clean.owner.pw_name, clean.home, every="2s"
+    )
+    unit_dir = Path("/etc/systemd/system")
+    service, timer = sorted(units)
+    seen: set[str] = set()
+    try:
+        for name, text in units.items():
+            (unit_dir / name).write_text(text)
+        assert run(["systemctl", "daemon-reload"]).returncode == 0
+        assert run(["systemctl", "start", timer]).returncode == 0
+        runs = []
+        for restart in (False, True):
+            if restart:
+                assert run(["systemctl", "restart", timer]).returncode == 0
+            due = clean.as_owner(str(clean.trusted_python), "-c", DUE, job)
+            assert due.returncode == 0, due.stderr
+            started = _stage(results, "started", seen)
+            if not restart:  # an upgrade while the job runs
+                install.install_app(
+                    clean.install,
+                    python=clean.python,
+                    source=clean.base / "staged",
+                    site_dirs=clean.site_dirs,
+                )
+            with open(results / "go", "w") as fifo:
+                fifo.write("go")
+            done = _stage(results, "done", seen)
+            ours = [f for f in done["files"] if f.startswith(releases + "/")]
+            assert {_release_of(f, releases) for f in ours} == {
+                _release_of(started["pin"] + "/", releases)
+            }, sorted(ours)
+            assert any(f.endswith("/olo/adapters/gmail_full.py") for f in ours)
+            runs.append(_release_of(started["pin"] + "/", releases))
+        # The run after the upgrade, after the timer's restart, started on the new release.
+        assert (
+            runs[0]
+            != runs[1]
+            == _release_of(os.path.realpath(clean.install / "app") + "/", releases)
+        )
+    finally:
+        run(["systemctl", "stop", timer, service])
+        for name in units:
+            (unit_dir / name).unlink(missing_ok=True)
+        run(["systemctl", "daemon-reload"])
+        run(["systemctl", "reset-failed", service])
+        clean.as_owner(str(clean.hermes), "cron", "remove", "olo-f2-probe")
+    assert clean.ran() == {}
