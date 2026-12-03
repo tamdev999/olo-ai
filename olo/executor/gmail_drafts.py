@@ -50,8 +50,12 @@ import email.policy
 import hashlib
 import http.client
 import json
+import os
 import re
+import socket
 import ssl
+import stat
+import threading
 import time
 import urllib.parse
 from datetime import UTC, datetime
@@ -63,14 +67,22 @@ from olo.executor.outbox import Effect, NotWritten, OutcomeUnknown, digest
 
 API = "https://gmail.googleapis.com"
 SCOPE = "https://www.googleapis.com/auth/gmail.compose"
-#: Drafts listed per page, and pages at most, when looking for a request's draft.
-PAGE = 100
+#: Drafts listed per page, and pages at most, when looking for a request's draft.  Each listed
+#: draft is read once more, so a lookup's call budget (``LOOKUP_CALLS``) bounds how many
+#: drafts it can examine: a mailbox with more is ``unknown``, never "absent".
+PAGE = 25
 MAX_PAGES = 10
 #: One create (with its checks and read-back), and one lookup: wall-clock seconds and calls.
-#: Both together stay under the operator client's 30 s.
+#: Both together stay under the operator client's 30 s.  The deadline is enforced on each
+#: call as a whole, however slowly an answer trickles in (audit B4).
 CREATE_SECONDS, CREATE_CALLS = 12.0, 6
-LOOKUP_SECONDS, LOOKUP_CALLS = 15.0, 150
+LOOKUP_SECONDS, LOOKUP_CALLS = 15.0, 60
 CALL_TIMEOUT = 8.0
+#: Seconds between the calls of one operation: at most 10 calls a second, about 50 Gmail quota
+#: units (a drafts.list or drafts.get costs 5), a fifth of Gmail's per-user rate (audit B4).
+#: The per-user quota is shared with everything else that uses the mailbox (ingestion
+#: included): a 429 is then a definite refusal for a create, and ``unknown`` for a lookup.
+MIN_INTERVAL = 0.1
 MAX_RESPONSE = 4 * 1024 * 1024
 #: drafts.create answers Google documents as "not processed": nothing was created.
 DEFINITE_REFUSALS = frozenset({400, 401, 403, 429})
@@ -106,18 +118,83 @@ class _Unclear(Exception):
 
 
 class _Budget:
-    """What one operation may spend: a wall-clock deadline and a number of calls."""
+    """What one operation may spend: a wall-clock deadline and a number of calls, at most one
+    call every ``MIN_INTERVAL`` seconds."""
 
     def __init__(self, seconds: float, calls: int) -> None:
         self.deadline, self.calls = time.monotonic() + seconds, calls
+        self.last = float("-inf")
 
     def spend(self) -> float:
-        """One call: its socket timeout (never past the deadline), or _Unsent when spent."""
-        left = self.deadline - time.monotonic()
-        if self.calls <= 0 or left < 0.5:
+        """One call, paced: its socket timeout (never past the deadline), or _Unsent when
+        spent."""
+        pause = max(0.0, self.last + MIN_INTERVAL - time.monotonic())
+        if self.calls <= 0 or self.left() - pause < 0.5:
             raise _Unsent("this operation's time or request budget is spent")
+        time.sleep(pause)
         self.calls -= 1
-        return min(CALL_TIMEOUT, left)
+        self.last = time.monotonic()
+        return min(CALL_TIMEOUT, self.left())
+
+    def left(self) -> float:
+        return self.deadline - time.monotonic()
+
+
+def _cut(sock: Optional[socket.socket]) -> None:
+    """End a call that ran past its operation's deadline: its reads fail at once."""
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # already closed
+
+
+# ── the credential's path ────────────────────────────────────────────────────
+
+
+def credential_problems(credential: Path, me: int) -> list[str]:
+    """Why *credential* could be swapped or read by someone other than the executor (uid *me*),
+    or [].  The path is walked as written, one component at a time with ``lstat``: no link is
+    followed or resolved (audit G8, B11).  No component may be a symbolic link; every directory
+    above the credential's own belongs to root or the executor and is writable by no one else
+    (a sticky directory excepted); its directory and the file itself belong to the executor
+    and are closed to group and others.  The credential is read only once this is []."""
+    if not credential.is_absolute() or ".." in credential.parts:
+        return [f"the credential path {credential} must be absolute, without '..'"]
+    found: list[str] = []
+    current = Path(credential.anchor)
+    for depth, part in enumerate(credential.parts):
+        current = current / part if depth else current
+        try:
+            st = os.lstat(current)
+        except OSError as exc:
+            return found + [f"{current} cannot be examined ({exc.strerror})"]
+        if stat.S_ISLNK(st.st_mode):
+            return found + [f"{current}, on the credential's path, is a symbolic link"]
+        if current == credential:
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != me or st.st_mode & 0o077:
+                found.append(
+                    f"the credential {current} must be a regular file of uid {me}, closed"
+                    " to group and others"
+                )
+        elif not stat.S_ISDIR(st.st_mode):
+            found.append(f"{current}, on the credential's path, is not a directory")
+        elif current == credential.parent:
+            if st.st_uid != me or st.st_mode & 0o077:
+                found.append(
+                    f"the credential directory {current} must belong to uid {me}, closed to"
+                    " group and others"
+                )
+        else:
+            if st.st_uid not in (0, me):
+                found.append(
+                    f"{current}, above the credential, belongs to uid {st.st_uid}"
+                )
+            if st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+                found.append(
+                    f"{current}, above the credential, is writable by group or others"
+                )
+    return found
 
 
 # ── the message ──────────────────────────────────────────────────────────────
@@ -173,10 +250,44 @@ def _same_address(found: str, approved: str) -> bool:
     return f_local == a_local and f_domain.casefold() == a_domain.casefold()
 
 
-def _text(body: str) -> str:
-    """Body text as compared: CRLF as LF, trailing line breaks not counted (Gmail may add or
-    drop the final one; every other character, whitespace included, counts)."""
-    return body.replace("\r\n", "\n").rstrip("\n")
+#: Headers that send the draft, or the customer's answer to it, anywhere else (audit B7).  Olo
+#: writes none of them, so a draft with one is not the approved draft.
+_REDIRECTING = frozenset(
+    {
+        "reply-to",
+        "mail-reply-to",
+        "mail-followup-to",
+        "disposition-notification-to",
+        "return-receipt-to",
+        "errors-to",
+        "apparently-to",
+    }
+)
+
+
+def _same_text(found: str, approved: str) -> bool:
+    """The body as compared: line ends as CRLF or LF, and the final line break a MIME encoder
+    adds to a text without one; every other character, trailing blank lines and whitespace
+    included, counts (audit B7)."""
+    f, a = found.replace("\r\n", "\n"), approved.replace("\r\n", "\n")
+    return f == a or (f == a + "\n" and not a.endswith("\n"))
+
+
+def _header_problem(msg: Any, account: str) -> str:
+    """Why the draft's headers route it, or replies to it, other than as approved, or "".
+    Provider headers (``Date``, a ``From`` display name, folding) do not matter."""
+    names = {str(n).lower() for n in msg.keys()}
+    odd = sorted(n for n in names if n in _REDIRECTING or n.startswith("resent-"))
+    if odd:
+        return f"the draft carries {', '.join(odd)}, which Olo never writes"
+    for name in ("From", "Sender"):
+        values = msg.get_all(name) or []
+        if len(values) > 1:
+            return f"the draft has {len(values)} {name} headers"
+        addresses = [a.addr_spec for v in values for a in v.addresses]
+        if any(not _same_address(a, account) for a in addresses):
+            return "the draft is from another mailbox"
+    return ""
 
 
 def _tokens(msg: Any, name: str) -> list[str]:
@@ -202,9 +313,9 @@ def mismatch(
     to = [a.addr_spec for a in msg["To"].addresses]
     if len(to) != 1 or not _same_address(to[0], action["recipient"]):
         return "the draft's recipients are not exactly the approved one"
-    senders = [a.addr_spec for a in (msg["From"].addresses if msg["From"] else ())]
-    if any(not _same_address(s, account) for s in senders):
-        return "the draft is from another mailbox"
+    routed = _header_problem(msg, account)
+    if routed:
+        return routed
     if str(msg["Subject"]) != action["subject"]:
         return "the draft's subject is not the approved one"
     in_reply_to, refs = _threading(action)
@@ -216,7 +327,7 @@ def mismatch(
         body = msg.get_content()
     except (LookupError, UnicodeError, KeyError, AttributeError):
         return "the draft's body is not readable text"
-    if not isinstance(body, str) or _text(body) != _text(action["body"]):
+    if not isinstance(body, str) or not _same_text(body, action["body"]):
         return "the draft's body is not the approved one"
     return ""
 
@@ -459,7 +570,13 @@ class GmailDrafts:
 
     # ── the wire ─────────────────────────────────────────────────────────
     def _token(self) -> str:
-        """The executor's own access token, if it is a compose-only grant for this mailbox."""
+        """The executor's own access token, if it is a compose-only grant for this mailbox,
+        read only from a path no one else could have swapped (audit B11)."""
+        untrusted = credential_problems(self.credential, os.geteuid())
+        if untrusted:
+            raise _Unclear(
+                f"the executor's Gmail credential is not trusted: {untrusted[0]}"
+            )
         try:
             cred = json.loads(self.credential.read_text(encoding="utf-8"))
             account, scopes, token = (
@@ -523,6 +640,10 @@ class GmailDrafts:
         if body is not None:
             payload = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=UTF-8"
+        # The socket timeout bounds each read; this bounds the call (audit B4).
+        watchdog = threading.Timer(max(0.0, budget.left()), _cut, (conn.sock,))
+        watchdog.daemon = True
+        watchdog.start()
         try:
             conn.request(method, target, body=payload, headers=headers)
             resp = conn.getresponse()
@@ -530,6 +651,7 @@ class GmailDrafts:
         except (OSError, http.client.HTTPException) as exc:
             raise _NoAnswer(f"no answer ({type(exc).__name__})") from None
         finally:
+            watchdog.cancel()
             conn.close()
         if len(raw) > MAX_RESPONSE:
             raise _NoAnswer("answer too large")

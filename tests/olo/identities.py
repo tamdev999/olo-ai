@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
+#: The business mailbox every ledger built here comes from (``turn.business``).
+MAILBOX = ("owner@biz.example", "gmail_biz")
 HERMES = str(Path(sys.executable).parent / "hermes")
 PLACEHOLDER = {
     "note": "test placeholder, not a credential",
@@ -327,6 +329,7 @@ class Business:
             outbox=True,
             approval_ttl_seconds=ttl,
             source=stage_source(self.source),
+            mailbox=MAILBOX,
         )
         cred = self.root / "credentials" / "gmail_compose.json"
         cred.write_text(json.dumps(PLACEHOLDER), encoding="utf-8")

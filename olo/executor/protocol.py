@@ -53,6 +53,8 @@ MAX_REFERENCES = 20
 #: Where the ledger's customer email came from: the Gmail ingestion source's name.
 _SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _SUBJECT_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+#: An RFC 2047 encoded-word (``=?charset?B|Q?text?=``).
+_ENCODED_WORD = re.compile(r"=\?[^?\s]*\?[BbQq]\?[^?\s]*\?=")
 _BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -228,9 +230,20 @@ Request = Propose | Approve | Reject | Execute | Reconcile | Close | Status | Pe
 
 
 def _subject(value: Any) -> str:
+    """A subject every writer stores, and every mail reader shows, exactly as approved: a
+    header parser drops leading and trailing whitespace and decodes an encoded-word, so a
+    subject with either is refused before anyone approves it (audit B7D)."""
     subject = _text(value, "subject", max_len=200)
-    if _SUBJECT_CONTROL.search(subject):
-        raise ProtocolError("subject: control characters")
+    if _SUBJECT_CONTROL.search(subject) or len(subject.splitlines()) > 1:
+        raise ProtocolError("subject: control characters or line breaks")
+    if subject != subject.strip():
+        raise ProtocolError(
+            "subject: leading or trailing whitespace does not survive in a mail header"
+        )
+    if _ENCODED_WORD.search(subject):
+        raise ProtocolError(
+            "subject: '=?…?=' is an encoded-word, which a mail reader would decode"
+        )
     return subject
 
 

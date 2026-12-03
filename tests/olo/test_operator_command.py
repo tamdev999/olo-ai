@@ -24,6 +24,7 @@ from typing import Iterator
 import pytest
 
 from tests.olo.live_agent import turn
+from tests.olo.test_s5_pipeline import OWNER, SOURCE
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
@@ -63,6 +64,8 @@ class Executor:
             outbox=root / "state" / "outbox",
             credential=None,
             approval_ttl=timedelta(seconds=1),
+            gmail_account=OWNER,
+            gmail_source=SOURCE,
         )
         enrol = store.connect(self.cfg.store)
         store.enroll(enrol, turn.BIZ, "ops", PASS, uid=os.getuid())

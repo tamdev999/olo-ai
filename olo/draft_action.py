@@ -23,10 +23,13 @@ agent can write: no ledger fact an action depends on comes from a client.
   customer message that made the *pending* request, never the confirmed
   version's thread.  A request that came by Gmail is answered in its Gmail
   thread, with ``In-Reply-To``/``References`` from that message's own
-  headers as ingestion stored them, or refused: its sender must be the
-  customer's verified address, its signal resolved to the same customer,
-  addressed to no one else, not trashed, spammed or deleted, with a
-  well-formed Message-ID and a subject the reply keeps.  A request with no
+  headers as ingestion stored them, or refused: it must have come from the
+  executor's configured business ``Mailbox`` (its ingestion source), its
+  sender must be the customer's verified address, its signal resolved to
+  the same customer, addressed ``To`` that mailbox alone with no ``Cc``
+  (audit B8), not trashed, spammed, a draft or deleted (by its labels or
+  the mailbox state, audit B9), with a well-formed Message-ID and a subject
+  the reply keeps.  A request with no
   email behind it (a calendar move, a non-Gmail source with no thread) is
   answered in a new conversation, said so to the operator.  Nothing is
   invented: a request that names a Gmail thread whose message the ledger
@@ -40,6 +43,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from olo.executor.protocol import (
@@ -52,6 +56,7 @@ from olo.ledger import STATUS_RESCHEDULE_PENDING, STATUS_SCHEDULED, get_current_
 
 __all__ = [
     "DraftRefused",
+    "Mailbox",
     "business_id",
     "customer_email",
     "draft_proposal",
@@ -68,6 +73,19 @@ _REPLY_PREFIX = re.compile(r"^\s*((re|fwd?|aw|sv)\s*:\s*)+", re.IGNORECASE)
 
 class DraftRefused(ValueError):
     """The ledger does not support this draft."""
+
+
+@dataclass(frozen=True)
+class Mailbox:
+    """The business mailbox an executor drafts replies for (its configuration, never a
+    client's): its address, and the ingestion source its mail is read from (``gmail_<alias>``)."""
+
+    account: str
+    source: str
+
+
+#: Gmail labels of a message that is not in the mailbox as received mail.
+_GONE_LABELS = ("TRASH", "SPAM", "DRAFT")
 
 
 def _latest_version(conn: sqlite3.Connection, commitment_id: str) -> Optional[int]:
@@ -189,7 +207,12 @@ def _pending_version(
 
 
 def reply_target(
-    conn: sqlite3.Connection, state: dict[str, Any], *, recipient: str, subject: str
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    *,
+    recipient: str,
+    subject: str,
+    mailbox: Optional[Mailbox],
 ) -> dict[str, Any]:
     """The ``reply`` of a draft to *state*'s pending reschedule (see the module docstring), or
     DraftRefused, which says why no safe reply can be built."""
@@ -205,7 +228,7 @@ def reply_target(
         doc, thread = version["source_doc_id"], version["thread_id"] or ""
         if doc.startswith(_GMAIL_DOC):
             return _gmail_reply(
-                conn, state, doc[len(_GMAIL_DOC) :], thread, recipient, subject
+                conn, state, doc[len(_GMAIL_DOC) :], thread, recipient, subject, mailbox
             )
         if GMAIL_ID.fullmatch(thread):
             raise DraftRefused(
@@ -255,14 +278,25 @@ def _gmail_reply(
     version_thread: str,
     recipient: str,
     subject: str,
+    mailbox: Optional[Mailbox],
 ) -> dict[str, Any]:
     if not GMAIL_ID.fullmatch(message_id):
         raise DraftRefused(
             f"the customer's email has a malformed Gmail id {message_id!r}"
         )
+    if mailbox is None:
+        raise DraftRefused(
+            "the executor is not configured with the business mailbox (gmail.account and"
+            " gmail.source): a reply in the customer's Gmail thread cannot be checked"
+        )
     row = _gmail_source(conn, message_id)
+    if row["source"] != mailbox.source:
+        raise DraftRefused(
+            f"the customer's email came from mailbox source {row['source']!r}, not the"
+            f" business mailbox's ({mailbox.source!r})"
+        )
     payload = json.loads(row["payload"])
-    _check_sender(conn, state, row, payload, recipient)
+    _check_sender(conn, state, row, payload, recipient, mailbox)
     thread = payload.get("thread_id") or ""
     if not GMAIL_ID.fullmatch(thread) or (version_thread and version_thread != thread):
         raise DraftRefused(
@@ -301,24 +335,36 @@ def _check_sender(
     row: sqlite3.Row,
     payload: dict[str, Any],
     recipient: str,
+    mailbox: Mailbox,
 ) -> None:
-    """The email is the customer's own, received, to the business alone, and still in the
-    mailbox (not trashed, spammed or deleted)."""
+    """The email is the customer's own, received, addressed To the business mailbox alone
+    with no Cc, and still in the mailbox (not trashed, spammed, a draft or deleted)."""
     if payload.get("direction") != "received":
         raise DraftRefused("the request's email was not received from the customer")
-    senders = [a.get("email", "") for a in payload.get("from") or []]
-    if len(senders) != 1 or senders[0].lower() != recipient.lower():
+    labels = payload.get("label_ids")
+    labels = labels if isinstance(labels, list) else ["unreadable labels"]
+    gone = [g for g in labels if g in _GONE_LABELS or g == "unreadable labels"]
+    if gone:
+        raise DraftRefused(
+            f"the customer's email was stored as {', '.join(gone)}: it is not received mail"
+        )
+    senders = [_addr(a) for a in payload.get("from") or []]
+    if len(senders) != 1 or senders[0] != recipient.casefold():
         raise DraftRefused(
             "the request's email is not from the customer's one verified address"
         )
-    others = [
-        a.get("email", "")
-        for a in (payload.get("to") or []) + (payload.get("cc") or [])
-    ]
-    if len(others) != 1:
+    to = [_addr(a) for a in payload.get("to") or []]
+    cc = [_addr(a) for a in payload.get("cc") or []]
+    if len(to) + len(cc) != 1:
         raise DraftRefused(
-            f"the customer's email went to {len(others)} recipients: a reply to the customer"
-            " alone would drop them, so answer it in Gmail yourself"
+            f"the customer's email went to {len(to) + len(cc)} recipients: a reply to the"
+            " customer alone would drop them, so answer it in Gmail yourself"
+        )
+    if cc or to[0] != mailbox.account.casefold():
+        raise DraftRefused(
+            "the customer's email was not addressed To the business mailbox alone (it went"
+            " to someone else, the business only copied or blind-copied): a reply to the"
+            " customer alone would drop them, so answer it in Gmail yourself"
         )
     resolved = conn.execute(
         "SELECT identity_status, contact_id FROM signal_resolution"
@@ -335,7 +381,13 @@ def _check_sender(
         raise DraftRefused(f"the customer's email is in {mailbox[0]} now")
 
 
-def reply_drift(conn: sqlite3.Connection, action: dict[str, Any]) -> Optional[str]:
+def _addr(entry: Any) -> str:
+    return str(entry.get("email", "") if isinstance(entry, dict) else "").casefold()
+
+
+def reply_drift(
+    conn: sqlite3.Connection, action: dict[str, Any], *, mailbox: Optional[Mailbox]
+) -> Optional[str]:
     """Why the ledger no longer supports *action*'s ``reply`` (read now), or None."""
     if "reply" not in action:
         return (
@@ -346,7 +398,11 @@ def reply_drift(conn: sqlite3.Connection, action: dict[str, Any]) -> Optional[st
         return "the commitment is gone"
     try:
         now = reply_target(
-            conn, state, recipient=action["recipient"], subject=action["subject"]
+            conn,
+            state,
+            recipient=action["recipient"],
+            subject=action["subject"],
+            mailbox=mailbox,
         )
     except DraftRefused as exc:
         return str(exc)
@@ -361,6 +417,7 @@ def draft_proposal(
     *,
     subject: str,
     body: str,
+    mailbox: Optional[Mailbox],
 ) -> dict[str, Any]:
     """The action's fields for a draft reply to *commitment_id*'s pending reschedule (built by
     the executor from the ledger, the subject and the body; ``protocol.draft`` validates them)."""
@@ -373,7 +430,9 @@ def draft_proposal(
             f"(status {state.get('status')})"
         )
     recipient = customer_email(conn, state["contact_id"])
-    reply = reply_target(conn, state, recipient=recipient, subject=subject)
+    reply = reply_target(
+        conn, state, recipient=recipient, subject=subject, mailbox=mailbox
+    )
     return {
         "business_id": business_id(conn),
         "contact_id": state["contact_id"],

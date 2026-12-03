@@ -65,9 +65,10 @@ _STATE_NOTES = {
     " or the mailbox's drafts, then `olo-operator reconcile {}` records only what it"
     " verifies; nothing is retried.  If it cannot be settled, `olo-operator close {}`"
     " ends the request without claiming no draft exists",
-    "closed_unresolved": "closed without knowing whether a draft exists: look for one in"
-    " the mailbox's drafts before writing another.  `olo-operator reconcile {}` still"
-    " records the approved draft if it is found",
+    "closed_unresolved": "closed without being settled (its outcome above says what is known"
+    " of its draft): look in the mailbox's drafts.  No other draft for this commitment is"
+    " made while the ledger stands as it is.  `olo-operator reconcile {}` still records the"
+    " approved draft if it is found",
 }
 
 
@@ -115,9 +116,10 @@ def approvable(rv: dict[str, Any]) -> None:
             f"{rv['request_id']} is not awaiting approval (state {state}{detail})",
         )
     if not rv["ledger_current"]:
+        moved = f" ({rv['source_drift']})" if rv.get("source_drift") else ""
         raise Refused(
             "stale",
-            "the ledger changed since this draft was proposed; it cannot be approved."
+            f"the ledger changed since this draft was proposed{moved}; it cannot be approved."
             " A new proposal is needed",
         )
 
@@ -171,7 +173,7 @@ def _show_context(rv: dict[str, Any]) -> None:
         _say(f"Reschedule  NONE PENDING NOW (status {ctx['status']})")
     current = (
         "unchanged since the proposal"
-        if ctx["basis"] == action["basis"]
+        if rv["ledger_current"]
         else "CHANGED since the proposal: cannot be approved"
     )
     _say(
@@ -182,6 +184,11 @@ def _show_context(rv: dict[str, Any]) -> None:
         now = ctx["recipient"] or "no single verified address"
         _say(
             f"Address     the customer's verified address is now {now}: cannot be approved"
+        )
+    if rv.get("source_drift"):
+        _say(
+            f"Source      the customer's email this answers: {rv['source_drift']}:"
+            " cannot be approved"
         )
 
 
@@ -241,11 +248,31 @@ def _show_remote(rv: dict[str, Any]) -> None:
         _say(f"Remote      {remote['outcome'].upper()}: {remote['detail']}")
     elif remote and remote["outcome"] == "created" and not remote.get("verified"):
         _say(f"Remote      draft {remote['draft_id']} exists: {remote['detail']}")
-    for rid in rv.get("earlier_unknown") or ():
+    for d in rv.get("earlier_drafts") or ():
+        _say(f"WARNING     {_earlier(d)}")
+    if rv.get("earlier_unknown"):
         _say(
-            f"WARNING     {rid}, for this commitment, was closed without knowing whether its"
-            " draft exists: check the mailbox's drafts first"
+            "            check the mailbox's drafts before approving another: an earlier"
+            f" request's outcome was unknown ({', '.join(rv['earlier_unknown'])})"
         )
+
+
+def _earlier(d: dict[str, Any]) -> str:
+    """One earlier request for the same commitment, as the operator needs to weigh it."""
+    ledger = (
+        "for the same ledger state"
+        if d.get("same_ledger")
+        else "for an earlier state of the ledger"
+    )
+    if d["outcome"] == "created" and d.get("verified"):
+        what = f"made draft {d['draft_id']} (verified)"
+    elif d["outcome"] == "created":
+        what = f"made draft {d['draft_id']}, not verified as approved now"
+    elif d["outcome"] == "unknown":
+        what = "may have made a draft (not known)"
+    else:
+        what = "is approved or being executed"
+    return f"{d['request_id']} ({d['state']}) {what}, {ledger}"
 
 
 def _passphrase(prompt: str) -> str:
@@ -356,6 +383,8 @@ _EVIDENCE = {
     "valid": "the approved draft, complete and exactly as approved",
     "absent": "no draft under this request",
     "invalid": "something that is not this request's approved draft",
+    "gone": "the draft Gmail made for this request is no longer in Drafts (sent, deleted"
+    " or replaced in Gmail)",
     "unknown": "could not be read",
 }
 
@@ -420,7 +449,7 @@ def _close(s: Session, args: argparse.Namespace) -> None:
         "Close this request without knowing whether its draft exists?"
         f" Passphrase for operator {args.operator}: "
     )
-    s.call(
+    closed = s.call(
         {
             "op": "close",
             "request_id": rv["request_id"],
@@ -430,9 +459,9 @@ def _close(s: Session, args: argparse.Namespace) -> None:
         }
     )
     _say(
-        f"Closed by {args.operator} as closed_unresolved: a draft of {rv['request_id']} may"
-        " exist. Look for it in the mailbox's drafts before any new draft is approved;"
-        " `olo-operator reconcile` still records it if it is found."
+        f"Closed by {args.operator} as closed_unresolved: {closed['result']}. No new draft"
+        " for this commitment is made while the ledger stands as it is; `olo-operator"
+        " reconcile` still records the approved draft if it is found."
     )
 
 

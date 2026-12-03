@@ -8,13 +8,16 @@ from datetime import UTC, datetime
 
 import pytest
 
-from olo.draft_action import DraftRefused, draft_proposal, ledger_basis
+from olo.draft_action import DraftRefused, Mailbox, draft_proposal, ledger_basis
 from olo.executor import protocol
 from olo.ledger import LedgerEvent, apply_to_commitment, get_current_state
 from olo.store import connect
 from tests.olo.live_agent import turn
+from tests.olo.test_s5_pipeline import OWNER, SOURCE
 
 REPLY = f"Re: {turn.ORD2_SUBJECT}"
+#: The mailbox ``turn.business`` reads its mail from.
+MAILBOX = Mailbox(OWNER, SOURCE)
 
 
 @pytest.fixture()
@@ -40,7 +43,9 @@ def _cid(conn, key: str) -> str:
 
 
 def test_only_a_pending_customer_reschedule_can_be_drafted(ledger) -> None:
-    proposal = draft_proposal(ledger, _cid(ledger, "ORD-2"), subject=REPLY, body="Yes.")
+    proposal = draft_proposal(
+        ledger, _cid(ledger, "ORD-2"), subject=REPLY, body="Yes.", mailbox=MAILBOX
+    )
     assert proposal["recipient"] == turn.ALICE and proposal["business_id"] == turn.BIZ
     assert isinstance(
         protocol.draft(proposal), protocol.Draft
@@ -51,7 +56,9 @@ def test_only_a_pending_customer_reschedule_can_be_drafted(ledger) -> None:
         "ORD-4",
     ):  # confirmed after a change, cancelled, simply confirmed
         with pytest.raises(DraftRefused, match="no pending customer reschedule"):
-            draft_proposal(ledger, _cid(ledger, key), subject="x", body="y")
+            draft_proposal(
+                ledger, _cid(ledger, key), subject="x", body="y", mailbox=MAILBOX
+            )
 
 
 def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
@@ -79,7 +86,7 @@ def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
     )
     assert ledger_basis(ledger, cid) != before
     with pytest.raises(DraftRefused):
-        draft_proposal(ledger, cid, subject="x", body="y")
+        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)
 
 
 def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
@@ -92,12 +99,14 @@ def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
     )
     ledger.commit()
     with pytest.raises(DraftRefused, match="has 0 email addresses"):
-        draft_proposal(ledger, cid, subject="x", body="y")
+        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)
 
 
 def test_the_reply_goes_in_the_thread_of_the_customers_pending_request(ledger) -> None:
     cid = _cid(ledger, "ORD-2")
-    reply = draft_proposal(ledger, cid, subject=REPLY, body="y")["reply"]
+    reply = draft_proposal(ledger, cid, subject=REPLY, body="y", mailbox=MAILBOX)[
+        "reply"
+    ]
     request = f"<{turn.ORD2_REQUEST_ID}@m>"
     assert reply == {
         "mode": "thread",
@@ -109,4 +118,4 @@ def test_the_reply_goes_in_the_thread_of_the_customers_pending_request(ledger) -
     }
     # Gmail threads a reply by its subject too: one that drops it is refused, not misfiled.
     with pytest.raises(DraftRefused, match="keeps its subject"):
-        draft_proposal(ledger, cid, subject="x", body="y")
+        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)

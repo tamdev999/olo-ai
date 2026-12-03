@@ -421,9 +421,12 @@ def provision(
     python: Optional[str] = None,
     source: Optional[Path] = None,
     site_dirs: Optional[Sequence[str]] = None,
+    mailbox: Optional[tuple[str, str]] = None,
 ) -> Path:
     """Lay out one business's executor under *root*; return its config path.  The code is
-    copied from *source* (default: this checkout), which must be root's alone."""
+    copied from *source* (default: this checkout), which must be root's alone.  *mailbox*,
+    ``(address, ingestion source)``, is the business mailbox whose customer emails a draft
+    may answer in their thread; without it, such a reply is refused."""
     if os.geteuid() != 0:
         raise PermissionError("provisioning needs root")
     source = source or _CHECKOUT
@@ -475,6 +478,11 @@ def provision(
                 "outbox": str(root / "state" / "outbox") if outbox else None,
                 "credential": str(root / "credentials" / "gmail_compose.json"),
                 "approval_ttl_seconds": approval_ttl_seconds,
+                **(
+                    {"gmail": {"account": mailbox[0], "source": mailbox[1]}}
+                    if mailbox
+                    else {}
+                ),
             },
             indent=1,
         ),

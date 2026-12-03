@@ -50,6 +50,7 @@ from typing import Any, Callable, Optional
 
 from olo.draft_action import (
     DraftRefused,
+    Mailbox,
     customer_email,
     draft_proposal,
     ledger_basis,
@@ -71,6 +72,14 @@ Reply = dict[str, Any]
 #: Creates a remote provider may refuse definitely (nothing made) before the approval is spent:
 #: a refusal is never retried on its own, and a create whose outcome is unknown never at all.
 MAX_CREATE_ATTEMPTS = 3
+#: States of a request that made a draft or may have: another for the same commitment and
+#: ledger state is never made (audit B1).
+_MAY_HOLD_DRAFT = (
+    "executed",
+    "claimed",
+    "reconciliation_required",
+    "closed_unresolved",
+)
 # Unconfigured: Python's last-resort handler writes to stderr, which systemd keeps.
 logger = logging.getLogger(__name__)
 
@@ -113,10 +122,17 @@ class Config:
     #: ``gmail_account``, through the executor's own credential), chosen explicitly.
     draft_writer: str = "local"
     gmail_api: str = ""
+    #: The business mailbox, for either writer: its address, and the ingestion source of its
+    #: mail (``gmail_<alias>``).  A reply goes in a customer's Gmail thread only when their
+    #: email came from that source, addressed To that address alone (audit G4, B8).
     gmail_account: str = ""
-    #: The ingestion source of the business's mailbox (``gmail_<alias>``): a reply goes in a
-    #: customer's thread only when their email came from it.
     gmail_source: str = ""
+
+    @property
+    def mailbox(self) -> Optional[Mailbox]:
+        if self.gmail_account and self.gmail_source:
+            return Mailbox(self.gmail_account, self.gmail_source)
+        return None
 
     @classmethod
     def load(cls, path: Path) -> Config:
@@ -133,13 +149,17 @@ class Config:
         api = account = source = ""
         if writer not in ("local", "gmail"):
             raise ValueError("draft_writer must be local or gmail")
+        if not isinstance(gmail, dict) or set(gmail) - {"account", "source"}:
+            raise ValueError("gmail takes account and source only: the API is Google's")
+        if gmail.get("account") or writer == "gmail":
+            account = protocol._text(
+                gmail.get("account"), "gmail.account", protocol._EMAIL
+            )
+        if gmail.get("source"):
+            source = protocol._text(gmail["source"], "gmail.source", protocol._SOURCE)
         if writer == "gmail":
             from olo.executor.gmail_drafts import API, loopback_api
 
-            if not isinstance(gmail, dict) or set(gmail) - {"account", "source"}:
-                raise ValueError(
-                    "gmail takes account and source only: the API is Google's"
-                )
             # A fake Gmail for tests is named under its own key, and only on the loopback.
             api = raw.get("test_only_gmail_api", API)
             if api != API and not loopback_api(api):
@@ -147,13 +167,6 @@ class Config:
             if not raw.get("credential"):
                 raise ValueError(
                     "the gmail draft writer needs the executor's credential"
-                )
-            account = protocol._text(
-                gmail.get("account"), "gmail.account", protocol._EMAIL
-            )
-            if gmail.get("source"):
-                source = protocol._text(
-                    gmail["source"], "gmail.source", protocol._SOURCE
                 )
         elif "test_only_gmail_api" in raw:
             raise ValueError("test_only_gmail_api is only for the gmail draft writer")
@@ -258,7 +271,9 @@ def self_check(cfg: Config) -> list[str]:
             ("credential directory", cfg.credential.parent),
             ("credential", cfg.credential),
         ]
-        found += _credential_problems(cfg.credential, me)
+        from olo.executor.gmail_drafts import credential_problems
+
+        found += credential_problems(cfg.credential, me)
     for what, path in private:
         st = path.stat()
         if st.st_uid != me or st.st_mode & 0o077:
@@ -274,29 +289,6 @@ def self_check(cfg: Config) -> list[str]:
     if cfg.socket.parent == cfg.operator_socket.parent:
         found.append("the business and operator sockets need separate directories")
     return found + _ledger_problems(cfg, me)
-
-
-def _credential_problems(credential: Path, me: int) -> list[str]:
-    """Why the credential's path could be swapped by someone else, or []: neither it nor its
-    directory is a link, and every directory above belongs to root or the executor and is
-    writable by no one else (a sticky directory excepted) (audit G8)."""
-    found = [
-        f"{what} {p} is a symbolic link"
-        for what, p in (
-            ("credential", credential),
-            ("credential directory", credential.parent),
-        )
-        if p.is_symlink()
-    ]
-    for p in credential.parent.resolve().parents:
-        st = p.stat()
-        if st.st_uid not in (0, me):
-            found.append(f"{p}, above the credential, belongs to uid {st.st_uid}")
-        if st.st_mode & 0o022 and not (
-            stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
-        ):
-            found.append(f"{p}, above the credential, is writable by group or others")
-    return found
 
 
 def _writer(cfg: Config) -> Optional[Any]:
@@ -316,11 +308,22 @@ def _writer(cfg: Config) -> Optional[Any]:
 @dataclass(frozen=True)
 class Deferred:
     """Provider I/O a request needs, run off the socket loop: *job* touches no store; *finish*
-    records its result in a transaction of its own and gives the reply."""
+    records its result in a transaction of its own and gives the reply.  *failed* is the
+    result recorded if the job itself raises: what a crash at that point would leave
+    (audit B5)."""
 
     request_id: str
     job: Callable[[], Any]
     finish: Callable[[Any], Reply]
+    failed: Any
+
+    def run(self) -> Any:
+        """The job's result, or *failed* when it raised (logged)."""
+        try:
+            return self.job()
+        except Exception:
+            logger.exception("olo executor: a draft writer job failed")
+            return self.failed
 
 
 class Executor:
@@ -362,7 +365,7 @@ class Executor:
                     return ""
                 if customer_email(conn, action["contact_id"]) != action["recipient"]:
                     return " (the customer's verified address changed)"
-                moved = reply_drift(conn, action)
+                moved = reply_drift(conn, action, mailbox=self.cfg.mailbox)
                 if moved:
                     return f" ({moved})"
             except DraftRefused as exc:
@@ -375,21 +378,26 @@ class Executor:
         """What the operator is shown about the action's commitment, read from the ledger now
         (``context`` None: the commitment is gone, or ``ledger_error`` says why it was not read)."""
 
-        def context(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+        def context(conn: sqlite3.Connection) -> tuple[Optional[dict[str, Any]], str]:
             try:
-                return ledger_context(conn, action["commitment_id"])
+                ctx = ledger_context(conn, action["commitment_id"])
             except DraftRefused:
-                return None
+                return None, ""
+            return ctx, reply_drift(conn, action, mailbox=self.cfg.mailbox) or ""
 
         try:
-            ctx = self._read(context)
+            ctx, moved = self._read(context)
         except LedgerUnavailable as exc:
             return {"context": None, "ledger_current": False, "ledger_error": str(exc)}
+        # Current only when every check an approval makes holds now, the customer's email
+        # the reply answers included (audit B10).
         return {
             "context": ctx,
+            "source_drift": moved,
             "ledger_current": ctx is not None
             and ctx["basis"] == action["basis"]
-            and ctx["recipient"] == action["recipient"],
+            and ctx["recipient"] == action["recipient"]
+            and not moved,
         }
 
     # ── one request ──────────────────────────────────────────────────────
@@ -397,7 +405,7 @@ class Executor:
         """One request, to its reply; provider I/O it needs runs here, inline."""
         out = self.begin(frame, peer_uid, role)
         if isinstance(out, Deferred):
-            return self.complete(out, out.job())
+            return self.complete(out, out.run())
         return out
 
     def begin(self, frame: bytes, peer_uid: int, role: str) -> Reply | Deferred:
@@ -486,10 +494,14 @@ class Executor:
         return out
 
     def _defer(
-        self, request_id: str, job: Callable[[], Any], finish: Callable[[Any], Reply]
+        self,
+        request_id: str,
+        job: Callable[[], Any],
+        finish: Callable[[Any], Reply],
+        failed: Any,
     ) -> Deferred:
         self._busy = request_id
-        return Deferred(request_id, job, finish)
+        return Deferred(request_id, job, finish, failed)
 
     def _busy_reply(self, request_id: str) -> Reply:
         return {
@@ -572,26 +584,14 @@ class Executor:
                 "code": "too_many_proposals",
                 "error": f"refused: {limit}",
             }
-        # A draft for this commitment may already exist: another one is not proposed until an
-        # operator has settled or closed that request (audit G1).
-        open_outcome = self.db.execute(
-            "SELECT request_id FROM requests WHERE state IN ('claimed', 'reconciliation_required')"
-            " AND json_extract(action_json, '$.commitment_id')=? LIMIT 1",
-            (req.commitment_id,),
-        ).fetchone()
-        if open_outcome is not None:
-            why = (
-                f"{open_outcome[0]} for this commitment may already have made a draft; an"
-                " operator must reconcile or close it first"
-            )
-            store.refusal_event(
-                self.db, "request_refused", peer_uid=peer_uid, detail=why
-            )
-            return {"ok": False, "code": "outcome_unknown", "error": f"refused: {why}"}
 
         def proposal(conn: sqlite3.Connection) -> dict[str, Any]:
             return draft_proposal(
-                conn, req.commitment_id, subject=req.subject, body=req.body
+                conn,
+                req.commitment_id,
+                subject=req.subject,
+                body=req.body,
+                mailbox=self.cfg.mailbox,
             )
 
         try:
@@ -613,6 +613,15 @@ class Executor:
                 self.db, "request_refused", peer_uid=peer_uid, detail=cannot
             )
             return {"ok": False, "code": "cannot_write", "error": f"refused: {cannot}"}
+        # A draft for this commitment that exists, may exist or is approved is never joined by
+        # a second (audit G1, B1).
+        conflict = self._conflict(action, draft.basis, request_id)
+        if conflict is not None:
+            code, why = conflict
+            store.refusal_event(
+                self.db, "request_refused", peer_uid=peer_uid, detail=why
+            )
+            return {"ok": False, "code": code, "error": f"refused: {why}"}
         now = store._iso(store.now_utc())
         # A revision replaces what the operator has not approved yet: an approval is only ever
         # for the one revision it names.
@@ -659,7 +668,7 @@ class Executor:
             "action_hash": action_hash,
             "action": action,
             "superseded": earlier,
-            "earlier_unknown": self._unknown_before(draft.commitment_id),
+            **self._earlier_view(draft.commitment_id, draft.basis, request_id),
         }
 
     def _approve(self, req: protocol.Approve, peer_uid: int) -> dict[str, Any]:
@@ -685,7 +694,8 @@ class Executor:
                 "different_action",
                 "approval names a different action",
             )
-        drift = self._drift(json.loads(row["action_json"]))
+        action = json.loads(row["action_json"])
+        drift = self._drift(action)
         if drift is not None:
             return self._refuse(
                 req.request_id,
@@ -693,6 +703,11 @@ class Executor:
                 "stale",
                 f"ledger changed since the proposal{drift}",
                 final_from=("proposed",),
+            )
+        conflict = self._conflict(action, row["basis"], req.request_id)
+        if conflict is not None:
+            return self._refuse(
+                req.request_id, peer_uid, *conflict, final_from=("proposed",)
             )
         at, until = store.approval_window(self.cfg.approval_ttl)
         store.set_state(
@@ -819,6 +834,9 @@ class Executor:
             return self._refuse(
                 request_id, peer_uid, "cannot_write", cannot, final_from=live
             )
+        conflict = self._conflict(action, row["basis"], request_id)
+        if conflict is not None:
+            return self._refuse(request_id, peer_uid, *conflict, final_from=live)
         if row["state"] == "approved":
             store.set_state(self.db, request_id, "claimed", expect=("approved",))
             store.event(self.db, "claimed", request_id=request_id, peer_uid=peer_uid)
@@ -839,8 +857,11 @@ class Executor:
         self.db.execute("BEGIN IMMEDIATE")
         job = functools.partial(self._create, request_id, action)
         finish = functools.partial(self._record_create, request_id, peer_uid)
+        # A create job that fails may have sent the create: its dispatch stays open, and only a
+        # lookup follows (as after a crash).
+        failed = ("write_failed", "the draft writer's job failed")
         if self.writer.remote:
-            return self._defer(request_id, job, finish)
+            return self._defer(request_id, job, finish, failed)
         return finish(job())
 
     def _create(self, request_id: str, action: dict[str, Any]) -> tuple[Any, ...]:
@@ -993,7 +1014,10 @@ class Executor:
             self._known_draft(request_id),
         )
         return self._defer(
-            request_id, job, functools.partial(settle, request_id, peer_uid)
+            request_id,
+            job,
+            functools.partial(settle, request_id, peer_uid),
+            Effect("unknown", why="the lookup failed"),
         )
 
     def _settle_claimed(
@@ -1168,16 +1192,99 @@ class Executor:
             " is not known: a draft may exist",
         }
 
-    def _unknown_before(self, commitment_id: str) -> list[str]:
-        """Earlier requests for this commitment closed without knowing whether a draft exists."""
-        return [
-            r["request_id"]
-            for r in self.db.execute(
-                "SELECT request_id FROM requests WHERE state='closed_unresolved'"
-                " AND json_extract(action_json, '$.commitment_id')=? ORDER BY created_at",
-                (commitment_id,),
+    def _earlier(self, commitment_id: str, request_id: str) -> list[dict[str, Any]]:
+        """Every other request for this commitment that made a draft, may have made one, or is
+        approved to make one, whatever its state now (audit B1): what the journal knows of each.
+        ``was_unknown``: its outcome was unknown at some point, even if it is settled now."""
+        out = []
+        for r in self.db.execute(
+            "SELECT * FROM requests WHERE json_extract(action_json, '$.commitment_id')=?"
+            " AND request_id != ? ORDER BY created_at",
+            (commitment_id, request_id),
+        ):
+            remote = self._remote(r)
+            approved = r["state"] == "approved" and not store.expired(r)
+            if not (
+                approved
+                or r["state"] in _MAY_HOLD_DRAFT
+                or remote["outcome"] in ("unknown", "created")
+            ):
+                continue
+            was_unknown = self.db.execute(
+                "SELECT 1 FROM events WHERE request_id=? AND event IN"
+                " ('outcome_unknown', 'reconciliation_required', 'closed_unresolved')"
+                " LIMIT 1",
+                (r["request_id"],),
+            ).fetchone()
+            out.append(
+                {
+                    "request_id": r["request_id"],
+                    "state": r["state"],
+                    "basis": r["basis"],
+                    "outcome": remote["outcome"],
+                    "draft_id": remote.get("draft_id", ""),
+                    "verified": bool(remote.get("verified")),
+                    "was_unknown": was_unknown is not None
+                    or remote["outcome"] == "unknown",
+                }
             )
-        ]
+        return out
+
+    def _conflict(
+        self, action: dict[str, Any], basis: str, request_id: str
+    ) -> Optional[tuple[str, str]]:
+        """Why a draft for *action* must not be made now, or None (audit B1): another request
+        for its commitment is in flight, approved, or made (or may have made) a draft for the
+        same ledger state.  Checked at proposal, approval and execution; nothing replaces a
+        draft that exists or may exist (that is for a person, in the mailbox)."""
+        for d in self._earlier(action["commitment_id"], request_id):
+            rid, state = d["request_id"], d["state"]
+            if state in ("claimed", "reconciliation_required"):
+                return (
+                    "outcome_unknown",
+                    f"{rid} for this commitment is being executed or may already have made a"
+                    " draft; an operator must settle or close it first",
+                )
+            if state == "approved":
+                return (
+                    "approval_pending",
+                    f"{rid} for this commitment is approved and not executed yet; an operator"
+                    " executes or rejects it first",
+                )
+            if d["basis"] != basis:
+                continue  # a draft for an earlier state of the ledger: shown, not blocking
+            if d["outcome"] == "created":
+                return (
+                    "draft_exists",
+                    f"{rid} already made draft {d['draft_id']} for this commitment as the"
+                    " ledger stands; a second draft is never made for the same request. Send,"
+                    " edit or delete that one in the mailbox; a new message from the customer"
+                    " allows a new reply",
+                )
+            return (
+                "outcome_unknown",
+                f"{rid} may already have made a draft for this commitment as the ledger"
+                " stands (whether it did is not known); a second is never made. Reconcile"
+                f" {rid}, or answer the customer in the mailbox yourself",
+            )
+        return None
+
+    def _earlier_view(
+        self, commitment_id: str, basis: str, request_id: str
+    ) -> dict[str, Any]:
+        """What the operator is shown of the other requests for this commitment
+        (``same_ledger``: made for the ledger state this request was proposed on)."""
+        earlier = self._earlier(commitment_id, request_id)
+        return {
+            "earlier_drafts": [
+                {
+                    **{k: v for k, v in d.items() if k != "basis"},
+                    "same_ledger": d["basis"] == basis,
+                }
+                for d in earlier
+            ],
+            "earlier_unknown": [d["request_id"] for d in earlier if d["was_unknown"]],
+        }
 
     # ── what an operator and the start do ────────────────────────────────
     def reconcile(self) -> dict[str, int]:
@@ -1194,7 +1301,7 @@ class Executor:
                 reply: Optional[Reply] = None
             elif self.writer.remote:
                 lookup = self._defer_lookup(row, self._settle_claimed, None)
-                reply = self.complete(lookup, lookup.job())
+                reply = self.complete(lookup, lookup.run())
             else:
                 reply = self._transaction(
                     functools.partial(self._reconcile_local, row, None)
@@ -1231,11 +1338,7 @@ class Executor:
             **self._context(action),
             "history": history,
             "remote": self._remote(row),
-            "earlier_unknown": [
-                r
-                for r in self._unknown_before(action["commitment_id"])
-                if r != req.request_id
-            ],
+            **self._earlier_view(action["commitment_id"], row["basis"], req.request_id),
             **self._evidence(row),
         }
 
@@ -1405,13 +1508,13 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
+        remote = self._remote(row)
         if not store.set_state(
             self.db,
             req.request_id,
             "closed_unresolved",
             expect=("reconciliation_required",),
-            result=f"closed by {req.operator}: {req.reason}; whether a draft exists is not"
-            " known",
+            result=f"closed by {req.operator}: {req.reason}; {self._closing(row, remote)}",
         ):
             return self._refuse(
                 req.request_id,
@@ -1431,8 +1534,23 @@ class Executor:
             "ok": True,
             "request_id": req.request_id,
             "state": "closed_unresolved",
-            "remote": self._remote(row),
+            "remote": remote,
+            "result": store.get(self.db, req.request_id)["result"],
         }
+
+    def _closing(self, row: sqlite3.Row, remote: dict[str, Any]) -> str:
+        """What a closed request's result keeps of its remote outcome and of why it was not
+        settled (audit B2): a draft the provider made stays named, never "not known"."""
+        if remote["outcome"] == "created":
+            known = (
+                f"the {self.writer.name} writer made draft {remote['draft_id']} for this request;"
+                " it is not verified as the approved draft now"
+            )
+        elif remote["outcome"] in ("none", "not_created"):
+            known = "no create made a draft (none was sent, or every one was refused)"
+        else:
+            known = "whether a draft exists is not known"
+        return f"{known} (it was: {row['result']})" if row["result"] else known
 
     def _pending(self, req: protocol.Pending, peer_uid: int) -> Reply:
         marks = ",".join("?" * len(store.OPEN_STATES))
@@ -1579,7 +1697,12 @@ class Server:
         self.jobs = [j for j in self.jobs if j not in done]
         for future, deferred, sock in done:
             try:
-                reply = self.executor.complete(deferred, future.result())
+                result = future.result()
+            except BaseException:  # the job raised in the worker: its recorded fallback
+                logger.exception("olo executor: a draft writer job failed")
+                result = deferred.failed
+            try:
+                reply = self.executor.complete(deferred, result)
             except Exception:
                 logger.exception("olo executor: a request failed; it goes on serving")
                 reply = _INTERNAL_ERROR

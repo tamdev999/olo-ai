@@ -23,6 +23,7 @@ import pytest
 
 from olo.adapters.gmail_full import build_email_content_signal
 from olo.draft_action import DraftRefused, reply_target
+from olo.executor import operator
 from olo.signals import canonical_json, format_utc
 from olo.store import ensure_signal_resolution, record_identity_resolved
 from tests.olo.test_executor_recovery import AGENT, PASS
@@ -59,23 +60,21 @@ def _email(
     subject: str,
     rfc: str,
     frm: str = "",
-    to: tuple[str, ...] = (),
+    to: tuple[str, ...] | None = None,
     cc: tuple[str, ...] = (),
     in_reply_to: str = "",
     references: tuple[str, ...] = (),
     source: str = SOURCE,
     resolved: bool = True,
     day: int = 1,
+    labels: tuple[str, ...] | None = None,
 ) -> None:
-    """One Gmail message, stored as ingestion stores its ``email.content`` signal."""
+    """One Gmail message, stored as ingestion stores its ``email.content`` signal (``to=()``:
+    no To header; *labels*: its Gmail labels when it was fetched)."""
     frm = frm or (f"Alice <{ALICE}>" if received else f"Front desk <{MAILBOX}>")
-    to = to or ((MAILBOX,) if received else (ALICE,))
-    headers = [
-        ("From", frm),
-        ("To", ", ".join(to)),
-        ("Subject", subject),
-        ("Message-ID", rfc),
-    ]
+    to = ((MAILBOX,) if received else (ALICE,)) if to is None else to
+    headers = [("From", frm)] + ([("To", ", ".join(to))] if to else [])
+    headers += [("Subject", subject), ("Message-ID", rfc)]
     headers += [("Cc", ", ".join(cc))] if cc else []
     headers += [("In-Reply-To", in_reply_to)] if in_reply_to else []
     headers += [("References", " ".join(references))] if references else []
@@ -84,7 +83,7 @@ def _email(
         "id": gmail_id,
         "threadId": thread,
         "historyId": "1",
-        "labelIds": ["INBOX"] if received else ["SENT"],
+        "labelIds": list(labels or (["INBOX"] if received else ["SENT"])),
         "internalDate": str(
             int(datetime(2026, 11, day, 9, tzinfo=UTC).timestamp() * 1000)
         ),
@@ -336,7 +335,7 @@ def test_a_request_from_outside_gmail_starts_a_new_thread_and_says_so(
     assert "In-Reply-To" not in draft.raw.decode()
     calendar = {"id": "c", "contact_id": world.contact, "revision_date": "2026-12-12"}
     assert (
-        reply_target(None, calendar, recipient=ALICE, subject="s")["mode"]
+        reply_target(None, calendar, recipient=ALICE, subject="s", mailbox=None)["mode"]
         == "new_thread"
     )
 
@@ -397,6 +396,15 @@ def test_a_reply_that_drops_the_subject_is_refused_not_misfiled(world, gmail) ->
     [
         ({"cc": ("Bob <bob@example.org>",)}, "2 recipients"),
         ({"to": (MAILBOX, "bob@example.org")}, "2 recipients"),
+        # Audit B8: to someone else, the business blind-copied (no trace of it in the headers)
+        ({"to": ("Bob <bob@example.org>",)}, "not addressed To the business mailbox"),
+        # ... or only copied, with no To at all
+        ({"to": (), "cc": (MAILBOX,)}, "not addressed To the business mailbox"),
+        ({"to": (), "cc": ("Bob <bob@example.org>",)}, "not addressed To the business"),
+        (
+            {"to": ("Bob <bob@example.org>", "Carol <carol@example.org>")},
+            "2 recipients",
+        ),
         ({"frm": "Mallory <mallory@example.org>"}, "not from the customer"),
         ({"frm": f"Alice <{ALICE}>, Bob <bob@example.org>"}, "not from the customer"),
         ({"resolved": False}, "not resolved to this customer"),
@@ -433,12 +441,67 @@ def test_a_source_email_no_longer_in_the_mailbox_is_refused(
     assert p["code"] == "ledger_refused" and f"in {state} now" in p["error"], p
 
 
+def test_the_one_recipient_may_be_the_business_mailbox_in_any_case(
+    world, gmail
+) -> None:
+    """Audit B8, the positive control: To the business alone, as a mail client may write it."""
+    cid, _, _ = _conversation(world, gmail, to=(f"Front Desk <{MAILBOX.upper()}>",))
+    p = _propose(world, cid)
+    assert p["ok"] and p["action"]["reply"]["mode"] == "thread", p
+
+
+@pytest.mark.parametrize("label", ["TRASH", "SPAM", "DRAFT"])
+def test_a_source_email_stored_as_trash_spam_or_a_draft_is_refused_without_a_state_row(
+    world, gmail, label
+) -> None:
+    """Audit B9: the labels the message was fetched with count, even before (or without) any
+    mailbox-state record."""
+    cid, request_id, _ = _conversation(world, gmail, labels=("INBOX", label))
+    conn = sqlite3.connect(world.ledger)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM gmail_message_state WHERE message_id=?", (request_id,)
+    ).fetchone() == (0,)
+    conn.close()
+    p = _propose(world, cid)
+    assert p["code"] == "ledger_refused" and f"stored as {label}" in p["error"], p
+
+
+def test_an_executor_without_the_business_mailbox_answers_no_gmail_thread(
+    world, gmail
+) -> None:
+    """Audit B8: without ``gmail.account`` and ``gmail.source`` the To check cannot be made,
+    so no reply goes in a customer's thread."""
+    cid, _, _ = _conversation(world, gmail)
+    world.configure(gmail.api, source="")
+    p = _propose(world, cid)
+    assert p["code"] == "ledger_refused" and "business mailbox" in p["error"], p
+
+
+def test_what_the_operator_reads_says_a_changed_source_cannot_be_approved(
+    world, gmail
+) -> None:
+    """Audit B10: ``status`` (what inspect and approve show) applies every check an approval
+    makes, so a trashed source is never shown as unchanged, and the approval command stops
+    before it asks for a passphrase."""
+    cid, request_id, _ = _conversation(world, gmail)
+    p = _propose(world, cid)
+    assert world.status(p["request_id"])["ledger_current"]
+    _mailbox_state(world, request_id, "trash")
+    st = world.status(p["request_id"])
+    assert not st["ledger_current"] and "in trash now" in st["source_drift"], st
+    with pytest.raises(operator.Refused) as refused:
+        operator.approvable(st)
+    assert refused.value.code == "stale" and "in trash now" in str(refused.value)
+
+
 def test_an_email_from_another_mailbox_or_ingested_twice_is_refused(
     world, gmail
 ) -> None:
     cid, request_id, _ = _conversation(world, gmail, source="gmail_other")
     p = _propose(world, cid)
-    assert p["code"] == "cannot_write" and "not this executor's" in p["error"], p
+    assert (
+        p["code"] == "ledger_refused" and "not the business mailbox's" in p["error"]
+    ), p
     _email(
         world,
         request_id,
@@ -533,8 +596,6 @@ def test_a_draft_gmail_puts_in_another_thread_is_never_recorded(world, gmail) ->
 
 
 def test_the_operator_sees_where_the_reply_goes(world, gmail, capsys) -> None:
-    from olo.executor import operator
-
     cid, request_id, request_rfc = _conversation(world, gmail)
     p = _propose(world, cid)
     operator.show(json.loads(json.dumps(world.status(p["request_id"]))))

@@ -7,7 +7,7 @@
   - Approvals are accepted only on an operator socket, from operator uids, through a root-owned command.
 - No Gmail write is made. Olo holds no `gmail.compose` grant, and the local outbox in the executor's own directory is still the default draft writer. Nothing sends mail.
 - **M4 batch 5 (2026-12-03):** a Gmail draft writer exists, offline only (§9). It creates drafts and never sends. It is verified against a strict loopback fake and selected only by an explicit `draft_writer: gmail`; no installed executor selects it.
-- **M4 batch 6 (2026-12-03):** as part of our continuing use of independent models from multiple vendors to find model-specific blind spots, external reviews identified issues in authorization, recovery and Gmail draft handling. These findings informed targeted corrections and regression coverage; the eight Gmail draft findings (G1–G8) are addressed in batch 6 and verified offline (§9.11, §9.12), and what only a live mailbox can confirm is listed in §9.10.
+- **M4 batches 6 and 7 (2026-12-03):** as part of our continuing use of independent models from multiple vendors to find model-specific blind spots, external reviews identified issues in authorization, recovery and Gmail draft handling. These findings informed targeted corrections and regression coverage: the eight Gmail draft findings (G1–G8) were addressed in batch 6, and the follow-up review's findings on batch 6 (B1–B11) in batch 7, each verified offline (§9.11, §9.12). What only a live mailbox can confirm is listed in §9.10.
 - Before any Google write, the layout in §6 must be installed on the real host (§8). It is not installed there yet: the M3 profile still runs as one user from the `/mnt/c` checkout.
 
 ## 1. Identities, processes and what each can open
@@ -70,8 +70,8 @@ Each connection's peer uid comes from the kernel (`SO_PEERCRED`). A business-soc
 | `reject ID --operator NAME --reason TEXT` | Authenticated and final. |
 | `execute ID` | Retries an approved request whose draft was not created (executor down, or the write failed). No passphrase: the executor rechecks everything, and a draft already created is checked and recorded, never written twice. |
 | `reconcile ID --operator NAME` | For a request in `reconciliation_required` or `closed_unresolved`: shows the approved action, the reason and what the writer holds now, then, with the passphrase, records only what it verifies. The approved draft, complete: `executed`. Nothing under the request in the local outbox: `refused`, and the approval does not carry over (a new proposal is needed). Nothing found at Gmail proves nothing (§9.4), so the request stays as it is, as with anything else (`UNRESOLVED`). Nothing is ever written or retried. |
-| `close ID --operator NAME --reason TEXT` | For a request in `reconciliation_required` that cannot be settled. Authenticated, it ends the workflow as `closed_unresolved` and records that whether a draft exists is not known (§9.4). It never records that no draft exists. |
-| `status ID` | State, outcome, the writer's evidence for a request whose outcome is open, and the executor's append-only history. For Gmail it shows the remote outcome and the last recorded lookup with its time, and never calls Gmail. It warns if an earlier request for the commitment ended with its outcome unknown. |
+| `close ID --operator NAME --reason TEXT` | For a request in `reconciliation_required` that cannot be settled. Authenticated, it ends the workflow as `closed_unresolved`, and its result keeps what is known (audit B2): the draft Gmail made for it, by id, not verified as the approved draft now; that no create made a draft; or that whether a draft exists is not known. It keeps the earlier result ("it was: …") and the last lookup's evidence (`gone` included), and never records that no draft exists (§9.4). |
+| `status ID` | State, outcome, the writer's evidence for a request whose outcome is open, and the executor's append-only history. For Gmail it shows the remote outcome and the last recorded lookup with its time, and never calls Gmail. It lists every other request for the commitment that made, may have made or is approved to make a draft: its state, outcome, draft id, whether it verified, and whether it was for the same ledger state. It names each whose outcome was ever unknown, even after it settled (§9.4). |
 
 Every line `olo-operator` prints goes through one function that escapes every control, invisible and formatting character (ANSI escapes, carriage returns, bidirectional overrides and isolates, zero-width and separator characters, tabs) and every backslash, so nothing a customer, the ledger or the executor put in a field can recolour, clear, reorder or forge a line on the operator's terminal (audit V8). A draft body keeps its line breaks, one printed line per body line.
 
@@ -81,8 +81,9 @@ Every piece of information `inspect` and `approve` show comes from the executor,
 - the customer's contact id;
 - the commitment's key, type and id;
 - the pending reschedule: who asked, from which date to which, and when;
-- the ledger version (latest, and latest confirmed) and whether it is unchanged since the proposal;
-- a warning if the customer's verified address has changed;
+- the ledger version (latest, and latest confirmed) and whether it is unchanged since the proposal: the fingerprint, the verified address and the customer email the reply answers (§9.7);
+- a warning if the customer's verified address has changed, or if that email has (trashed, spammed, deleted, or a newer request elsewhere);
+- a warning for each earlier request for the commitment that made or may have made a draft;
 - the recipient, the subject, and the thread: the customer message it replies to, or a new thread and why (§9.7);
 - the body, every line verbatim between bars;
 - the action hash.
@@ -98,6 +99,9 @@ Exit status: 0 done, 1 refused, 3 executor unavailable. Each refusal is labelled
 | `STALE` | The ledger changed: it no longer has this fingerprint, or the customer's verified address changed. Final at approval and at execution. |
 | `EXPIRED` | The approval expired. Final. |
 | `SUPERSEDED` | A newer proposal replaced this one. |
+| `OUTCOME UNKNOWN` | Another request for the commitment is being executed or awaits reconciliation, or may have made a draft for the same ledger state (§9.4, rule 6). Final at approval and at execution. |
+| `APPROVAL PENDING` | Another request for the commitment is approved and not executed. Final at approval and at execution. |
+| `DRAFT EXISTS` | Another request made a draft for the commitment as the ledger stands. Final at approval and at execution. |
 | `REJECTED` | An operator rejected it. |
 | `EXECUTED` | Already done. |
 | `DENIED` | Wrong passphrase, or an unknown or revoked operator. |
@@ -118,10 +122,10 @@ It has no command that decides anything.
 
 | Step | Who | What is checked, and by whom |
 |---|---|---|
-| **Propose** | The agent's `olo_propose_reply`, or any process of the agent's identity, on the business socket | The request names only `commitment_id`, `subject` and `body`. The executor reads the ledger: there must be a pending customer reschedule, exactly one verified, unrevoked and undisputed address, and a matching business binding. It takes the customer, recipient, the reply's thread and source message (§9.7) and fingerprint from the ledger and validates them (`protocol.draft`). A request the configured writer cannot carry is refused here, before anyone approves it. It assigns `request_id`, hashes the complete action and records it `proposed`. Any earlier *proposed* request for the same commitment becomes `superseded`. While one is `claimed` or `reconciliation_required`, the proposal is refused (`outcome_unknown`). |
-| **Approve** | An operator, on the operator socket | The executor checks the passphrase against its own verifier, that the request is `proposed`, the exact hash, and **the ledger now**: the same fingerprint and the same verified address. Otherwise the request is refused, finally. The approval expires after `approval_ttl_seconds` (default 900). |
+| **Propose** | The agent's `olo_propose_reply`, or any process of the agent's identity, on the business socket | The request names only `commitment_id`, `subject` and `body`. The executor reads the ledger: there must be a pending customer reschedule, exactly one verified, unrevoked and undisputed address, and a matching business binding. It takes the customer, recipient, the reply's thread and source message (§9.7) and fingerprint from the ledger and validates them (`protocol.draft`). A request the configured writer cannot carry is refused here, before anyone approves it. It assigns `request_id`, hashes the complete action and records it `proposed`. Any earlier *proposed* request for the same commitment becomes `superseded`. Nothing else is superseded: the proposal is refused while another request for the commitment is `claimed` or `reconciliation_required` (`outcome_unknown`) or approved and unexpired (`approval_pending`), or when one made a draft (`draft_exists`) or may have made one (`outcome_unknown`) for the same ledger fingerprint (§9.4, rule 6). |
+| **Approve** | An operator, on the operator socket | The executor checks the passphrase against its own verifier, that the request is `proposed`, the exact hash, and **the ledger now**: the same fingerprint, the same verified address, the same source email (§9.7), and no conflicting request for the commitment (§9.4, rule 6). Otherwise the request is refused, finally. The approval expires after `approval_ttl_seconds` (default 900). |
 | **Reject** | An operator, on the operator socket | Authenticated, from `proposed` or `approved`; final, with the reason recorded. |
-| **Execute** | An operator, on the operator socket (`approve` runs it at once) | The request must be `approved` or `claimed`. A `claimed` request is reconciled first (below). Otherwise the approval must be unexpired, and the executor reads **the ledger now** (same fingerprint, same verified address). The request carries no ledger state; a `basis` field is refused as malformed. The claim is committed before the write. The draft is written complete to a private temporary file, fsynced, then hard-linked to its final name (which never replaces an existing draft), and the directory is fsynced: the final name holds the whole draft or nothing. A failed write is recorded and leaves the request `claimed`. |
+| **Execute** | An operator, on the operator socket (`approve` runs it at once) | The request must be `approved` or `claimed`. A `claimed` request is reconciled first (below). Otherwise the approval must be unexpired, and the executor reads **the ledger now** (same fingerprint, same verified address, same source email) and applies the conflict rule again (§9.4, rule 6), in the same transaction as the claim. The request carries no ledger state; a `basis` field is refused as malformed. The claim is committed before the write. The draft is written complete to a private temporary file, fsynced, then hard-linked to its final name (which never replaces an existing draft), and the directory is fsynced: the final name holds the whole draft or nothing. A failed write is recorded and leaves the request `claimed`. |
 | **Reconcile** | The executor, on `execute` of a `claimed` request and at every start | `claimed` means a draft may exist. (This row describes the local outbox; for Gmail, where absence proves nothing, see §9.4.) The outbox is read first: a draft counts only if it is a regular file whose complete JSON names the request and the action hash and hashes to it. The approved draft is recorded `executed` (recovered) whatever the approval's expiry or the ledger now say, since it exists. Something else under its name, or an outbox that cannot be read, makes the request `reconciliation_required`: nothing is written, adopted or refused, and an operator must inspect the outbox. Only a draft that definitely does not exist leads on to the expiry and ledger checks and a write. |
 | **Duplicate or retry** | Anyone | `executed` returns the recorded draft id and writes nothing. Two executions racing for one request publish one draft: the second adopts the first's only if it is the same action. |
 | **Audit** | The executor | Append-only `events`: proposed, superseded, approval_denied, approved, rejected, claimed, dispatched, outcome_unknown, not_created, draft_created, looked_up, write_failed, executed (created, adopted or recovered), reconciliation_required, reconcile_unresolved, closed_unresolved, duplicate_execute, refused, peer_refused, cross_business_refused, request_refused, proposal_limit, ledger_unavailable. Refusals on the business socket are logged once a minute per peer, so the agent cannot fill the log. |
@@ -225,11 +229,13 @@ Shown in `test_operator_service.py`, on the WSL host, with a non-secret placehol
 2. **A Gmail draft writer.** Built offline in batch 5 and corrected in batch 6 (§9). The remaining prerequisites before its first live draft are listed in §9.10.
 3. **A separate OAuth grant for the executor only**, stored under `<root>/credentials/`: not the seeder's token, and not the `gmail.readonly` file. This needs a Google consent with `gmail.compose`, which is a separate approval. The credential's form is in §9.3.
 
-## 9. The Gmail draft writer (offline; batches 5 and 6)
+## 9. The Gmail draft writer (offline; batches 5 to 7)
 
 `olo/executor/gmail_drafts.py`. It runs inside the executor process only, which is still the only privileged boundary. The business agent has no Gmail tool, no route to the writer and no credential; its profile offers the same two tools as before. Recipient, business, customer, subject, body, the reply's threading and the action hash still come from the ledger and the approved action (§4), and the writer adds nothing to them.
 
 Batch 6 (2026-12-03) remediates an independent audit of batch 5 (findings G1–G8). The settle window is gone (§9.4), lookups are bounded and run off the socket loop (§9.6), read-back is semantic (§9.2), and a reply goes in the customer's thread (§9.7).
+
+Batch 7 (2026-12-03) closes the follow-up audit of batch 6 (findings B1–B11): one draft per commitment and ledger state (§9.4), the source email's provenance (§9.7), the credential's path walked before every read (§9.3), routing headers and exact text (§9.2), what a closed request says (§3), and paced lookups cut at their deadline (§9.6).
 
 ### 9.1 Selection and endpoint
 
@@ -237,8 +243,8 @@ The executor's configuration chooses the writer explicitly:
 - `draft_writer: local` is the default. The local outbox works exactly as in §4, and a configuration without the key is unchanged.
 - `draft_writer: gmail` needs these, or the executor refuses to start:
   - `credential`, the path of the executor's own Gmail credential (§9.3);
-  - `gmail.account`, the business mailbox's address;
-  - `gmail.source`, the ingestion source of that mailbox (`gmail_<alias>`), so that a reply goes in a customer's thread only when their email came from this mailbox. Without it, every threaded reply is refused at proposal.
+  - `gmail.account`, the business mailbox's address.
+- `gmail.account` and `gmail.source` (the ingestion source of that mailbox, `gmail_<alias>`) name the business mailbox for **either** writer (batch 7). A reply goes in a customer's thread only when their email came from that source and was addressed To that account alone (§9.7). Without both, a request that answers a Gmail message is refused at proposal, with the local outbox too; requests from outside Gmail are unaffected. `install.provision(..., mailbox=(account, source))` writes them.
 
 `gmail` takes no other key. The API is Google's, `https://gmail.googleapis.com`, and cannot be configured (audit G8). An offline fake is named under a separate top-level key, `test_only_gmail_api`, which accepts only `http://127.0.0.1:<port>` and is refused for the local writer. `self_check` reports a missing credential. No installed executor selects `gmail`, and none should until §9.10 is done.
 
@@ -250,7 +256,7 @@ The writer can address four Gmail API calls and nothing else. A fixed table maps
 |---|---|
 | `GET /gmail/v1/users/me/profile` (`users.getProfile`) | Before every create and every lookup: `emailAddress` must be `gmail.account`. A credential for another mailbox writes nothing and finds nothing. |
 | `POST /gmail/v1/users/me/drafts` (`users.drafts.create`) | Body `{"message": {"raw": <base64url RFC 5322>, "threadId"?}}`. `threadId` only for a reply in the customer's thread (§9.7). |
-| `GET /gmail/v1/users/me/drafts` (`users.drafts.list`) | `maxResults=100` and `pageToken` only, never `q`. |
+| `GET /gmail/v1/users/me/drafts` (`users.drafts.list`) | `maxResults=25` and `pageToken` only, never `q`. |
 | `GET /gmail/v1/users/me/drafts/{id}` (`users.drafts.get`) | `format=metadata&metadataHeaders=Message-ID` to find a request's draft, `format=raw` to check it in full. A 404 means it is gone. |
 
 The draft is exactly one MIME part:
@@ -261,16 +267,19 @@ The draft is exactly one MIME part:
 - for a reply in the customer's thread, `In-Reply-To:` and `References:` exactly as approved;
 - `Content-Type: text/plain; charset="utf-8"` and `Content-Transfer-Encoding: base64`. The body is the approved body, with line ends written as CRLF.
 
-No other header of Olo's is added (G7, §9.8). Gmail adds `From`.
+No other header of Olo's is added (G7, §9.8); in particular Olo never writes `Reply-To`. Gmail adds `From`.
+
+**The subject is checked at proposal (B7D).** `protocol` refuses (`bad_request`), before anyone approves it, a subject with a control character or line break (U+2028 included), with leading or trailing whitespace, or with an `=?…?=` encoded-word: a header parser drops the whitespace and decodes the encoded-word, so the subject a reader sees would not be the approved one. Nothing approved is ever changed to fit.
 
 **What "verified" means (G3).** A draft counts as the approved one only after `drafts.get format=raw` shows all of the following, compared as a provider may store it, not byte for byte:
 - one `text/plain` part, whatever transfer encoding it is stored in;
 - exactly one `To` and one `Subject`, and no `Cc` or `Bcc`;
 - the one `To` address is the approved one: the local part exactly, the domain case-insensitively;
-- every `From` address is the business mailbox;
+- one `From` and at most one `Sender`, each the business mailbox (B7);
+- no header that sends the draft, or the customer's answer, anywhere else: `Reply-To` (even naming the mailbox), `Mail-Reply-To`, `Mail-Followup-To`, `Disposition-Notification-To`, `Return-Receipt-To`, `Errors-To`, `Apparently-To`, or any `Resent-*` (B7);
 - the decoded subject is the approved subject exactly;
 - the `In-Reply-To` and `References` tokens are the approved ones, in order (none for a new thread);
-- the decoded body is the approved body, with CRLF read as LF and trailing line breaks not counted. Every other character counts, whitespace included;
+- the decoded body is the approved body, with CRLF read as LF, plus at most the one final line break a MIME encoder adds to a text without one. Every other character counts, trailing blank lines and whitespace included (B7);
 - found by its Message-ID, it carries that Message-ID; for a reply, Gmail's `threadId` is the approved thread.
 
 Extra headers a provider adds (`Date`, display names, folding) do not matter. Anything else is `invalid`, and so is anything the parser cannot read.
@@ -292,7 +301,7 @@ The writer reads one JSON file, the `credential` path in the executor's configur
 
 **What the writer and the start require of it:**
 - It is owned by the executor's user, mode 0600, in `<root>/credentials/` (mode 0700).
-- Neither the file nor its directory is a symbolic link. Every directory above it belongs to root or the executor, and none can be written by group or others unless it is sticky (G8). `self_check` refuses to start otherwise.
+- Its path is absolute, without `..`, and is walked as written, one component at a time with `lstat`, before **every** read of the file, not only at start (G8, B11). No component is a symbolic link: a link anywhere above it, or a chain of links, is refused, never resolved. Every directory above the credential's own belongs to root or the executor and is writable by no group or other unless it is sticky. Its directory and the file belong to the executor and are closed to group and others. `self_check` refuses to start otherwise, and a create or lookup reads nothing from the file.
 - `account` is the configured mailbox.
 - `scopes` is exactly `[gmail.compose]`, never `gmail.readonly`, `gmail.modify`, `gmail.send` or `mail.google.com`, and never a set that includes one of them.
 - The token has not expired.
@@ -324,12 +333,19 @@ The rules:
 2. **An open dispatch is only ever looked up, never re-sent**, on `execute`, at start and on `reconcile`, however long ago it was. Nothing retries on its own.
 3. **A lookup that finds the approved draft records it `executed`**, even if the approval has expired or the ledger has changed since, because the draft exists.
 4. **Anything else leads to `reconciliation_required`.** That covers `absent`, `invalid` (two drafts, or one that differs), `gone` (a draft id Gmail gave is no longer in Drafts: sent, deleted or replaced) and `unknown`. At a remote provider "not found" is never "not made": an operator's `reconcile` that finds nothing records `reconcile_unresolved` and changes nothing, now or after any wait. Only the local outbox, read directly, can prove absence and record `refused`.
-5. **An operator may `close` a request** (`olo-operator close ID --operator NAME --reason TEXT`, authenticated) when it cannot be settled. The state becomes `closed_unresolved`, whose result says "whether a draft exists is not known". It is never "no draft exists". It ends the workflow and leaves the remote outcome `unknown`. A later `reconcile` that finds the approved draft still records `executed` ("found after the request was closed"), with the closure kept in the history.
-6. **Replacements are not encouraged.** While a request for a commitment is `claimed` or `reconciliation_required`, a new proposal for that commitment is refused (`outcome_unknown`). After `close`, a new proposal is accepted, but its reply, its `status` and the operator's view carry `earlier_unknown`, a warning to look in the mailbox's Drafts first.
+5. **An operator may `close` a request** (`olo-operator close ID --operator NAME --reason TEXT`, authenticated) when it cannot be settled. The state becomes `closed_unresolved`. Its result keeps what is known (B2): the draft Gmail named for it (not verified as approved now), that no create made a draft, or that whether a draft exists is not known; never "no draft exists". It ends the workflow and leaves the remote outcome as it was. A later `reconcile` that finds the approved draft still records `executed` ("found after the request was closed"), with the closure kept in the history.
+6. **One draft per commitment and ledger state (B1).** At proposal, at approval, and at execution in the same transaction as the claim (so two approvals, or two executors on one store, cannot both pass), a request is refused while another request for its commitment:
+   - is `claimed` or `reconciliation_required` (`outcome_unknown`), or approved and unexpired (`approval_pending`), whatever the ledger says;
+   - made a draft (`draft_exists`) or may have made one (`outcome_unknown`: `executed`, `closed_unresolved`, or a remote outcome `created` or `unknown`) for the same ledger fingerprint.
+
+   Nothing supersedes an approved or executed request, and `close` does not free the commitment. A request for an earlier ledger state does not block: the customer has asked again. Every proposal, `status` and the operator's view list it (`earlier_drafts`: state, outcome, draft id, verified, `same_ledger`), and `earlier_unknown` names every request whose outcome was ever unknown, even after it settled.
+
+   **The restriction.** There is no override. If the current request's draft was deleted in Gmail without being sent, or a closed request's draft never appears, Olo makes no other draft for that ledger state: a person answers the customer in the mailbox, or the customer's next message (a new ledger state) allows a new proposal. The local outbox follows the same rule.
 7. **Definite refusals are bounded.** A create refused definitely may be tried again, only on an operator's `execute`, only while the approval stands and the ledger is unchanged. That allows `MAX_CREATE_ATTEMPTS` = 3 creates in all; the third refusal records `refused` (`write_refused`). A refusal that is not definite is never retried.
 
 **What is guaranteed.** Per approval:
 - at most one `drafts.create` whose outcome is uncertain is ever sent;
+- per commitment and ledger fingerprint, at most one request reaches a create, and none does while another request for the commitment may hold a draft for that state;
 - a request is recorded `executed` only with a draft id whose content was read back and matched the whole approved action;
 - nothing is adopted from another request, action, recipient, thread or mailbox, and nothing from Gmail's search index;
 - no outcome, at any age, is recorded as "no draft exists" at Gmail.
@@ -357,9 +373,11 @@ The operator then looks in the mailbox's Drafts by hand. `status` and `inspect` 
 
 - **`status`, `pending` and `inspect` never call Gmail.** They report the last recorded `looked_up` evidence and when it was taken. Only an operator's `execute` and `reconcile`, and the start, call Gmail.
 - **One remote operation at a time, off the socket loop.** The executor hands the provider I/O of an `execute` or `reconcile` to one worker thread and answers the request when it ends. Meanwhile the loop serves every other request; the store is touched only from the loop. A second `execute` or `reconcile` while one is running gets `writer_busy`.
-- **Budgets.** A create, with its checks and read-back, may take 12 s and 6 calls. A lookup may take 15 s and 150 calls. Each call has at most 8 s and never runs past its budget. Both together stay under the operator client's 30 s.
-- **Listing.** A known draft id is read directly with `drafts.get` and is never searched for. Otherwise the writer lists drafts, at most 10 pages of 100, and reads each one's Message-ID with `format=metadata`. It reads an id listed twice once and treats a repeated page token as unreadable. A spent budget, more pages, a repeated token, 429 or any unreadable answer is `unknown`, never `absent`.
+- **Budgets (B4).** A create, with its checks and read-back, may take 12 s and 6 calls. A lookup may take 15 s and 60 calls. The calls of one operation are at least 0.1 s apart: about 50 quota units a second, a fifth of Gmail's per-user rate. Each call has at most 8 s, and a watchdog shuts its socket at the operation's deadline, so an answer that trickles in a byte at a time still ends there. Both together stay under the operator client's 30 s.
+- **Shared quota.** Gmail's per-user quota is shared with everything else that uses the mailbox, ingestion included. Olo does not control it: a 429 is a definite refusal for a create, and `unknown` for a lookup.
+- **Listing.** A known draft id is read directly with `drafts.get` and is never searched for. Otherwise the writer lists drafts, at most 10 pages of 25, and reads each one's Message-ID with `format=metadata`. Within 60 calls that is about 55 drafts: in a larger Drafts folder a draft whose id Gmail never gave stays `unknown`, and the operator looks by hand. It reads an id listed twice once and treats a repeated page token as unreadable. A spent budget, more pages, a repeated token, 429 or any unreadable answer is `unknown`, never `absent`.
 - **No search.** Gmail's `q` searches an index that is not documented to cover headers and lags behind writes.
+- **A job that fails (B5).** If the worker's job raises, the executor logs it, answers (`write_failed` for a create, `unknown` for a lookup) and is no longer busy. A create's dispatch stays open, so the next `execute` only looks for the draft.
 
 ### 9.7 A reply in the customer's thread (G4)
 
@@ -369,7 +387,9 @@ The proposal answers the customer email behind the *pending* reschedule, never t
 - the Gmail id and thread id are Gmail-format;
 - exactly one signal holds the message: one ingested from two mailboxes is ambiguous;
 - the message was received from the customer's one verified address, and only that one;
-- To and Cc together hold exactly one address. A reply to the customer alone would drop anyone else, so the operator answers that email in Gmail;
+- it was addressed To the business mailbox (`gmail.account`) alone: one To, no Cc (B8). An email to someone else that the business was blind-copied on, one where the business was only copied, or one to several people is answered by the operator in Gmail;
+- it came from the business mailbox's source (`gmail.source`);
+- the labels it was fetched with include none of TRASH, SPAM or DRAFT, even with no later mailbox-state record (B9). This fails closed: a message restored after ingestion stays refused;
 - the signal's identity is resolved to this customer;
 - the message is still `active` in the mailbox, not trashed, spammed or deleted;
 - its thread is the version's thread;
@@ -389,7 +409,7 @@ Nothing is invented: what the signal lacks or holds malformed is refused at prop
 - any reply when the executor has no `gmail.source`;
 - an action without `reply` (a schema-1 action).
 
-The operator therefore never approves what cannot be written. At approval and execution `reply_drift` rebuilds the target from the ledger: a trashed source, a revoked or changed address, or a newer request in another thread makes the request `STALE`. On create the writer sends `threadId`, and on read-back requires Gmail's `threadId` to be the approved one: a draft Gmail put elsewhere is `invalid`, never recorded.
+The operator therefore never approves what cannot be written. At approval and execution `reply_drift` rebuilds the target from the ledger: a trashed source, a revoked or changed address, or a newer request in another thread makes the request `STALE`. `status`, and so `inspect` and `approve`, apply the same check (B10): `ledger_current` is false and `source_drift` says why, so the approval command refuses before it asks for the passphrase. On create the writer sends `threadId`, and on read-back requires Gmail's `threadId` to be the approved one: a draft Gmail put elsewhere is `invalid`, never recorded.
 
 **Schema.** `protocol.SCHEMA_VERSION` is 2. Stored schema-1 rows stay readable. The local outbox still writes them, and the Gmail writer refuses them, asking for a new proposal. The store gains `closed_unresolved` by the same deterministic table rebuild as before, with rows unchanged.
 
@@ -424,8 +444,13 @@ Each step below is a separate approval and none is done:
    - that a reply with `threadId`, `In-Reply-To`, `References` and the kept subject lands in the customer's thread;
    - that nothing is sent.
 
+   - whether a draft keeps meaningful trailing blank lines, and the final line break, as stored;
+   - what a lookup costs in quota alongside ingestion.
+
    Every mismatch fails safe (`invalid` or `unknown`, then `reconciliation_required`), but a systematic one would block every write.
 4. **Ingestion caps `References` at the first 50 tokens.** A longer chain loses its newest entries before the executor sees it. The reply still names the customer's message (`In-Reply-To`), so Gmail threads it, but its `References` would omit those entries. Keeping the newest would be a change to ingestion.
+5. **A Drafts folder over about 55 drafts** cannot be searched in one lookup (§9.6): a lost create's draft there stays `unknown`. If the business's Drafts folder is large, the operator must expect to settle such requests by hand.
+6. **No override for a lost draft (§9.4, rule 6).** The business must accept that a deleted or never-found draft is answered in the mailbox, not by a second Olo draft for the same ledger state.
 
 ### 9.11 Verification (offline)
 
@@ -442,24 +467,30 @@ Each step below is a separate approval and none is done:
   - a quota (429 when spent);
   - a held call (a slow provider), released by the test.
 
-`tests/olo/test_gmail_draft_writer.py` has 65 cases. It runs the real executor, which drives the writer over a socket to the fake, and for the remote lane the real `Server` loop:
+`tests/olo/test_gmail_draft_writer.py` has 97 cases. It runs the real executor, which drives the writer over a socket to the fake, and for the remote lane the real `Server` loop:
 
 | Area | Cases |
 |---|---|
-| Selection and endpoint (G8) | Local is the default. The API is not settable, and the fake is reachable only through `test_only_gmail_api` on 127.0.0.1. A send path cannot be addressed. A symlinked credential or a group-writable ancestor stops the start (run as a non-root user). A request the writer cannot carry is refused at proposal. |
-| The draft (G3, G7) | One draft, exactly as approved, as Gmail stores it. No internal identifier in its headers. Text matches in 5 cases after provider re-encoding. A changed character, an exact-case local part, another Message-ID or another mailbox is a mismatch. An added To, Cc, Bcc or Subject is never the approved draft. If the provider replaces the Message-ID, an answered create is still recorded by its draft id, and a lost one stays unresolved and is never repeated. |
-| Unknown outcomes (G1, G6) | A lost answer is recovered. A draft appearing after 16 minutes and after 30 days is still recorded. A closed request records its draft when it is found later. One that never appears is never recorded as not made; a replacement is refused until `close`, then warned. A draft edited, stripped of its headers, sent or deleted, after a day: never recorded as never created. A draft id Gmail gave is read by id (unchanged and stripped: recorded; edited: `invalid`; sent or deleted: `gone`), with no listing. 500, 503, 408, 404, 409, malformed and dropped answers: never retried. After an unknown outcome, neither expiry nor a ledger change refuses it or retries. |
+| Selection and endpoint (G8) | Local is the default. The API is not settable, and the fake is reachable only through `test_only_gmail_api` on 127.0.0.1. A send path cannot be addressed. A symlinked credential or a group-writable ancestor stops the start (run as a non-root user). On real paths (B11): a link two levels above, a chain of links, a linked file, a world- or group-writable ancestor, an ancestor of another uid (as root), a group-readable file or directory: each stops the start, and a create reads nothing from the file and makes no Gmail call. A sticky shared ancestor is trusted and writes. A request the writer cannot carry is refused at proposal. |
+| The draft (G3, G7) | One draft, exactly as approved, as Gmail stores it. No internal identifier in its headers. Text matches in 6 cases after provider re-encoding, trailing blank lines included. A changed character, an exact-case local part, another Message-ID or another mailbox is a mismatch. An added To, Cc, Bcc or Subject is never the approved draft, nor a second From, a foreign Sender, Resent-To, Resent-Bcc, Resent-From, Reply-To (even the mailbox's), Mail-Followup-To or Disposition-Notification-To (B7). A Sender that is the mailbox, and headers that route nothing, are still the approved draft. Blank lines added or removed at the end are a change. Five subjects a header would trim, decode or split are refused at proposal (B7D). | If the provider replaces the Message-ID, an answered create is still recorded by its draft id, and a lost one stays unresolved and is never repeated. |
+| Unknown outcomes (G1, G6) | A lost answer is recovered. A draft appearing after 16 minutes and after 30 days is still recorded. A closed request records its draft when it is found later. One that never appears is never recorded as not made; another proposal for the same ledger state is refused, before and after `close`, and allowed only after the ledger moves, with the earlier request shown. A draft edited, stripped of its headers, sent or deleted, after a day: never recorded as never created. A draft id Gmail gave is read by id (unchanged and stripped: recorded; edited: `invalid`; sent or deleted: `gone`), with no listing. 500, 503, 408, 404, 409, malformed and dropped answers: never retried. After an unknown outcome, neither expiry nor a ledger change refuses it or retries. |
 | Definite refusals (G6) | Unreachable, unauthenticated, insufficient scope, a broader grant (compose and send), rate limited, bad request and an expired token: each retried while approved. At most 3 creates in all. After a refusal, expiry or a stale ledger stops the retry. |
 | Not this request's | A duplicate, another action's or another recipient's draft carrying the Message-ID: never adopted. Another mailbox's credential: never written through. A schema-1 action: refused before any call. |
-| Lookup (G2, G5) | `status` and `pending` make no Gmail call. Duplicate ids across pages are one draft. An endless listing or a repeated token is `unknown` within 10 pages. A lookup over its call or time budget is `unknown`. Quota exhaustion is a refusal for a create and `unknown` for a lookup. While a create waits 20 s at Gmail, the real `Server` answers `status` and `pending` at once, refuses a second `execute` with `writer_busy`, then answers the first. |
+| Lookup (G2, G5) | `status` and `pending` make no Gmail call. Duplicate ids across pages are one draft. An endless listing or a repeated token is `unknown` within 10 pages. A lookup over its call or time budget is `unknown`. A lookup's calls are paced (B4). An answer trickling in a byte at a time forever is cut at the deadline and is `unknown`. Quota exhaustion is a refusal for a create and `unknown` for a lookup. While a create waits 20 s at Gmail, the real `Server` answers `status` and `pending` at once, refuses a second `execute` with `writer_busy`, then answers the first. |
 | Crashes and restarts | Killed between the draft and its record: recovered at start. Killed after the dispatch: never re-created, never refused, closable. After definite refusals a restart sends nothing. An older store gains `closed_unresolved`. |
 
-`tests/olo/test_reply_threading.py` (31 cases, G4) builds the ledger as ingestion does. It uses `email.content` signals from Gmail API messages, their identity resolution, the mailbox state, and versions whose source is `gmail:<id>`, and drives the executor to the fake.
-- **Threading.** The pending request's thread, with `In-Reply-To` and `References`, and Gmail threads the draft. Confirmed in thread A and asked in thread B: answered in B. Calendar-confirmed then a Gmail reschedule: answered in the email's thread. A request from outside Gmail, and a calendar move: a new thread, with the reason shown. A 33-token `References` chain: the newest 19, each once.
-- **Refused at proposal.** 7 missing, malformed or injected Message-IDs. Malformed `References`. A subject with a line break. A dropped subject. A Cc, a second To, another sender, two senders, an unresolved identity, a message the business sent. A trashed, spammed or deleted source. Another mailbox's source, or a message ingested twice. A Gmail thread with no message, or a message with no stored headers.
-- **After approval.** A trashed source, a revoked address or a newer request in another thread: `STALE`, with no Gmail call. A draft Gmail put in another thread: `reconciliation_required`, never retried. The operator sees the thread, the message and the source it answers.
+`tests/olo/test_draft_conflicts.py` (12 cases, B1, B2, B5) drives the same executor and fake:
+- **B1A.** R1 lost and closed: a same-ledger proposal is refused; R1 found and recorded: still refused (`draft_exists`); the ledger moves: R2 is proposed with R1 listed (executed, verified) and named in `earlier_unknown`. On a store batch 6 left behind (R2 accepted, one approved, before the check): approval and execution are refused, with nothing written.
+- **B1B.** An executed request blocks a second, across a restart; an approved one blocks any other proposal until its approval lapses; one killed after its dispatch blocks before and after the restart. Four executors on one store, each proposing, approving and executing for one commitment: one draft. The local outbox: the same rule, and a new ledger state still writes.
+- **B2.** Closing a request whose draft Gmail named and a person sent: the result names the draft, keeps the earlier result and the `gone` evidence, and never says "not known"; an unknown outcome still says so. The operator command shows `gone`.
+- **B5.** A create job that raises, through the real `Server` completion: answered `write_failed`, not busy, the dispatch kept open, and the next `execute` only looks. A lookup job that raises: `unresolved`, not busy.
 
-Every test's teardown asserts that no send was attempted, nothing was created in another mailbox, and only the four routes were called. Both files pass as root and as an unprivileged user (`nobody`) on the WSL host. The audit's own script is in §9.12.
+`tests/olo/test_reply_threading.py` (41 cases, G4, B8–B10) builds the ledger as ingestion does. It uses `email.content` signals from Gmail API messages, their identity resolution, the mailbox state, and versions whose source is `gmail:<id>`, and drives the executor to the fake.
+- **Threading.** The pending request's thread, with `In-Reply-To` and `References`, and Gmail threads the draft. Confirmed in thread A and asked in thread B: answered in B. Calendar-confirmed then a Gmail reschedule: answered in the email's thread. A request from outside Gmail, and a calendar move: a new thread, with the reason shown. A 33-token `References` chain: the newest 19, each once.
+- **Refused at proposal.** 7 missing, malformed or injected Message-IDs. Malformed `References`. A subject with a line break. A dropped subject. A Cc, a second To, another sender, two senders, an unresolved identity, a message the business sent. To a third party with the business blind-copied, Cc-only (to the business or not), two third-party To (B8). Stored with TRASH, SPAM or DRAFT and no mailbox-state record (B9). An executor without the business mailbox configured. The one recipient may be the mailbox in any case. A trashed, spammed or deleted source. Another mailbox's source, or a message ingested twice. A Gmail thread with no message, or a message with no stored headers.
+- **After approval.** A trashed source, a revoked address or a newer request in another thread: `STALE`, with no Gmail call. A draft Gmail put in another thread: `reconciliation_required`, never retried. The operator sees the thread, the message and the source it answers. A trashed source makes `status` not current, with the reason, and the approval command refuses before the passphrase (B10).
+
+Every test's teardown asserts that no send was attempted, nothing was created in another mailbox, and only the four routes were called. The three files, with the executor, operator and draft-action tests, pass as root and as an unprivileged user (`nobody`) on the WSL host (191 passed; the foreign-owner row needs root). The audit's own script is in §9.12.
 
 ### 9.12 The independent audit's script
 
@@ -477,3 +508,15 @@ Neon's `reverify_gmail_draft.py` was run unchanged against batch 5 (every findin
 | WRONG-THREAD-SOURCE | not reproduced: a thread with no Gmail message behind it is refused at proposal |
 | PAGINATION-DUP-ID, PAGINATION-EMPTY-LOOP | not runnable: they mock `GmailDrafts._get` with batch 5's signature and its `X-Olo` header. The same faults run over HTTP in `test_gmail_draft_writer.py`. |
 | POSITIVE-BOUNDARY-CONTROLS | not runnable: `_call` now needs a budget, and `api_allowed` is gone. The same controls are in the tests. |
+
+Batch 7: Neon's `reverify_batch6.py` was run unchanged, on Linux (the executor's platform; the script's own platform, Windows, has no `os.geteuid`) with `umask 077`, so that its fixture writes a private credential. Batch 7 refuses the 0644 credential its fixture otherwise writes, before reading it (§9.3). Each of its six scenario groups ran on its own: an assertion that a batch-6 defect path is still open stops only its group. Against 6835b50f every B finding was CONFIRMED and every G scenario passed, as in Neon's report.
+
+| Scenario | Batch 7 |
+|---|---|
+| G1-reverify-delayed, G2-status-zero-calls, G4-pending-thread-selection, G6-ambiguous-never-retried, G6-max3-across-restarts, G8-config-isolation, G3-core-semantic-checks | PASS |
+| NEW-B1A-WARNING-VANISHES, NEW-B1B-…, NEW-B2-… | not reproduced: the group stops where the script asserts R2's same-ledger proposal after R1's close is accepted; it is refused (`outcome_unknown`). B1A, B1B and B2 run in `test_draft_conflicts.py`. |
+| G5-paging-guards, G2-server-off-loop | the group stops first at its dup-ids reconcile over 121 drafts: within 60 calls that lookup is `unknown` (fail-closed, §9.6). Rerun as a diagnostic with batch 6's 150 calls, both PASS. |
+| NEW-B5-BUSY-LEAK-ON-JOB-EXCEPTION | not runnable: the probe calls the private `_defer` with batch 6's signature, which now takes the reply for a failed job. Covered through the real `Server` in `test_draft_conflicts.py`. |
+| NEW-B7-MISMATCH-HEADER-GAPS | not reproduced: the group stops where the script asserts a second From is accepted; it is a mismatch. The rest of its probes, B7D and G7-message-id-rewrite-check (not reached) are covered in `test_gmail_draft_writer.py`. |
+| NEW-B8-THIRD-PARTY-TO-OR-CC-ACCEPTED | not reproduced: the group stops where the script asserts a third-party To is accepted; it is refused (`ledger_refused`). B9, B10 and G4-schema1-compat (not reached) are covered in `test_reply_threading.py` and `test_gmail_draft_writer.py`. |
+| NEW-B11-CRED-ANCESTOR-SYMLINK-RESOLVE | not runnable: it mocks `Path.resolve` against `server._credential_problems`, which is gone. `gmail_drafts.credential_problems` resolves nothing, and is tested on real Linux paths. |

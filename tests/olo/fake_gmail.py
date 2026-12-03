@@ -40,6 +40,7 @@ import email.utils
 import json
 import re
 import secrets
+import sys
 import threading
 from dataclasses import dataclass, field
 from email.message import EmailMessage
@@ -506,6 +507,11 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     fake: FakeGmail
+
+    def handle_error(self, request, client_address) -> None:
+        """A writer that hangs up at its deadline is expected; anything else is reported."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class FakeGmailServer:

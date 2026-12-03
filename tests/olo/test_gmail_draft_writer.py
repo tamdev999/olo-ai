@@ -47,7 +47,7 @@ from olo.executor import gmail_drafts, server, store
 from olo.executor.client import request
 from olo.executor.outbox import LocalOutbox, digest
 from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
-from tests.olo.test_executor_recovery import OPERATOR, PASS, ROOT, World
+from tests.olo.test_executor_recovery import AGENT, OPERATOR, PASS, ROOT, World
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
@@ -283,7 +283,7 @@ def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
 def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
     for d in ("run", "op"):
         (world.tmp / d).mkdir(mode=0o700)
-    assert server._credential_problems(world.credential, os.geteuid()) == []
+    assert gmail_drafts.credential_problems(world.credential, os.geteuid()) == []
     real = world.credential.with_name("real.json")
     world.credential.rename(real)
     world.credential.symlink_to(real)
@@ -295,10 +295,120 @@ def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
     try:
         assert any(
             "writable by group or others" in p
-            for p in server._credential_problems(world.credential, os.geteuid())
+            for p in gmail_drafts.credential_problems(world.credential, os.geteuid())
         )
     finally:
         exposed.chmod(0o700)
+
+
+def _move_credential(world: GmailWorld, gmail, shape: str) -> Path:
+    """Puts the credential's directory where *shape* says, and configures the executor with
+    the path as written (no link resolved)."""
+    tmp, creds = world.tmp, world.credential.parent
+    name = world.credential.name
+    if shape == "linked_ancestor":  # a link two levels above the credential's directory
+        (tmp / "real" / "deep").mkdir(parents=True)
+        creds.rename(tmp / "real" / "deep" / "credentials")
+        (tmp / "alias").symlink_to(tmp / "real")
+        path = tmp / "alias" / "deep" / "credentials" / name
+    elif shape == "link_chain":  # a link to a link to the directory
+        (tmp / "l2").symlink_to(creds)
+        (tmp / "l1").symlink_to(tmp / "l2")
+        path = tmp / "l1" / name
+    elif shape == "linked_file":
+        world.credential.rename(creds / "real.json")
+        world.credential.symlink_to(creds / "real.json")
+        path = world.credential
+    elif shape == "open_file":
+        world.credential.chmod(0o640)
+        path = world.credential
+    elif shape == "open_directory":
+        creds.chmod(0o750)
+        path = world.credential
+    else:  # an ancestor directory others write to, or own
+        mode, owner = {
+            "world_writable": (0o777, None),
+            "group_writable": (0o770, None),
+            "foreign_owner": (0o755, 65534),
+            "sticky_shared": (0o1777, None),
+        }[shape]
+        (tmp / "above").mkdir()
+        creds.rename(tmp / "above" / "credentials")
+        (tmp / "above").chmod(mode)
+        if owner is not None:
+            os.chown(tmp / "above", owner, owner)
+        path = tmp / "above" / "credentials" / name
+    world.credential = path
+    world.configure(gmail.api)
+    return path
+
+
+_ROOT_ONLY = pytest.mark.skipif(
+    os.geteuid() != 0, reason="giving a directory away needs root"
+)
+
+
+@pytest.mark.parametrize(
+    "shape, why",
+    [
+        ("linked_ancestor", "alias, on the credential's path, is a symbolic link"),
+        ("link_chain", "l1, on the credential's path, is a symbolic link"),
+        (
+            "linked_file",
+            "gmail_compose.json, on the credential's path, is a symbolic link",
+        ),
+        (
+            "world_writable",
+            "above, above the credential, is writable by group or others",
+        ),
+        (
+            "group_writable",
+            "above, above the credential, is writable by group or others",
+        ),
+        pytest.param(
+            "foreign_owner",
+            "above, above the credential, belongs to uid 65534",
+            marks=_ROOT_ONLY,
+        ),
+        ("open_file", "must be a regular file of uid"),
+        ("open_directory", "must belong to uid"),
+    ],
+)
+def test_a_credential_anyone_else_could_swap_or_read_is_never_read(
+    world, gmail, monkeypatch, shape: str, why: str
+) -> None:
+    """Audit B11, on real paths: the credential's path is walked as written, every component
+    with lstat, before the file is opened; an untrusted path stops the start-up check, and a
+    create is refused with nothing read and no call made to Gmail."""
+    _move_credential(world, gmail, shape)
+    for d in ("run", "op"):
+        (world.tmp / d).mkdir(mode=0o700)
+    assert any(why in problem for problem in server.self_check(world.cfg)), why
+    rid, _ = world.approved()
+    read: list[str] = []
+    read_text = Path.read_text
+
+    def spy(self: Path, *a, **k) -> str:
+        read.append(self.name)
+        return read_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    failed = world.execute(rid)
+    monkeypatch.undo()
+    assert failed["code"] == "write_failed" and why in failed["error"], failed
+    assert not {"gmail_compose.json", "real.json"} & set(read)
+    assert gmail.calls == [] and world.status(rid)["remote"]["outcome"] == "not_created"
+
+
+def test_a_shared_sticky_directory_above_the_credential_is_trusted(
+    world, gmail
+) -> None:
+    """Audit B11, the positive control: a sticky world-writable ancestor (as /tmp is) lets no
+    one else rename what is in it, so the executor writes."""
+    path = _move_credential(world, gmail, "sticky_shared")
+    assert gmail_drafts.credential_problems(path, os.geteuid()) == []
+    rid, _ = world.approved()
+    assert world.execute(rid)["ok"] and gmail.creates() == 1
 
 
 def test_a_request_the_writer_cannot_carry_is_refused_at_proposal(world, gmail) -> None:
@@ -362,6 +472,7 @@ def test_the_draft_carries_no_internal_identifier(world, gmail) -> None:
         ("", "a\n"),
         ("tabs\tand  spaces", "\tindented\n\n\nthree blank lines\n"),
         ("Re: x", "a line with trailing spaces   \nand a very long line " + "x" * 300),
+        ("Re: x", "blank lines after the signature are kept\n\n\n"),  # audit B7
     ],
 )
 def test_the_drafts_text_is_the_approved_text_as_gmail_stores_it(
@@ -401,6 +512,16 @@ def test_the_drafts_text_is_the_approved_text_as_gmail_stores_it(
         b"Bcc: mallory@example.com",
         b"To: mallory@example.com",
         b"Subject: other",
+        # Audit B7: a second From, a resend, or a header that sends replies elsewhere
+        b"From: Mallory <mallory@example.com>",
+        b"Sender: mallory@example.com",
+        b"Resent-To: mallory@example.com",
+        b"Resent-Bcc: mallory@example.com",
+        b"Resent-From: frontdesk@example.com",
+        b"Reply-To: mallory@example.com",
+        b"Reply-To: frontdesk@example.com",
+        b"Mail-Followup-To: mallory@example.com",
+        b"Disposition-Notification-To: mallory@example.com",
     ],
 )
 def test_an_added_recipient_or_header_is_never_the_approved_draft(
@@ -416,6 +537,82 @@ def test_an_added_recipient_or_header_is_never_the_approved_draft(
     raw = gmail_drafts.message_bytes(key, action, h, MAILBOX)
     stored = gmail.drafts[gmail.put(header + b"\r\n" + raw)].raw
     assert gmail_drafts.mismatch(stored, action, MAILBOX)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Sender: Front desk <frontdesk@example.com>",
+        b"X-Gmail-Labels: Drafts",
+        b"Comments: re-folded by the provider",
+    ],
+)
+def test_a_providers_own_headers_are_still_the_approved_draft(gmail, header) -> None:
+    """Audit B7, the positive control: a header that routes nothing, or a Sender that is the
+    mailbox itself, is not a change to the approved draft."""
+    key, h = "req_" + "2" * 32, "d" * 64
+    action = {
+        "recipient": "alice@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    raw = gmail_drafts.message_bytes(key, action, h, MAILBOX)
+    stored = gmail.drafts[gmail.put(header + b"\r\n" + raw)].raw
+    assert gmail_drafts.mismatch(stored, action, MAILBOX) == ""
+
+
+@pytest.mark.parametrize(
+    "approved, found",
+    [
+        ("Thanks.", "Thanks.\n\n\n"),  # blank lines added after the text
+        ("Thanks.\n\n\n", "Thanks.\n"),  # ... or taken away
+        ("Thanks.\n\n", "Thanks."),
+    ],
+)
+def test_blank_lines_added_or_removed_at_the_end_are_a_changed_draft(
+    gmail, approved: str, found: str
+) -> None:
+    """Audit B7: only the one final line break a provider adds or drops is not a change."""
+    key, h = "req_" + "3" * 32, "e" * 64
+    action = {
+        "recipient": "alice@example.com",
+        "subject": "s",
+        "body": approved,
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    raw = gmail_drafts.message_bytes(key, {**action, "body": found}, h, MAILBOX)
+    stored = gmail.drafts[gmail.put(raw)].raw
+    assert "body" in gmail_drafts.mismatch(stored, action, MAILBOX)
+    assert gmail_drafts.mismatch(stored, {**action, "body": found}, MAILBOX) == ""
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        " Re: your delivery",
+        "Re: your delivery ",
+        "=?utf-8?q?Re=3A_your_delivery?=",
+        "Re: =?utf-8?b?eW91ciBkZWxpdmVyeQ==?=",
+        "Re: your\u2028delivery",
+    ],
+)
+def test_a_subject_that_would_not_survive_as_approved_is_refused_at_proposal(
+    world, gmail, subject: str
+) -> None:
+    """Audit B7D: a subject a mail header would trim, decode or split is refused before anyone
+    approves it, never changed after."""
+    p = world.call(
+        {
+            "op": "propose",
+            "commitment_id": world.commitments[0],
+            "subject": subject,
+            "body": BODY,
+        },
+        AGENT,
+    )
+    assert p["code"] == "bad_request" and "subject" in p["error"], p
+    assert gmail.calls == []
 
 
 # ── a create that may have made a draft is never repeated ───────────────────
@@ -509,12 +706,18 @@ def test_a_draft_that_never_appears_is_never_recorded_as_not_made(
     _later(monkeypatch, 60)
     assert world.reconcile(rid)["code"] == "unresolved"
     assert world.status(rid)["state"] == "reconciliation_required"
-    # No replacement is proposed while this one's draft may exist ...
+    # No replacement is proposed while this one's draft may exist, nor once it is closed, for
+    # the same ledger state (audit B1) ...
     assert world.propose()["code"] == "outcome_unknown"
     assert world.close(rid)["ok"]
-    # ... and once it is closed, the next proposal says that one's outcome is unknown.
+    assert world.propose()["code"] == "outcome_unknown"
+    # ... only for a new request from the customer, and then with that one's outcome shown.
+    world.revise_ledger()
     nxt = world.propose()
     assert nxt["ok"] and nxt["earlier_unknown"] == [rid]
+    [earlier] = nxt["earlier_drafts"]
+    assert earlier["request_id"] == rid and earlier["outcome"] == "unknown"
+    assert not earlier["same_ledger"]
     assert world.status(nxt["request_id"])["earlier_unknown"] == [rid]
     assert gmail.creates() == 1 and gmail.drafts == {}
 
@@ -791,7 +994,7 @@ def test_status_and_pending_never_call_gmail(world, gmail) -> None:
         "body": "b",
         "reply": {"mode": "new_thread", "why": "w"},
     }
-    for n in range(60):
+    for n in range(30):
         gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
     rid = _lost_and_hidden(world, gmail, created=False)
     before = len(gmail.calls)
@@ -812,7 +1015,7 @@ def test_the_requests_draft_is_found_among_many_with_duplicates_across_pages(
         "body": "b",
         "reply": {"mode": "new_thread", "why": "w"},
     }
-    for n in range(gmail_drafts.PAGE + 30):
+    for n in range(gmail_drafts.PAGE + 10):
         gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
     gmail.paging = "dup_ids"
     rid, _ = world.approved()
@@ -862,6 +1065,79 @@ def test_a_lookup_beyond_its_budget_is_unknown(world, gmail, monkeypatch) -> Non
     assert world.ex.writer.find(rid, action_hash, action).state == "unknown"
     assert time.monotonic() - started < 6.0
     gmail.release.set()
+
+
+def test_a_lookups_calls_are_paced(world, gmail) -> None:
+    """Audit B4: a lookup over a full mailbox never bursts; its calls are at least
+    ``MIN_INTERVAL`` apart (about 50 quota units a second at most)."""
+    other = {
+        "recipient": "bob@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    for n in range(20):
+        gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
+    rid = _lost_and_hidden(world, gmail, created=False)
+    action, action_hash = world.action(rid)
+    calls, started = len(gmail.calls), time.monotonic()
+    assert world.ex.writer.find(rid, action_hash, action).state == "absent"
+    made = len(gmail.calls) - calls
+    assert made >= 20
+    assert time.monotonic() - started >= (made - 1) * gmail_drafts.MIN_INTERVAL * 0.9
+
+
+def _drip(stop: threading.Event) -> tuple[socket.socket, threading.Thread]:
+    """A loopback server that answers every request with a 200 whose body arrives one byte at
+    a time, never finishing (each read gets a byte well within its timeout)."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(65536)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: 1000000\r\n\r\n{"
+                )
+                while not stop.wait(0.2):
+                    try:
+                        conn.sendall(b" ")
+                    except OSError:
+                        break
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return listener, thread
+
+
+def test_an_answer_that_trickles_in_forever_is_cut_at_the_deadline(
+    world, gmail, monkeypatch
+) -> None:
+    """Audit B4: a provider that keeps every read alive with a byte at a time still ends the
+    operation at its wall-clock deadline: a lookup is unknown, a create is never written."""
+    rid = _lost_and_hidden(world, gmail, created=False)
+    action, action_hash = world.action(rid)
+    stop = threading.Event()
+    listener, thread = _drip(stop)
+    try:
+        world.configure(f"http://127.0.0.1:{listener.getsockname()[1]}")
+        monkeypatch.setattr(gmail_drafts, "LOOKUP_SECONDS", 2.0)
+        started = time.monotonic()
+        found = world.ex.writer.find(rid, action_hash, action)
+        assert found.state == "unknown" and "could not be read" in found.why, found
+        assert time.monotonic() - started < 2.0 + 3.0
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(10)
+    assert world.status(rid)["state"] == "reconciliation_required"
 
 
 def test_quota_exhaustion_is_a_refusal_for_a_create_and_unknown_for_a_lookup(
