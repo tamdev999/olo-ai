@@ -432,20 +432,16 @@ def test_the_executor_accepts_only_its_closed_request_shapes(
         assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == before
 
 
-def _claimed(biz: Business, n: int) -> list[dict]:
-    """*n* approved requests left 'claimed', as an executor killed mid-execution leaves them
-    (each approved before the next proposal: a proposal supersedes one not yet approved)."""
-    out = []
-    for _ in range(n):
-        reply = _propose(biz)
-        assert _approve(biz, reply, "opa", PASS_A)["ok"]
-        out.append(reply)
+def _claimed(biz: Business) -> dict:
+    """An approved request left 'claimed', as an executor killed mid-execution leaves it."""
+    reply = _propose(biz)
+    assert _approve(biz, reply, "opa", PASS_A)["ok"]
     with biz.exec_db() as db:
-        db.executemany(
+        db.execute(
             "UPDATE requests SET state='claimed' WHERE request_id=?",
-            [(r["request_id"],) for r in out],
+            (reply["request_id"],),
         )
-    return out
+    return reply
 
 
 def _draft_in_outbox(biz: Business, reply: dict, data: Optional[bytes] = None) -> Path:
@@ -468,13 +464,16 @@ def test_an_interrupted_execution_is_completed_without_a_second_draft(
 ) -> None:
     # The interruption is constructed in the store and the outbox (the crash points themselves
     # are killed for real in test_executor_recovery.py): claimed with no draft (first), with
-    # its complete draft (second), with something else under its name (third).
-    first, second, third = _claimed(a, 3)
-    written = _draft_in_outbox(a, second)
-    before = written.read_bytes()
-    junk = _draft_in_outbox(a, third, b'{"idempotency_key": "')
+    # its complete draft (second), with something else under its name (third).  While one is
+    # claimed no other request for the commitment is accepted, and each answers a new request
+    # from the customer (one draft per ledger state, audit B1).
+    first = _claimed(a)
     one = _execute(a, first["request_id"])
     assert one["ok"] and not one["recovered"]
+    a.customer_asks_again("2026-12-20")
+    second = _claimed(a)
+    written = _draft_in_outbox(a, second)
+    before = written.read_bytes()
     # Meanwhile the approval expires and the ledger owner legitimately confirms the change:
     # neither undoes a draft that exists.
     with a.exec_db() as db:
@@ -485,6 +484,9 @@ def test_an_interrupted_execution_is_completed_without_a_second_draft(
     assert a.owner_py(LEDGER, str(a.owner_home), "confirm") in ("applied", "updated")
     two = _execute(a, second["request_id"])
     assert two["ok"] and two["recovered"] and written.read_bytes() == before
+    a.customer_asks_again("2026-12-21")
+    third = _claimed(a)
+    junk = _draft_in_outbox(a, third, b'{"idempotency_key": "')
     three = _execute(a, third["request_id"])
     assert three["code"] == "reconciliation_required"
     assert junk.read_bytes() == b'{"idempotency_key": "'
@@ -507,7 +509,7 @@ def test_an_interrupted_execution_is_completed_without_a_second_draft(
 def test_a_killed_executor_records_at_start_the_draft_it_had_written(
     world: World, a: Business
 ) -> None:
-    [req] = _claimed(a, 1)
+    req = _claimed(a)
     _draft_in_outbox(a, req)
     world.kill(a)
     with a.exec_db() as db:  # the approval expires while it is down

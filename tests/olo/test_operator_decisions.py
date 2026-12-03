@@ -93,6 +93,9 @@ def test_a_ledger_change_before_or_after_approval_is_refused(
     assert (
         rc == 0 and f"local:{second}" in out
     )  # approved and executed: the control case
+    biz.customer_asks_again(
+        "2026-12-20"
+    )  # a second draft answers a new request (audit B1)
     third = agent_proposes(rig, body=BODY + "\nP.P.S.")["request_id"]
     assert biz.owner_py(LEDGER, str(biz.owner_home), "confirm") in (
         "applied",

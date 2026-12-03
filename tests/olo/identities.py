@@ -71,6 +71,14 @@ elif sys.argv[2] == "confirm":
                      actor_role="business", action="confirm_change", confirmed_date=s["pending_proposed_date"],
                      prior_confirmed_date=s["scheduled_date"])
     print(json.dumps(apply_to_commitment(conn, ev, cid, recorded_at=now).outcome))
+elif sys.argv[2] == "revise":  # the customer asks again, for the date in argv[3]
+    s = get_current_state(conn, cid)
+    now = datetime.now(UTC).isoformat()
+    ev = LedgerEvent(event_type=s["event_type"], contact_id=s["contact_id"], business_key="ORD-2",
+                     source_doc_id=f"sig:isolation-ask-{sys.argv[3]}", source_kind="email.received",
+                     occurred_at=now, actor_role="customer", action="request_change",
+                     proposed_date=sys.argv[3], prior_confirmed_date=s["scheduled_date"])
+    print(json.dumps(apply_to_commitment(conn, ev, cid, recorded_at=now).outcome))
 """
 
 #: What a process of the business agent's user tries against the ledger (argv: olo.db).
@@ -307,6 +315,12 @@ class Business:
 
     def basis(self) -> str:
         return self.owner_py(LEDGER, str(self.owner_home), "basis")  # type: ignore[return-value]
+
+    def customer_asks_again(self, date: str) -> None:
+        """The customer asks for *date* instead: a new ledger state, which a new draft may
+        answer (one draft per commitment and ledger state, audit B1)."""
+        asked = self.owner_py(LEDGER, str(self.owner_home), "revise", date)
+        assert asked == "updated", asked
 
     def ord2(self) -> str:
         with sqlite3.connect(self.ledger) as db:

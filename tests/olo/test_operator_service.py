@@ -154,6 +154,8 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
     assert rc == 0 and f"local:{pending_id}" in out
 
     # Claimed: the draft write fails after the claim, the service is killed, then retried.
+    # Each stage answers a new request from the customer: one draft per ledger state (audit B1).
+    biz.customer_asks_again("2026-12-20")
     claimed_id = agent_proposes(rig)["request_id"]
     outbox = biz.root / "state" / "outbox"
     outbox.chmod(0o500)  # the executor's own directory, made unwritable to it by root
@@ -177,6 +179,7 @@ def test_the_service_runs_as_the_executor_and_recovers_after_being_killed(
     assert all(e in status for e in ("claimed", "write_failed", "executed"))
 
     # A complete draft whose recording was lost, an expired approval, a restart: recovered.
+    biz.customer_asks_again("2026-12-21")
     lost_id = agent_proposes(rig)["request_id"]
     rc, out = rig.operator(
         "approve", lost_id, "--operator", OPERATOR, answer=PASSPHRASE

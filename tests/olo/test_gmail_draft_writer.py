@@ -301,46 +301,68 @@ def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
         exposed.chmod(0o700)
 
 
-def _move_credential(world: GmailWorld, gmail, shape: str) -> Path:
-    """Puts the credential's directory where *shape* says, and configures the executor with
-    the path as written (no link resolved)."""
-    tmp, creds = world.tmp, world.credential.parent
-    name = world.credential.name
-    if shape == "linked_ancestor":  # a link two levels above the credential's directory
-        (tmp / "real" / "deep").mkdir(parents=True)
-        creds.rename(tmp / "real" / "deep" / "credentials")
-        (tmp / "alias").symlink_to(tmp / "real")
-        path = tmp / "alias" / "deep" / "credentials" / name
-    elif shape == "link_chain":  # a link to a link to the directory
-        (tmp / "l2").symlink_to(creds)
-        (tmp / "l1").symlink_to(tmp / "l2")
-        path = tmp / "l1" / name
-    elif shape == "linked_file":
-        world.credential.rename(creds / "real.json")
-        world.credential.symlink_to(creds / "real.json")
-        path = world.credential
-    elif shape == "open_file":
-        world.credential.chmod(0o640)
-        path = world.credential
-    elif shape == "open_directory":
-        creds.chmod(0o750)
-        path = world.credential
-    else:  # an ancestor directory others write to, or own
-        mode, owner = {
-            "world_writable": (0o777, None),
-            "group_writable": (0o770, None),
-            "foreign_owner": (0o755, 65534),
-            "sticky_shared": (0o1777, None),
-        }[shape]
+def _linked_ancestor(tmp: Path, cred: Path) -> Path:
+    """A link two levels above the credential's directory."""
+    (tmp / "real" / "deep").mkdir(parents=True)
+    cred.parent.rename(tmp / "real" / "deep" / "credentials")
+    (tmp / "alias").symlink_to(tmp / "real")
+    return tmp / "alias" / "deep" / "credentials" / cred.name
+
+
+def _link_chain(tmp: Path, cred: Path) -> Path:
+    """A link to a link to the credential's directory."""
+    (tmp / "l2").symlink_to(cred.parent)
+    (tmp / "l1").symlink_to(tmp / "l2")
+    return tmp / "l1" / cred.name
+
+
+def _linked_file(tmp: Path, cred: Path) -> Path:
+    cred.rename(cred.parent / "real.json")
+    cred.symlink_to(cred.parent / "real.json")
+    return cred
+
+
+def _opened(mode: int, *, directory: bool):
+    def place(tmp: Path, cred: Path) -> Path:
+        (cred.parent if directory else cred).chmod(mode)
+        return cred
+
+    return place
+
+
+def _under(mode: int, owner: int | None = None):
+    """An ancestor directory with *mode*, of uid *owner* (the executor's when None)."""
+
+    def place(tmp: Path, cred: Path) -> Path:
         (tmp / "above").mkdir()
-        creds.rename(tmp / "above" / "credentials")
+        cred.parent.rename(tmp / "above" / "credentials")
         (tmp / "above").chmod(mode)
         if owner is not None:
             os.chown(tmp / "above", owner, owner)
-        path = tmp / "above" / "credentials" / name
-    world.credential = path
+        return tmp / "above" / "credentials" / cred.name
+
+    return place
+
+
+_PLACES = {
+    "linked_ancestor": _linked_ancestor,
+    "link_chain": _link_chain,
+    "linked_file": _linked_file,
+    "open_file": _opened(0o640, directory=False),
+    "open_directory": _opened(0o750, directory=True),
+    "world_writable": _under(0o777),
+    "group_writable": _under(0o770),
+    "foreign_owner": _under(0o755, 65534),
+    "sticky_shared": _under(0o1777),
+}
+
+
+def _move_credential(world: GmailWorld, gmail, shape: str) -> Path:
+    """Puts the credential where *shape* says, and configures the executor with the path as
+    written (no link resolved)."""
+    world.credential = _PLACES[shape](world.tmp, world.credential)
     world.configure(gmail.api)
-    return path
+    return world.credential
 
 
 _ROOT_ONLY = pytest.mark.skipif(
