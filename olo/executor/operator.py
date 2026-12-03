@@ -321,7 +321,8 @@ def _show_evidence(rv: dict[str, Any]) -> None:
     ev = rv.get("evidence")
     if ev:
         why = f" ({ev['why']})" if ev.get("why") else ""
-        _say(f"Outbox      {_EVIDENCE.get(ev['outbox'], ev['outbox'])}{why}")
+        where = "Gmail" if ev.get("writer") == "gmail" else "Outbox"
+        _say(f"{where:<12}{_EVIDENCE.get(ev['outbox'], ev['outbox'])}{why}")
 
 
 def _reconcile(s: Session, args: argparse.Namespace) -> None:

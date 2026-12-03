@@ -1,6 +1,15 @@
-"""Where an approved draft goes.  Today: a local outbox in the executor's own directory.
+"""Where an approved draft goes: the writer contract, and the local outbox (the default).
 
-No Gmail write exists: Olo holds no ``gmail.compose`` grant.  ``LocalOutbox``
+A writer (``LocalOutbox`` here, ``olo.executor.gmail_drafts.GmailDrafts`` for a Gmail
+draft) offers ``refusal`` (why it cannot write an action at all, before anything is
+claimed), ``create`` and ``find`` (what it holds for a request, as an ``Effect``).  A
+create that fails raises ``NotWritten`` when no draft can exist, ``OutcomeUnknown`` when one
+may.  ``absence_is_final`` says whether ``find`` reporting none proves that a create sent
+earlier did nothing (locally it does; at a remote provider it does not), and ``settle`` how
+long after such a create an operator may take a continued absence as final.
+
+Olo holds no ``gmail.compose`` grant: the executor uses this outbox unless its
+configuration selects the Gmail writer.  ``LocalOutbox``
 records each approved draft as one JSON file named by its idempotency key (the
 request id).  A file existing proves nothing (independent audit V3): a draft
 counts only when its whole content parses, names its request and action hash,
@@ -15,8 +24,8 @@ one draft; the loser reads the winner's and adopts it only if it is the same
 action.  A writer killed before the link leaves a temporary file, never a
 draft; the executor removes those when it starts (``sweep``).
 
-A Gmail writer will need its own ambiguity-aware reconciliation (a draft
-created remotely whose response was lost): nothing here models that.
+The Gmail writer's ambiguity (a draft created remotely whose response was
+lost) is handled there and in ``olo.executor.server``.
 """
 
 from __future__ import annotations
@@ -28,8 +37,9 @@ import os
 import secrets
 import stat
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from olo.executor.protocol import canonical_json
 
@@ -40,6 +50,16 @@ _ENVELOPE = ("idempotency_key", "sent", "action_hash")
 
 class OutboxConflict(RuntimeError):
     """The final name already holds something that is not this request's approved draft."""
+
+
+class NotWritten(RuntimeError):
+    """The create did not make a draft, and none can come of it (refused before or by the
+    provider): a retry may write one while the approval stands."""
+
+
+class OutcomeUnknown(RuntimeError):
+    """The create may have made a draft (the request reached the provider; its answer did
+    not arrive or cannot be read): never retried before ``find`` shows what exists."""
 
 
 @dataclass(frozen=True)
@@ -70,14 +90,26 @@ def draft_bytes(key: str, action: dict[str, Any], action_hash: str) -> bytes:
 
 
 class LocalOutbox:
+    name = "local"
+    absence_is_final = (
+        True  # a published draft is visible at once, or nothing was published
+    )
+    settle = timedelta(0)
+
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+
+    def refusal(self, action: dict[str, Any]) -> str:
+        return ""
 
     def _path(self, key: str) -> Path:
         return self.directory / f"{key}.json"
 
-    def find(self, key: str, action_hash: str) -> Effect:
-        """What is stored for *key*, checked against the approved *action_hash*."""
+    def find(
+        self, key: str, action_hash: str, action: Optional[dict[str, Any]] = None
+    ) -> Effect:
+        """What is stored for *key*, checked against the approved *action_hash* (the stored
+        draft carries the whole action, so *action* is not needed)."""
         path = self._path(key)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

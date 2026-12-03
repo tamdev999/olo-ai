@@ -121,7 +121,8 @@ def test_the_operator_approves_the_agents_proposal_with_the_installed_command(
         for line in status.split("History\n", 1)[1].splitlines()
         if line.strip()
     ]
-    assert events[:4] == ["proposed", "approved", "claimed", "executed"]
+    # the claim, then the journaled dispatch (committed before the write), then the record
+    assert events[:5] == ["proposed", "approved", "claimed", "dispatched", "executed"]
     assert "duplicate_execute" in events
 
     # The passphrase is read from a terminal only, and nothing records it.

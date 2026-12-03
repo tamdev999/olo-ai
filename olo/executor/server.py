@@ -42,7 +42,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -54,7 +54,13 @@ from olo.draft_action import (
     ledger_context,
 )
 from olo.executor import protocol, store
-from olo.executor.outbox import LocalOutbox, OutboxConflict
+from olo.executor.outbox import (
+    Effect,
+    LocalOutbox,
+    NotWritten,
+    OutboxConflict,
+    OutcomeUnknown,
+)
 
 BUSINESS, OPERATOR = "business", "operator"
 # Unconfigured: Python's last-resort handler writes to stderr, which systemd keeps.
@@ -94,6 +100,11 @@ class Config:
     outbox: Optional[Path]
     credential: Optional[Path]
     approval_ttl: timedelta
+    #: Where an approved draft goes: "local" (the outbox; the default) or "gmail" (a draft in
+    #: ``gmail_account``, through the executor's own credential), chosen explicitly.
+    draft_writer: str = "local"
+    gmail_api: str = ""
+    gmail_account: str = ""
 
     @classmethod
     def load(cls, path: Path) -> Config:
@@ -105,6 +116,22 @@ class Config:
         operators = _uids(raw["operator_uids"], "operator_uids")
         if allowed & operators:
             raise ValueError("an operator uid cannot also be the business agent's uid")
+        writer = raw.get("draft_writer", "local")
+        gmail = raw.get("gmail") or {}
+        api = account = ""
+        if writer not in ("local", "gmail"):
+            raise ValueError("draft_writer must be local or gmail")
+        if writer == "gmail":
+            from olo.executor.gmail_drafts import API, api_allowed
+
+            api = gmail.get("api", API)
+            if not raw.get("credential") or not api_allowed(api):
+                raise ValueError(
+                    "the gmail draft writer needs the executor's credential and Google's API"
+                )
+            account = protocol._text(
+                gmail.get("account"), "gmail.account", protocol._EMAIL
+            )
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS
@@ -118,6 +145,9 @@ class Config:
             outbox=Path(raw["outbox"]) if raw.get("outbox") else None,
             credential=Path(raw["credential"]) if raw.get("credential") else None,
             approval_ttl=timedelta(seconds=ttl),
+            draft_writer=writer,
+            gmail_api=api,
+            gmail_account=account,
         )
 
 
@@ -193,6 +223,10 @@ def self_check(cfg: Config) -> list[str]:
     private = [("store directory", cfg.store.parent)]
     if cfg.outbox:
         private.append(("outbox", cfg.outbox))
+    if cfg.draft_writer == "gmail" and not (cfg.credential and cfg.credential.exists()):
+        found.append(
+            f"the gmail draft writer needs the executor's credential {cfg.credential}"
+        )
     if cfg.credential and cfg.credential.exists():
         private += [
             ("credential directory", cfg.credential.parent),
@@ -215,11 +249,20 @@ def self_check(cfg: Config) -> list[str]:
     return found + _ledger_problems(cfg, me)
 
 
+def _writer(cfg: Config) -> Optional[Any]:
+    """The draft writer *cfg* selects: the local outbox unless Gmail is chosen explicitly."""
+    if cfg.draft_writer == "gmail":
+        from olo.executor.gmail_drafts import GmailDrafts
+
+        return GmailDrafts(cfg.credential, cfg.gmail_account, api=cfg.gmail_api)
+    return LocalOutbox(cfg.outbox) if cfg.outbox else None
+
+
 class Executor:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.db = store.connect(cfg.store)
-        self.outbox = LocalOutbox(cfg.outbox) if cfg.outbox else None
+        self.writer = _writer(cfg)
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
             protocol.Approve: self._approve,
@@ -595,14 +638,14 @@ class Executor:
             return self._refuse(
                 req.request_id, peer_uid, code, f"not approved ({self._closed(row)})"
             )
-        if self.outbox is None:
+        if self.writer is None:
             return self._refuse(
                 req.request_id,
                 peer_uid,
                 "no_writer",
                 "no draft writer configured (gmail.compose not granted)",
             )
-        # 'claimed' means a draft may already exist: what the outbox holds is settled first,
+        # 'claimed' means a draft may already exist: what the writer holds is settled first,
         # and only a draft that definitely does not exist is subject to the approval and the
         # ledger again (audit V4).
         if row["state"] == "claimed":
@@ -624,36 +667,75 @@ class Executor:
                 f"ledger changed since approval{drift}",
                 final_from=live,
             )
+        cannot = self.writer.refusal(action)
+        if cannot:
+            return self._refuse(
+                req.request_id, peer_uid, "cannot_write", cannot, final_from=live
+            )
         if row["state"] == "approved":
             store.set_state(self.db, req.request_id, "claimed", expect=("approved",))
             store.event(
                 self.db, "claimed", request_id=req.request_id, peer_uid=peer_uid
             )
-        # The claim is committed before the write, so an interruption leaves 'claimed' behind.
+        return self._write(req.request_id, action, peer_uid)
+
+    def _write(
+        self, request_id: str, action: dict[str, Any], peer_uid: int
+    ) -> dict[str, Any]:
+        """The one create for a claimed request.  Its dispatch is committed first, so a create
+        that may have made a draft is never repeated before ``find`` shows what exists."""
+        store.event(
+            self.db,
+            "dispatched",
+            request_id=request_id,
+            peer_uid=peer_uid,
+            detail=self.writer.name,
+        )
         self.db.execute("COMMIT")
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            effect = self.outbox.create(req.request_id, action)
+            effect = self.writer.create(request_id, action)
         except OutboxConflict as exc:
-            return self._unreconciled(req.request_id, peer_uid, str(exc))
-        except OSError as exc:
+            return self._unreconciled(request_id, peer_uid, str(exc))
+        except OutcomeUnknown as exc:
             store.event(
                 self.db,
-                "write_failed",
-                request_id=req.request_id,
+                "outcome_unknown",
+                request_id=request_id,
                 peer_uid=peer_uid,
-                detail=f"{type(exc).__name__}: {exc.strerror or exc}",
+                detail=str(exc),
+            )
+            row = store.get(self.db, request_id)
+            return self._reconcile(row, peer_uid) or self._unreconciled(
+                request_id, peer_uid, str(exc)
+            )
+        except (NotWritten, OSError) as exc:
+            why = (
+                str(exc)
+                if isinstance(exc, NotWritten)
+                else (f"{type(exc).__name__}: {exc.strerror or exc}")
+            )
+            store.event(
+                self.db,
+                "not_created" if isinstance(exc, NotWritten) else "write_failed",
+                request_id=request_id,
+                peer_uid=peer_uid,
+                detail=why,
             )
             return {
                 "ok": False,
                 "code": "write_failed",
-                "error": "the draft write did not complete. Executing again first reads what"
-                " the outbox holds: the approved draft, complete, is recorded; with none,"
-                " one is written while the approval stands",
-                "request_id": req.request_id,
+                "error": f"the draft write did not complete ({why}). Executing again first"
+                " reads what the writer holds: the approved draft, complete, is recorded;"
+                " with none, one is written while the approval stands",
+                "request_id": request_id,
             }
+        if effect.state != "valid":
+            return self._unreconciled(
+                request_id, peer_uid, f"{effect.state}: {effect.why}"
+            )
         return self._executed(
-            req.request_id,
+            request_id,
             peer_uid,
             effect.draft_id,
             "adopted" if effect.adopted else "created",
@@ -662,9 +744,14 @@ class Executor:
     def _reconcile(
         self, row: sqlite3.Row, peer_uid: Optional[int]
     ) -> Optional[dict[str, Any]]:
-        """Settle a 'claimed' request from what the outbox holds: the reply, or None when no
-        draft exists (a write may then be authorised)."""
-        effect = self.outbox.find(row["request_id"], row["action_hash"])
+        """Settle a 'claimed' request from what the writer holds: the reply, or None when no
+        draft exists (a write may then be authorised).  At a remote provider, a request whose
+        every create was definitely refused has none to look for."""
+        if not self.writer.absence_is_final and not self._dispatch_open(
+            row["request_id"]
+        ):
+            return None
+        effect = self._effect(row)
         if effect.state == "valid":
             return self._executed(
                 row["request_id"], peer_uid, effect.draft_id, "recovered"
@@ -733,12 +820,42 @@ class Executor:
             "request_id": request_id,
         }
 
+    def _dispatch_open(self, request_id: str) -> Optional[str]:
+        """When the last create of *request_id* that may have made a draft was sent, or None:
+        every dispatch not answered by a definite ``not_created``."""
+        rows = self.db.execute(
+            "SELECT event, at FROM events WHERE request_id=?"
+            " AND event IN ('dispatched', 'not_created') ORDER BY id",
+            (request_id,),
+        ).fetchall()
+        sent = [r["at"] for r in rows if r["event"] == "dispatched"]
+        closed = sum(r["event"] == "not_created" for r in rows)
+        return sent[-1] if len(sent) > closed else None
+
+    def _effect(self, row: sqlite3.Row) -> Effect:
+        """What the writer holds for *row*, where none found after a create that may have made
+        a draft is not taken as none made (a remote draft may not be visible yet)."""
+        effect = self.writer.find(
+            row["request_id"], row["action_hash"], json.loads(row["action_json"])
+        )
+        if (
+            effect.state == "absent"
+            and not self.writer.absence_is_final
+            and self._dispatch_open(row["request_id"])
+        ):
+            return Effect(
+                "unknown",
+                why="a create was sent and its outcome is not known; no draft of this"
+                " request is visible yet",
+            )
+        return effect
+
     def reconcile(self) -> dict[str, int]:
         """At start: remove a killed writer's temporary files and settle every 'claimed' request
-        from the outbox, writing nothing (a request with no draft stays 'claimed')."""
-        if self.outbox is None:
+        from the writer, writing nothing (a request with no draft stays 'claimed')."""
+        if self.writer is None:
             return {}
-        counts = {"swept": self.outbox.sweep()}
+        counts = {"swept": self.writer.sweep()}
         claimed = self.db.execute(
             "SELECT * FROM requests WHERE state='claimed'"
         ).fetchall()
@@ -785,14 +902,20 @@ class Executor:
         }
 
     def _evidence(self, row: sqlite3.Row) -> dict[str, Any]:
-        """What the outbox holds now for a request whose outcome is open, read only."""
+        """What the writer holds now for a request whose outcome is open, read only."""
         if (
             row["state"] not in ("claimed", "reconciliation_required")
-            or self.outbox is None
+            or self.writer is None
         ):
             return {}
-        effect = self.outbox.find(row["request_id"], row["action_hash"])
-        return {"evidence": {"outbox": effect.state, "why": effect.why}}
+        effect = self._effect(row)
+        return {
+            "evidence": {
+                "outbox": effect.state,
+                "why": effect.why,
+                "writer": self.writer.name,
+            }
+        }
 
     def _reconcile_request(
         self, req: protocol.Reconcile, peer_uid: int
@@ -809,15 +932,32 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
-        if row["state"] != "reconciliation_required" or self.outbox is None:
+        if row["state"] != "reconciliation_required" or self.writer is None:
             return self._refuse(
                 req.request_id,
                 peer_uid,
                 "not_unresolved",
                 f"nothing to reconcile ({self._closed(row)})",
             )
-        effect = self.outbox.find(req.request_id, row["action_hash"])
-        evidence = {"outbox": effect.state, "why": effect.why}
+        effect = self.writer.find(
+            req.request_id, row["action_hash"], json.loads(row["action_json"])
+        )
+        sent = self._dispatch_open(req.request_id)
+        if (
+            effect.state == "absent"
+            and sent
+            and store.now_utc() < datetime.fromisoformat(sent) + self.writer.settle
+        ):
+            effect = Effect(
+                "unknown",
+                why=f"no draft visible yet; a create was sent at {sent} and one may still"
+                f" appear: reconcile again after {self.writer.settle} has passed",
+            )
+        evidence = {
+            "outbox": effect.state,
+            "why": effect.why,
+            "writer": self.writer.name,
+        }
         by = f"reconciled by {req.operator}"
         if effect.state == "valid":
             store.set_state(

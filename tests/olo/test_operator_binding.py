@@ -146,6 +146,7 @@ def test_status_shows_the_outbox_evidence(world: World) -> None:
     assert st["evidence"] == {
         "outbox": "invalid",
         "why": "the draft is not complete JSON (21 bytes)",
+        "writer": "local",
     }
 
 
@@ -209,6 +210,6 @@ def test_the_executor_never_writes_while_reconciling(world: World, monkeypatch) 
     def no_write(*args, **kwargs):
         raise AssertionError("reconcile wrote a draft")
 
-    monkeypatch.setattr(world.ex.outbox, "create", no_write)
+    monkeypatch.setattr(world.ex.writer, "create", no_write)
     assert _reconcile(world, rid)["state"] == "refused"
     assert not os.listdir(world.outbox)
