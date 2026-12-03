@@ -197,10 +197,11 @@ def test_the_trusted_interpreter_imports_only_root_owned_code(clean: Box) -> Non
     assert r.returncode == 0, r.stderr[-3000:]
     seen = json.loads(r.stdout.strip().splitlines()[-1])
     stdlib = os.path.dirname(os.__file__)
+    app = os.path.realpath(
+        clean.install / "app"
+    )  # the release the install's link names
     for f in seen["files"]:
-        assert f.startswith(str(clean.install / "app") + "/") or f.startswith(
-            os.path.realpath(stdlib)
-        ), f
+        assert f.startswith(app + "/") or f.startswith(os.path.realpath(stdlib)), f
     assert seen["probe"] is False and seen["flags"] == [1, 1]
     assert seen["meta_path"] == ["BuiltinImporter", "FrozenImporter", "PathFinder"]
     assert seen["executable"] == str(clean.trusted_python)
@@ -316,4 +317,207 @@ def test_the_trusted_start_refuses_a_code_copy_it_cannot_trust(clean: Box) -> No
     )  # handed to the attacker
     r = clean.as_owner(str(hermes), "olo", "status")
     assert r.returncode != 0 and "refusing to run untrusted code" in r.stderr
+    assert clean.ran() == {}
+
+
+# ── Independent audit N2: a path is trusted as it is, not as it resolves ─────
+
+
+def test_the_installer_refuses_a_root_owned_target_reached_through_the_attackers_link(
+    box: Box,
+) -> None:
+    """Before the fix the check resolved the link first and judged only its target."""
+    from olo.executor import install
+
+    link = box.evil / "python3"
+    link.symlink_to(box.venv / "bin" / "python")
+    os.lchown(link, box.agent.pw_uid, box.agent.pw_gid)
+    site = box.evil / "site"
+    site.symlink_to(box.site_dirs[0])
+    os.lchown(site, box.agent.pw_uid, box.agent.pw_gid)
+    for python, site_dirs in ((str(link), box.site_dirs), (box.python, [str(site)])):
+        with pytest.raises(ValueError, match="refusing an interpreter"):
+            install.install_app(
+                box.base / "through-link",
+                python=python,
+                source=box.base / "staged",
+                site_dirs=site_dirs,
+            )
+
+
+def test_the_installer_refuses_a_path_someone_else_could_create_later(box: Box) -> None:
+    """Before the fix a path that did not exist yet was trusted unchecked."""
+    from olo.executor import install
+
+    for later in (box.evil / "site-later", Path("/tmp/olo-site-later")):
+        with pytest.raises(ValueError, match="does not exist|belongs to uid"):
+            install.install_app(
+                box.base / "later",
+                python=box.python,
+                source=box.base / "staged",
+                site_dirs=[*box.site_dirs, str(later)],
+            )
+
+
+def test_the_trusted_start_refuses_an_interpreter_named_through_the_attackers_link(
+    clean: Box,
+) -> None:
+    link = clean.evil / "python-run"
+    link.symlink_to(clean.venv / "bin" / "python")
+    os.lchown(link, clean.agent.pw_uid, clean.agent.pw_gid)
+    boot = clean.install / "bin" / "olo-boot.py"
+    r = clean.as_owner(str(link), "-I", "-S", str(boot), "python", "-c", "print('ran')")
+    assert r.returncode != 0 and "refusing to run untrusted code" in r.stderr, r.stdout
+    assert clean.ran() == {}
+
+
+# ── Independent audit N6: an upgrade is staged, then switched in one rename ──
+
+
+def test_processes_starting_during_upgrades_always_import_a_complete_copy(
+    clean: Box,
+) -> None:
+    import threading
+
+    from olo.executor import install
+
+    dest = clean.base / "upgraded"
+    kw = dict(
+        python=clean.python, source=clean.base / "staged", site_dirs=clean.site_dirs
+    )
+    install.install_app(dest, **kw)
+    python3 = str(install.trusted_python(dest))
+    stop, failures, starts = threading.Event(), [], []
+
+    def start() -> None:
+        while not stop.is_set():
+            r = clean.as_owner(python3, "-c", "import olo.runner, hermes_cli.main")
+            starts.append(r.returncode)
+            if r.returncode != 0:
+                failures.append(r.stderr[-400:])
+
+    starter = threading.Thread(target=start)
+    starter.start()
+    try:
+        for _ in range(3):
+            install.install_app(dest, **kw)
+    finally:
+        stop.set()
+        starter.join(120)
+    assert len(starts) >= 3 and failures == [], failures[:3]
+    # The new copy and the one before it (processes may still run from it).
+    assert (dest / "app").is_symlink() and len(list((dest / "releases").iterdir())) == 2
+
+    # An install from before releases (a directory at app) upgrades the same way.
+    target = (dest / "app").resolve()
+    (dest / "app").unlink()
+    shutil.copytree(target, dest / "app", symlinks=True)
+    shutil.rmtree(target)
+    install.install_app(dest, **kw)
+    assert (dest / "app").is_symlink() and len(list((dest / "releases").iterdir())) == 2
+    assert clean.as_owner(python3, "-c", "import olo.runner").returncode == 0
+    assert clean.ran() == {}
+
+
+# ── Independent audit N5: the jobs as the unattended scheduler runs them ─────
+
+DUE = """
+import json, sys
+from datetime import datetime, timezone
+from cron.jobs import update_job
+update_job(sys.argv[1], {"next_run_at": datetime.now(timezone.utc).isoformat()})
+print(json.dumps(True))
+"""
+
+
+def _ingested(box: Box) -> int:
+    with sqlite3.connect(box.home / "olo" / "olo.db") as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM ingest_runs WHERE source='synthetic' AND status='succeeded'"
+        ).fetchone()[0]
+
+
+def test_the_printed_cron_instructions_pin_the_trusted_interpreter(clean: Box) -> None:
+    import shlex
+
+    setup = clean.as_owner(
+        str(clean.hermes), "olo", "setup", "--source", "synthetic", "--force"
+    )
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    [line] = [
+        ln.strip() for ln in setup.stdout.splitlines() if "hermes cron create" in ln
+    ]
+    argv = shlex.split(line)
+    assert argv[argv.index("--interpreter") + 1] == str(clean.trusted_python)
+    clean.as_owner(str(clean.hermes), "cron", "remove", "olo-synthetic")
+    made = clean.as_owner(str(clean.hermes), *argv[1:])
+    assert made.returncode == 0, made.stdout + made.stderr
+
+
+def test_the_unattended_scheduler_runs_the_jobs_inside_the_boundary_across_a_restart(
+    clean: Box,
+) -> None:
+    """``hermes cron tick`` from a systemd timer (``install.scheduler_units``), as the ledger
+    owner, with the attacker's PYTHONPATH and working directory added to the service and the
+    venv's hostile .pth files in place; the timer restarted between two unattended runs."""
+    from olo.executor import install
+
+    setup = clean.as_owner(
+        str(clean.hermes),
+        "olo",
+        "setup",
+        "--source",
+        "synthetic",
+        "--schedule",
+        "--force",
+    )
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    listed = clean.as_owner(
+        str(clean.trusted_python),
+        "-c",
+        "import json; from cron.jobs import list_jobs; print(json.dumps(list_jobs()))",
+    )
+    [job] = [
+        j
+        for j in json.loads(listed.stdout.splitlines()[-1])
+        if j["name"] == "olo-synthetic"
+    ]
+    assert job["interpreter"] == str(clean.trusted_python)
+
+    units = install.scheduler_units(
+        clean.install, clean.owner.pw_name, clean.home, every="2s"
+    )
+    hostile = (
+        f"Environment=PYTHONPATH={clean.evil}:{clean.checkout}\n"
+        f"WorkingDirectory={clean.evil}\n"
+    )
+    unit_dir = Path("/etc/systemd/system")
+    service, timer = sorted(units)  # .service, .timer
+    try:
+        (unit_dir / service).write_text(units[service] + hostile)
+        (unit_dir / timer).write_text(units[timer])
+        assert run(["systemctl", "daemon-reload"]).returncode == 0
+        for restart in (False, True):
+            if restart:
+                assert run(["systemctl", "restart", timer]).returncode == 0
+            else:
+                assert run(["systemctl", "start", timer]).returncode == 0
+            before = _ingested(clean)
+            due = clean.as_owner(str(clean.trusted_python), "-c", DUE, job["id"])
+            assert due.returncode == 0, due.stderr
+            wait_until(
+                lambda: _ingested(clean) > before,
+                timeout=120,
+                what="the timer's tick runs the due job",
+            )
+        shown = run(
+            ["systemctl", "show", service, "-p", "User", "-p", "ExecMainStatus"]
+        )
+        assert f"User={clean.owner.pw_name}" in shown.stdout, shown.stdout
+    finally:
+        run(["systemctl", "stop", timer, service])
+        for name in units:
+            (unit_dir / name).unlink(missing_ok=True)
+        run(["systemctl", "daemon-reload"])
+        run(["systemctl", "reset-failed", service])
     assert clean.ran() == {}

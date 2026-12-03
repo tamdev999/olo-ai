@@ -101,9 +101,10 @@ _allocate_and_register() {
         # Allocate / validate port, then immediately write the registry —
         # all within the same lock.  Values reach Python as arguments, never as
         # source text (audit V11: a quote in the registry or HINDSIGHT_PORT was code).
-        "${_PYTHON:-python3}" - "$REGISTRY_FILE" "${HINDSIGHT_PORT:-}" "$BUSINESS_ID" \
+        # -I: no module from the working directory, PYTHONPATH or user site (task 4 P5).
+        "${_PYTHON:-python3}" -I - "$REGISTRY_FILE" "${HINDSIGHT_PORT:-}" "$BUSINESS_ID" \
             "$BANK_ID" <<'PYEOF'
-import json, pathlib, socket, sys
+import json, os, pathlib, socket, sys, tempfile
 
 reg_path = pathlib.Path(sys.argv[1])
 requested, biz_id, bank_id = sys.argv[2:5]
@@ -152,10 +153,25 @@ else:
                 print('ERROR: no free ports available', file=sys.stderr)
                 sys.exit(1)
 
-# Write the registry entry atomically (still inside the flock)
+# Write the registry entry atomically (still inside the flock): a crash mid-write leaves the
+# old registry, never a truncated one the next run refuses (or other businesses' ports lost).
 reg[biz_id] = {"port": port, "bank_id": bank_id}
 reg_path.parent.mkdir(parents=True, exist_ok=True)
-reg_path.write_text(json.dumps(reg, indent=2))
+fd, tmp = tempfile.mkstemp(prefix=f".{reg_path.name}.", dir=reg_path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(reg, indent=2))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, reg_path)
+except BaseException:
+    os.unlink(tmp)
+    raise
+dir_fd = os.open(reg_path.parent, os.O_RDONLY)
+try:
+    os.fsync(dir_fd)
+finally:
+    os.close(dir_fd)
 print(port)
 PYEOF
     ) 9>"${REGISTRY_LOCK}"
@@ -181,8 +197,11 @@ chmod 700 "${BUSINESS_HOME}"
 # ── Create venv (shared across businesses; pinned) ───────────────────────────
 if [[ ! -d "$VENV" ]]; then
     echo "[setup] Creating Hindsight venv at $VENV (using $_PYTHON)"
-    "$_PYTHON" -m venv "$VENV"
+    "$_PYTHON" -I -m venv "$VENV"
 fi
+# A venv, registry or lock an earlier version made before umask 077 is the owner's alone too
+# (the venv sits in the ledger's directory, which the ledger group can read).
+chmod -R go-rwx "$VENV" "$REGISTRY_FILE" "$REGISTRY_LOCK"
 
 # ── Install hindsight-api-slim from pinned fork SHA ──────────────────────────
 if HOME="${BUSINESS_HOME}" "$VENV/bin/pip" show hindsight-api-slim &>/dev/null; then
@@ -291,7 +310,7 @@ fi
 #   unauthenticated requests.
 TENANT_EXTENSION="hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
 ENV_FILE="${BUSINESS_HOME}/.env"
-BUSINESS_API_KEY=$("$_PYTHON" -c "import secrets; print(secrets.token_hex(32))")
+BUSINESS_API_KEY=$("$_PYTHON" -I -c "import secrets; print(secrets.token_hex(32))")
 
 # If a key already exists (re-run), preserve it.  Earlier versions of this
 # script wrote it as HINDSIGHT_API_TENANT_EXTENSION_API_KEY, which Hindsight

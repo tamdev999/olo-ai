@@ -11,6 +11,7 @@ running systemd (the WSL test host); skipped elsewhere, and none of this is evid
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -405,9 +406,9 @@ def test_the_business_agent_cannot_alter_the_operator_command(
         cwd=evil,
     )
     assert origins.returncode == 0, origins.stderr
-    assert all(
-        p.startswith(str(biz.root / "code") + "/") for p in json.loads(origins.stdout)
-    )
+    # <root>/code is the link to the active release (task 4 N6); boot imports its real path.
+    release = os.path.realpath(biz.root / "code")
+    assert all(p.startswith(release + "/") for p in json.loads(origins.stdout))
 
 
 # ── The ledger owner runs from a root-owned install ───────────────────────────────────────────
@@ -421,7 +422,8 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
     hermes = install.install_app(
         rig.base / "trusted", python=sys.executable, source=stage_source(biz.source)
     )
-    app = rig.base / "trusted" / "app"
+    # The link to the active release (task 4 N6); boot imports its real path.
+    app = Path(os.path.realpath(rig.base / "trusted" / "app"))
     owner_env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(biz.owner_home),

@@ -81,3 +81,132 @@ def test_a_deliberate_change_to_the_saved_list_is_reported_not_overwritten(
     check = _run(["olo", "agent-profile"], home)
     assert check.returncode == 1 and "NOT RESTRICTED" in check.stdout
     assert "disabled_toolsets" not in (_config(home).get("agent") or {})
+
+
+# ── The first agent session after the update (independent audit N4) ──────────
+#
+# The CLI reads its configuration before it imports the tool registry that loads plugins, so the
+# audit asked whether the first session after an update is built from the denylist as it was.
+# On this Hermes a ``hermes chat`` turn runs in the gateway process, and a cron job in the cron
+# worker, each of which loads plugins before reading the configuration a session is built from:
+# the first session is restricted (also with plugin loading slowed by 4 s, measured outside this
+# suite).  These tests hold that order on both paths.  What was broken (reproduced on c5ed2b21):
+# a business profile restricted before the record of known toolsets existed has no record, and
+# ``reapply_if_stale`` did nothing there, so an update's toolsets were offered indefinitely.
+#
+# The update is simulated with every toolset that carries ``read_file`` (a tool several toolsets
+# share, so removing one alone changes nothing), after any cron job is created: the session under
+# test is in the first Hermes process to load plugins afterwards.
+
+_TOOL = "read_file"
+
+
+@pytest.fixture()
+def llm():
+    from tests.fakes.fake_llm_provider import FakeLLMServer
+
+    with FakeLLMServer(default_text="fine") as server:
+        yield server
+
+
+def _home(tmp_path: Path, llm, *, business: bool) -> Path:
+    from tests.fakes.fake_llm_provider import write_hermes_home
+
+    h = write_hermes_home(
+        tmp_path / ("biz" if business else "dev"),
+        llm.base_url,
+        extra_config="plugins:\n  enabled:\n  - olo\n",
+    )
+    _install_plugin(h, _repo_root())
+    if business:
+        setup = _run(["olo", "setup", "--source", "synthetic"], h)
+        assert setup.returncode == 0, setup.stdout + setup.stderr
+    return h
+
+
+def _update(h: Path, *, record: str) -> set[str]:
+    """Simulate an update that added every toolset carrying ``_TOOL``; *record*: "updated" (the
+    record lacks them, as after a real update) or "missing" (a profile set up before it)."""
+    import hermes_yaml as yaml
+    from toolsets import resolve_toolset
+
+    cfg = _config(h)
+    group = {
+        n for n in cfg["agent"]["disabled_toolsets"] if _TOOL in resolve_toolset(n)
+    }
+    assert group
+    cfg["agent"]["disabled_toolsets"] = sorted(
+        set(cfg["agent"]["disabled_toolsets"]) - group
+    )
+    (h / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    path = h / "olo_private" / "agent_toolsets.json"
+    if record == "missing":
+        path.unlink()
+    else:
+        path.write_text(json.dumps(sorted(set(json.loads(path.read_text())) - group)))
+    return group
+
+
+def _offered(requests: list[dict]) -> set[str]:
+    return {t["function"]["name"] for r in requests for t in r.get("tools") or []}
+
+
+def _first_session(h: Path, llm, entry: str, job: str = "") -> set[str]:
+    """The tools the first session offers: a one-shot chat (its turn runs in the gateway, which
+    also fires scheduled agent jobs), or ``hermes cron run`` (the job runs in a cron worker)."""
+    before = len(llm.main_requests())
+    args = ["chat", "-q", "hello", "-Q"] if entry == "chat" else ["cron", "run", job]
+    r = _run(args, h, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    llm.wait_for_requests(before + 1, timeout=120)
+    return _offered(llm.main_requests()[before:])
+
+
+def _cron_job(h: Path) -> str:
+    made = _run(
+        [
+            "cron",
+            "create",
+            "every 1h",
+            "say hello",
+            "--name",
+            "n4",
+            "--deliver",
+            "local",
+        ],
+        h,
+    )
+    assert made.returncode == 0, made.stdout + made.stderr
+    jobs = json.loads((h / "cron" / "jobs.json").read_text())
+    return (jobs["jobs"] if isinstance(jobs, dict) else jobs)[0]["id"]
+
+
+@pytest.mark.parametrize("entry", ["chat", "cron"])
+@pytest.mark.parametrize("record", ["updated", "missing"])
+def test_the_first_session_after_an_update_is_offered_only_olo_tools(
+    tmp_path, llm, entry, record
+) -> None:
+    from olo.agent_profile import ALLOWED_TOOLS
+
+    h = _home(tmp_path, llm, business=True)
+    job = _cron_job(h) if entry == "cron" else ""
+    group = _update(h, record=record)
+    first = _first_session(h, llm, entry, job)
+    assert first and first <= ALLOWED_TOOLS, sorted(first - ALLOWED_TOOLS)
+    assert group <= set(_config(h)["agent"]["disabled_toolsets"])
+    assert (h / "olo_private" / "agent_toolsets.json").is_file()
+    check = _run(["olo", "agent-profile"], h)
+    assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_the_update_check_leaves_a_trusted_profile_alone(tmp_path, llm) -> None:
+    """A profile with no Olo ledger keeps its own tool choice: nothing is denied or recorded."""
+    import hermes_yaml as yaml
+
+    h = _home(tmp_path, llm, business=False)
+    cfg = _config(h)
+    cfg.setdefault("agent", {})["disabled_toolsets"] = ["tts"]
+    (h / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert _TOOL in _first_session(h, llm, "chat")
+    assert _config(h)["agent"]["disabled_toolsets"] == ["tts"]
+    assert not (h / "olo_private").exists()

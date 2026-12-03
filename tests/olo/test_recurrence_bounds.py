@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 import tracemalloc
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -25,7 +25,7 @@ from olo.calendar_commitments import event_key
 from olo import recurrence
 from olo.recurrence import read_series
 from tests.olo import google_series_shapes as shapes
-from tests.olo.test_calendar_commitments import calendar
+from tests.olo.test_calendar_commitments import calendar, event
 from tests.olo import test_recurring_commitments as recurring
 from tests.olo.test_recurring_commitments import (
     _series,
@@ -230,3 +230,107 @@ def test_a_window_past_the_horizon_is_reported_as_cut() -> None:
 )
 def test_a_malformed_part_is_refused_never_silently_replaced(rule) -> None:
     assert read_series({"start": NY, "recurrence": [rule]}).error
+
+
+# ── Independent audit N3: many rules, and Google's "every weekday" ───────────
+
+
+def _lines_series(cal, lines: list[str], sid: str) -> str:
+    cal.put(
+        event(
+            sid,
+            "2026-10-01",
+            updated="2026-11-20T10:00:00.000Z",
+            organiser_self=False,
+            guests=((shapes.CUSTOMER, "accepted"),),
+            start=NY,
+            end=NY,
+            recurrence=lines,
+        )
+    )
+    return event_key("primary", sid)
+
+
+def test_many_rules_in_one_series_are_refused_before_any_walk(tmp_path) -> None:
+    """Before: forty open daily rules were read, and listing the series' last occurrence
+    walked each of them to its end (2.5 s for one call, on every read of the customer)."""
+    many = ["RRULE:FREQ=DAILY;UNTIL=21251231T000000Z"] * 40
+    began = time.perf_counter()
+    assert (
+        "more than 2 RRULE lines"
+        in read_series({"start": NY, "recurrence": many}).error
+    )
+    assert time.perf_counter() - began < 2
+    with calendar(tmp_path) as cal:
+        bad = _lines_series(cal, many, "many0series0shape00000xyz")
+        good = _series(
+            cal,
+            rule=GOOD,
+            start=NY,
+            sid="good0series0shape00000xyz",
+            updated="2026-11-20T10:05:00.000Z",
+        )
+        began = time.perf_counter()
+        cal.run()
+        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
+        took = time.perf_counter() - began
+    rec = series_entry(b, bad)["recurrence"]
+    assert (
+        rec["coverage"] == "unsupported_rule" and "RRULE lines" in rec["coverage_note"]
+    )
+    assert {s["key"] for s in b["schedule"]["in_force"]} == {good}
+    assert took < 2, took
+
+
+def test_the_rules_a_series_may_have_are_walked_within_the_bound() -> None:
+    two = ["RRULE:FREQ=DAILY;UNTIL=21251231T000000Z", "RRULE:FREQ=WEEKLY;BYDAY=SA,SU"]
+    series = read_series({"start": NY, "recurrence": two})
+    assert not series.error
+    began = time.perf_counter()
+    series.last()
+    series.includes("2125-12-30T14:00:00Z")
+    assert time.perf_counter() - began < 2
+    dates = [
+        "EXDATE;TZID=America/New_York:"
+        + ",".join(
+            f"2027{m:02d}{d:02d}T090000" for m in range(1, 13) for d in range(1, 29)
+        )
+    ]
+    assert not read_series(
+        {"start": NY, "recurrence": ["RRULE:FREQ=DAILY", *dates]}
+    ).error
+    too_many = dates * 4  # 1,344 values
+    assert (
+        "RDATE/EXDATE values"
+        in read_series(
+            {"start": NY, "recurrence": ["RRULE:FREQ=DAILY", *too_many]}
+        ).error
+    )
+
+
+def test_every_weekday_is_read_again(tmp_path) -> None:
+    """Google's "every weekday" (FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR) was refused by audit task 1;
+    a daily rule with weekdays walks every day, so every week has an occurrence."""
+    rule = "RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;COUNT=10"
+    with calendar(tmp_path) as cal:
+        key = _series(cal, rule=rule, start=NY, sid="week0days0shape000000xyz")
+        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
+    rec = series_entry(b, key)["recurrence"]
+    assert rec["coverage"] == "complete", rec
+    days = [date.fromisoformat(o["original_start"][:10]) for o in rec["occurrences"]]
+    assert len(days) == 10 and all(d.weekday() < 5 for d in days), days
+    assert days[0] == date(2026, 12, 7) and days[-1] == date(2026, 12, 18)
+    assert rec["last_start"].startswith("2026-12-18T09:00")
+
+
+@pytest.mark.parametrize(
+    "rule, why",
+    [
+        ("RRULE:FREQ=DAILY;BOGUS", "cannot be read"),
+        ("RRULE:FREQ=DAILY;FREQ=WEEKLY", "more than once"),
+        ("RRULE:FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU", "with FREQ=DAILY and an INTERVAL"),
+        ("RRULE;X-NAME=1:FREQ=DAILY", "with parameters"),
+    ],
+)
+def test_syntax_olo_does_not_read_is_refused_with_its_reason(rule, why) -> None:
+    assert why in read_series({"start": NY, "recurrence": [rule]}).error

@@ -51,15 +51,27 @@ def home(tmp_path, monkeypatch):
     plugins._reset_plugin_managers_for_tests()
 
 
-def _profile(home: Path, extra: dict | None = None) -> None:
-    """The installed profile's config (plugins only), offline, merged with *extra*."""
+def _profile(home: Path, extra: dict | None = None, *, recorded: bool = True) -> None:
+    """The installed profile's config (plugins only), offline, merged with *extra*.
+
+    *recorded*: Olo's record of the toolsets that existed when its restriction was applied is
+    present, as after ``hermes olo setup``, so this config is a restriction weakened by hand,
+    which the plugin leaves for ``hermes olo agent-profile`` to report.  Without the record the
+    plugin applies the whole restriction when it loads (audit N4)."""
     import hermes_yaml as yaml
     from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from toolsets import TOOLSETS
     config = {"plugins": {"enabled": ["olo"]},
               **yaml.safe_load(OFFLINE_CONFIG), **yaml.safe_load(NO_BACKGROUND_REVIEW)}
     for key, section in (extra or {}).items():
         config[key] = {**config.get(key, {}), **section}
     (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    record = home / "olo_private" / "agent_toolsets.json"
+    if recorded:
+        record.parent.mkdir(mode=0o700, exist_ok=True)
+        record.write_text(json.dumps(sorted(TOOLSETS)), encoding="utf-8")
+    else:
+        record.unlink(missing_ok=True)
 
 
 def _session(home: Path, base_url: str, sid: str, text: str) -> None:

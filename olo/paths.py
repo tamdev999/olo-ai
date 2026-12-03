@@ -76,10 +76,25 @@ def private_dir(*parts: str) -> Path:
     return path
 
 
+#: Under the owner's Hermes home: ``operator_secrets_path``.
+OPERATOR_SECRETS = ("olo_private", "operators.db")
+
+
 def operator_secrets_path() -> Path:
     """The ledger owner's store of operator passphrase verifiers and grants (``olo.operator``):
     owner-only, outside the ledger the business agent's group reads (independent audit V9)."""
-    return private_dir("olo_private") / "operators.db"
+    return private_dir(OPERATOR_SECRETS[0]) / OPERATOR_SECRETS[1]
+
+
+def secrets_pending_marker(db: Path) -> Path:
+    """Present while operator secrets an older Olo kept in the ledger *db* may still be in its
+    files (``olo.operator.attach_secrets``): until it goes, the files stay the owner's alone."""
+    return Path(f"{db}-secrets-pending")
+
+
+def ledger_files(db: Path) -> tuple[Path, ...]:
+    """The database and every journal SQLite keeps beside it."""
+    return (db, *(Path(f"{db}{s}") for s in ("-wal", "-shm", "-journal")))
 
 
 def db_path() -> Path:

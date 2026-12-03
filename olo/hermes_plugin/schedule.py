@@ -21,7 +21,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-__all__ = ["SUPERVISOR_SCHEDULE", "ensure_job", "shim_source", "supervisor_job_name",
+__all__ = ["SUPERVISOR_SCHEDULE", "code_root", "ensure_job", "shim_source", "supervisor_job_name",
            "supervisor_shim_name"]
 
 SUPERVISOR_SCHEDULE = "every 1m"
@@ -49,11 +49,22 @@ import hermes_constants as _hc
 import olo as _olo
 
 for _mod in (_olo, _hc):
-    _where = os.path.abspath(_mod.__file__)
-    if not _where.startswith(os.path.abspath(_repo_root) + os.sep):
+    _where = os.path.realpath(_mod.__file__)
+    if not _where.startswith(os.path.realpath(_repo_root) + os.sep):
         raise SystemExit(f"olo shim: {{_mod.__name__}} imported from {{_where}}, "
                          f"not from {{_repo_root}}; re-run hermes olo setup")
 '''
+
+
+def code_root() -> str:
+    """The copy of Olo a shim pins: from a trusted install (its ``bin/python3`` is
+    ``sys.executable``), the install's ``app`` link, which an upgrade switches in one rename
+    (``olo.executor.install._release``); else the checkout this file is in."""
+    wrapper = Path(sys.executable)
+    app = wrapper.parent.parent / "app"
+    if wrapper.with_name("olo-boot.py").is_file() and app.is_dir():
+        return str(app)
+    return str(Path(__file__).parent.parent.parent)
 
 
 def shim_source(repo_root: str, body: str) -> str:

@@ -15,10 +15,12 @@ dates (RFC 5545), and ``UNTIL`` ends the series inclusively.
 
 Anything this module cannot read with certainty is refused with a reason,
 never approximated: a line other than RRULE/EXDATE/RDATE, a frequency below
-a day or a BYHOUR/BYMINUTE/BYSECOND part, COUNT together with UNTIL, a COUNT
-above ``MAX_COUNT`` or not reached within ``HORIZON``, an unknown time zone
-(Google always names one for a recurring event), a value dateutil rejects,
-or more occurrences in a window than ``MAX_OCCURRENCES``.
+a day or a BYHOUR/BYMINUTE/BYSECOND part, an RRULE part Olo does not read or
+names twice, COUNT together with UNTIL, a COUNT above ``MAX_COUNT`` or not
+reached within ``HORIZON``, more than ``MAX_RRULES`` RRULE lines or
+``MAX_DATES`` RDATE/EXDATE values, an unknown time zone (Google always names
+one for a recurring event), a value dateutil rejects, or more occurrences in a
+window than ``MAX_OCCURRENCES``.
 
 Every walk is bounded (independent audit V6: the rule is a customer's
 calendar data).  dateutil walks a rule from its start, period by period,
@@ -27,7 +29,9 @@ walk every RRULE is given an end no later than ``HORIZON`` after the series
 starts: COUNT becomes the UNTIL of its last occurrence, and an open or more
 distant end becomes the horizon.  With at most one occurrence a day, no walk
 takes more than about 36,500 steps, and none keeps the occurrences it passes.
-A series still going at the horizon is reported as cut there.
+A series still going at the horizon is reported as cut there.  A series has
+at most ``MAX_RRULES`` rules (independent audit N3: forty rules made one
+``last()`` take 2.5 s), so every walk of it costs at most that many such walks.
 """
 from __future__ import annotations
 
@@ -41,7 +45,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 __all__ = [
     "HORIZON",
     "MAX_COUNT",
+    "MAX_DATES",
     "MAX_OCCURRENCES",
+    "MAX_RRULES",
     "Occurrence",
     "Series",
     "occurrence_instant",
@@ -55,17 +61,22 @@ MAX_OCCURRENCES = 100
 MAX_COUNT = 1000
 #: How far after its start a series is expanded (100 years of days).
 HORIZON = timedelta(days=36525)
+#: RRULE lines read in one series (Google Calendar writes one).
+MAX_RRULES = 2
+#: RDATE and EXDATE values read in one series.
+MAX_DATES = 1000
 
 _LINE_NAMES = frozenset({"RRULE", "EXDATE", "RDATE"})
 _FREQUENCIES = frozenset({"DAILY", "WEEKLY", "MONTHLY", "YEARLY"})
 # The parts read at each frequency.  Never BYHOUR, BYMINUTE or BYSECOND (each
 # adds occurrences within a day).  A daily or weekly rule takes no limiting
-# part, so every period has an occurrence: dateutil checks UNTIL only against
-# an occurrence, and a period-by-period walk that finds none runs to the year
-# 9999 (about 2 s daily).  These are the shapes Google Calendar writes.
+# part but plain weekdays (BYDAY=MO,TU,WE,TH,FR: Google's "every weekday"), so
+# every week has an occurrence: dateutil checks UNTIL only against an
+# occurrence, and a period-by-period walk that finds none runs to the year 9999
+# (about 2 s daily).  These are the shapes Google Calendar writes.
 _BASE_PARTS = frozenset({"FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST"})
 _RRULE_PARTS = {
-    "DAILY": _BASE_PARTS,
+    "DAILY": _BASE_PARTS | {"BYDAY"},
     "WEEKLY": _BASE_PARTS | {"BYDAY"},
     "MONTHLY": _BASE_PARTS | {"BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS"},
     "YEARLY": _BASE_PARTS | {"BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "BYYEARDAY",
@@ -289,17 +300,29 @@ def _dtstart(start: dict, tz_name: str, all_day: bool) -> tuple[Optional[datetim
 
 
 def _unsupported_line(lines: tuple[str, ...]) -> str:
-    rrules = 0
+    rrules = dates = 0
     for line in lines:
         name = re.split(r"[;:]", line, maxsplit=1)[0].upper()
         if name not in _LINE_NAMES:
             return f"recurrence line {name!r} is not supported (only RRULE, EXDATE, RDATE)"
         if name != "RRULE":
+            dates += len(line.split(":", 1)[-1].split(","))
+            if dates > MAX_DATES:
+                return f"the series has more than {MAX_DATES} RDATE/EXDATE values"
             continue
         rrules += 1
-        if ":" not in line:
-            return "an RRULE line has no value"
-        parts = dict(_PART.findall(line.split(":", 1)[1].upper()))
+        if rrules > MAX_RRULES:
+            return f"the series has more than {MAX_RRULES} RRULE lines"
+        if not line[:6].upper() == "RRULE:":
+            return "an RRULE line with parameters, or with no value, is not supported"
+        fields = [f for f in line[6:].upper().split(";") if f]
+        unread = [f for f in fields if not _PART.fullmatch(f)]
+        if unread:
+            return f"the RRULE part {unread[0]!r} cannot be read"
+        names = [f.split("=", 1)[0] for f in fields]
+        if len(set(names)) != len(names):
+            return "the RRULE names a part more than once"
+        parts = dict(f.split("=", 1) for f in fields)
         freq = parts.get("FREQ")
         if freq not in _FREQUENCIES:
             return (f"recurrence frequency {freq!r} is not supported "
@@ -307,6 +330,9 @@ def _unsupported_line(lines: tuple[str, ...]) -> str:
         other = sorted(set(parts) - _RRULE_PARTS[freq])
         if other:
             return f"the RRULE part {other[0]} is not supported with FREQ={freq}"
+        if freq == "DAILY" and "BYDAY" in parts and parts.get("INTERVAL", "1") != "1":
+            # Every 7th day from a Tuesday is never a Monday: no week would have one.
+            return "the RRULE part BYDAY is not supported with FREQ=DAILY and an INTERVAL"
         if freq in ("DAILY", "WEEKLY") and not set(
                 parts.get("BYDAY", "MO").split(",")) <= _WEEKDAYS:
             # RFC 5545: a numbered BYDAY only with MONTHLY or YEARLY.

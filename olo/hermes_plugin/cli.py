@@ -359,7 +359,8 @@ def _cmd_setup(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     import os
-    repo_root = str(Path(__file__).parent.parent.parent)
+    from olo.hermes_plugin.schedule import code_root
+    repo_root = code_root()
     parts: list[str] = [repr("--source"), repr(source)]
     for k, v in options.items():
         parts += [repr("--option"), repr(f"{k}={v}")]
@@ -407,10 +408,14 @@ def _cmd_setup(args: argparse.Namespace) -> None:
             job_id, action = ensure_job(name, every, script)
             print(f"cron job {name} ({every}, {script}): {action} [{job_id}]")
         return
+    # Pinned to this interpreter as --schedule pins them: from an install, its bin/python3
+    # (independent audit N5); without it a job runs whatever python the scheduler finds.
+    import shlex
     print("Add cron jobs (or re-run with --schedule):")
     for name, every, script in jobs:
-        print(f"  hermes cron create \"{every}\" --name {name}"
-              f" --script {script} --no-agent --deliver local")
+        print(f"  hermes cron create {shlex.quote(every)} --name {shlex.quote(name)}"
+              f" --script {shlex.quote(script)} --no-agent --deliver local"
+              f" --interpreter {shlex.quote(sys.executable)}")
 
 
 # ── Google connect ─────────────────────────────────────────────────────────────

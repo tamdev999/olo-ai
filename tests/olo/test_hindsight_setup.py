@@ -98,13 +98,16 @@ class Home:
             f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
         )
 
-    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+    def run(
+        self, *args: str, cwd: Path | None = None, **env: str
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(SETUP), "biz", *args],
             capture_output=True,
             text=True,
             check=False,
             timeout=120,
+            cwd=cwd,
             env={
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(self.home),
@@ -187,6 +190,47 @@ def test_provenance_is_still_checked(home: Home) -> None:
     )
     r = home.run()
     assert r.returncode != 0 and "commit" in r.stderr
+
+
+def test_the_host_python_never_imports_from_where_setup_is_run(
+    home: Home, tmp_path
+) -> None:
+    """Task 4 P5: the host interpreter ran ``python -`` and ``python -c``, which put the working
+    directory first on ``sys.path`` (and honour ``PYTHONPATH``), so a ``json.py`` or
+    ``secrets.py`` where the owner ran setup was code run as the ledger owner."""
+    plant = tmp_path / "plant"
+    plant.mkdir()
+    for name in ("json", "secrets", "socket", "tempfile"):
+        (plant / f"{name}.py").write_text(
+            f"import pathlib; pathlib.Path({str(home.marker)!r}).write_text({name!r})\n"
+        )
+    r = home.run(cwd=plant, PYTHONPATH=str(plant))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not home.marker.exists(), home.marker.read_text()
+
+
+def test_what_an_earlier_setup_left_readable_is_made_private(home: Home) -> None:
+    """Task 4 P5: a venv, registry or lock made before ``umask 077`` (an earlier version) kept
+    its group/other access; the registry's other entries survive the rewrite."""
+    other = {"other": {"port": 18800, "bank_id": "olo-other"}}
+    home.registry.write_text(json.dumps(other))
+    lock = Path(f"{home.registry}.lock")
+    lock.touch()
+    for path in (home.venv, home.venv / "bin" / "pip", home.registry, lock):
+        path.chmod(0o755 if path.is_dir() or path.name == "pip" else 0o644)
+    r = home.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    loose = [
+        str(p)
+        for p in (home.venv, *home.venv.rglob("*"), home.registry, lock)
+        if not p.is_symlink() and stat.S_IMODE(p.lstat().st_mode) & 0o077
+    ]
+    assert loose == []
+    reg = json.loads(home.registry.read_text())
+    assert reg["other"] == other["other"] and reg["biz"]["bank_id"] == "olo-biz"
+    assert [
+        p.name for p in home.registry.parent.glob(".hindsight_port_registry.json.*")
+    ] == []
 
 
 def test_the_script_is_not_world_runnable_by_accident() -> None:

@@ -37,22 +37,52 @@ _FLAGS = frozenset({"-u", "-B", "-E", "-s", "-I", "-S", "-O", "-OO", "-q", "-b",
 
 
 def untrusted(path):
-    """Why *path* (or an ancestor) could be replaced by someone other than root, or []."""
+    """Why *path* could be replaced by someone other than root, or [] (independent audit N2).
+
+    Every component from ``/`` down is checked as it is (``lstat``): a symbolic link must
+    be root's (in a sticky directory its owner may replace it), then what it points to is
+    walked the same way, ``..`` included.  A component that does not exist ends the walk:
+    whoever can write the directory it would be created in could create it, so that
+    directory must be root's alone, sticky or not."""
     found = []
-    here = os.path.realpath(path)
-    if not os.path.exists(here):
-        return found
-    while True:
-        st = os.stat(here)
-        sticky = stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
-        if st.st_uid != 0:
-            found.append(f"{here} belongs to uid {st.st_uid}")
-        elif st.st_mode & 0o022 and not sticky:
-            found.append(f"{here} is writable by group or others")
-        parent = os.path.dirname(here)
-        if parent == here:
+    pending = [c for c in os.path.join(os.getcwd(), path).split("/") if c]
+    here, links = "/", 0
+    found += _replaceable("/", os.lstat("/"))
+    while pending:
+        name = pending.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            here = os.path.dirname(here)
+            continue
+        nxt = os.path.join(here, name)
+        try:
+            st = os.lstat(nxt)
+        except (FileNotFoundError, NotADirectoryError):
+            if os.lstat(here).st_mode & 0o022:
+                found.append(f"{nxt} does not exist and {here} lets others create it")
             return found
-        here = parent
+        found += _replaceable(nxt, st)
+        if not stat.S_ISLNK(st.st_mode):
+            here = nxt
+            continue
+        links += 1
+        if links > 40:
+            return [*found, f"{path}: too many symbolic links"]
+        target = os.readlink(nxt)
+        pending[:0] = [c for c in target.split("/") if c]
+        if target.startswith("/"):
+            here = "/"
+    return found
+
+
+def _replaceable(path, st):
+    if st.st_uid != 0:
+        return [f"{path} belongs to uid {st.st_uid}"]
+    sticky = stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
+    if st.st_mode & 0o022 and not sticky and not stat.S_ISLNK(st.st_mode):
+        return [f"{path} is writable by group or others"]
+    return []
 
 
 def _python(args):
@@ -104,11 +134,15 @@ def main():
         raise SystemExit("olo-boot: run with python -I -S")
     stdlib = [p for p in sys.path if p]
     sys.path[:] = [TRUSTED[0], *stdlib, *TRUSTED[1:]]
-    problems = [p for d in [sys.executable, *sys.path] for p in untrusted(d)]
+    checked = [__file__, sys.executable, PYTHON_WRAPPER, *sys.path]
+    problems = [p for d in checked if d for p in untrusted(d)]
     if problems:
         raise SystemExit(
             "olo-boot: refusing to run untrusted code: " + "; ".join(problems)
         )
+    # One release for the whole process: an upgrade switches the install's link to another
+    # (olo.executor.install._release), and parts of Hermes resolve their own paths.
+    sys.path[0] = os.path.realpath(TRUSTED[0])
     if len(sys.argv) < 2 or sys.argv[1] not in ENTRIES:
         raise SystemExit(f"olo-boot: ENTRY must be one of {', '.join(ENTRIES)}")
     if PYTHON_WRAPPER:

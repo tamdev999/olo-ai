@@ -358,7 +358,14 @@ def _possible_speakers(labels: list[_Label], start: int, end: int, one_per_line:
     if not turns:
         return set()
     turn = turns[-1]
-    return {turn.role} | {label.role for label in labels if turn.pos < label.pos < end}
+    found = [turn, *(label for label in labels if turn.pos < label.pos < end)]
+    roles = {label.role for label in found}
+    if any(label.role == "business" and not label.line_start for label in found):
+        # "Customer: I called. Agent: I confirm …" on one line is the same text whether
+        # the agent spoke or the customer said it (independent audit N7): a label inside a
+        # line may make words the customer's, never the business's.
+        roles.add("customer")
+    return roles
 
 
 def _find_speaker_for_passage(transcript: str, passage: str) -> Optional[str]:
@@ -371,7 +378,9 @@ def _find_speaker_for_passage(transcript: str, passage: str) -> Optional[str]:
     only when every reading agrees: each place it occurs, and each label that
     could end its turn before the passage does (a line holding a second
     label, or a passage crossing into the next turn).  None also when the
-    passage is not in the transcript or comes before any label.
+    passage is not in the transcript or comes before any label.  Only a line
+    that starts with ``Agent:`` makes words the business's: in a transcript
+    on one line, a customer's sentence and an agent's turn read the same.
     """
     if not passage or passage not in transcript:
         return None

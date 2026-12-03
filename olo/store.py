@@ -27,7 +27,13 @@ from typing import Optional
 
 import zlib
 
-from olo.paths import SHARED_FILE_MODE, db_path, is_shared_dir, restrict_dir
+from olo.paths import (
+    SHARED_FILE_MODE,
+    db_path,
+    is_shared_dir,
+    restrict_dir,
+    secrets_pending_marker,
+)
 from olo.signals import (
     NormalizedSignal, ContentBlob,
     MAX_BATCH_BLOB_BYTES,
@@ -158,8 +164,13 @@ def connect(path: Optional[Path] = None) -> sqlite3.Connection:
 
     # Set file permissions after creation.  SQLite gives the -wal and -shm files the
     # database's own mode whatever the umask, so they follow (test_ledger_secrets.py).
+    # Never reopened to the group while older operator secrets may be in the files.
     if os.name != "nt":
-        wanted = SHARED_FILE_MODE if shared else 0o600
+        wanted = (
+            SHARED_FILE_MODE
+            if shared and not secrets_pending_marker(db).exists()
+            else 0o600
+        )
         if _stat.S_IMODE(db.stat().st_mode) != wanted:
             os.chmod(str(db), wanted)
 

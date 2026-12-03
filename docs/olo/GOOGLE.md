@@ -112,6 +112,11 @@ hermes cron create "every 15m" --name olo-gcal-acme \
     --script olo_monitor_gcal_acme.py --no-agent --deliver local
 ```
 
+With the root-owned install (`docs/olo/m4/ACTION_BOUNDARY.md` §6), run these through
+`<dir>/bin/hermes` and add `--interpreter <dir>/bin/python3`, so the job runs the protected
+interpreter rather than whichever `python3` the scheduler finds. `hermes olo setup` prints
+the command with it when it cannot create the job itself.
+
 **`hermes cron run <id>` is synchronous.** It executes the job immediately, prints
 `Ran now: succeeded.` or `Ran now: failed.`, and returns exit code 0 (success) or 1 (failure).
 There is no need to call `cron tick` after `cron run`.

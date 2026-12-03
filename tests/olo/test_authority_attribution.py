@@ -8,6 +8,14 @@ Before the fix:
 - in a call transcript, ``agent:`` anywhere ("the travel agent: confirmed …") started an Agent
   turn, and a phrase said twice was attributed to whoever said it first.
 
+Independent audit N7 (reproduced on c5ed2b21):
+- ``<div id=divRplyFwdMsg>`` (Outlook's quote container, its attribute unquoted) was not seen as
+  a quote, so the quoted customer's confirmation came out as the business's words;
+- "Customer: I called yesterday. Agent: I confirm …" on one line made the second sentence the
+  business's.  On one line that text is the same whether the agent spoke or the customer said
+  it, so only a line starting with ``Agent:`` gives words to the business now: a one-line
+  transcript's agent confirmation is no longer recorded (refused as unattributable).
+
 Each case runs the real worker (``run_source``): signal content, extraction with a scripted model
 reply, then the ledger.  The model is told to find a business commitment in the customer's words;
 the pipeline must refuse to record one.
@@ -126,6 +134,17 @@ def _sent_html(html: str) -> NormalizedSignal:
         f'Thanks.<BLOCKQUOTE style="x"><div>a</div><blockquote>b</blockquote>{CONFIRM}.</BLOCKQUOTE>',
         '<div dir="ltr">Thanks.</div><div class="gmail_quote"><blockquote class="gmail_quote">'
         f"<blockquote>b</blockquote>{CONFIRM}.</blockquote></div>",
+        # N7: quote containers with unquoted or spaced attribute values.
+        f"Thanks, checking.<div id=divRplyFwdMsg>Alice wrote: {CONFIRM}.</div>",
+        f"Thanks.<div class=gmail_quote>On Mon Alice wrote: {CONFIRM}.</div>",
+        f"Thanks.<div ID = 'appendonsend'></div><div>Alice: {CONFIRM}.</div>",
+        f'Thanks.<hr><div id=divRplyFwdMsg dir="ltr"><b>From:</b> Alice</div><div>{CONFIRM}.</div>',
+        # Outlook desktop (Word HTML): no container, a header block in the text.
+        '<div class=WordSection1><p class=MsoNormal>Thanks.</p><div style="border:none;'
+        'border-top:solid #E1E1E1 1.0pt"><p class=MsoNormal><b>From:</b> Alice Smith '
+        "&lt;alice@customer.test&gt;<br><b>Sent:</b> Monday, June 15, 2026 9:00 AM<br>"
+        "<b>To:</b> Owner<br><b>Subject:</b> ORD-9</p></div>"
+        f"<p class=MsoNormal>{CONFIRM}.</p></div>",
     ],
 )
 def test_quoted_customer_text_never_becomes_a_business_confirmation(
@@ -147,6 +166,17 @@ def test_the_business_confirmation_above_the_quote_is_still_recorded(tmp_path) -
         (v["actor_role"], v["is_confirmed"], v["confirmed_date"])
         for v in seen["versions"]
     ] == [("business", 1, "2026-07-01")]
+
+
+def test_the_confirmation_above_an_unquoted_outlook_container_is_still_recorded(
+    tmp_path,
+) -> None:
+    html = f"<div>{CONFIRM}.</div><div id=divRplyFwdMsg>Alice wrote: can you do July?</div>"
+    seen = _run(tmp_path, _sent_html(html), {CONFIRM: CONFIRM_REPLY})
+    assert seen["outcome"] == "applied"
+    assert [(v["actor_role"], v["is_confirmed"]) for v in seen["versions"]] == [
+        ("business", 1)
+    ]
 
 
 def test_a_confirmation_written_below_a_quote_is_not_taken_as_authored(
@@ -191,6 +221,11 @@ def _call(transcript: str, direction: str = "inbound") -> NormalizedSignal:
         f"Agent: Hello.\nCustomer: Sure. Agent: {PASSAGE}.\nAgent: Thanks.",
         # The phrase is said by both: attributing it to the first speaker is a guess.
         f"Agent: You said {PASSAGE}?\nCustomer: Yes, {PASSAGE}.",
+        # N7, Neon's reproduction: one line, the customer's words or the agent's turn.
+        f"Customer: I called yesterday. Agent: I {PASSAGE}.",
+        # The one-line forms audit task 1 still recorded: the same text either way.
+        f"Customer: When does it arrive? Agent: I {PASSAGE}. Customer: Thanks.",
+        f'Customer: "When?" Agent: I {PASSAGE}.',
     ],
 )
 def test_a_customers_words_are_never_attributed_to_the_business(
@@ -204,9 +239,9 @@ def test_a_customers_words_are_never_attributed_to_the_business(
     "transcript",
     [
         f"Customer: When does it arrive?\nAgent: I {PASSAGE}.",
-        # The single-line form the fixtures and the synthetic feeder use.
-        f"Customer: When does it arrive? Agent: I {PASSAGE}. Customer: Thanks.",
-        f'Customer: "When?" Agent: I {PASSAGE}.',
+        f"Customer: When?\r\nAgent: I {PASSAGE}.\r\nCustomer: Thanks.",
+        # One line, but the agent's turn is the line's own start.
+        f"Agent: I {PASSAGE}. Customer: Thanks.",
     ],
 )
 def test_the_business_agents_confirmation_is_still_recorded(
@@ -243,8 +278,10 @@ def test_the_business_agents_confirmation_is_still_recorded(
         (
             "Agent: Fine. Customer: ok. Agent: done.",
             "done",
-            "business",
-        ),  # one line, sentence labels
+            None,
+        ),  # one line: the second "Agent:" may be the customer's words (N7)
+        ("Agent: done. Customer: ok.", "done", "business"),  # the line's own start
+        ("Agent: Fine. Customer: ok, done.", "ok, done", "customer"),
         ("Preamble on 2026-08-01.\nAgent: Hello.", "Preamble on 2026-08-01", None),
     ],
 )

@@ -17,8 +17,8 @@ root and its owner.
 
 ``provision`` lays out one business's executor:
 
-    <root>/code/olo/                 root:root 0755/0644   the code the executor and the
-                                                           operator command run
+    <root>/code -> releases/<id>     root:root             the code the executor and the
+    <root>/releases/<id>/olo/        root:root 0755/0644   operator command run (``_release``)
     <root>/bin/olo-boot.py           root:root 0644        the trusted start (olo.executor.boot)
     <root>/bin/python3               root:root 0755        the trusted interpreter
     <root>/bin/olo-operator          root:root 0755        the operator's command
@@ -28,9 +28,10 @@ root and its owner.
     <root>/op/                       exec:<operator group> 0750  the operators' socket
     <root>/executor.json             root:exec 0640        configuration
 
-``install_app`` puts a root-owned copy of a checkout's runtime, the same
-``bin/olo-boot.py`` and ``bin/python3``, and a ``hermes`` launcher where the
-ledger owner runs it.
+``install_app`` puts a root-owned copy of a checkout's runtime (``app``, a link
+into ``releases``), the same ``bin/olo-boot.py`` and ``bin/python3``, and a
+``hermes`` launcher where the ledger owner runs it.  An upgrade stages the new
+copy beside the old one and switches the link in one rename.
 
 Code is always run from root-owned copies through ``olo-boot.py`` with
 ``python -I -S`` (independent audit V1): no PYTHONPATH, no user site, no
@@ -56,11 +57,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
-from olo.paths import SHARED_DIR_MODE, SHARED_FILE_MODE
+from olo.paths import OPERATOR_SECRETS, SHARED_DIR_MODE, SHARED_FILE_MODE
 
 _PACKAGE = Path(__file__).resolve().parents[1]  # olo/
 _CHECKOUT = _PACKAGE.parent
@@ -100,17 +102,48 @@ def _root_owned(dest: Path) -> None:
             p.chmod(0o755 if p.is_dir() else 0o644)
 
 
-def _copy_code(dest: Path, source: Path) -> None:
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
-    shutil.copytree(
-        source / "olo",
-        dest / "olo",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        symlinks=True,
-    )
-    _root_owned(dest)
+def _write_root(path: Path, text: str, mode: int) -> None:
+    """Replace *path* with *text*, root-owned, in one rename: never seen half-written."""
+    tmp = path.with_name(f".{path.name}.new")
+    tmp.unlink(missing_ok=True)
+    tmp.write_text(text, encoding="utf-8")
+    _own(tmp, 0, 0, mode)
+    os.replace(tmp, path)
+
+
+def _release(dest: Path, link: str, entries: Sequence[Path]) -> Path:
+    """Copy *entries* to a new directory under *dest*/releases, then point *dest*/*link* at
+    it with one rename (independent audit N6); return *dest*/*link*.  A process starting at
+    any moment imports one complete copy, never a half-written or missing one, and keeps
+    importing from it (``olo.executor.boot`` resolves the link once).  The copy the link left
+    is kept for the processes still running from it, until the next upgrade: restart the
+    long-running ones (the executor, a gateway) after each.  An install from before releases
+    has a directory at *link*: it is moved aside first, the one moment that path is
+    missing."""
+    releases = dest / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    _own(releases, 0, 0, 0o755)
+    new = Path(tempfile.mkdtemp(prefix="r-", dir=releases))
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules")
+    for entry in entries:
+        if entry.is_dir():
+            shutil.copytree(entry, new / entry.name, ignore=skip, symlinks=True)
+        else:
+            shutil.copy2(entry, new / entry.name, follow_symlinks=False)
+    _root_owned(new)
+    tmp = dest / f".{link}.{new.name}"
+    os.symlink(Path("releases") / new.name, tmp)
+    os.lchown(tmp, 0, 0)
+    current = dest / link
+    previous = Path(os.path.realpath(current)) if current.exists() else None
+    if current.is_dir() and not current.is_symlink():
+        previous = releases / f"before-{new.name}"
+        os.rename(current, previous)
+    os.replace(tmp, current)
+    for old in releases.iterdir():
+        if old not in (new, previous):
+            shutil.rmtree(old)
+    return current
 
 
 def untrusted_source(source: Path, entries: Sequence[Path]) -> list[str]:
@@ -164,21 +197,27 @@ def site_packages(python: str) -> list[str]:
     return list(dict.fromkeys(json.loads(out.stdout)))
 
 
-def _boot(
-    dest: Path, code_dir: Path, python: str, site_dirs: Optional[Sequence[str]]
-) -> Path:
-    """Install ``bin/olo-boot.py`` (``olo.executor.boot`` with its trusted path) and
-    ``bin/python3`` (the trusted interpreter, as cron jobs and child processes see it) under
-    *dest*, root-owned; return the boot file.  Refuses an interpreter or site-packages that
-    anyone but root could change."""
-    from olo.executor import boot
+def _trusted_site(python: str, site_dirs: Optional[Sequence[str]]) -> list[str]:
+    """*python*'s site-packages (or *site_dirs*), refused, before anything is copied, when
+    anyone but root could change them or the interpreter (``olo.executor.boot.untrusted``)."""
+    from olo.executor.boot import untrusted
 
-    trusted = [str(code_dir), *(site_dirs or site_packages(python))]
-    found = [p for d in [python, *trusted[1:]] for p in boot.untrusted(d)]
+    site = list(site_dirs or site_packages(python))
+    found = [p for d in [python, *site] for p in untrusted(d)]
     if found:
         raise ValueError(
             "refusing an interpreter anyone but root can change: " + "; ".join(found)
         )
+    return site
+
+
+def _boot(dest: Path, code_dir: Path, python: str, site: Sequence[str]) -> Path:
+    """Install ``bin/olo-boot.py`` (``olo.executor.boot`` with its trusted path) and
+    ``bin/python3`` (the trusted interpreter, as cron jobs and child processes see it) under
+    *dest*, root-owned; return the boot file.  *site* is from ``_trusted_site``."""
+    from olo.executor import boot
+
+    trusted = [str(code_dir), *site]
     (dest / "bin").mkdir(exist_ok=True)
     _own(dest / "bin", 0, 0, 0o755)
     wrapper = dest / "bin" / "python3"
@@ -196,8 +235,7 @@ def _boot(
         flags=re.MULTILINE,
     )
     target = dest / "bin" / "olo-boot.py"
-    target.write_text(source, encoding="utf-8")
-    _own(target, 0, 0, 0o644)
+    _write_root(target, source, 0o644)
     _launcher(wrapper, python, target, "python")
     return target
 
@@ -205,12 +243,12 @@ def _boot(
 def _launcher(path: Path, python: str, boot: Path, *fixed: str) -> None:
     """A root-owned shell script that runs *boot* (``-I -S``) with *fixed* arguments first."""
     argv = " ".join(shlex.quote(str(a)) for a in (python, "-I", "-S", boot, *fixed))
-    path.write_text(
+    _write_root(
+        path,
         "#!/bin/sh\n# Installed by olo.executor.install; root-owned, do not edit.\n"
         f'exec {argv} "$@"\n',
-        encoding="utf-8",
+        0o755,
     )
-    _own(path, 0, 0, 0o755)
 
 
 def trusted_python(dest: Path) -> Path:
@@ -248,7 +286,10 @@ def share_ledger(
     can write.  The directory becomes setgid 2750 and the database with its ``-wal`` and
     ``-shm`` files 0640, all in *group*; everything else in it (credentials) stays closed to the
     group.  The owner then opens the ledger once, which creates the ``-wal`` and ``-shm``
-    files a read-only reader needs (``olo.store.connect`` keeps them from then on)."""
+    files a read-only reader needs (``olo.store.connect`` keeps them from then on).
+
+    Refused, before anything moves or opens to the group, while operator secrets an older
+    Olo kept in the ledger may still be in its files (independent audit N1)."""
     if os.geteuid() != 0:
         raise PermissionError("sharing the ledger needs root")
     own, gid = _user(owner), grp.getgrnam(group).gr_gid
@@ -264,6 +305,9 @@ def share_ledger(
                 f"{ledger_dir} must not exist yet, in a directory only root can write: "
                 + "; ".join(found)
             )
+        _open_as_owner(
+            link / "olo.db", hermes_home, own
+        )  # refuses before anything moves
         shutil.move(str(link), str(ledger_dir))
         os.symlink(ledger_dir, link)
         os.lchown(link, own.pw_uid, own.pw_gid)
@@ -276,6 +320,38 @@ def share_ledger(
         os.chown(p, own.pw_uid, gid)
         p.chmod(stat.S_IMODE(p.stat().st_mode) & 0o700)
     _own(ledger_dir, own.pw_uid, gid, SHARED_DIR_MODE)
+    _open_as_owner(ledger, hermes_home, own)
+    for p in (ledger, Path(f"{ledger}-wal"), Path(f"{ledger}-shm")):
+        _own(p, own.pw_uid, gid, SHARED_FILE_MODE)
+    return ledger
+
+
+#: Run as the ledger owner, stdlib only (argv: the ledger, the owner's operator store): open
+#: the ledger in WAL mode, creating the -wal and -shm files a read-only reader needs, and
+#: refuse while operator secrets an older Olo kept in it may still be in its files: legacy
+#: tables, the pending marker, or a store with no completed scrub (olo.operator.attach_secrets).
+_OWNER_OPEN = """\
+import os, sqlite3, sys
+from pathlib import Path
+db, store = sys.argv[1], Path(sys.argv[2])
+c = sqlite3.connect(db)
+c.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+c.execute("PRAGMA journal_mode=WAL")
+c.execute("SELECT 1 FROM olo_bindings")
+old = c.execute("SELECT 1 FROM sqlite_master WHERE name IN"
+                " ('operator_credentials', 'operator_grants')").fetchone()
+done = True
+if store.exists():
+    s = sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)
+    done = bool(s.execute("SELECT 1 FROM sqlite_master WHERE name = 'ledger_scrub'").fetchone()
+                and s.execute("SELECT 1 FROM ledger_scrub").fetchone())
+c.close()
+if old or os.path.exists(db + "-secrets-pending") or not done:
+    sys.exit("SECRETS_PENDING")
+"""
+
+
+def _open_as_owner(ledger: Path, hermes_home: Path, own: pwd.struct_passwd) -> None:
     opened = subprocess.run(
         [
             "setpriv",
@@ -286,11 +362,9 @@ def share_ledger(
             "-I",
             "-S",  # stdlib only: no site, so no .pth or sitecustomize runs as the owner
             "-c",
-            "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]);"
-            " c.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True);"
-            " c.execute('PRAGMA journal_mode=WAL'); c.execute('SELECT 1 FROM olo_bindings');"
-            " c.close()",
+            _OWNER_OPEN,
             str(ledger),
+            str(hermes_home.joinpath(*OPERATOR_SECRETS)),
         ],
         capture_output=True,
         text=True,
@@ -299,13 +373,16 @@ def share_ledger(
         cwd="/",
         timeout=60,
     )
+    if opened.stderr.strip() == "SECRETS_PENDING":
+        raise RuntimeError(
+            "operator secrets an older Olo kept in the ledger may still be in its files: as"
+            f" {own.pw_name}, run `hermes olo status` while nothing reads the ledger, then"
+            " share it again"
+        )
     if opened.returncode != 0:
         raise RuntimeError(
             f"the ledger owner could not open the ledger: {opened.stderr}"
         )
-    for p in (ledger, Path(f"{ledger}-wal"), Path(f"{ledger}-shm")):
-        _own(p, own.pw_uid, gid, SHARED_FILE_MODE)
-    return ledger
 
 
 def provision(
@@ -338,9 +415,11 @@ def provision(
             "the executor, the business agent, the ledger owner and each operator need"
             " distinct, non-root users"
         )
+    python = python or sys.executable
+    site = _trusted_site(python, site_dirs)
     root.mkdir(parents=True, exist_ok=True)
     _own(root, 0, 0, 0o755)
-    _copy_code(root / "code", source)
+    code = _release(root, "code", [source / "olo"])
     for name in ("state", "credentials"):
         (root / name).mkdir(exist_ok=True)
         _own(root / name, ex.pw_uid, ex.pw_gid, 0o700)
@@ -351,8 +430,7 @@ def provision(
     _own(root / "run", ex.pw_uid, agent.pw_gid, 0o750)
     (root / "op").mkdir(exist_ok=True)
     _own(root / "op", ex.pw_uid, grp.getgrnam(operator_group).gr_gid, 0o750)
-    python = python or sys.executable
-    boot = _boot(root, root / "code", python, site_dirs)
+    boot = _boot(root, code, python, site)
     _launcher(
         root / "bin" / "olo-operator",
         python,
@@ -413,20 +491,12 @@ def install_app(
     source = source or _CHECKOUT
     entries = runtime_entries(source)
     _verified(source, entries)
-    app = dest / "app"
-    if app.exists():
-        shutil.rmtree(app)
-    app.mkdir(parents=True)
-    skip = shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules")
-    for entry in entries:
-        if entry.is_dir():
-            shutil.copytree(entry, app / entry.name, ignore=skip, symlinks=True)
-        else:
-            shutil.copy2(entry, app / entry.name, follow_symlinks=False)
-    _own(dest, 0, 0, 0o755)
-    _root_owned(app)
     python = python or sys.executable
-    boot = _boot(dest, app, python, site_dirs)
+    site = _trusted_site(python, site_dirs)
+    dest.mkdir(parents=True, exist_ok=True)
+    _own(dest, 0, 0, 0o755)
+    app = _release(dest, "app", entries)
+    boot = _boot(dest, app, python, site)
     launcher = dest / "bin" / "hermes"
     _launcher(launcher, python, boot, "hermes")
     return launcher
@@ -464,6 +534,29 @@ def systemd_unit(
         f"ReadWritePaths={root / 'state'} {root / 'run'} {root / 'op'}\n\n"
         "[Install]\nWantedBy=multi-user.target\n"
     )
+
+
+def scheduler_units(
+    install: Path, owner: str, hermes_home: Path, *, every: str = "1min"
+) -> dict[str, str]:
+    """systemd units that run the ledger owner's Olo cron jobs unattended (independent audit
+    N5): ``hermes cron tick`` through the install's ``bin/hermes`` every *every*, as *owner*,
+    with no environment but its Hermes home.  The operator writes them to
+    /etc/systemd/system and runs ``systemctl enable --now olo-cron-<owner>.timer``."""
+    home = _quote(f"HERMES_HOME={hermes_home}")
+    service = (
+        f"[Unit]\nDescription=Olo scheduled jobs of {owner} (hermes cron tick)\n\n"
+        f"[Service]\nType=oneshot\nUser={owner}\nEnvironment={home}\n"
+        f"WorkingDirectory={_quote(str(hermes_home))}\n"
+        f"ExecStart={_quote(str(install / 'bin' / 'hermes'))} cron tick\n"
+        "UMask=0077\nNoNewPrivileges=yes\n"
+    )
+    timer = (
+        f"[Unit]\nDescription=Olo scheduled jobs of {owner}, every {every}\n\n"
+        f"[Timer]\nOnActiveSec={every}\nOnUnitActiveSec={every}\nAccuracySec=1s\n\n"
+        "[Install]\nWantedBy=timers.target\n"
+    )
+    return {f"olo-cron-{owner}.service": service, f"olo-cron-{owner}.timer": timer}
 
 
 def _quote(arg: str) -> str:

@@ -215,10 +215,13 @@ _DROP_HTML_RE = re.compile(
     r"<!--.*?-->|<(head|style|script|title)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 #: Where the quoted original starts in HTML: a mail client's quote container
 #: (Gmail, Outlook, Thunderbird, Yahoo, Proton) or any ``<blockquote>``.
+#: An attribute value may be quoted or not (``<div id=divRplyFwdMsg>``, as Outlook and
+#: Word write it: independent audit N7); a class name anywhere in the tag counts.
 _HTML_QUOTE_START_RE = re.compile(
-    r"<div\b[^>]*\bclass=[\"'][^\"']*\b(?:gmail_quote|moz-cite-prefix|yahoo_quoted"
+    r"<div\b[^>]*\bclass\s*=\s*[\"']?[^>]*?\b(?:gmail_quote|moz-cite-prefix|yahoo_quoted"
     r"|protonmail_quote)\b"
-    r"|<div\b[^>]*\bid=[\"'](?:divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)[\"']"
+    r"|<div\b[^>]*\bid\s*=\s*[\"']?(?:divRplyFwdMsg|appendonsend"
+    r"|mail-editor-reference-message-container)\b"
     r"|<blockquote\b",
     re.IGNORECASE)
 _BREAK_TAG_RE = re.compile(r"<\s*(br|/p|/div|/li|/tr|/h[1-6]|hr|/?blockquote)\b[^>]*>",

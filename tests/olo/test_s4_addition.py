@@ -97,9 +97,11 @@ class TestSpeakerAttribution:
         assert result.actor_role == "customer"
 
     def test_marker_overrides_inbound_direction(self) -> None:
-        """Agent: marker overrides inbound direction when they disagree."""
+        """Agent: marker overrides inbound direction when they disagree.  (One turn per line:
+        on a single line, "Agent:" after the customer's sentence is not the business's turn,
+        independent audit N7.)"""
         transcript = (
-            "Customer: When does it arrive? "
+            "Customer: When does it arrive?\n"
             "Agent: I confirm delivery on 2024-05-01."
         )
         passage = "I confirm delivery on 2024-05-01"
@@ -199,8 +201,8 @@ class TestLongTranscript:
 
     def test_commitment_near_end_extracted(self) -> None:
         """Commitment buried near end of a 10k+ char transcript is extracted."""
-        filler = "Agent: Good morning. Customer: Hello. " * 220   # ~8360 chars
-        tail   = "Agent: I confirm your delivery will arrive on 2024-07-01. Customer: Perfect."
+        filler = "Agent: Good morning.\nCustomer: Hello.\n" * 220   # ~8360 chars
+        tail   = "Agent: I confirm your delivery will arrive on 2024-07-01.\nCustomer: Perfect."
         transcript = filler + tail
         assert len(transcript) > 8_000
 

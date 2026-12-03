@@ -126,22 +126,19 @@ def _offered(request: dict) -> set[str]:
     return {t["function"]["name"] for t in request.get("tools") or []}
 
 
-def test_the_installed_profile_offers_generic_tools_and_the_restriction_leaves_only_the_ledger_tool(
+def test_an_unrestricted_business_profile_is_restricted_and_leaves_only_the_ledger_tool(
     home,
 ) -> None:
-    _profile(home)  # the pre-M4 installed config: plugins only
-    before = _surface()
-    # Web tools depend on a provider being reachable; these do not.
-    assert {
-        "terminal",
-        "read_file",
-        "write_file",
-        "execute_code",
-        "delegate_task",
-        "skill_view",
-    } <= before["cli"]
-    assert "olo_customer_context" not in before["cli"]  # behind the bridge
-    assert {"tool_search", "tool_call"} <= before["cli"]
+    """The pre-M4 installed config (plugins only) offered Hermes's generic tools.  Since task 4
+    (N4) the plugin's first load in a business profile with no record of known toolsets denies
+    every toolset not already denied, so no session sees them; ``apply`` then finds nothing to
+    change.  (A profile with no Olo ledger keeps them: test_agent_toolset_updates.)"""
+    from hermes_cli.config import load_config
+
+    _profile(home, recorded=False)  # the pre-M4 installed config: plugins only
+    assert not (load_config().get("agent") or {}).get("disabled_toolsets")
+    first = _surface()  # the plugin loads
+    assert {p: set(t) for p, t in first.items()} == {p: ALLOWED for p in first}
     assert _apply() == []
     after = _surface()
     assert len(after) >= 20 and {

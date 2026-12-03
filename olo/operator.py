@@ -45,8 +45,10 @@ import hmac
 import json
 import secrets
 import sqlite3
+import stat
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import Optional
 
 from olo.ledger import (
@@ -99,6 +101,10 @@ CREATE TABLE IF NOT EXISTS {schema}operator_grants (
     issued_at    TEXT NOT NULL,
     expires_at   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS {schema}ledger_scrub (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    completed_at TEXT NOT NULL
+);
 """
 #: The decisions stay in olo.db, beside the ledger they changed.
 _DDL = """\
@@ -137,17 +143,32 @@ def attach_secrets(conn: sqlite3.Connection, path=None) -> None:
     ``opsec``; the queries name the tables unqualified, and only ``opsec`` has them.
 
     A ledger written before the move (independent audit V9: the business agent's group
-    can read olo.db) has its verifiers and grants moved there, then the ledger is
-    rewritten (``secure_delete``, VACUUM) and its write-ahead log truncated, so that no
-    copy of them stays in a file the group can read."""
+    can read olo.db) has its verifiers and grants moved out.  The move is resumed by the
+    next call wherever a crash or a busy reader stopped it (independent audit N1):
+
+    1. closed: the marker (``olo.paths.secrets_pending_marker``) is created and the
+       ledger's files are made the owner's alone; ``olo.store.connect`` does not reopen
+       them while the marker is there;
+    2. moved: the rows are committed in the owner-only store, and only then dropped from
+       olo.db (two transactions: a crash between them leaves a copy in both, never in
+       neither);
+    3. scrubbed: olo.db rewritten (``secure_delete``, VACUUM) and its write-ahead log
+       checkpointed and truncated to nothing.  A reader still holding the log stops the
+       move here with RuntimeError, the ledger still closed;
+    4. done: the files reopened to the group (a shared ledger), the completion recorded
+       in the owner-only store, the marker removed.
+
+    A store that existed before the completion was recorded (Olo of audit task 3, whose
+    retry skipped the truncation) has its ledger scrubbed once more."""
     import os
 
-    from olo.paths import operator_secrets_path
+    from olo.paths import operator_secrets_path, secrets_pending_marker
 
     if any(r[1] == "opsec" for r in conn.execute("PRAGMA database_list")):
         return
     path = path or operator_secrets_path()
-    if not path.exists():
+    fresh = not path.exists()
+    if fresh:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
     conn.execute("ATTACH DATABASE ? AS opsec", (str(path),))
@@ -155,25 +176,79 @@ def attach_secrets(conn: sqlite3.Connection, path=None) -> None:
     old = [r[0] for r in conn.execute(
         "SELECT name FROM main.sqlite_master WHERE type='table' AND name IN (?, ?)",
         _SECRET_TABLES)]
-    if not old:
-        return
-    conn.execute("PRAGMA main.secure_delete=ON")
+    file = next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
+    db = Path(file) if file else None
+    pending = old or (db is not None and secrets_pending_marker(db).exists())
+    if not pending and fresh:  # nothing was ever moved out of this ledger
+        _record_scrubbed(conn)
+    elif pending or not conn.execute("SELECT 1 FROM opsec.ledger_scrub").fetchone():
+        _scrub_ledger(conn, old, db)
+
+
+def _record_scrubbed(conn: sqlite3.Connection) -> None:
+    _write(conn, ("INSERT OR REPLACE INTO opsec.ledger_scrub VALUES (1, ?)", (_now(),)))
+
+
+def _now() -> str:
+    from datetime import UTC, datetime
+
+    from olo.signals import format_utc
+    return format_utc(datetime.now(UTC))
+
+
+def _write(conn: sqlite3.Connection, *statements) -> None:
+    """Run *statements* (SQL, or (SQL, parameter) pairs) as one transaction."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for table in old:
-            conn.execute(f"INSERT OR IGNORE INTO opsec.{table} SELECT * FROM main.{table}")
-            conn.execute(f"DROP TABLE main.{table}")
+        for s in statements:
+            conn.execute(*((s,) if isinstance(s, str) else s))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+
+
+def _scrub_ledger(conn: sqlite3.Connection, old: list[str], db: Optional[Path]) -> None:
+    """Steps 1-4 of ``attach_secrets``; *db* is None for a ledger without files."""
+    import os
+
+    from olo.paths import SHARED_FILE_MODE, is_shared_dir, ledger_files, secrets_pending_marker
+
+    conn.execute("DELETE FROM opsec.ledger_scrub")
+    posix = os.name != "nt"
+    if db is not None:
+        fd = os.open(secrets_pending_marker(db), os.O_WRONLY | os.O_CREAT, 0o600)
+        os.fsync(fd)
+        os.close(fd)
+        if posix:
+            dfd = os.open(db.parent, os.O_RDONLY)
+            os.fsync(dfd)
+            os.close(dfd)
+            for p in ledger_files(db):
+                if p.exists() and p.stat().st_mode & 0o077:
+                    os.chmod(p, stat.S_IMODE(p.stat().st_mode) & 0o700)
+    conn.execute("PRAGMA main.secure_delete=ON")
+    if old:
+        _write(conn, *(f"INSERT OR IGNORE INTO opsec.{t} SELECT * FROM main.{t}" for t in old))
+        _write(conn, *(f"DROP TABLE main.{t}" for t in old))
     conn.execute("VACUUM main")
     busy = conn.execute("PRAGMA main.wal_checkpoint(TRUNCATE)").fetchone()[0]
-    if busy:
+    if db is None:
+        _record_scrubbed(conn)
+        return
+    database, wal, shm, journal = ledger_files(db)
+    if busy or any(p.exists() and p.stat().st_size for p in (wal, journal)):
         raise RuntimeError(
-            "the operator verifiers were moved out of olo.db, but its write-ahead log could"
-            " not be truncated while a reader held it: run the command again when the"
-            " executor and the agent are idle")
+            "operator secrets an older Olo kept in olo.db are now in the owner-only store,"
+            " but olo.db's write-ahead log could not be emptied while another process read"
+            " it; olo.db stays closed to the business agent and the executor until it is:"
+            " run the command again when they are idle")
+    if posix and is_shared_dir(db.parent.stat().st_mode):
+        for p in (database, wal, shm):
+            if p.exists():
+                os.chmod(p, SHARED_FILE_MODE)
+    _record_scrubbed(conn)
+    secrets_pending_marker(db).unlink()
 
 
 @dataclass(frozen=True)

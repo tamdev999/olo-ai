@@ -169,30 +169,48 @@ def reapply_if_stale() -> list[str]:
     offered until it is applied again.  The Olo plugin calls this when it loads, before any
     session reads the configuration it builds its tools from (audit P3: the guard at
     dispatch is an allowlist, but Hermes's dispatch wrapper fails open).  Only new toolsets
-    are denied: a change someone made to the saved list stays for ``--check`` to report."""
-    from hermes_cli.config import load_config, save_config
-    from hermes_constants import get_hermes_home
-    from olo.paths import business_ledger
+    are denied: a change someone made to the saved list stays for ``--check`` to report.
 
-    known_path = get_hermes_home() / "olo_private" / "agent_toolsets.json"
-    if business_ledger() is None or not known_path.is_file():
+    A profile restricted before the record existed, or never restricted, has none, so what
+    is new cannot be told (audit N4): the whole restriction (``restrict``) is applied, then
+    the record is written."""
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.config import load_config, save_config
+    from olo.paths import business_ledger, private_dir
+    from toolsets import get_toolset_names
+
+    if business_ledger() is None:
         return []
-    known = set(json.loads(known_path.read_text(encoding="utf-8")))
+    known_path = private_dir("olo_private") / "agent_toolsets.json"
+    recorded = known_path.is_file()
+    if recorded:
+        known = set(json.loads(known_path.read_text(encoding="utf-8")))
+        if not [n for n in denied_toolsets() if n not in known]:
+            return []
+    config = load_config()
+    agent = config.setdefault("agent", {})
+    saved = parse_config_string_list(agent.get("disabled_toolsets"))
+    if not recorded:
+        known = set(saved)
     new = [n for n in denied_toolsets() if n not in known]
-    if new:
+    if not recorded:
+        restricted = restrict(config)
+        if restricted != config:
+            logger.warning(
+                "olo: business profile with no record of its restriction: applying it"
+            )
+            save_config(restricted)
+    elif new:
         logger.warning(
             "olo: business profile: denying toolsets added since the"
             " restriction was applied: %s",
             ", ".join(new),
         )
-        config = load_config()
-        agent = config.setdefault("agent", {})
-        from agent.skill_utils import parse_config_string_list
-
-        saved = parse_config_string_list(agent.get("disabled_toolsets"))
         agent["disabled_toolsets"] = sorted(set(saved) | set(new))
         save_config(config)
-        known_path.write_text(json.dumps(sorted(known | set(new))), encoding="utf-8")
+    known_path.write_text(
+        json.dumps(sorted(known | set(get_toolset_names()))), encoding="utf-8"
+    )
     return new
 
 
