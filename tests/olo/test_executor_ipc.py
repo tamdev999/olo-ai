@@ -257,7 +257,7 @@ def test_an_unexpected_error_in_one_request_is_contained_and_logged(caplog) -> N
     from olo.executor import server
 
     class Failing:
-        def handle(self, frame: bytes, peer_uid: int, role: str) -> dict:
+        def begin(self, frame: bytes, peer_uid: int, role: str) -> dict:
             raise RuntimeError("a bug in one request")
 
     run = Path(tempfile.mkdtemp(prefix="olo-ipc-"))

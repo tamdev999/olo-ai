@@ -19,9 +19,20 @@ Request states:
 ``refused``, ``rejected``, ``superseded`` and ``executed`` are final: nothing
 moves a request out of them, so no approval ever applies to another revision.
 ``reconciliation_required`` is final for the executor's own processing; only
-an operator's ``reconcile`` (authenticated, bound to its OS user) moves it, and
-only to what the outbox then verifies: ``executed`` for the approved draft,
-complete, or ``refused`` when nothing is there (never a new write).
+an operator (authenticated, bound to its OS user) moves it, and never to a new
+write.  ``reconcile`` records what the writer then verifies: ``executed`` for
+the approved draft, complete; ``refused`` only where absence is proof (the
+local outbox).  At a remote provider "not found" is never taken as "not
+made", however much time has passed (independent audit G1): the request
+stays open until a verified draft is found, or until an operator ``close``s
+it as ``closed_unresolved``.  That ends the workflow without asserting the
+remote outcome (a draft may exist), and a later ``reconcile`` that finds the
+approved draft still records it ``executed``, with the history kept.
+
+The remote outcome is kept apart from the state, in the append-only events:
+``dispatched`` (a create was sent and may have made a draft), ``not_created``
+(that create definitely did not), ``draft_created`` (the provider answered
+with the draft's id), ``looked_up`` (what a lookup found, and when).
 
 ``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``
 and committed before the draft is written, so it means "a draft may exist".
@@ -70,7 +81,8 @@ CREATE TABLE IF NOT EXISTS requests (
     basis        TEXT NOT NULL,
     state        TEXT NOT NULL CHECK (state IN ('proposed','approved','claimed','executed',
                                                'refused','rejected','superseded',
-                                               'reconciliation_required')),
+                                               'reconciliation_required',
+                                               'closed_unresolved')),
     created_at   TEXT NOT NULL,
     approved_by  TEXT,
     approved_at  TEXT,
@@ -121,12 +133,16 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def _migrate_states(conn: sqlite3.Connection) -> None:
-    """A store created before ``reconciliation_required`` existed: rebuild ``requests`` with the
-    new CHECK (SQLite cannot alter one), rows unchanged, in one transaction."""
+    """A store created before ``reconciliation_required`` or ``closed_unresolved`` existed:
+    rebuild ``requests`` with the new CHECK (SQLite cannot alter one), rows unchanged, in one
+    transaction."""
     sql = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='requests'"
     ).fetchone()[0]
-    if "reconciliation_required" in sql:
+    if all(
+        f"'{state}'" in sql
+        for state in ("reconciliation_required", "closed_unresolved")
+    ):
         return
     create = _DDL.split("CREATE TABLE IF NOT EXISTS requests", 1)[1].split(";", 1)[0]
     conn.execute("BEGIN IMMEDIATE")

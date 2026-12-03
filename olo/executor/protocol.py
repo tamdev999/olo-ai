@@ -1,4 +1,4 @@
-"""The executor's wire protocol: six closed request shapes, validated before anything else runs.
+"""The executor's wire protocol: eight closed request shapes, validated before anything else runs.
 
 One request per connection: a single JSON object of at most ``MAX_FRAME`` bytes,
 newline-terminated.  Each operation has an exact key set; unknown keys, wrong
@@ -8,10 +8,11 @@ method or a scope: the only effect an executor can have is the one operation
 below, on the content the operator approved.
 
 A proposal names only the commitment and the text.  Everything else in the
-action (business, customer, recipient, Gmail thread and the ledger
-fingerprint) is read by the executor from the ledger itself and validated
-here (``draft``) before it is recorded; an execution carries no ledger state
-at all.
+action (business, customer, recipient, the ledger fingerprint and the
+``reply``: which customer message the draft answers, in which Gmail thread,
+with which ``In-Reply-To``/``References``, or an explicit new conversation)
+is read by the executor from the ledger itself and validated here (``draft``)
+before it is recorded and hashed; an execution carries no ledger state at all.
 
 Stdlib only: the executor runs from a root-owned copy of the ``olo`` package
 with ``python -I``.
@@ -28,7 +29,8 @@ from typing import Any
 #: The only action this executor performs: a Gmail draft (never sent) replying to a
 #: customer's pending reschedule request.
 OPERATION = "gmail.draft_reply"
-SCHEMA_VERSION = 1
+#: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
+SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024
 
 _BUSINESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -41,6 +43,15 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _OPERATOR = re.compile(r"[a-z0-9_.-]{1,64}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 _THREAD = re.compile(r"[0-9a-f]{0,32}")
+#: A Gmail message or thread id: lowercase hex.
+GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
+#: An RFC 5322 msg-id as Olo accepts one: angle brackets around printable ASCII with one "@",
+#: no space, no brackets inside, so a header built from it cannot be split or extended.
+MSG_ID = re.compile(r"<[!-;=?-~]{1,250}>")
+#: The References a reply carries at most (the customer's message last).
+MAX_REFERENCES = 20
+#: Where the ledger's customer email came from: the Gmail ingestion source's name.
+_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _SUBJECT_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -48,6 +59,11 @@ _BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 def is_gmail_thread_id(value: str) -> bool:
     """A Gmail ``threadId`` (lowercase hex) or "" for a new thread."""
     return bool(_THREAD.fullmatch(value))
+
+
+def is_msg_id(value: str) -> bool:
+    """An RFC 5322 ``msg-id`` Olo will put in a header (exactly one "@", nothing else odd)."""
+    return bool(MSG_ID.fullmatch(value)) and value.count("@") == 1
 
 
 class ProtocolError(ValueError):
@@ -72,8 +88,37 @@ def _text(
 
 
 @dataclass(frozen=True)
+class Reply:
+    """What the draft answers.  ``thread``: the customer's Gmail message ``message_id``
+    (ingested from ``source``), in ``thread_id``, with ``in_reply_to`` its Message-ID and
+    ``references`` the chain ending with it.  ``new_thread``: no customer email to answer
+    (``why`` says so to the operator); the draft starts a conversation."""
+
+    mode: str
+    why: str = ""
+    source: str = ""
+    message_id: str = ""
+    thread_id: str = ""
+    in_reply_to: str = ""
+    references: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        if self.mode == "new_thread":
+            return {"mode": "new_thread", "why": self.why}
+        return {
+            "mode": "thread",
+            "source": self.source,
+            "message_id": self.message_id,
+            "thread_id": self.thread_id,
+            "in_reply_to": self.in_reply_to,
+            "references": list(self.references),
+        }
+
+
+@dataclass(frozen=True)
 class Draft:
-    """What the operator approves: who, which commitment at which ledger state, and the exact text."""
+    """What the operator approves: who, which commitment at which ledger state, the exact text
+    and which customer message it answers."""
 
     business_id: str
     contact_id: str
@@ -82,7 +127,7 @@ class Draft:
     recipient: str
     subject: str
     body: str
-    thread_id: str
+    reply: Reply
 
     def action(self, request_id: str) -> dict[str, Any]:
         return {
@@ -96,7 +141,8 @@ class Draft:
             "recipient": self.recipient,
             "subject": self.subject,
             "body": self.body,
-            "thread_id": self.thread_id,
+            "thread_id": self.reply.thread_id,
+            "reply": self.reply.as_dict(),
         }
 
     def action_hash(self, request_id: str) -> str:
@@ -153,6 +199,19 @@ class Reconcile:
 
 
 @dataclass(frozen=True)
+class Close:
+    """An operator ends a request whose outcome could not be determined, without claiming what
+    the provider holds: ``closed_unresolved`` (a draft may exist; a later ``reconcile`` that
+    finds it still records it)."""
+
+    business_id: str
+    request_id: str
+    operator: str
+    passphrase: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Status:
     business_id: str
     request_id: str
@@ -165,7 +224,7 @@ class Pending:
     business_id: str
 
 
-Request = Propose | Approve | Reject | Execute | Reconcile | Status | Pending
+Request = Propose | Approve | Reject | Execute | Reconcile | Close | Status | Pending
 
 
 def _subject(value: Any) -> str:
@@ -191,8 +250,47 @@ def _propose(d: dict) -> Propose:
     )
 
 
+def reply(d: Any) -> Reply:
+    """A ``reply`` read from the ledger, validated: every header value it will become is one
+    well-formed token, so nothing from an email can add or split a header."""
+    if not isinstance(d, dict):
+        raise ProtocolError("reply: expected an object")
+    if d.get("mode") == "new_thread":
+        if set(d) != {"mode", "why"}:
+            raise ProtocolError("reply: unexpected keys")
+        why = _text(d["why"], "reply.why", max_len=300)
+        if not why.strip() or _SUBJECT_CONTROL.search(why):
+            raise ProtocolError("reply.why: one non-empty line")
+        return Reply("new_thread", why=why)
+    keys = {"mode", "source", "message_id", "thread_id", "in_reply_to", "references"}
+    if d.get("mode") != "thread" or set(d) != keys:
+        raise ProtocolError(
+            "reply: mode must be thread or new_thread, with its exact keys"
+        )
+    refs = d["references"]
+    if not isinstance(refs, list) or not 1 <= len(refs) <= MAX_REFERENCES:
+        raise ProtocolError(f"reply.references: 1..{MAX_REFERENCES} message ids")
+    in_reply_to = _text(d["in_reply_to"], "reply.in_reply_to", max_len=252)
+    for ref in (in_reply_to, *refs):
+        if not isinstance(ref, str) or not is_msg_id(ref):
+            raise ProtocolError("reply: a malformed Message-ID")
+    if refs[-1] != in_reply_to or len(set(refs)) != len(refs):
+        raise ProtocolError("reply.references must end with in_reply_to, once each")
+    return Reply(
+        "thread",
+        source=_text(d["source"], "reply.source", _SOURCE),
+        message_id=_text(d["message_id"], "reply.message_id", GMAIL_ID),
+        thread_id=_text(d["thread_id"], "reply.thread_id", GMAIL_ID),
+        in_reply_to=in_reply_to,
+        references=tuple(refs),
+    )
+
+
 def draft(d: dict) -> Draft:
     """The action's fields (built by the executor from the ledger and the proposal), validated."""
+    answer = reply(d["reply"])
+    if _text(d["thread_id"], "thread_id", _THREAD) != answer.thread_id:
+        raise ProtocolError("thread_id must be the reply's thread")
     return Draft(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
         contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
@@ -201,7 +299,7 @@ def draft(d: dict) -> Draft:
         recipient=_text(d["recipient"], "recipient", _EMAIL, max_len=254),
         subject=_subject(d["subject"]),
         body=_body(d["body"]),
-        thread_id=_text(d["thread_id"], "thread_id", _THREAD),
+        reply=answer,
     )
 
 
@@ -215,10 +313,25 @@ def _approve(d: dict) -> Approve:
     )
 
 
-def _reject(d: dict) -> Reject:
+def _reason(d: dict) -> str:
     reason = _text(d["reason"], "reason", max_len=500)
     if not reason.strip() or _SUBJECT_CONTROL.search(reason):
         raise ProtocolError("reason: one non-empty line")
+    return reason
+
+
+def _close(d: dict) -> Close:
+    return Close(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        request_id=_text(d["request_id"], "request_id", _REQUEST),
+        operator=_text(d["operator"], "operator", _OPERATOR),
+        passphrase=_text(d["passphrase"], "passphrase", max_len=1024),
+        reason=_reason(d),
+    )
+
+
+def _reject(d: dict) -> Reject:
+    reason = _reason(d)
     return Reject(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
         request_id=_text(d["request_id"], "request_id", _REQUEST),
@@ -271,6 +384,10 @@ _SHAPES = {
     "reconcile": (
         frozenset({"business_id", "request_id", "operator", "passphrase"}),
         _reconcile,
+    ),
+    "close": (
+        frozenset({"business_id", "request_id", "operator", "passphrase", "reason"}),
+        _close,
     ),
     "status": (frozenset({"business_id", "request_id"}), _status),
     "pending": (

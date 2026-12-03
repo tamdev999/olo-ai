@@ -4,23 +4,31 @@ Shaped like the real API (https://developers.google.com/gmail/api/reference/rest
 users.drafts) and no more capable:
 
 - ``GET users/me/profile``; ``POST users/me/drafts`` (``{"message": {"raw", "threadId"?}}``
-  only, base64url RFC 822); ``GET users/me/drafts`` (``maxResults`` 1..500, ``pageToken``,
-  ``includeSpamTrash``; ``drafts`` omitted when there are none); ``GET users/me/drafts/{id}``
-  (``format`` minimal, full, raw or metadata).  Bearer tokens only; 401 for an unknown
-  token, 403 for one without a Gmail draft scope.
+  only, base64url RFC 822); ``GET users/me/drafts`` (``maxResults`` 1..500, an opaque
+  ``pageToken``, ``includeSpamTrash``; ``drafts`` omitted when there are none);
+  ``GET users/me/drafts/{id}`` (``format`` minimal, full, raw or metadata, ``metadataHeaders``
+  with metadata only).  Bearer tokens only; 401 for an unknown token, 403 for one without a
+  Gmail draft scope.
 - No search: a ``q`` is refused (the writer must not depend on Gmail search, whose index
-  is not documented to cover custom headers and lags).  Nothing sends: any ``.../send``
-  call is recorded in ``sends`` and refused, and any other route is a 404.
-- Threads as Gmail documents them: a draft joins the ``threadId`` it names only when it
-  carries ``In-Reply-To`` and ``References`` and its subject matches; otherwise a new thread.
-- The stored draft gains ``From: <mailbox>``.  Unknown JSON fields, bad base64 and
-  unparseable messages are 400s.
+  is not documented to cover headers and lags).  Nothing sends: any ``.../send`` call is
+  recorded in ``sends`` and refused, and any other route is a 404.
+- Threads as Gmail documents them: a draft joins the ``threadId`` it names only when its
+  ``In-Reply-To`` names a message of that thread, it carries ``References`` and its subject
+  matches; otherwise it starts a new thread.
+- What is stored is re-serialised the way a provider may (``normalize``, on by default):
+  ``From`` with a display name and ``Date`` are added, recipient domains lower-cased, the
+  body re-encoded quoted-printable with CRLF line ends and a final line break.  With
+  ``rewrite_message_id`` the provider's own Message-ID replaces the client's (whether Gmail
+  keeps a client's is not verified offline).
 
-Faults a test queues (``fail``) apply to the next matching call: an HTTP error before or
-after the draft is created, a dropped connection before or after it is created (a lost
-answer), or a malformed 200.  ``hide`` keeps newly created drafts out of lists and reads for
-a number of list calls (delayed visibility).  ``put``, ``edit`` and ``delete`` change the
-mailbox as a person in Gmail would (an edit there drops Olo's headers unless kept).
+Faults a test sets: ``fail`` (the next matching call: an HTTP error before or after the
+change, a dropped connection before or after it, a malformed 200); ``hide`` (new drafts
+unseen for a number of list calls); ``paging`` ("dup_ids": every page repeats the previous
+page's last draft; "empty_loop": empty pages with fresh tokens forever; "repeat_token": the
+same token forever); ``quota`` (calls left before 429 RESOURCE_EXHAUSTED); ``hold`` (seconds
+each call of an op waits before it is served, unless ``release`` is set); ``misthread`` (a
+create lands in a new thread whatever it asks).  ``put``, ``edit``, ``strip``, ``send`` and
+``delete`` change the mailbox as a person in Gmail would.
 """
 
 from __future__ import annotations
@@ -28,10 +36,13 @@ from __future__ import annotations
 import base64
 import binascii
 import email.policy
+import email.utils
 import json
+import re
 import secrets
 import threading
 from dataclasses import dataclass, field
+from email.message import EmailMessage
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
@@ -44,15 +55,31 @@ _DRAFT_SCOPES = {
     "https://mail.google.com/",
 }
 _BASE = "/gmail/v1/users/me/"
+_PREFIX = re.compile(r"^\s*((re|fwd?)\s*:\s*)+", re.IGNORECASE)
+_ADDRESS_HEADERS = ("to", "cc", "bcc")
+
+
+def _hex_id() -> str:
+    return secrets.token_hex(8)
+
+
+def base_subject(subject: str) -> str:
+    return " ".join(_PREFIX.sub("", subject).split()).casefold()
 
 
 @dataclass
 class Draft:
     id: str
-    message_id: str
+    message_id: str  # Gmail's id of the draft's current message
     thread_id: str
     raw: bytes
     hidden_for: int = 0  # list calls it stays invisible for
+
+
+@dataclass
+class Thread:
+    subject: str
+    message_ids: set[str] = field(default_factory=set)  # RFC Message-IDs in the thread
 
 
 @dataclass
@@ -67,14 +94,24 @@ class Fault:
 class FakeGmail:
     account: str
     drafts: dict[str, Draft] = field(default_factory=dict)
-    threads: dict[str, str] = field(default_factory=dict)  # thread id -> subject
+    threads: dict[str, Thread] = field(default_factory=dict)
     tokens: dict[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
     sends: list[str] = field(default_factory=list)
+    sent_by_person: list[bytes] = field(default_factory=list)
     #: drafts.create calls made with another mailbox's token (``users/me`` is that mailbox).
     foreign_creates: list[str] = field(default_factory=list)
     faults: list[Fault] = field(default_factory=list)
     hide_next: int = 0
+    normalize: bool = True
+    rewrite_message_id: bool = False
+    misthread: bool = False
+    paging: str = ""
+    quota: Optional[int] = None
+    hold: dict[str, float] = field(default_factory=dict)
+    arrived: list[str] = field(default_factory=list)  # ops received, before any hold
+    release: threading.Event = field(default_factory=threading.Event)
+    pages: dict[str, int] = field(default_factory=dict)  # page token -> first index
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ── test controls ────────────────────────────────────────────────────
@@ -94,16 +131,37 @@ class FakeGmail:
         """Drafts created from now are not listed or read for *list_calls* list calls."""
         self.hide_next = list_calls
 
+    def add_thread(self, thread_id: str, subject: str, *message_ids: str) -> None:
+        """A conversation already in the mailbox (the customer's email and its history)."""
+        with self.lock:
+            self.threads[thread_id] = Thread(subject, set(message_ids))
+
     def put(self, raw: bytes, thread_id: str = "") -> str:
         """A draft made some other way (a person, another client), as Gmail stores it."""
         with self.lock:
             return self._store(raw, thread_id).id
 
     def edit(self, draft_id: str, raw: bytes) -> None:
-        """drafts.update from Gmail's editor: a new message in the same draft."""
+        """drafts.update from Gmail's editor: a new message (and message id) in the same draft."""
         with self.lock:
             d = self.drafts[draft_id]
-            d.raw, d.message_id = self._stamped(raw), secrets.token_hex(8)
+            d.raw, d.message_id = self._serialised(raw), _hex_id()
+
+    def strip(self, draft_id: str, *names: str) -> None:
+        """An edit in a client that drops these headers (custom ones, or the Message-ID)."""
+        with self.lock:
+            msg = BytesParser(policy=email.policy.default).parsebytes(
+                self.drafts[draft_id].raw
+            )
+            for name in names:
+                del msg[name]
+            d = self.drafts[draft_id]
+            d.raw, d.message_id = msg.as_bytes(policy=email.policy.SMTP), _hex_id()
+
+    def send(self, draft_id: str) -> None:
+        """A person sends the draft from Gmail: it leaves Drafts."""
+        with self.lock:
+            self.sent_by_person.append(self.drafts.pop(draft_id).raw)
 
     def delete(self, draft_id: str) -> None:
         with self.lock:
@@ -112,34 +170,79 @@ class FakeGmail:
     def creates(self) -> int:
         return sum(1 for c in self.calls if c == ("POST", _BASE + "drafts"))
 
+    def count(self, method: str, prefix: str) -> int:
+        return sum(
+            1 for m, p in self.calls if m == method and p.startswith(_BASE + prefix)
+        )
+
     def visible(self) -> list[Draft]:
         return [d for d in self.drafts.values() if not d.hidden_for]
 
     # ── the mailbox ──────────────────────────────────────────────────────
-    def _stamped(self, raw: bytes) -> bytes:
-        return f"From: {self.account}\r\n".encode() + raw
+    def _serialised(self, raw: bytes) -> bytes:
+        """*raw* as the provider stores it."""
+        msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+        if not self.normalize or msg.is_multipart():
+            return raw if msg["From"] else f"From: {self.account}\r\n".encode() + raw
+        try:
+            body = msg.get_content()
+        except (LookupError, KeyError, UnicodeError):
+            return f"From: {self.account}\r\n".encode() + raw
+        head = []
+        if not msg["From"]:
+            head.append(("From", f"Business Owner <{self.account}>"))
+        head.append(("Date", email.utils.formatdate(localtime=False)))
+        for name, value in msg.items():
+            low = name.lower()
+            if low.startswith("content-") or low == "mime-version":
+                continue
+            if low == "message-id" and self.rewrite_message_id:
+                value = f"<CA{secrets.token_hex(12)}@mail.gmail.com>"
+            if low in _ADDRESS_HEADERS:
+                value = ", ".join(
+                    _lower_domain(a) for a in str(value).split(",") if a.strip()
+                )
+            head.append((name, str(value)))
+        if not body.endswith("\n"):
+            body += "\n"
+        part = EmailMessage(policy=email.policy.SMTP)
+        part.set_content(body, subtype="plain", charset="utf-8", cte="quoted-printable")
+        folded = "".join(email.policy.SMTP.fold(k, v) for k, v in head)
+        return folded.encode("utf-8") + part.as_bytes()
 
     def _store(self, raw: bytes, thread_id: str) -> Draft:
-        msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+        stored = self._serialised(raw)
+        msg = BytesParser(policy=email.policy.default).parsebytes(stored)
         subject = str(msg["Subject"] or "")
+        replying_to = str(msg["In-Reply-To"] or "").split()
+        thread = self.threads.get(thread_id)
         threaded = (
-            thread_id in self.threads
-            and msg["In-Reply-To"]
-            and msg["References"]
-            and subject.removeprefix("Re: ")
-            == self.threads[thread_id].removeprefix("Re: ")
+            not self.misthread
+            and thread is not None
+            and len(replying_to) == 1
+            and replying_to[0] in thread.message_ids
+            and bool(msg["References"])
+            and base_subject(subject) == base_subject(thread.subject)
         )
-        tid = thread_id if threaded else secrets.token_hex(8)
-        self.threads.setdefault(tid, subject)
+        tid = thread_id if threaded else _hex_id()
+        self.threads.setdefault(tid, Thread(subject))
+        if msg["Message-ID"]:
+            self.threads[tid].message_ids.add(str(msg["Message-ID"]).strip())
         d = Draft(
-            "r" + str(secrets.randbelow(10**19)).zfill(19),
-            secrets.token_hex(8),
+            "r-" + str(secrets.randbelow(10**19)).zfill(19),
+            _hex_id(),
             tid,
-            self._stamped(raw),
+            stored,
             self.hide_next,
         )
         self.drafts[d.id] = d
         return d
+
+
+def _lower_domain(address: str) -> str:
+    name, addr = email.utils.parseaddr(address.strip())
+    local, _, domain = addr.rpartition("@")
+    return email.utils.formataddr((name, f"{local}@{domain.lower()}"))
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -166,6 +269,13 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
+        route = self._route(method, url.path)
+        with fake.lock:
+            fake.arrived.append(route[0] if route else url.path)
+        if route and fake.hold.get(route[0]):
+            fake.release.wait(
+                fake.hold[route[0]]
+            )  # a slow provider; never under the lock
         with fake.lock:
             fake.calls.append((method, url.path))
             if url.path.endswith("/send"):
@@ -174,12 +284,15 @@ class _Handler(BaseHTTPRequestHandler):
             who = self._auth(fake)
             if who is None:
                 return None
-            route = self._route(method, url.path)
             if route is None:
                 return self._error(404, "NOT_FOUND", "Requested entity was not found.")
             op, draft_id = route
             if who != fake.account:
                 return self._other_mailbox(who, op)
+            if fake.quota is not None:
+                if fake.quota <= 0:
+                    return self._error(429, "RESOURCE_EXHAUSTED", "Quota exceeded")
+                fake.quota -= 1
             fault = next((f for f in fake.faults if f.op == op), None)
             if fault:
                 fake.faults.remove(fault)
@@ -279,27 +392,43 @@ class _Handler(BaseHTTPRequestHandler):
         size = int(query.get("maxResults", ["100"])[0])
         if not 1 <= size <= 500:
             return self._bad("maxResults must be 1..500")
-        for d in fake.drafts.values():  # visibility ages per list call
-            d.hidden_for = max(0, d.hidden_for - 1)
+        given = query.get("pageToken", [""])[0]
+        if given and given not in fake.pages:
+            return self._bad("Invalid pageToken")
+        start = fake.pages.get(given, 0)
+        if not given:  # visibility ages once per listing of the mailbox
+            for d in fake.drafts.values():
+                d.hidden_for = max(0, d.hidden_for - 1)
         visible = sorted(fake.visible(), key=lambda d: d.id)
-        start = int(query.get("pageToken", ["0"])[0])
-        page = visible[start : start + size]
         out: dict[str, Any] = {"resultSizeEstimate": len(visible)}
+        if fake.paging == "empty_loop":
+            nxt = "pt" + secrets.token_hex(6)
+            fake.pages[nxt] = start
+            return {**out, "nextPageToken": nxt}
+        page = visible[start : start + size]
+        if fake.paging == "dup_ids" and start:
+            page = [visible[start - 1], *page]
         if page:
             out["drafts"] = [
                 {"id": d.id, "message": {"id": d.message_id, "threadId": d.thread_id}}
                 for d in page
             ]
-        if start + size < len(visible):
-            out["nextPageToken"] = str(start + size)
+        if start + size < len(visible) or fake.paging == "repeat_token":
+            nxt = (
+                "same" if fake.paging == "repeat_token" else "pt" + secrets.token_hex(6)
+            )
+            fake.pages[nxt] = start + size
+            out["nextPageToken"] = nxt
         return out
 
     def _get(self, fake, draft_id, query, _body):
-        if set(query) - {"format"}:
+        if set(query) - {"format", "metadataHeaders"}:
             return self._bad("unsupported parameters")
         fmt = query.get("format", ["full"])[0]
         if fmt not in ("minimal", "full", "raw", "metadata"):
             return self._bad(f"Invalid value at 'format' ({fmt})")
+        if "metadataHeaders" in query and fmt != "metadata":
+            return self._bad("metadataHeaders is for format=metadata")
         d = fake.drafts.get(draft_id)
         if d is None or d.hidden_for:
             self._error(404, "NOT_FOUND", "Requested entity was not found.")
@@ -313,8 +442,13 @@ class _Handler(BaseHTTPRequestHandler):
             msg["raw"] = base64.urlsafe_b64encode(d.raw).decode()
         elif fmt in ("metadata", "full"):
             parsed = BytesParser(policy=email.policy.compat32).parsebytes(d.raw)
+            wanted = {h.lower() for h in query.get("metadataHeaders", [])}
             msg["payload"] = {
-                "headers": [{"name": k, "value": v} for k, v in parsed.items()]
+                "headers": [
+                    {"name": k, "value": v}
+                    for k, v in parsed.items()
+                    if not wanted or k.lower() in wanted
+                ]
             }
         return {"id": d.id, "message": msg}
 
@@ -389,5 +523,6 @@ class FakeGmailServer:
         return self.fake
 
     def __exit__(self, *exc) -> None:
+        self.fake.release.set()
         self._server.shutdown()
         self._server.server_close()

@@ -17,18 +17,37 @@ agent can write: no ledger fact an action depends on comes from a client.
   re-acceptance, or a customer's ``request_change`` newer than the last
   confirmed version).
 * ``draft_proposal`` — the action's fields: business, verified customer,
-  commitment, basis, the customer's one verified email address, Gmail
-  thread, subject and body.
+  commitment, basis, the customer's one verified email address, subject,
+  body and ``reply`` (``reply_target``).
+* ``reply_target`` — what the draft answers (independent audit G4): the
+  customer message that made the *pending* request, never the confirmed
+  version's thread.  A request that came by Gmail is answered in its Gmail
+  thread, with ``In-Reply-To``/``References`` from that message's own
+  headers as ingestion stored them, or refused: its sender must be the
+  customer's verified address, its signal resolved to the same customer,
+  addressed to no one else, not trashed, spammed or deleted, with a
+  well-formed Message-ID and a subject the reply keeps.  A request with no
+  email behind it (a calendar move, a non-Gmail source with no thread) is
+  answered in a new conversation, said so to the operator.  Nothing is
+  invented: a request that names a Gmail thread whose message the ledger
+  does not hold is refused.
 * ``ledger_context`` — what the operator is shown about the commitment.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import sqlite3
 from typing import Any, Optional
 
-from olo.executor.protocol import canonical_json, is_gmail_thread_id
+from olo.executor.protocol import (
+    GMAIL_ID,
+    MAX_REFERENCES,
+    canonical_json,
+    is_msg_id,
+)
 from olo.ledger import STATUS_RESCHEDULE_PENDING, STATUS_SCHEDULED, get_current_state
 
 __all__ = [
@@ -39,7 +58,12 @@ __all__ = [
     "ledger_basis",
     "ledger_context",
     "pending_reschedule",
+    "reply_drift",
+    "reply_target",
 ]
+
+_GMAIL_DOC = "gmail:"
+_REPLY_PREFIX = re.compile(r"^\s*((re|fwd?|aw|sv)\s*:\s*)+", re.IGNORECASE)
 
 
 class DraftRefused(ValueError):
@@ -134,11 +158,201 @@ def customer_email(conn: sqlite3.Connection, contact_id: str) -> str:
     return rows[0][0]
 
 
-def _reply_thread(state: dict[str, Any]) -> str:
-    """The customer's Gmail thread to reply in, or "" (a new thread) when the ledger's thread id
-    is not a Gmail one (calendar-sourced versions, synthetic sources)."""
-    thread = state.get("thread_id") or ""
-    return thread if is_gmail_thread_id(thread) else ""
+def _base_subject(subject: str) -> str:
+    """A subject as Gmail threads by it: without reply/forward prefixes, whitespace collapsed."""
+    return " ".join(_REPLY_PREFIX.sub("", subject).split()).casefold()
+
+
+def _new_thread(why: str) -> dict[str, Any]:
+    return {"mode": "new_thread", "why": why}
+
+
+def _rows(conn: sqlite3.Connection) -> sqlite3.Cursor:
+    """A cursor yielding ``sqlite3.Row`` (the caller's connection is left as it is)."""
+    cur = conn.cursor()
+    cur.row_factory = sqlite3.Row
+    return cur
+
+
+def _pending_version(
+    conn: sqlite3.Connection, state: dict[str, Any]
+) -> Optional[sqlite3.Row]:
+    return (
+        _rows(conn)
+        .execute(
+            "SELECT thread_id, source_doc_id, source_kind FROM commitment_versions"
+            " WHERE commitment_id=? AND source_doc_id=?",
+            (state["id"], state["pending_source_doc_id"]),
+        )
+        .fetchone()
+    )
+
+
+def reply_target(
+    conn: sqlite3.Connection, state: dict[str, Any], *, recipient: str, subject: str
+) -> dict[str, Any]:
+    """The ``reply`` of a draft to *state*'s pending reschedule (see the module docstring), or
+    DraftRefused, which says why no safe reply can be built."""
+    email_request = (
+        state.get("pending_actor_role") == "customer"
+        and state.get("pending_action") == "request_change"
+        and state.get("pending_source_doc_id")
+    )
+    if email_request:
+        version = _pending_version(conn, state)
+        if version is None:
+            raise DraftRefused("the customer's request has no ledger version")
+        doc, thread = version["source_doc_id"], version["thread_id"] or ""
+        if doc.startswith(_GMAIL_DOC):
+            return _gmail_reply(
+                conn, state, doc[len(_GMAIL_DOC) :], thread, recipient, subject
+            )
+        if GMAIL_ID.fullmatch(thread):
+            raise DraftRefused(
+                f"the customer's request names Gmail thread {thread}, but the ledger holds no"
+                " Gmail message for it: a reply cannot be put in that thread"
+            )
+        return _new_thread(
+            f"the customer's request ({version['source_kind']}) did not come through the"
+            " business's Gmail: the reply starts a new conversation"
+        )
+    if state.get("revision_date"):
+        return _new_thread(
+            "the customer moved the calendar event; there is no email to answer, so the"
+            " reply starts a new conversation"
+        )
+    raise DraftRefused("there is no customer request to answer")
+
+
+def _gmail_source(conn: sqlite3.Connection, message_id: str) -> sqlite3.Row:
+    """The one ``email.content`` signal of Gmail message *message_id*."""
+    rows = (
+        _rows(conn)
+        .execute(
+            "SELECT source, external_id, payload, subject FROM signals"
+            " WHERE kind='email.content' AND json_extract(payload, '$.message_id')=?",
+            (message_id,),
+        )
+        .fetchall()
+    )
+    if not rows:
+        raise DraftRefused(
+            f"the customer's email (Gmail message {message_id}) has no stored headers: a reply"
+            " cannot be threaded"
+        )
+    if len(rows) > 1:
+        raise DraftRefused(
+            f"Gmail message {message_id} was ingested {len(rows)} times (from"
+            f" {', '.join(sorted({r['source'] for r in rows}))}): its mailbox is ambiguous"
+        )
+    return rows[0]
+
+
+def _gmail_reply(
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    message_id: str,
+    version_thread: str,
+    recipient: str,
+    subject: str,
+) -> dict[str, Any]:
+    if not GMAIL_ID.fullmatch(message_id):
+        raise DraftRefused(
+            f"the customer's email has a malformed Gmail id {message_id!r}"
+        )
+    row = _gmail_source(conn, message_id)
+    payload = json.loads(row["payload"])
+    _check_sender(conn, state, row, payload, recipient)
+    thread = payload.get("thread_id") or ""
+    if not GMAIL_ID.fullmatch(thread) or (version_thread and version_thread != thread):
+        raise DraftRefused(
+            f"the customer's email is in thread {thread!r}, which is not a Gmail thread or not"
+            f" the request's ({version_thread!r})"
+        )
+    msg_id = (payload.get("rfc822_message_id") or "").strip()
+    if not is_msg_id(msg_id):
+        raise DraftRefused(
+            "the customer's email has no well-formed Message-ID: a reply cannot be threaded"
+        )
+    refs = payload.get("references") or []
+    if not isinstance(refs, list) or not all(
+        isinstance(r, str) and is_msg_id(r) for r in refs
+    ):
+        raise DraftRefused("the customer's email has malformed References")
+    chain = [r for r in dict.fromkeys(refs) if r != msg_id][-(MAX_REFERENCES - 1) :]
+    if _base_subject(subject) != _base_subject(row["subject"] or ""):
+        raise DraftRefused(
+            "a reply in the customer's thread keeps its subject: propose"
+            f" 'Re: {_REPLY_PREFIX.sub('', row['subject'] or '').strip()}'"
+        )
+    return {
+        "mode": "thread",
+        "source": row["source"],
+        "message_id": message_id,
+        "thread_id": thread,
+        "in_reply_to": msg_id,
+        "references": [*chain, msg_id],
+    }
+
+
+def _check_sender(
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    row: sqlite3.Row,
+    payload: dict[str, Any],
+    recipient: str,
+) -> None:
+    """The email is the customer's own, received, to the business alone, and still in the
+    mailbox (not trashed, spammed or deleted)."""
+    if payload.get("direction") != "received":
+        raise DraftRefused("the request's email was not received from the customer")
+    senders = [a.get("email", "") for a in payload.get("from") or []]
+    if len(senders) != 1 or senders[0].lower() != recipient.lower():
+        raise DraftRefused(
+            "the request's email is not from the customer's one verified address"
+        )
+    others = [
+        a.get("email", "")
+        for a in (payload.get("to") or []) + (payload.get("cc") or [])
+    ]
+    if len(others) != 1:
+        raise DraftRefused(
+            f"the customer's email went to {len(others)} recipients: a reply to the customer"
+            " alone would drop them, so answer it in Gmail yourself"
+        )
+    resolved = conn.execute(
+        "SELECT identity_status, contact_id FROM signal_resolution"
+        " WHERE signal_id=? AND source=?",
+        (row["external_id"], row["source"]),
+    ).fetchone()
+    if resolved is None or tuple(resolved) != ("resolved", state["contact_id"]):
+        raise DraftRefused("the request's email is not resolved to this customer")
+    mailbox = conn.execute(
+        "SELECT state FROM gmail_message_state WHERE source=? AND message_id=?",
+        (row["source"], payload.get("message_id")),
+    ).fetchone()
+    if mailbox is not None and mailbox[0] != "active":
+        raise DraftRefused(f"the customer's email is in {mailbox[0]} now")
+
+
+def reply_drift(conn: sqlite3.Connection, action: dict[str, Any]) -> Optional[str]:
+    """Why the ledger no longer supports *action*'s ``reply`` (read now), or None."""
+    if "reply" not in action:
+        return (
+            None  # recorded before replies were bound; the Gmail writer refuses those
+        )
+    state = get_current_state(conn, action["commitment_id"])
+    if state is None:
+        return "the commitment is gone"
+    try:
+        now = reply_target(
+            conn, state, recipient=action["recipient"], subject=action["subject"]
+        )
+    except DraftRefused as exc:
+        return str(exc)
+    return (
+        None if now == action["reply"] else "the customer's message to answer changed"
+    )
 
 
 def draft_proposal(
@@ -147,7 +361,6 @@ def draft_proposal(
     *,
     subject: str,
     body: str,
-    thread_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """The action's fields for a draft reply to *commitment_id*'s pending reschedule (built by
     the executor from the ledger, the subject and the body; ``protocol.draft`` validates them)."""
@@ -159,13 +372,16 @@ def draft_proposal(
             f"commitment {commitment_id} has no pending customer reschedule "
             f"(status {state.get('status')})"
         )
+    recipient = customer_email(conn, state["contact_id"])
+    reply = reply_target(conn, state, recipient=recipient, subject=subject)
     return {
         "business_id": business_id(conn),
         "contact_id": state["contact_id"],
         "commitment_id": commitment_id,
         "basis": ledger_basis(conn, commitment_id),
-        "recipient": customer_email(conn, state["contact_id"]),
+        "recipient": recipient,
         "subject": subject,
         "body": body,
-        "thread_id": thread_id if thread_id is not None else _reply_thread(state),
+        "thread_id": reply.get("thread_id", ""),
+        "reply": reply,
     }

@@ -131,7 +131,10 @@ def _propose(home: Path, body: str = "Fine.") -> dict:
     from olo import actions
 
     return actions.propose(
-        actions.open_ledger(), _ord2(home), subject="Re: ORD-2", body=body
+        actions.open_ledger(),
+        _ord2(home),
+        subject=f"Re: {turn.ORD2_SUBJECT}",
+        body=body,
     )
 
 
@@ -209,7 +212,9 @@ def test_the_business_socket_accepts_proposals_only_and_their_ledger_facts_come_
     action = reply["action"]
     with connect(home / "olo" / "olo.db") as conn:
         assert action["basis"] == ledger_basis(conn, _ord2(home))
-    assert action["recipient"] == turn.ALICE and action["thread_id"] == ""
+    # The reply goes in the thread of the customer's pending request (audit G4).
+    assert action["recipient"] == turn.ALICE and action["thread_id"] == turn.ORD2_THREAD
+    assert action["reply"]["message_id"] == turn.ORD2_REQUEST_ID
     for payload in (
         {
             "op": "approve",

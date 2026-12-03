@@ -20,6 +20,7 @@ from tests.olo.operator_rig import (
     NEEDS_SYSTEMD,
     OPERATOR,
     PASSPHRASE,
+    SUBJECT,
     Rig,
     agent_proposes,
     ledger_fixture,
@@ -160,7 +161,8 @@ def test_a_revised_draft_or_a_new_address_needs_its_own_approval(
     )
     assert chosen["code"] == "bad_request"
     # The ledger owner replaces the customer's address: the inspected revision no longer
-    # applies, and the next proposal goes to the new address as a request of its own.
+    # applies, and no reply goes to the new address in the thread of an email from the old one
+    # (audit G4): the next proposal is refused, and nothing reaches the outbox.
     biz.owner_py(NEW_ADDRESS, str(biz.ledger), "alice@x.com", "alice@new.example")
     rc, shown = rig.operator("inspect", second)
     assert rc == 0 and "verified address is now alice@new.example" in shown
@@ -168,11 +170,12 @@ def test_a_revised_draft_or_a_new_address_needs_its_own_approval(
     assert rc == 1 and "STALE" in out and "Passphrase" not in out
     forced = _approve_raw(biz, second, _hash(biz, second))
     assert forced["code"] == "stale" and "verified address changed" in forced["error"]
-    third = agent_proposes(rig, customer="alice@new.example")
-    assert third["recipient"] == "alice@new.example"
-    rc, out = rig.operator("execute", third["request_id"])
-    assert rc == 1 and "NOT APPROVED" in out
-    assert all(p.stem not in (first, second, third["request_id"]) for p in biz.outbox())
+    third = biz.agent_call(
+        {"op": "propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": BODY}
+    )
+    assert third["code"] == "ledger_refused", third
+    assert "not from the customer's one verified address" in third["error"]
+    assert all(p.stem not in (first, second) for p in biz.outbox())
 
 
 # ── 9: rejection ──────────────────────────────────────────────────────────────────────────────

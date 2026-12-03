@@ -2,37 +2,41 @@
 
 Offline-verified only (against ``tests/olo/fake_gmail.py``): Olo holds no ``gmail.compose``
 grant, so no installed executor selects this writer (``draft_writer: gmail``; see
-docs/olo/m4/ACTION_BOUNDARY.md §9).  The executor (``olo.executor.server``) remains the only caller; the business agent has
-no route to it and no credential.
+docs/olo/m4/ACTION_BOUNDARY.md §9).  The executor (``olo.executor.server``) is the only
+caller and runs it off its socket loop; the business agent has no route to it and no
+credential.
 
 Four Gmail API calls and nothing else (``_ROUTES``); none sends mail::
 
     GET  /gmail/v1/users/me/profile          the credential's mailbox: must be the business's
-    POST /gmail/v1/users/me/drafts           users.drafts.create, {"message": {"raw": ...}}
+    POST /gmail/v1/users/me/drafts           users.drafts.create, {"message": {"raw", "threadId"?}}
     GET  /gmail/v1/users/me/drafts           users.drafts.list, paged, never with a query
     GET  /gmail/v1/users/me/drafts/{id}      users.drafts.get, format=metadata or raw
 
-The draft is one ``text/plain; charset="utf-8"`` part, base64, of exactly the approved
-body (line ends as CRLF, so ``a`` and ``a\\n`` stay distinct), addressed ``To`` the
-approved recipient alone, with the approved subject (RFC 2047) and two headers of
-Olo's: ``X-Olo-Request-Id`` (the request id: the idempotency key) and
-``X-Olo-Action-Hash``.  If someone sends the draft from Gmail, the customer sees them.
+The draft is one ``text/plain; charset="utf-8"`` part of exactly the approved body, ``To``
+the approved recipient alone, with the approved subject, and for a reply in the customer's
+thread the approved ``In-Reply-To`` and ``References`` (and ``threadId`` in the request).
+Its ``Message-ID`` is the correlation token: an opaque hash of the request id and action
+hash at the business's own domain, as any mail client writes one.  No other header of
+Olo's is added, so a draft a person sends from Gmail carries no internal identifier
+(independent audit G7).
+
+Verification is semantic, not byte-for-byte (audit G3): Gmail re-serialises what it stores
+(it adds ``From``, ``Date``, may re-encode the body or fold headers).  A draft counts only
+when its decoded recipient (domain compared case-insensitively), subject, threading
+headers and body (line ends normalised, trailing line breaks not counted) are the
+approved ones, with no other recipient and the business's mailbox as sender.
 
 Remote ambiguity.  Gmail has no idempotency key: a create whose answer was lost may have
-made a draft.  The executor records the dispatch before ``create`` and never retries a
-dispatched create on its own.  ``find`` looks for the request's draft without any search
-query (Gmail's search index is not documented to cover custom headers, and lags): it lists
-every draft (``MAX_DRAFTS`` at most) and reads each one's headers, then reads the one that
-carries the request id in full and checks it against the whole approved action
-(recipient, subject, body, request id, action hash, single part, the mailbox).  None
-found does not prove none was made (``absence_is_final`` is False): a draft may not be
-listed yet, or may have been deleted or edited in Gmail, which drops Olo's headers.
-
-Threads.  Gmail puts a draft in a thread only when the request names the ``threadId`` and
-the message carries ``In-Reply-To``/``References`` naming the thread's messages and its
-subject matches.  The ledger keeps the customer's Gmail thread id but not their message's
-RFC 822 Message-ID, so a reply in the customer's thread cannot be made: ``refusal`` says so
-for any action that names a thread, before anything is claimed or sent.
+made a draft.  ``create`` raises ``NotWritten`` only where Google documents the request as
+not processed (no connection, the credential or mailbox check failing before the request,
+or HTTP 400, 401, 403 or 429); everything else that is not a draft id (408, other 4xx, 5xx,
+no or garbled answer) is ``OutcomeUnknown`` (audit G6).  ``find`` reads a draft id the
+provider gave earlier directly; without one it lists drafts (no search query: Gmail's
+index is not documented to cover headers, and lags) and reads each one's Message-ID,
+within a time and request budget, skipping ids listed twice and stopping on a repeated
+page token (audit G5).  Not found is never proof of not made (``absence_is_final`` is
+False); a spent budget is ``unknown``, never ``absent`` (audit G2).
 
 Standard library only: the executor runs from a root-owned copy with ``python -I``.
 """
@@ -43,12 +47,14 @@ import base64
 import binascii
 import email.header
 import email.policy
+import hashlib
 import http.client
 import json
 import re
 import ssl
+import time
 import urllib.parse
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Optional
@@ -57,13 +63,17 @@ from olo.executor.outbox import Effect, NotWritten, OutcomeUnknown, digest
 
 API = "https://gmail.googleapis.com"
 SCOPE = "https://www.googleapis.com/auth/gmail.compose"
-REQUEST_HEADER = "X-Olo-Request-Id"
-HASH_HEADER = "X-Olo-Action-Hash"
-#: Drafts listed per page, and at most in all, when looking for a request's draft.
+#: Drafts listed per page, and pages at most, when looking for a request's draft.
 PAGE = 100
-MAX_DRAFTS = 2000
+MAX_PAGES = 10
+#: One create (with its checks and read-back), and one lookup: wall-clock seconds and calls.
+#: Both together stay under the operator client's 30 s.
+CREATE_SECONDS, CREATE_CALLS = 12.0, 6
+LOOKUP_SECONDS, LOOKUP_CALLS = 15.0, 150
+CALL_TIMEOUT = 8.0
 MAX_RESPONSE = 4 * 1024 * 1024
-TIMEOUT = 20.0
+#: drafts.create answers Google documents as "not processed": nothing was created.
+DEFINITE_REFUSALS = frozenset({400, 401, 403, 429})
 
 #: (method, route) -> path under /gmail/v1/users/me/.  Nothing else can be called.
 _ROUTES = {
@@ -73,12 +83,14 @@ _ROUTES = {
     ("GET", "draft"): "drafts/{id}",
 }
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
-_LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
+_LOOPBACK = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})")
 
 
-def api_allowed(api: str) -> bool:
-    """Google's endpoint, or a loopback fake (offline tests)."""
-    return api == API or bool(_LOOPBACK.fullmatch(api))
+def loopback_api(api: str) -> bool:
+    """A loopback fake's address (offline tests only; the executor accepts one only from its
+    explicit ``test_only_gmail_api`` setting)."""
+    m = _LOOPBACK.fullmatch(api)
+    return bool(m) and 1 <= int(m.group(1)) <= 65535
 
 
 class _Unsent(Exception):
@@ -93,19 +105,59 @@ class _Unclear(Exception):
     """What the mailbox holds could not be read now."""
 
 
-def message_bytes(key: str, action: dict[str, Any], action_hash: str) -> bytes:
-    """The draft as RFC 5322 bytes: exactly the approved recipient, subject and body."""
+class _Budget:
+    """What one operation may spend: a wall-clock deadline and a number of calls."""
+
+    def __init__(self, seconds: float, calls: int) -> None:
+        self.deadline, self.calls = time.monotonic() + seconds, calls
+
+    def spend(self) -> float:
+        """One call: its socket timeout (never past the deadline), or _Unsent when spent."""
+        left = self.deadline - time.monotonic()
+        if self.calls <= 0 or left < 0.5:
+            raise _Unsent("this operation's time or request budget is spent")
+        self.calls -= 1
+        return min(CALL_TIMEOUT, left)
+
+
+# ── the message ──────────────────────────────────────────────────────────────
+
+
+def message_id(key: str, action_hash: str, account: str) -> str:
+    """The draft's Message-ID: opaque, unique to the request and action, at the mailbox's
+    domain (nothing in it names Olo, the request or the action)."""
+    token = hashlib.sha256(f"{key}\n{action_hash}".encode()).hexdigest()[:40]
+    return f"<{token}@{account.rsplit('@', 1)[1].lower()}>"
+
+
+def _threading(action: dict[str, Any]) -> tuple[str, list[str]]:
+    reply = action.get("reply") or {}
+    if reply.get("mode") != "thread":
+        return "", []
+    return reply["in_reply_to"], list(reply["references"])
+
+
+def message_bytes(
+    key: str, action: dict[str, Any], action_hash: str, account: str
+) -> bytes:
+    """The draft as RFC 5322 bytes: exactly the approved recipient, subject, threading and body."""
     subject = email.header.Header(action["subject"], "utf-8", maxlinelen=76).encode(
         linesep="\r\n"
     )
     body = action["body"].replace("\n", "\r\n").encode("utf-8")
     encoded = base64.encodebytes(body).decode("ascii").replace("\n", "\r\n")
+    in_reply_to, refs = _threading(action)
     head = [
         ("MIME-Version", "1.0"),
+        ("Message-ID", message_id(key, action_hash, account)),
         ("To", action["recipient"]),
         ("Subject", subject),
-        (REQUEST_HEADER, key),
-        (HASH_HEADER, action_hash),
+    ]
+    if (
+        in_reply_to
+    ):  # protocol.reply validated each token: no space, bracket or line break
+        head += [("In-Reply-To", in_reply_to), ("References", "\r\n ".join(refs))]
+    head += [
         ("Content-Type", 'text/plain; charset="utf-8"'),
         ("Content-Transfer-Encoding", "base64"),
     ]
@@ -114,39 +166,62 @@ def message_bytes(key: str, action: dict[str, Any], action_hash: str) -> bytes:
     )
 
 
+def _same_address(found: str, approved: str) -> bool:
+    """The local part exactly, the domain case-insensitively (RFC 5321 §2.4)."""
+    f_local, _, f_domain = found.rpartition("@")
+    a_local, _, a_domain = approved.rpartition("@")
+    return f_local == a_local and f_domain.casefold() == a_domain.casefold()
+
+
+def _text(body: str) -> str:
+    """Body text as compared: CRLF as LF, trailing line breaks not counted (Gmail may add or
+    drop the final one; every other character, whitespace included, counts)."""
+    return body.replace("\r\n", "\n").rstrip("\n")
+
+
+def _tokens(msg: Any, name: str) -> list[str]:
+    values = msg.get_all(name) or []
+    return [t for v in values for t in str(v).split()]
+
+
 def mismatch(
-    raw: bytes, key: str, action: dict[str, Any], action_hash: str, account: str
+    raw: bytes, action: dict[str, Any], account: str, *, msg_id: Optional[str] = None
 ) -> str:
-    """Why the draft *raw* is not the approved action's, or ""."""
+    """Why the draft *raw* is not the approved *action*, or "".  With *msg_id*, the draft must
+    also carry that Message-ID (a draft found by it, not by the id Gmail gave Olo)."""
     msg = BytesParser(policy=email.policy.default).parsebytes(raw)
     if msg.is_multipart() or msg.get_content_type() != "text/plain":
         return f"the draft is {msg.get_content_type()}, not one text/plain part"
-    for name in ("To", "Subject", REQUEST_HEADER, HASH_HEADER):
+    for name in ("To", "Subject"):
         if len(msg.get_all(name) or []) != 1:
             return f"the draft does not have exactly one {name} header"
+    if msg_id is not None and _tokens(msg, "Message-ID") != [msg_id]:
+        return "the draft's Message-ID is not this request's"
     if msg.get_all("Cc") or msg.get_all("Bcc"):
         return "the draft has other recipients (Cc or Bcc)"
-    if str(msg[REQUEST_HEADER]).strip() != key:
-        return "the draft names another request"
-    if str(msg[HASH_HEADER]).strip() != action_hash:
-        return "the draft names another action hash"
     to = [a.addr_spec for a in msg["To"].addresses]
-    if to != [action["recipient"]]:
-        return "the draft's recipient is not the approved one"
-    senders = [
-        a.addr_spec.lower() for a in (msg["From"].addresses if msg["From"] else ())
-    ]
-    if senders and senders != [account.lower()]:
+    if len(to) != 1 or not _same_address(to[0], action["recipient"]):
+        return "the draft's recipients are not exactly the approved one"
+    senders = [a.addr_spec for a in (msg["From"].addresses if msg["From"] else ())]
+    if any(not _same_address(s, account) for s in senders):
         return "the draft is from another mailbox"
     if str(msg["Subject"]) != action["subject"]:
         return "the draft's subject is not the approved one"
+    in_reply_to, refs = _threading(action)
+    if _tokens(msg, "In-Reply-To") != ([in_reply_to] if in_reply_to else []):
+        return "the draft's In-Reply-To is not the approved one"
+    if _tokens(msg, "References") != refs:
+        return "the draft's References are not the approved ones"
     try:
-        body = msg.get_payload(decode=True).decode("utf-8")
-    except (AttributeError, UnicodeDecodeError):
-        return "the draft's body is not UTF-8 text"
-    if body.replace("\r\n", "\n") != action["body"]:
+        body = msg.get_content()
+    except (LookupError, UnicodeError, KeyError, AttributeError):
+        return "the draft's body is not readable text"
+    if not isinstance(body, str) or _text(body) != _text(action["body"]):
         return "the draft's body is not the approved one"
     return ""
+
+
+# ── the writer ───────────────────────────────────────────────────────────────
 
 
 class GmailDrafts:
@@ -154,21 +229,14 @@ class GmailDrafts:
 
     name = "gmail"
     absence_is_final = False
-    #: After a dispatched create, how long an operator's reconcile keeps a continued absence
-    #: open (the draft may not be listed yet) before it may be taken as final.
-    settle = timedelta(minutes=15)
+    remote = True
 
     def __init__(
-        self,
-        credential: Path,
-        account: str,
-        *,
-        api: str = API,
-        timeout: float = TIMEOUT,
+        self, credential: Path, account: str, *, source: str = "", api: str = API
     ) -> None:
-        if not api_allowed(api):
-            raise ValueError(f"the Gmail API must be {API} (or a loopback fake)")
-        self.credential, self.account, self.timeout = credential, account, timeout
+        if api != API and not loopback_api(api):
+            raise ValueError(f"the Gmail API must be {API}")
+        self.credential, self.account, self.source = credential, account, source
         url = urllib.parse.urlsplit(api)
         self._https, self._host, self._port = (
             url.scheme == "https",
@@ -178,11 +246,23 @@ class GmailDrafts:
 
     # ── the writer contract ──────────────────────────────────────────────
     def refusal(self, action: dict[str, Any]) -> str:
-        if action.get("thread_id"):
+        reply = action.get("reply")
+        if not isinstance(reply, dict):
             return (
-                "the Gmail writer cannot reply in the customer's thread yet: Gmail threads a"
-                " draft only by the customer message's Message-ID, which the ledger does not"
-                " keep; nothing was sent"
+                "this request was recorded before replies were bound to the customer's"
+                " email; propose it again"
+            )
+        if reply.get("mode") != "thread":
+            return ""
+        if not self.source:
+            return (
+                "the executor does not know which ingested mailbox is the business's"
+                " (gmail.source), so it cannot reply in the customer's thread"
+            )
+        if reply.get("source") != self.source:
+            return (
+                f"the customer's email came from mailbox source {reply.get('source')!r},"
+                f" not this executor's ({self.source!r})"
             )
         return ""
 
@@ -191,62 +271,93 @@ class GmailDrafts:
 
     def create(self, key: str, action: dict[str, Any]) -> Effect:
         """``users.drafts.create`` once, then the created draft read back and checked."""
+        budget = _Budget(CREATE_SECONDS, CREATE_CALLS)
         action_hash = digest(action)
-        raw = base64.urlsafe_b64encode(message_bytes(key, action, action_hash)).decode()
+        raw = base64.urlsafe_b64encode(
+            message_bytes(key, action, action_hash, self.account)
+        ).decode()
+        message: dict[str, Any] = {"raw": raw}
+        if action["reply"].get("mode") == "thread":
+            message["threadId"] = action["reply"]["thread_id"]
         try:
-            self._check_mailbox()
+            self._check_mailbox(budget)
             token = self._token()
         except _Unclear as exc:
             raise NotWritten(str(exc)) from None
         try:
             status, data = self._call(
-                "POST", "drafts", body={"message": {"raw": raw}}, token=token
+                "POST", "drafts", token=token, budget=budget, body={"message": message}
             )
         except _Unsent as exc:
             raise NotWritten(str(exc)) from None
         except _NoAnswer as exc:
             raise OutcomeUnknown(f"drafts.create: {exc}") from None
-        if 400 <= status < 500:
+        if status in DEFINITE_REFUSALS:
             raise NotWritten(f"Gmail refused the draft: {_error(status, data)}")
         draft_id = _draft_id(data) if 200 <= status < 300 else None
         if draft_id is None:
             raise OutcomeUnknown(f"drafts.create answered {_error(status, data)}")
         try:
-            effect = self._verified(draft_id, key, action, action_hash)
+            effect = self._verified(draft_id, action, budget)
         except _Unclear as exc:
-            return Effect("unknown", why=f"draft {draft_id} was created; {exc}")
+            return Effect("unknown", f"gmail:{draft_id}", f"created; {exc}")
         if effect.state == "absent":
-            return Effect(
-                "unknown",
-                why=f"draft {draft_id} was created and cannot be read back yet",
-            )
+            return Effect("unknown", f"gmail:{draft_id}", "created; not readable yet")
         return effect
 
     def find(
-        self, key: str, action_hash: str, action: Optional[dict[str, Any]] = None
+        self,
+        key: str,
+        action_hash: str,
+        action: Optional[dict[str, Any]] = None,
+        *,
+        draft_id: str = "",
     ) -> Effect:
-        """The request's draft in the mailbox, checked against the whole approved *action*."""
+        """The request's draft, checked against the whole approved *action*: by the *draft_id*
+        Gmail gave for it, else by its Message-ID among the mailbox's drafts."""
         if action is None:
             return Effect("unknown", why="no approved action to check a draft against")
+        budget = _Budget(LOOKUP_SECONDS, LOOKUP_CALLS)
         try:
-            self._check_mailbox()
-            carrying = self._carrying(key)
+            self._check_mailbox(budget)
+            if draft_id:
+                effect = self._verified(draft_id.removeprefix("gmail:"), action, budget)
+                if effect.state != "absent":
+                    return effect
+                return Effect(
+                    "gone",
+                    draft_id,
+                    f"Gmail made draft {draft_id} for this request and it is no longer in"
+                    " Drafts: it was sent, deleted or replaced in Gmail",
+                )
+            wanted = message_id(key, action_hash, self.account)
+            carrying, read = self._carrying(wanted, budget)
             if not carrying:
-                return Effect("absent")
+                return Effect(
+                    "absent",
+                    why=f"none of the {read} drafts in the mailbox is this request's",
+                )
             if len(carrying) > 1:
                 return Effect(
                     "invalid",
                     why=f"{len(carrying)} drafts carry this request: {', '.join(carrying)}",
                 )
-            return self._verified(carrying[0], key, action, action_hash)
+            return self._verified(carrying[0], action, budget, msg_id=wanted)
         except _Unclear as exc:
             return Effect("unknown", why=str(exc))
 
     # ── reading the mailbox ──────────────────────────────────────────────
     def _verified(
-        self, draft_id: str, key: str, action: dict[str, Any], action_hash: str
+        self,
+        draft_id: str,
+        action: dict[str, Any],
+        budget: _Budget,
+        *,
+        msg_id: Optional[str] = None,
     ) -> Effect:
-        data = self._get(("GET", "draft"), draft_id=draft_id, query={"format": "raw"})
+        data = self._get(
+            ("GET", "draft"), budget, draft_id=draft_id, query=[("format", "raw")]
+        )
         if data is None:
             return Effect("absent")
         try:
@@ -254,67 +365,90 @@ class GmailDrafts:
             thread = data["message"].get("threadId")
         except (KeyError, TypeError, AttributeError, ValueError, binascii.Error):
             raise _Unclear(f"draft {draft_id}: malformed drafts.get answer") from None
-        if action.get("thread_id") and thread != action["thread_id"]:
+        reply = action.get("reply") or {}
+        if reply.get("mode") == "thread" and thread != reply["thread_id"]:
             return Effect(
-                "invalid", why=f"draft {draft_id} is not in the approved thread"
+                "invalid",
+                f"gmail:{draft_id}",
+                f"Gmail put the draft in thread {thread}, not the customer's"
+                f" {reply['thread_id']}",
             )
-        why = mismatch(raw, key, action, action_hash, self.account)
+        why = mismatch(raw, action, self.account, msg_id=msg_id)
         if why:
-            return Effect("invalid", why=f"draft {draft_id}: {why}")
+            return Effect("invalid", f"gmail:{draft_id}", f"draft {draft_id}: {why}")
         return Effect("valid", draft_id=f"gmail:{draft_id}")
 
-    def _carrying(self, key: str) -> list[str]:
-        """The drafts whose headers name request *key* (every draft is read: no search)."""
-        found, token, seen = [], None, 0
-        while True:
-            query = {"maxResults": str(PAGE), **({"pageToken": token} if token else {})}
-            page = self._get(("GET", "drafts"), query=query)
-            if not isinstance(page, dict):
-                raise _Unclear("malformed drafts.list answer")
+    def _carrying(self, wanted: str, budget: _Budget) -> tuple[list[str], int]:
+        """The drafts whose Message-ID is *wanted* (every listed draft is read: no search), and
+        how many were read.  An id listed twice is read once; a page token seen before, more
+        than ``MAX_PAGES`` pages or a spent budget is _Unclear, never "none"."""
+        found: list[str] = []
+        seen: set[str] = set()
+        tokens: set[str] = set()
+        token: Optional[str] = None
+        for _ in range(MAX_PAGES):
+            query = [("maxResults", str(PAGE))] + (
+                [("pageToken", token)] if token else []
+            )
+            page = self._get(("GET", "drafts"), budget, query=query)
             listed = page.get("drafts", [])
-            seen += len(listed)
-            if seen > MAX_DRAFTS:
-                raise _Unclear(
-                    f"more than {MAX_DRAFTS} drafts: not all could be checked"
-                )
+            if not isinstance(listed, list):
+                raise _Unclear("malformed drafts.list answer")
             for d in listed:
                 draft_id = _draft_id(d)
                 if draft_id is None:
                     raise _Unclear("malformed drafts.list answer")
-                if key in self._request_ids(draft_id):
-                    found.append(draft_id)
+                if draft_id not in seen:
+                    seen.add(draft_id)
+                    if wanted in self._message_ids(draft_id, budget, len(seen)):
+                        found.append(draft_id)
             token = page.get("nextPageToken")
             if not token:
-                return found
+                return found, len(seen)
+            if not isinstance(token, str) or token in tokens:
+                raise _Unclear(
+                    "Gmail repeated a page token: the drafts cannot all be read"
+                )
+            tokens.add(token)
+        raise _Unclear(f"more than {MAX_PAGES} pages of drafts: not all could be read")
 
-    def _request_ids(self, draft_id: str) -> list[str]:
-        data = self._get(
-            ("GET", "draft"), draft_id=draft_id, query={"format": "metadata"}
-        )
+    def _message_ids(self, draft_id: str, budget: _Budget, n: int) -> list[str]:
+        try:
+            data = self._get(
+                ("GET", "draft"),
+                budget,
+                draft_id=draft_id,
+                query=[("format", "metadata"), ("metadataHeaders", "Message-ID")],
+            )
+        except _Unclear as exc:
+            raise _Unclear(f"{exc} (after reading {n - 1} drafts)") from None
         if data is None:  # deleted since it was listed
             return []
         try:
             headers = data["message"]["payload"]["headers"]
             return [
-                str(h["value"]).strip()
+                t
                 for h in headers
-                if str(h["name"]).lower() == REQUEST_HEADER.lower()
+                if str(h["name"]).lower() == "message-id"
+                for t in str(h["value"]).split()
             ]
         except (KeyError, TypeError):
             raise _Unclear(f"draft {draft_id}: malformed drafts.get answer") from None
 
-    def _check_mailbox(self) -> None:
-        data = self._get(("GET", "profile"))
+    def _check_mailbox(self, budget: _Budget) -> None:
+        data = self._get(("GET", "profile"), budget)
         address = data.get("emailAddress") if isinstance(data, dict) else None
         if not isinstance(address, str) or address.lower() != self.account.lower():
             raise _Unclear(
                 "the executor's Gmail credential is not for the business's mailbox"
             )
 
-    def _get(self, route: tuple[str, str], **kw: Any) -> Optional[dict[str, Any]]:
-        """A read's answer, None for 404, or _Unclear."""
+    def _get(
+        self, route: tuple[str, str], budget: _Budget, **kw: Any
+    ) -> Optional[dict[str, Any]]:
+        """A read's answer, None for a draft's 404, or _Unclear."""
         try:
-            status, data = self._call(*route, token=self._token(), **kw)
+            status, data = self._call(*route, token=self._token(), budget=budget, **kw)
         except (_Unsent, _NoAnswer) as exc:
             raise _Unclear(f"Gmail could not be read: {exc}") from None
         if status == 404 and route[1] == "draft":
@@ -357,8 +491,9 @@ class GmailDrafts:
         route: str,
         *,
         token: str,
+        budget: _Budget,
         draft_id: str = "",
-        query: Optional[dict[str, str]] = None,
+        query: Optional[list[tuple[str, str]]] = None,
         body: Optional[dict[str, Any]] = None,
     ) -> tuple[int, Any]:
         path = _ROUTES.get((method, route))
@@ -367,17 +502,16 @@ class GmailDrafts:
         target = "/gmail/v1/users/me/" + path.format(id=draft_id)
         if query:
             target += "?" + urllib.parse.urlencode(query)
+        timeout = budget.spend()
         conn = (
             http.client.HTTPSConnection(
                 self._host,
                 self._port,
-                timeout=self.timeout,
+                timeout=timeout,
                 context=ssl.create_default_context(),
             )
             if self._https
-            else http.client.HTTPConnection(
-                self._host, self._port, timeout=self.timeout
-            )
+            else http.client.HTTPConnection(self._host, self._port, timeout=timeout)
         )
         try:
             conn.connect()

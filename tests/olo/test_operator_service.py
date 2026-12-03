@@ -59,7 +59,7 @@ from olo.runner import run_source
 from tests.olo.test_s5_pipeline import Adapter, Model, answer, content
 body = "Confirmed: order ORD-2 moved from 2024-04-15 to 2024-04-20."
 adapter = Adapter()
-adapter.queue.append(content("m10", sent=True, body=body, day=10, thread="t2"))
+adapter.queue.append(content("m10", sent=True, body=body, day=10, thread="18f2a0c4d6e8a002"))
 model = Model({body: answer("confirm_change", body.rstrip("."), key="ORD-2",
                             confirmed="2024-04-20", prior="2024-04-15")})
 r = run_source(adapter, db_path=Path(sys.argv[1]), commitment=CommitmentStageConfig(model_fn=model))

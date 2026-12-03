@@ -68,6 +68,10 @@ BOB_ORDER = "Your order ORD-9 is confirmed for delivery on 2024-04-10."
 STALE = ("Order ORD-1 is scheduled for delivery on 2024-04-10.",
          "Order ORD-2 has been moved to 2024-04-20.",
          "Order ORD-3 is scheduled for delivery on 2024-04-18.")
+#: ORD-2's conversation, with Gmail-format ids and a subject: a draft answers its pending request
+#: in this thread (olo.draft_action.reply_target).
+ORD2_THREAD, ORD2_COMMIT_ID, ORD2_REQUEST_ID = "18f2a0c4d6e8a002", "18f2a0c4d6e8a004", "18f2a0c4d6e8a005"
+ORD2_SUBJECT = "Your delivery ORD-2"
 OTHER_SCOPE = "Order ORD-9 is scheduled for delivery on 2024-04-10."
 
 
@@ -122,8 +126,10 @@ def business(home: Path) -> Iterator[Any]:
             content("m1", sent=True, body=ORD1_COMMIT, day=1),
             content("m2", sent=False, body=ORD1_REQUEST, day=2),
             content("m3", sent=True, body=ORD1_CONFIRM, day=3),
-            content("m4", sent=True, body=ORD2_COMMIT, day=4, thread="t2"),
-            content("m5", sent=False, body=ORD2_REQUEST, day=5, thread="t2"),
+            content(ORD2_COMMIT_ID, sent=True, body=ORD2_COMMIT, day=4, thread=ORD2_THREAD,
+                    subject=ORD2_SUBJECT),
+            content(ORD2_REQUEST_ID, sent=False, body=ORD2_REQUEST, day=5, thread=ORD2_THREAD,
+                    subject=f"Re: {ORD2_SUBJECT}"),
             content("m6", sent=True, body=ORD3_COMMIT, day=6, thread="t3"),
             content("m7", sent=True, body=ORD3_CANCEL, day=7, thread="t3"),
             content("m8", sent=True, body=ORD4_COMMIT, day=8, thread="t4"),

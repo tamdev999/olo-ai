@@ -192,14 +192,16 @@ def test_the_approved_draft_verified_is_recorded_executed(world: World) -> None:
 
 
 def test_reconcile_is_an_authenticated_operator_decision_only(world: World) -> None:
+    other = world.propose()  # superseded by the next proposal: never unresolved
     rid, _ = _undetermined(world, b"junk")
     assert _reconcile(world, rid, uid=EVE)["code"] == "denied"
     assert _reconcile(world, rid, passphrase="wrong-guess-123")["code"] == "denied"
     assert (
         _reconcile(world, rid, uid=AGENT)["code"] == "not_permitted"
     )  # business socket
-    other = world.propose()
     assert _reconcile(world, other["request_id"])["code"] == "not_unresolved"
+    # While a draft of this commitment may exist, no replacement is proposed (audit G1).
+    assert world.propose()["code"] == "outcome_unknown"
     assert world.status(rid)["state"] == "reconciliation_required"
 
 

@@ -2,30 +2,41 @@
 Gmail Drafts API on loopback (``tests/olo/fake_gmail.py``).  No Google endpoint, credential or
 OAuth flow is involved; the tokens are the fake's own.
 
-What is held, through ``Executor.handle`` as the sockets deliver requests (status, execute and
-the operator's reconcile included) and through real process deaths:
+What is held, through ``Executor.handle`` as the sockets deliver requests (and, for the remote
+lane, through the real ``Server`` loop) and through real process deaths:
 
 - one approved action makes at most one draft, exactly as approved, and nothing is ever sent
   (the fixture checks every call the fake received);
-- a create that may have made a draft (lost answer, 5xx, malformed answer, a death after the
-  dispatch) is never repeated: the request's draft is looked for, and with none visible the
-  request waits in ``reconciliation_required`` for an operator; a create refused before or by
-  Gmail (unreachable, 401, 403, 429, 400) leaves the approval to one retry;
-- a found draft counts only if it is the whole approved action: an edited, duplicated,
-  other-request or other-recipient draft is never adopted, and a credential for another
-  mailbox is never written through;
-- a reply in the customer's thread is refused before anything is sent (the ledger has no
-  Message-ID to thread with).
+- a create that may have made a draft (lost answer, 408, 5xx, malformed answer, a death after
+  the dispatch) is never repeated: the request's draft is looked for, and with none visible
+  the request waits for an operator however much time passes; nothing found is never recorded
+  as "no draft exists" (independent audit G1).  An operator may ``close`` it
+  (``closed_unresolved``: a draft may exist), and a draft found later is still recorded;
+- a create Gmail definitely refused (unreachable, 400, 401, 403, 429) may be tried again while
+  the approval stands, three times in all (G6);
+- ``status`` and ``pending`` never call Gmail; a lookup is bounded in time, calls and pages, and
+  a spent budget, a repeated page token or an endless listing is unknown, never absent (G2,
+  G5); the remote writer runs off the socket loop, one at a time;
+- a found draft counts only if it is the whole approved action, compared as a provider stores
+  it (re-encoded, re-folded, with its own headers) (G3); an edited, stripped, sent, deleted,
+  duplicated, other-request or other-recipient draft is never adopted, and a credential for
+  another mailbox is never written through;
+- the draft carries no internal identifier a customer would see (G7), and Google's API is the
+  only production endpoint; the fake is reachable only through ``test_only_gmail_api`` (G8).
+
+Threading a reply into the customer's conversation is in test_reply_threading.py.
 """
 
 from __future__ import annotations
 
-import base64
 import email.policy
 import json
+import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from email.parser import BytesParser
 from pathlib import Path
@@ -33,14 +44,18 @@ from pathlib import Path
 import pytest
 
 from olo.executor import gmail_drafts, server, store
+from olo.executor.client import request
 from olo.executor.outbox import LocalOutbox, digest
 from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
-from tests.olo.test_executor_recovery import PASS, ROOT, World
+from tests.olo.test_executor_recovery import OPERATOR, PASS, ROOT, World
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
 
 MAILBOX = "frontdesk@example.com"
+SOURCE = "gmail_frontdesk"
 _ALLOWED = {("GET", "profile"), ("POST", "drafts"), ("GET", "drafts")}
+BODY = "Sure, the 12th works."
 
 
 class GmailWorld(World):
@@ -67,11 +82,12 @@ class GmailWorld(World):
         )
         self.credential.chmod(0o600)
 
-    def configure(self, api: str) -> None:
+    def configure(self, api: str, source: str = SOURCE) -> None:
         cfg = json.loads(self.cfg_path.read_text())
         cfg.update(
             draft_writer="gmail",
-            gmail={"api": api, "account": MAILBOX},
+            gmail={"account": MAILBOX, "source": source},
+            test_only_gmail_api=api,
             credential=str(self.credential),
         )
         self.cfg_path.write_text(json.dumps(cfg))
@@ -79,15 +95,26 @@ class GmailWorld(World):
         self.ex.db.close()
         self.ex = server.Executor(self.cfg)
 
-    def reconcile(self, rid: str) -> dict:
+    def operator_op(self, op: str, rid: str, **extra: str) -> dict:
         return self.call(
             {
-                "op": "reconcile",
+                "op": op,
                 "request_id": rid,
                 "operator": "ops",
                 "passphrase": PASS,
+                **extra,
             }
         )
+
+    def reconcile(self, rid: str) -> dict:
+        return self.operator_op("reconcile", rid)
+
+    def close(self, rid: str, reason: str = "cannot settle it") -> dict:
+        return self.operator_op("close", rid, reason=reason)
+
+    def action(self, rid: str) -> tuple[dict, str]:
+        row = store.get(self.ex.db, rid)
+        return json.loads(row["action_json"]), row["action_hash"]
 
     def die_in_execute(self, rid: str, at: str) -> int:
         """``execute`` in a child executor that ends (``os._exit``) at *at*."""
@@ -162,6 +189,16 @@ def _lost_and_hidden(world: GmailWorld, gmail, *, created: bool = True) -> str:
     return rid
 
 
+def _created_unread(world: GmailWorld, gmail) -> tuple[str, str]:
+    """An approved request whose draft Gmail made and named, but could not be read back."""
+    rid, _ = world.approved()
+    gmail.fail("get", "status", 503)
+    reply = world.execute(rid)
+    assert reply["code"] == "reconciliation_required", reply
+    [draft] = gmail.drafts.values()
+    return rid, draft.id
+
+
 def _show(gmail) -> None:
     for d in gmail.drafts.values():
         d.hidden_for = 0
@@ -173,7 +210,7 @@ def _later(monkeypatch, minutes: int) -> None:
     monkeypatch.setattr(store, "now_utc", lambda: now)
 
 
-# ── provider selection ──────────────────────────────────────────────────────
+# ── provider selection and the endpoint (audit G8) ──────────────────────────
 
 
 def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
@@ -184,14 +221,20 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
     local = World(tmp_path / "local")
     assert isinstance(local.ex.writer, LocalOutbox)
     cfg = json.loads(local.cfg_path.read_text())
+    gm = {"draft_writer": "gmail", "credential": "/x", "gmail": {"account": MAILBOX}}
     for bad in (
-        {"draft_writer": "gmail", "gmail": {"api": gmail.api, "account": MAILBOX}},
+        {"draft_writer": "gmail", "gmail": {"account": MAILBOX}},  # no credential
         {
-            "draft_writer": "gmail",
-            "credential": "/x",
-            "gmail": {"api": "http://evil.test", "account": MAILBOX},
-        },
-        {"draft_writer": "gmail", "credential": "/x", "gmail": {"api": gmail.api}},
+            **gm,
+            "gmail": {"account": MAILBOX, "api": gmail.api},
+        },  # the API is not settable
+        {**gm, "test_only_gmail_api": "http://evil.test"},
+        {**gm, "test_only_gmail_api": "https://gmail.googleapis.com.evil.test"},
+        {**gm, "test_only_gmail_api": "http://127.0.0.1:0"},
+        {**gm, "test_only_gmail_api": "http://localhost:8080"},
+        {**gm, "gmail": {}},
+        {**gm, "gmail": {"account": MAILBOX, "source": "a b"}},
+        {"test_only_gmail_api": gmail.api},  # the local outbox takes no API
         {"draft_writer": "smtp"},
     ):
         local.cfg_path.write_text(json.dumps({**cfg, **bad}))
@@ -201,11 +244,12 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
         **cfg,
         "draft_writer": "gmail",
         "credential": str(tmp_path / "none.json"),
-        "gmail": {"account": MAILBOX},
+        "gmail": {"account": MAILBOX, "source": SOURCE},
     }
     local.cfg_path.write_text(json.dumps(chosen))
     loaded = server.Config.load(local.cfg_path)
     assert loaded.gmail_api == gmail_drafts.API  # Google's endpoint, nothing else
+    assert loaded.gmail_source == SOURCE
     assert any(
         "needs the executor's credential" in p for p in server.self_check(loaded)
     )
@@ -213,6 +257,7 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
 
 def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
     w = gmail_drafts.GmailDrafts(tmp_path / "c.json", MAILBOX, api=gmail.api)
+    budget = gmail_drafts._Budget(5, 5)
     for method, route in (
         ("POST", "drafts/send"),
         ("POST", "messages/send"),
@@ -220,7 +265,54 @@ def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
         ("DELETE", "draft"),
     ):
         with pytest.raises(ValueError, match="not a Gmail call"):
-            w._call(method, route, token="t", draft_id="r1")
+            w._call(method, route, token="t", budget=budget, draft_id="r1")
+    with pytest.raises(ValueError):
+        gmail_drafts.GmailDrafts(tmp_path / "c.json", MAILBOX, api="http://evil.test")
+    assert gmail.calls == []
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="ownership checks need a non-root executor"
+)
+def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
+    for d in ("run", "op"):
+        (world.tmp / d).mkdir(mode=0o700)
+    assert server._credential_problems(world.credential, os.geteuid()) == []
+    real = world.credential.with_name("real.json")
+    world.credential.rename(real)
+    world.credential.symlink_to(real)
+    assert any("symbolic link" in p for p in server.self_check(world.cfg))
+    world.credential.unlink()
+    real.rename(world.credential)
+    exposed = world.tmp
+    exposed.chmod(0o777)
+    try:
+        assert any(
+            "writable by group or others" in p
+            for p in server._credential_problems(world.credential, os.geteuid())
+        )
+    finally:
+        exposed.chmod(0o700)
+
+
+def test_a_request_the_writer_cannot_carry_is_refused_at_proposal(world, gmail) -> None:
+    """A reply bound to another mailbox's email, or an executor that does not know its own
+    mailbox's source, cannot put a reply in a thread: refused before any operator sees it."""
+    world.configure(gmail.api, source="gmail_elsewhere")
+    w = world.ex.writer
+    thread = {
+        "mode": "thread",
+        "source": SOURCE,
+        "message_id": "a1",
+        "thread_id": "b1",
+        "in_reply_to": "<x@y>",
+        "references": ["<x@y>"],
+    }
+    assert "not this executor's" in w.refusal({"reply": thread})
+    assert w.refusal({"reply": {"mode": "new_thread", "why": "w"}}) == ""
+    assert "recorded before replies" in w.refusal({"thread_id": ""})
+    world.configure(gmail.api, source="")
+    assert "gmail.source" in world.ex.writer.refusal({"reply": thread})
     assert gmail.calls == []
 
 
@@ -228,22 +320,32 @@ def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
 
 
 def test_an_approved_draft_is_created_once_exactly_as_approved(world, gmail) -> None:
-    rid, action_hash = world.approved()
+    rid, _ = world.approved()
     done = world.execute(rid)
     assert done["ok"] and not done["recovered"], done
     [draft] = gmail.drafts.values()
     assert done["draft_id"] == f"gmail:{draft.id}" and gmail.creates() == 1
-    msg = _message(draft.raw)
+    msg = _message(draft.raw)  # as Gmail stores it: re-encoded, From and Date added
     assert [a.addr_spec for a in msg["To"].addresses] == ["alice@example.com"]
     assert str(msg["Subject"]) == "Re: your delivery" and msg["Cc"] is None
-    assert msg.get_payload(decode=True).decode().replace("\r\n", "\n") == (
-        "Sure, the 12th works."
-    )
-    assert msg["X-Olo-Request-Id"] == rid and msg["X-Olo-Action-Hash"] == action_hash
+    assert msg["Content-Transfer-Encoding"] == "quoted-printable" and msg["Date"]
+    assert msg.get_content().replace("\r\n", "\n") == BODY + "\n"
     assert world.status(rid)["state"] == "executed"
     again = world.execute(rid)
     assert again["ok"] and again["duplicate"] and gmail.creates() == 1
     assert [e for e, _ in world.events(rid)].count("dispatched") == 1
+
+
+def test_the_draft_carries_no_internal_identifier(world, gmail) -> None:
+    """Audit G7: a draft a person sends from Gmail shows the customer nothing of Olo's: no
+    X-Olo headers, and a Message-ID that is an opaque hash at the business's own domain."""
+    rid, action_hash = world.approved()
+    assert world.execute(rid)["ok"]
+    [draft] = gmail.drafts.values()
+    head = draft.raw.split(b"\r\n\r\n", 1)[0].decode()
+    assert "olo" not in head.lower() and rid not in head and action_hash not in head
+    [mid] = _message(draft.raw).get_all("Message-ID")
+    assert mid.endswith("@example.com>") and rid[4:] not in mid
 
 
 @pytest.mark.parametrize(
@@ -253,25 +355,61 @@ def test_an_approved_draft_is_created_once_exactly_as_approved(world, gmail) -> 
         ("R" * 200, "a"),
         ("", "a\n"),
         ("tabs\tand  spaces", "\tindented\n\n\nthree blank lines\n"),
+        ("Re: x", "a line with trailing spaces   \nand a very long line " + "x" * 300),
     ],
 )
-def test_the_drafts_text_is_the_approved_text_to_the_character(
-    tmp_path, gmail, subject: str, body: str
+def test_the_drafts_text_is_the_approved_text_as_gmail_stores_it(
+    gmail, subject: str, body: str
 ) -> None:
-    action = {"recipient": "alice@example.com", "subject": subject, "body": body}
-    raw = gmail_drafts.message_bytes("req_" + "0" * 32, action, "a" * 64)
-    assert (
-        gmail_drafts.mismatch(raw, "req_" + "0" * 32, action, "a" * 64, MAILBOX) == ""
-    )
+    """Audit G3: what Gmail stores (re-encoded quoted-printable, CRLF, a final line break,
+    folded headers, a From display name, Date, a lower-cased domain) is the approved draft;
+    a changed character of the text, or an added recipient, is not."""
+    key, h = "req_" + "0" * 32, "a" * 64
+    action = {
+        "recipient": "Alice.B@Example.COM",
+        "subject": subject,
+        "body": body,
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    raw = gmail_drafts.message_bytes(key, action, h, MAILBOX)
+    stored = gmail.drafts[gmail.put(raw)].raw
+    assert stored != raw
+    mid = gmail_drafts.message_id(key, h, MAILBOX)
+    assert gmail_drafts.mismatch(stored, action, MAILBOX, msg_id=mid) == ""
     for other in (
-        {**action, "body": body + "\n"},
-        {**action, "body": body.rstrip("\n")},
+        {**action, "body": body + "x"},
+        {**action, "body": "x" + body},
+        {**action, "body": body.replace("a", "b", 1) if "a" in body else body + "!"},
         {**action, "subject": subject + " "},
+        {**action, "recipient": "alice.b@example.com"},  # the local part is exact
     ):
-        if other != action:
-            assert gmail_drafts.mismatch(
-                raw, "req_" + "0" * 32, other, "a" * 64, MAILBOX
-            )
+        assert gmail_drafts.mismatch(stored, other, MAILBOX), other
+    assert gmail_drafts.mismatch(stored, action, MAILBOX, msg_id="<other@example.com>")
+    assert gmail_drafts.mismatch(stored, action, "someone@else.test")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Cc: mallory@example.com",
+        b"Bcc: mallory@example.com",
+        b"To: mallory@example.com",
+        b"Subject: other",
+    ],
+)
+def test_an_added_recipient_or_header_is_never_the_approved_draft(
+    gmail, header
+) -> None:
+    key, h = "req_" + "1" * 32, "b" * 64
+    action = {
+        "recipient": "alice@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    raw = gmail_drafts.message_bytes(key, action, h, MAILBOX)
+    stored = gmail.drafts[gmail.put(header + b"\r\n" + raw)].raw
+    assert gmail_drafts.mismatch(stored, action, MAILBOX)
 
 
 # ── a create that may have made a draft is never repeated ───────────────────
@@ -288,20 +426,45 @@ def test_a_lost_answer_after_the_draft_was_made_is_recovered_not_repeated(
     assert "outcome_unknown" in [e for e, _ in world.events(rid)]
 
 
-def test_a_draft_not_yet_visible_waits_for_the_operator_then_is_recorded(
+@pytest.mark.parametrize("answer", ["received", "lost"])
+def test_a_provider_message_id_records_by_draft_id_and_fails_closed_when_lost(
+    world, gmail, answer
+) -> None:
+    """Whether Gmail keeps a client Message-ID is unverified offline (G7). If it replaces it,
+    an answered create is still recorded by its draft id; after a lost answer the draft cannot
+    be found, and the request stays unresolved, never created twice."""
+    gmail.rewrite_message_id = True
+    rid, _ = world.approved()
+    if answer == "lost":
+        gmail.fail("create", "drop", created=True)
+    reply = world.execute(rid)
+    if answer == "received":
+        assert reply["ok"] and not reply.get("recovered"), reply
+    else:
+        assert reply["code"] == "reconciliation_required", reply
+        assert world.execute(rid)["code"] == "reconciliation_required"
+        assert world.reconcile(rid)["code"] == "unresolved"
+    assert gmail.creates() == 1 and len(gmail.drafts) == 1
+
+
+def test_a_draft_that_appears_after_any_wait_is_still_recorded(
     world, gmail, monkeypatch
 ) -> None:
+    """Audit G1 (FALSE-REFUSAL-DELAYED): no time turns "not visible" into "never made"."""
     rid = _lost_and_hidden(world, gmail)
     assert world.execute(rid)["code"] == "reconciliation_required"
     st = world.status(rid)
     assert st["state"] == "reconciliation_required"
-    assert st["evidence"]["writer"] == "gmail" and st["evidence"]["outbox"] == "unknown"
-    _later(monkeypatch, 30)  # even long after: never a second create on its own
-    assert world.execute(rid)["code"] == "reconciliation_required"
+    assert st["remote"]["outcome"] == "unknown"
+    assert st["evidence"]["writer"] == "gmail" and st["evidence"]["outbox"] == "absent"
+    for minutes in (16, 60 * 24 * 30):  # long past any settling window
+        _later(monkeypatch, minutes)
+        assert world.execute(rid)["code"] == "reconciliation_required"
+        left = world.reconcile(rid)
+        assert not left["ok"] and left["code"] == "unresolved", left
+        assert "not proof" in left["error"]
+        assert world.status(rid)["state"] == "reconciliation_required"
     monkeypatch.undo()
-    early = world.reconcile(rid)
-    assert not early["ok"] and early["code"] == "unresolved"
-    assert "may still appear" in early["evidence"]["why"]
     _show(gmail)
     done = world.reconcile(rid)
     assert done["ok"] and done["state"] == "executed", done
@@ -309,16 +472,111 @@ def test_a_draft_not_yet_visible_waits_for_the_operator_then_is_recorded(
     assert gmail.creates() == 1
 
 
-def test_a_draft_that_never_appears_is_refused_only_after_settling(
+def test_a_closed_request_records_its_draft_when_found_later(
+    world, gmail, monkeypatch
+) -> None:
+    """An operator may end the workflow without asserting the outcome; the draft found after
+    that is still recorded, with the closure kept in the history."""
+    rid = _lost_and_hidden(world, gmail)
+    _later(monkeypatch, 120)
+    closed = world.close(rid, "customer called instead")
+    assert closed["ok"] and closed["state"] == "closed_unresolved", closed
+    st = world.status(rid)
+    assert st["state"] == "closed_unresolved" and "not known" in st["result"]
+    assert st["remote"]["outcome"] == "unknown"
+    assert world.execute(rid)["code"] == "closed_unresolved"  # never a new create
+    assert world.close(rid)["code"] == "not_unresolved"
+    monkeypatch.undo()
+    _show(gmail)
+    done = world.reconcile(rid)
+    assert done["ok"] and done["state"] == "executed", done
+    events = [e for e, _ in world.events(rid)]
+    assert events.index("closed_unresolved") < events.index("executed")
+    assert "found after the request was closed" in world.events(rid)[-1][1]
+    assert gmail.creates() == 1
+
+
+def test_a_draft_that_never_appears_is_never_recorded_as_not_made(
     world, gmail, monkeypatch
 ) -> None:
     rid = _lost_and_hidden(world, gmail, created=False)
+    _later(monkeypatch, 60)
     assert world.reconcile(rid)["code"] == "unresolved"
-    _later(monkeypatch, 20)
-    done = world.reconcile(rid)
-    assert done["ok"] and done["state"] == "refused", done
+    assert world.status(rid)["state"] == "reconciliation_required"
+    # No replacement is proposed while this one's draft may exist ...
+    assert world.propose()["code"] == "outcome_unknown"
+    assert world.close(rid)["ok"]
+    # ... and once it is closed, the next proposal says that one's outcome is unknown.
+    nxt = world.propose()
+    assert nxt["ok"] and nxt["earlier_unknown"] == [rid]
+    assert world.status(nxt["request_id"])["earlier_unknown"] == [rid]
     assert gmail.creates() == 1 and gmail.drafts == {}
-    assert world.execute(rid)["code"] == "not_approved"  # a new proposal is needed
+
+
+@pytest.mark.parametrize("change", ["edited", "header_stripped", "sent", "deleted"])
+def test_a_draft_changed_in_gmail_is_never_recorded_as_never_created(
+    world, gmail, monkeypatch, change: str
+) -> None:
+    """Audit G1 (FALSE-REFUSAL-HEADER-STRIP): whatever a person does to the draft in Gmail,
+    and however long after, the request is never recorded as refused or "no draft"."""
+    rid = _lost_and_hidden(world, gmail)
+    [draft] = gmail.drafts.values()
+    if change == "edited":
+        gmail.edit(draft.id, draft.raw.replace(b"12th", b"14th"))
+    elif change == "header_stripped":
+        gmail.strip(draft.id, "Message-ID")
+    elif change == "sent":
+        gmail.send(draft.id)
+    else:
+        gmail.delete(draft.id)
+    _show(gmail)
+    _later(monkeypatch, 60 * 24)
+    left = world.reconcile(rid)
+    assert not left["ok"] and left["code"] == "unresolved", left
+    assert left["evidence"]["outbox"] == ("invalid" if change == "edited" else "absent")
+    assert world.status(rid)["state"] == "reconciliation_required"
+    assert gmail.creates() == 1
+
+
+@pytest.mark.parametrize(
+    "change", ["edited", "header_stripped", "sent", "deleted", None]
+)
+def test_a_draft_gmail_named_is_read_by_its_id(world, gmail, change) -> None:
+    """A draft whose id Gmail gave is looked up by that id: unchanged it is recorded; edited,
+    sent or deleted it is ``invalid`` or ``gone``, never absent, never refused."""
+    rid, draft_id = _created_unread(world, gmail)
+    st = world.status(rid)
+    assert st["remote"] == {
+        **st["remote"],
+        "outcome": "created",
+        "draft_id": f"gmail:{draft_id}",
+    }
+    if change == "edited":
+        raw = gmail.drafts[draft_id].raw
+        gmail.edit(draft_id, raw.replace(b"12th", b"14th"))
+    elif change == "header_stripped":
+        gmail.strip(draft_id, "In-Reply-To", "Message-ID")
+    elif change == "sent":
+        gmail.send(draft_id)
+    elif change == "deleted":
+        gmail.delete(draft_id)
+    calls = len(gmail.calls)
+    reply = world.reconcile(rid)
+    if (
+        change is None or change == "header_stripped"
+    ):  # by its id, its content still matches
+        assert reply["ok"] and reply["draft_id"] == f"gmail:{draft_id}", reply
+    else:
+        assert reply["code"] == "unresolved", reply
+        assert reply["evidence"]["outbox"] == (
+            "invalid" if change == "edited" else "gone"
+        )
+        assert world.status(rid)["state"] == "reconciliation_required"
+    lists = [
+        c for c in gmail.calls[calls:] if c == ("GET", "/gmail/v1/users/me/drafts")
+    ]
+    assert lists == []  # targeted drafts.get, no listing
+    assert gmail.creates() == 1
 
 
 @pytest.mark.parametrize(
@@ -326,11 +584,14 @@ def test_a_draft_that_never_appears_is_refused_only_after_settling(
     [
         ("status", 500, True),
         ("status", 503, False),
+        ("status", 408, False),  # audit G6: a timeout may have been processed
+        ("status", 404, False),
+        ("status", 409, True),
         ("malformed", 0, True),
         ("drop", 0, False),
     ],
 )
-def test_server_errors_and_unreadable_answers_are_never_retried_blindly(
+def test_server_errors_and_unclear_answers_are_never_retried(
     world, gmail, kind: str, status: int, created: bool
 ) -> None:
     rid, _ = world.approved()
@@ -341,10 +602,11 @@ def test_server_errors_and_unreadable_answers_are_never_retried_blindly(
     else:  # nothing visible after a create that reached Gmail: an operator decides
         assert first["code"] == "reconciliation_required", first
         assert world.execute(rid)["code"] == "reconciliation_required"
+        assert world.status(rid)["remote"]["outcome"] == "unknown"
     assert gmail.creates() == 1 and len(gmail.drafts) == int(created)
 
 
-# ── a create refused before or by Gmail leaves the approval to one retry ────
+# ── a create refused before or by Gmail: bounded retries ────────────────────
 
 
 def _unreachable(world, gmail) -> None:
@@ -368,6 +630,9 @@ _REFUSALS = {
     "insufficient_scope": lambda world, gmail: world.grant(
         gmail.token(scopes=("https://www.googleapis.com/auth/gmail.readonly",))
     ),
+    "broader_grant": lambda world, gmail: world.grant(  # a grant that could also send
+        gmail.token(), scopes=(COMPOSE, "https://www.googleapis.com/auth/gmail.send")
+    ),
     "rate_limited": lambda world, gmail: gmail.fail("create", "status", 429),
     "bad_request": lambda world, gmail: gmail.fail("create", "status", 400),
     "expired_token": _expired_token,
@@ -375,20 +640,34 @@ _REFUSALS = {
 
 
 @pytest.mark.parametrize("failure", sorted(_REFUSALS))
-def test_a_create_refused_before_or_by_gmail_is_retried_once_while_approved(
+def test_a_create_refused_before_or_by_gmail_may_be_retried_while_approved(
     world, gmail, failure: str
 ) -> None:
     rid, _ = world.approved()
     _REFUSALS[failure](world, gmail)
     failed = world.execute(rid)
     assert not failed["ok"] and failed["code"] == "write_failed", failed
+    assert "2 more time" in failed["error"]
     assert gmail.drafts == {} and world.status(rid)["state"] == "claimed"
+    assert world.status(rid)["remote"]["outcome"] == "not_created"
     assert "not_created" in [e for e, _ in world.events(rid)]
     world.configure(gmail.api)
     world.grant(gmail.token())
     done = world.execute(rid)
     assert done["ok"] and not done["recovered"], done
     assert len(gmail.drafts) == 1
+
+
+def test_definite_refusals_are_retried_at_most_three_times_in_all(world, gmail) -> None:
+    """Audit G6 (4XX-UNLIMITED-RETRIES): a create Gmail keeps refusing ends the request."""
+    rid, _ = world.approved()
+    for _ in range(3):
+        gmail.fail("create", "status", 400)
+    codes = [world.execute(rid)["code"] for _ in range(4)]
+    assert codes == ["write_failed", "write_failed", "write_refused", "not_approved"]
+    st = world.status(rid)
+    assert st["state"] == "refused" and "refused 3 times" in st["result"]
+    assert gmail.creates() == 3 and gmail.drafts == {}
 
 
 @pytest.mark.parametrize("change", ["expired", "stale"])
@@ -411,12 +690,15 @@ def test_after_a_refused_create_the_retry_still_needs_the_approval_and_the_ledge
 def test_after_an_unknown_outcome_a_lapsed_approval_never_leads_to_a_second_draft(
     world, gmail, change: str
 ) -> None:
+    """Audit G1 (LATE-REFUSAL-AFTER-APPROVAL): the effect may have happened, so neither the
+    approval's expiry nor a ledger change turns it into a refusal or a retry."""
     rid = _lost_and_hidden(world, gmail)
     if change == "expired":
         world.expire(rid)
     else:
         world.revise_ledger()
     assert world.execute(rid)["code"] == "reconciliation_required"
+    assert world.status(rid)["state"] == "reconciliation_required"
     _show(gmail)
     done = world.reconcile(rid)  # the effect happened: recorded whatever expired since
     assert done["ok"] and done["state"] == "executed"
@@ -426,59 +708,30 @@ def test_after_an_unknown_outcome_a_lapsed_approval_never_leads_to_a_second_draf
 # ── only the whole approved action counts ───────────────────────────────────
 
 
-@pytest.mark.parametrize("change", ["edited", "edited_without_olo_headers", "deleted"])
-def test_a_draft_edited_or_deleted_in_gmail_is_never_taken_for_the_approved_one(
-    world, gmail, change: str
-) -> None:
-    rid = _lost_and_hidden(world, gmail)
-    [draft] = gmail.drafts.values()
-    original = draft.raw.split(b"\r\n", 1)[1]  # without the From Gmail added
-    if change == "deleted":
-        gmail.delete(draft.id)
-    else:
-        edited = original.replace(
-            base64.encodebytes(b"Sure, the 12th works.").strip(),
-            base64.encodebytes(b"Sure, the 14th works.").strip(),
-        )
-        if change == "edited_without_olo_headers":
-            edited = b"".join(
-                ln
-                for ln in edited.splitlines(keepends=True)
-                if not ln.startswith(b"X-Olo")
-            )
-        assert edited != original
-        gmail.edit(draft.id, edited)
-    _show(gmail)
-    left = world.reconcile(rid)
-    assert not left["ok"] and left["code"] == "unresolved", left
-    assert left["evidence"]["outbox"] == (
-        "invalid" if change == "edited" else "unknown"
-    )
-    assert world.status(rid)["state"] == "reconciliation_required"
-    assert gmail.creates() == 1
-
-
 @pytest.mark.parametrize("other", ["duplicate", "another_action", "another_recipient"])
 def test_a_draft_that_is_not_exactly_this_requests_is_never_adopted(
     world, gmail, other: str
 ) -> None:
-    """Another draft under the request's id once its create's answer was lost: a copy beside
-    its own (two drafts), or, its own never made, one bound to another action (another
-    business's or revision's hash) or addressed to another customer."""
+    """Another draft carrying the request's Message-ID once its create's answer was lost: a
+    copy beside its own (two drafts), or, its own never made, one bound to another action or
+    addressed to another customer."""
     rid = _lost_and_hidden(world, gmail, created=other == "duplicate")
-    row = store.get(world.ex.db, rid)
-    action, action_hash = json.loads(row["action_json"]), row["action_hash"]
+    action, action_hash = world.action(rid)
+    mid = gmail_drafts.message_id(rid, action_hash, MAILBOX)
     if other == "duplicate":
-        gmail.put(gmail_drafts.message_bytes(rid, action, action_hash))
+        gmail.put(gmail_drafts.message_bytes(rid, action, action_hash, MAILBOX))
     elif other == "another_action":
-        gmail.put(gmail_drafts.message_bytes(rid, action, "b" * 64))
+        moved = {**action, "body": "something else"}
+        gmail.put(gmail_drafts.message_bytes(rid, moved, action_hash, MAILBOX))
     else:
         moved = {**action, "recipient": "mallory@example.com"}
-        gmail.put(gmail_drafts.message_bytes(rid, moved, action_hash))
+        gmail.put(gmail_drafts.message_bytes(rid, moved, action_hash, MAILBOX))
+    assert all(mid in d.raw.decode() for d in gmail.drafts.values())
     _show(gmail)
-    assert world.status(rid)["evidence"]["outbox"] == "invalid"
     left = world.reconcile(rid)
     assert not left["ok"] and left["code"] == "unresolved", left
+    assert left["evidence"]["outbox"] == "invalid"
+    assert world.status(rid)["evidence"]["outbox"] == "invalid"  # as recorded
     assert world.execute(rid)["code"] == "reconciliation_required"
     assert (
         gmail.creates() == 1 and world.status(rid)["state"] == "reconciliation_required"
@@ -500,65 +753,186 @@ def test_the_executor_never_writes_through_another_mailboxs_credential(
     assert gmail.creates() == 0 and gmail.foreign_creates == []
 
 
-def test_a_reply_in_the_customers_thread_is_refused_before_anything_is_sent(
+def test_a_request_recorded_before_replies_were_bound_is_not_written(
     world, gmail
 ) -> None:
-    thread = "18c2f0a1b2c3d4e5"
-    done = world._event(
-        "ORD-T",
-        "ORD-T-1",
-        10,
-        "business",
-        "commit",
-        confirmed_date="2026-12-10",
-        thread_id=thread,
+    """A schema-1 action (no ``reply``) stays readable, and the Gmail writer refuses it."""
+    rid, _ = world.approved()
+    action, _ = world.action(rid)
+    del action["reply"]
+    world.ex.db.execute(
+        "UPDATE requests SET action_json=?, action_hash=? WHERE request_id=?",
+        (json.dumps(action), digest(action), rid),
     )
-    world._event(
-        "ORD-T",
-        "ORD-T-2",
-        11,
-        "customer",
-        "request_change",
-        thread_id=thread,
-        proposed_date="2026-12-12",
-        prior_confirmed_date="2026-12-10",
-    )
-    world.commitments.append(done.commitment_id)
-    rid, _ = world.approved(1)
     reply = world.execute(rid)
-    assert reply["code"] == "cannot_write" and "Message-ID" in reply["error"], reply
+    assert reply["code"] == "cannot_write" and "propose it again" in reply["error"]
     assert world.status(rid)["state"] == "refused" and gmail.calls == []
 
 
-# ── finding the draft: pages, limits, an unreadable mailbox ─────────────────
+# ── finding the draft: pages, budgets, quota (audit G2, G5) ─────────────────
 
 
-def test_the_requests_draft_is_found_among_many_and_an_unreadable_list_is_unknown(
-    world, gmail, monkeypatch
+def test_status_and_pending_never_call_gmail(world, gmail) -> None:
+    """Audit G2 (STATUS-NPLUS1-BLOCKING): reading a request reports the recorded lookup."""
+    other = {
+        "recipient": "bob@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    for n in range(60):
+        gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
+    rid = _lost_and_hidden(world, gmail, created=False)
+    before = len(gmail.calls)
+    for _ in range(5):
+        st = world.status(rid)
+        assert world.call({"op": "pending"})["ok"]
+    assert len(gmail.calls) == before
+    assert st["evidence"]["outbox"] == "absent" and st["evidence"]["at"]
+
+
+def test_the_requests_draft_is_found_among_many_with_duplicates_across_pages(
+    world, gmail
 ) -> None:
-    other = {"recipient": "bob@example.com", "subject": "s", "body": "b"}
+    """Audit G5 (PAGINATION-DUP-ID): a draft listed on two pages is one draft."""
+    other = {
+        "recipient": "bob@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
     for n in range(gmail_drafts.PAGE + 30):
-        gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64))
+        gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
+    gmail.paging = "dup_ids"
     rid, _ = world.approved()
     gmail.fail("create", "drop", created=True)
     done = world.execute(rid)
-    assert done["ok"] and done["recovered"] and gmail.creates() == 1  # found among them
-    monkeypatch.setattr(gmail_drafts, "MAX_DRAFTS", 50)
-    row = store.get(world.ex.db, rid)
+    assert done["ok"] and done["recovered"] and gmail.creates() == 1, done
+
+
+@pytest.mark.parametrize("paging", ["empty_loop", "repeat_token"])
+def test_an_endless_listing_is_unknown_and_bounded(world, gmail, paging: str) -> None:
+    """Audit G5 (PAGINATION-EMPTY-LOOP): pages with no end are read a bounded number of times,
+    and what was not read is unknown, never absent."""
+    rid, _ = world.approved()
+    gmail.paging = paging
+    gmail.fail("create", "drop", created=False)
+    reply = world.execute(rid)
+    assert reply["code"] == "reconciliation_required"
+    assert world.status(rid)["evidence"]["outbox"] == "unknown"
     assert (
-        world.ex.writer.find(
-            rid, row["action_hash"], json.loads(row["action_json"])
-        ).state
-        == "unknown"
+        gmail.count("GET", "drafts") - gmail.count("GET", "drafts/")
+        <= gmail_drafts.MAX_PAGES
     )
+
+
+def test_a_lookup_beyond_its_budget_is_unknown(world, gmail, monkeypatch) -> None:
+    other = {
+        "recipient": "bob@example.com",
+        "subject": "s",
+        "body": "b",
+        "reply": {"mode": "new_thread", "why": "w"},
+    }
+    for n in range(40):
+        gmail.put(gmail_drafts.message_bytes(f"req_{n:032x}", other, "c" * 64, MAILBOX))
+    rid = _lost_and_hidden(world, gmail)
+    _show(gmail)
+    action, action_hash = world.action(rid)
+    monkeypatch.setattr(
+        gmail_drafts, "LOOKUP_CALLS", 20
+    )  # a mailbox larger than a lookup
+    calls = len(gmail.calls)
+    assert world.ex.writer.find(rid, action_hash, action).state == "unknown"
+    assert len(gmail.calls) - calls <= 20
     monkeypatch.undo()
-    gmail.fail("list", "status", 503)
-    assert (
-        world.ex.writer.find(
-            rid, row["action_hash"], json.loads(row["action_json"])
-        ).state
-        == "unknown"
-    )
+    gmail.hold["get"], gmail.release = 1.0, threading.Event()  # a slow provider
+    monkeypatch.setattr(gmail_drafts, "LOOKUP_SECONDS", 3.0)
+    started = time.monotonic()
+    assert world.ex.writer.find(rid, action_hash, action).state == "unknown"
+    assert time.monotonic() - started < 6.0
+    gmail.release.set()
+
+
+def test_quota_exhaustion_is_a_refusal_for_a_create_and_unknown_for_a_lookup(
+    world, gmail
+) -> None:
+    rid, _ = world.approved()
+    gmail.quota = 1  # the profile check only
+    failed = world.execute(rid)
+    assert failed["code"] == "write_failed" and gmail.drafts == {}
+    rid2 = rid
+    gmail.quota = None
+    gmail.fail("create", "drop", created=False)
+    assert world.execute(rid2)["code"] == "reconciliation_required"
+    gmail.quota = 1  # the profile check, then a listing that is refused
+    action, action_hash = world.action(rid2)
+    assert world.ex.writer.find(rid2, action_hash, action).state == "unknown"
+
+
+def test_a_slow_gmail_never_holds_up_the_operators_other_requests(
+    world, gmail, monkeypatch
+) -> None:
+    """Audit G2: while a create waits on Gmail, the executor's loop answers everyone else,
+    refuses a second remote operation, and then answers the first."""
+    rid, _ = world.approved()
+    gmail.hold["create"] = 20.0
+    for d in ("run", "op"):
+        (world.tmp / d).mkdir(exist_ok=True)
+    monkeypatch.setattr(server, "_peer_uid", lambda sock: OPERATOR)
+    op_sock = world.tmp / "op" / "o.sock"
+    listener = server._listen(op_sock)
+    stop = threading.Event()
+
+    def serve() -> (
+        None
+    ):  # the executor is made and served on one thread, as in ``serve``
+        ex = server.Executor(world.cfg)
+        server.Server(ex, {listener: server.OPERATOR}).run(stop.is_set)
+        ex.db.close()
+
+    runner = threading.Thread(target=serve, daemon=True)
+    runner.start()
+    first: dict = {}
+
+    def execute() -> None:
+        first.update(
+            request(
+                op_sock,
+                {"op": "execute", "business_id": "acme", "request_id": rid},
+                timeout=30,
+            )
+        )
+
+    held = threading.Thread(target=execute)
+    try:
+        held.start()
+        wait_until(lambda: "create" in gmail.arrived, timeout=10)
+        started = time.monotonic()
+        st = request(
+            op_sock,
+            {"op": "status", "business_id": "acme", "request_id": rid},
+            timeout=10,
+        )
+        assert st["ok"] and st["state"] == "claimed"
+        assert st["remote"]["outcome"] == "unknown"  # dispatched, not answered yet
+        assert request(op_sock, {"op": "pending", "business_id": "acme"}, timeout=10)[
+            "ok"
+        ]
+        busy = request(
+            op_sock,
+            {"op": "execute", "business_id": "acme", "request_id": rid},
+            timeout=10,
+        )
+        assert busy["code"] == "writer_busy"
+        assert time.monotonic() - started < 5.0  # the held create is 20 s
+        gmail.release.set()
+        held.join(30)
+        assert first["ok"] and not first["recovered"], first
+    finally:
+        gmail.release.set()
+        stop.set()
+        runner.join(10)
+    assert gmail.creates() == 1 and world.status(rid)["state"] == "executed"
 
 
 # ── deaths of the executor process ──────────────────────────────────────────
@@ -579,13 +953,50 @@ def test_killed_between_the_remote_draft_and_its_record_it_is_recovered_at_start
     assert gmail.creates() == 1
 
 
-def test_killed_after_the_dispatch_the_create_is_never_repeated_on_its_own(
+def test_killed_after_the_dispatch_the_create_is_never_repeated_or_refused(
     world, gmail, monkeypatch
 ) -> None:
     rid, _ = world.approved()
     assert world.die_in_execute(rid, "dispatched") == 70
     assert world.restart() == {"swept": 0, "reconciliation_required": 1}
     assert world.execute(rid)["code"] == "reconciliation_required"
-    _later(monkeypatch, 20)
-    assert world.reconcile(rid)["state"] == "refused"
+    _later(monkeypatch, 60)
+    assert world.reconcile(rid)["code"] == "unresolved"
+    assert world.restart() == {"swept": 0}  # nothing claimed is left to settle at start
+    assert world.status(rid)["state"] == "reconciliation_required"
+    assert world.close(rid)["state"] == "closed_unresolved"
     assert gmail.creates() == 0 and gmail.drafts == {}
+
+
+def test_after_definite_refusals_a_restart_sends_nothing(world, gmail) -> None:
+    rid, _ = world.approved()
+    gmail.fail("create", "status", 429)
+    assert world.execute(rid)["code"] == "write_failed"
+    calls = len(gmail.calls)
+    assert world.restart() == {"swept": 0, "pending": 1}
+    assert len(gmail.calls) == calls
+    assert world.execute(rid)["ok"] and gmail.creates() == 2
+
+
+def test_an_older_store_gains_the_closed_state(tmp_path) -> None:
+    """A store made before ``closed_unresolved`` keeps its rows and can record it."""
+    import sqlite3
+
+    path = tmp_path / "exec.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        store._DDL.replace(
+            ",\n                                               'closed_unresolved'", ""
+        )
+    )
+    old.execute(
+        "INSERT INTO requests VALUES ('req_x','acme','{}','h','b','reconciliation_required',"
+        "'t',NULL,NULL,NULL,NULL,'t')"
+    )
+    old.commit()
+    old.close()
+    conn = store.connect(path)
+    assert store.set_state(
+        conn, "req_x", "closed_unresolved", expect=("reconciliation_required",)
+    )
+    conn.close()

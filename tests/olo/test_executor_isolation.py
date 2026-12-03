@@ -50,7 +50,7 @@ pytestmark = [
 ]
 
 PASS_A, PASS_B = "operator-a-passphrase", "operator-b-passphrase"
-SUBJECT, BODY = "Re: ORD-2", "Thank you, the new date works."
+SUBJECT, BODY = "Re: Your delivery ORD-2", "Thank you, the new date works."
 
 
 class World:

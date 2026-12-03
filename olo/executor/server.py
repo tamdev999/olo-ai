@@ -29,6 +29,7 @@ nothing.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -41,8 +42,9 @@ import stat
 import struct
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -52,6 +54,7 @@ from olo.draft_action import (
     draft_proposal,
     ledger_basis,
     ledger_context,
+    reply_drift,
 )
 from olo.executor import protocol, store
 from olo.executor.outbox import (
@@ -60,9 +63,14 @@ from olo.executor.outbox import (
     NotWritten,
     OutboxConflict,
     OutcomeUnknown,
+    digest,
 )
 
 BUSINESS, OPERATOR = "business", "operator"
+Reply = dict[str, Any]
+#: Creates a remote provider may refuse definitely (nothing made) before the approval is spent:
+#: a refusal is never retried on its own, and a create whose outcome is unknown never at all.
+MAX_CREATE_ATTEMPTS = 3
 # Unconfigured: Python's last-resort handler writes to stderr, which systemd keeps.
 logger = logging.getLogger(__name__)
 
@@ -77,6 +85,7 @@ _ROLE_OPS: dict[str, frozenset[type]] = {
             protocol.Reject,
             protocol.Execute,
             protocol.Reconcile,
+            protocol.Close,
         }
     ),
 }
@@ -105,6 +114,9 @@ class Config:
     draft_writer: str = "local"
     gmail_api: str = ""
     gmail_account: str = ""
+    #: The ingestion source of the business's mailbox (``gmail_<alias>``): a reply goes in a
+    #: customer's thread only when their email came from it.
+    gmail_source: str = ""
 
     @classmethod
     def load(cls, path: Path) -> Config:
@@ -118,20 +130,33 @@ class Config:
             raise ValueError("an operator uid cannot also be the business agent's uid")
         writer = raw.get("draft_writer", "local")
         gmail = raw.get("gmail") or {}
-        api = account = ""
+        api = account = source = ""
         if writer not in ("local", "gmail"):
             raise ValueError("draft_writer must be local or gmail")
         if writer == "gmail":
-            from olo.executor.gmail_drafts import API, api_allowed
+            from olo.executor.gmail_drafts import API, loopback_api
 
-            api = gmail.get("api", API)
-            if not raw.get("credential") or not api_allowed(api):
+            if not isinstance(gmail, dict) or set(gmail) - {"account", "source"}:
                 raise ValueError(
-                    "the gmail draft writer needs the executor's credential and Google's API"
+                    "gmail takes account and source only: the API is Google's"
+                )
+            # A fake Gmail for tests is named under its own key, and only on the loopback.
+            api = raw.get("test_only_gmail_api", API)
+            if api != API and not loopback_api(api):
+                raise ValueError("test_only_gmail_api must be http://127.0.0.1:<port>")
+            if not raw.get("credential"):
+                raise ValueError(
+                    "the gmail draft writer needs the executor's credential"
                 )
             account = protocol._text(
                 gmail.get("account"), "gmail.account", protocol._EMAIL
             )
+            if gmail.get("source"):
+                source = protocol._text(
+                    gmail["source"], "gmail.source", protocol._SOURCE
+                )
+        elif "test_only_gmail_api" in raw:
+            raise ValueError("test_only_gmail_api is only for the gmail draft writer")
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS
@@ -148,6 +173,7 @@ class Config:
             draft_writer=writer,
             gmail_api=api,
             gmail_account=account,
+            gmail_source=source,
         )
 
 
@@ -232,6 +258,7 @@ def self_check(cfg: Config) -> list[str]:
             ("credential directory", cfg.credential.parent),
             ("credential", cfg.credential),
         ]
+        found += _credential_problems(cfg.credential, me)
     for what, path in private:
         st = path.stat()
         if st.st_uid != me or st.st_mode & 0o077:
@@ -249,13 +276,51 @@ def self_check(cfg: Config) -> list[str]:
     return found + _ledger_problems(cfg, me)
 
 
+def _credential_problems(credential: Path, me: int) -> list[str]:
+    """Why the credential's path could be swapped by someone else, or []: neither it nor its
+    directory is a link, and every directory above belongs to root or the executor and is
+    writable by no one else (a sticky directory excepted) (audit G8)."""
+    found = [
+        f"{what} {p} is a symbolic link"
+        for what, p in (
+            ("credential", credential),
+            ("credential directory", credential.parent),
+        )
+        if p.is_symlink()
+    ]
+    for p in credential.parent.resolve().parents:
+        st = p.stat()
+        if st.st_uid not in (0, me):
+            found.append(f"{p}, above the credential, belongs to uid {st.st_uid}")
+        if st.st_mode & 0o022 and not (
+            stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
+        ):
+            found.append(f"{p}, above the credential, is writable by group or others")
+    return found
+
+
 def _writer(cfg: Config) -> Optional[Any]:
     """The draft writer *cfg* selects: the local outbox unless Gmail is chosen explicitly."""
     if cfg.draft_writer == "gmail":
         from olo.executor.gmail_drafts import GmailDrafts
 
-        return GmailDrafts(cfg.credential, cfg.gmail_account, api=cfg.gmail_api)
+        return GmailDrafts(
+            cfg.credential,
+            cfg.gmail_account,
+            source=cfg.gmail_source,
+            api=cfg.gmail_api,
+        )
     return LocalOutbox(cfg.outbox) if cfg.outbox else None
+
+
+@dataclass(frozen=True)
+class Deferred:
+    """Provider I/O a request needs, run off the socket loop: *job* touches no store; *finish*
+    records its result in a transaction of its own and gives the reply."""
+
+    request_id: str
+    job: Callable[[], Any]
+    finish: Callable[[Any], Reply]
 
 
 class Executor:
@@ -263,12 +328,15 @@ class Executor:
         self.cfg = cfg
         self.db = store.connect(cfg.store)
         self.writer = _writer(cfg)
+        #: The request whose provider I/O is running: one at a time (audit G2).
+        self._busy = ""
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
             protocol.Approve: self._approve,
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,
             protocol.Reconcile: self._reconcile_request,
+            protocol.Close: self._close,
             protocol.Status: self._status,
             protocol.Pending: self._pending,
         }
@@ -294,6 +362,9 @@ class Executor:
                     return ""
                 if customer_email(conn, action["contact_id"]) != action["recipient"]:
                     return " (the customer's verified address changed)"
+                moved = reply_drift(conn, action)
+                if moved:
+                    return f" ({moved})"
             except DraftRefused as exc:
                 return f" ({exc})"
             return None
@@ -322,7 +393,16 @@ class Executor:
         }
 
     # ── one request ──────────────────────────────────────────────────────
-    def handle(self, frame: bytes, peer_uid: int, role: str) -> dict[str, Any]:
+    def handle(self, frame: bytes, peer_uid: int, role: str) -> Reply:
+        """One request, to its reply; provider I/O it needs runs here, inline."""
+        out = self.begin(frame, peer_uid, role)
+        if isinstance(out, Deferred):
+            return self.complete(out, out.job())
+        return out
+
+    def begin(self, frame: bytes, peer_uid: int, role: str) -> Reply | Deferred:
+        """One request, to its reply or to the provider I/O it still needs (``Deferred``: run its
+        job anywhere, then ``complete`` it here)."""
         uids = self.cfg.allowed_uids if role == BUSINESS else self.cfg.operator_uids
         # A refusal the business side (or any peer) can repeat at will is logged once a minute.
         log = (
@@ -366,12 +446,11 @@ class Executor:
                 "code": "other_business",
                 "error": "this executor serves another business",
             }
-        self.db.execute("BEGIN IMMEDIATE")
         try:
-            out = self._handlers[type(req)](req, peer_uid)
-            self.db.execute("COMMIT")
+            return self._transaction(
+                functools.partial(self._handlers[type(req)], req, peer_uid)
+            )
         except LedgerUnavailable as exc:
-            self.db.execute("ROLLBACK")
             store.event(
                 self.db, "ledger_unavailable", peer_uid=peer_uid, detail=str(exc)
             )
@@ -380,10 +459,45 @@ class Executor:
                 "code": "ledger_unavailable",
                 "error": f"refused: {exc}",
             }
+
+    def complete(self, deferred: Deferred, result: Any) -> Reply:
+        """Record what a deferred job found, and give the request's reply."""
+        try:
+            return self._transaction(functools.partial(deferred.finish, result))
+        except LedgerUnavailable as exc:
+            return {
+                "ok": False,
+                "code": "ledger_unavailable",
+                "error": f"refused: {exc}",
+            }
+        finally:
+            self._busy = ""
+
+    def _transaction(self, fn: Callable[[], Any]) -> Any:
+        busy = self._busy  # a handler that fails defers nothing
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            out = fn()
+            self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
+            self._busy = busy
             raise
         return out
+
+    def _defer(
+        self, request_id: str, job: Callable[[], Any], finish: Callable[[Any], Reply]
+    ) -> Deferred:
+        self._busy = request_id
+        return Deferred(request_id, job, finish)
+
+    def _busy_reply(self, request_id: str) -> Reply:
+        return {
+            "ok": False,
+            "code": "writer_busy",
+            "error": f"the draft writer is answering {self._busy} now; try again in a moment",
+            "request_id": request_id,
+        }
 
     def _refuse(
         self,
@@ -458,6 +572,22 @@ class Executor:
                 "code": "too_many_proposals",
                 "error": f"refused: {limit}",
             }
+        # A draft for this commitment may already exist: another one is not proposed until an
+        # operator has settled or closed that request (audit G1).
+        open_outcome = self.db.execute(
+            "SELECT request_id FROM requests WHERE state IN ('claimed', 'reconciliation_required')"
+            " AND json_extract(action_json, '$.commitment_id')=? LIMIT 1",
+            (req.commitment_id,),
+        ).fetchone()
+        if open_outcome is not None:
+            why = (
+                f"{open_outcome[0]} for this commitment may already have made a draft; an"
+                " operator must reconcile or close it first"
+            )
+            store.refusal_event(
+                self.db, "request_refused", peer_uid=peer_uid, detail=why
+            )
+            return {"ok": False, "code": "outcome_unknown", "error": f"refused: {why}"}
 
         def proposal(conn: sqlite3.Connection) -> dict[str, Any]:
             return draft_proposal(
@@ -476,7 +606,13 @@ class Executor:
             return {"ok": False, "code": "ledger_refused", "error": f"refused: {exc}"}
         request_id = "req_" + secrets.token_hex(16)
         action = draft.action(request_id)
-        digest = draft.action_hash(request_id)
+        action_hash = draft.action_hash(request_id)
+        cannot = self.writer.refusal(action) if self.writer is not None else ""
+        if cannot:  # nothing an operator could approve here would be written (audit G8)
+            store.refusal_event(
+                self.db, "request_refused", peer_uid=peer_uid, detail=cannot
+            )
+            return {"ok": False, "code": "cannot_write", "error": f"refused: {cannot}"}
         now = store._iso(store.now_utc())
         # A revision replaces what the operator has not approved yet: an approval is only ever
         # for the one revision it names.
@@ -495,7 +631,7 @@ class Executor:
                 request_id,
                 draft.business_id,
                 protocol.canonical_json(action),
-                digest,
+                action_hash,
                 draft.basis,
                 now,
                 now,
@@ -520,9 +656,10 @@ class Executor:
         return {
             "ok": True,
             "request_id": request_id,
-            "action_hash": digest,
+            "action_hash": action_hash,
             "action": action,
             "superseded": earlier,
+            "earlier_unknown": self._unknown_before(draft.commitment_id),
         }
 
     def _approve(self, req: protocol.Approve, peer_uid: int) -> dict[str, Any]:
@@ -609,7 +746,7 @@ class Executor:
         )
         return {"ok": True, "request_id": req.request_id, "state": "rejected"}
 
-    def _execute(self, req: protocol.Execute, peer_uid: int) -> dict[str, Any]:
+    def _execute(self, req: protocol.Execute, peer_uid: int) -> Reply:
         row = store.get(self.db, req.request_id)
         if row is None:
             return self._refuse(
@@ -632,7 +769,7 @@ class Executor:
         if row["state"] not in ("approved", "claimed"):
             code = (
                 row["state"]
-                if row["state"] == "reconciliation_required"
+                if row["state"] in ("reconciliation_required", "closed_unresolved")
                 else "not_approved"
             )
             return self._refuse(
@@ -645,23 +782,33 @@ class Executor:
                 "no_writer",
                 "no draft writer configured (gmail.compose not granted)",
             )
+        if self.writer.remote and self._busy:
+            return self._busy_reply(req.request_id)
         # 'claimed' means a draft may already exist: what the writer holds is settled first,
         # and only a draft that definitely does not exist is subject to the approval and the
-        # ledger again (audit V4).
+        # ledger again (audit V4).  At a remote provider, a create that may have made a draft
+        # is only ever looked for, never sent again (audit G1, G6).
         if row["state"] == "claimed":
-            settled = self._reconcile(row, peer_uid)
-            if settled is not None:
-                return settled
-        live = ("approved", "claimed")
+            if self.writer.remote and self._dispatch_open(req.request_id):
+                return self._defer_lookup(row, self._settle_claimed, peer_uid)
+            if not self.writer.remote:
+                settled = self._reconcile_local(row, peer_uid)
+                if settled is not None:
+                    return settled
+        return self._authorise_and_write(row, peer_uid)
+
+    def _authorise_and_write(self, row: sqlite3.Row, peer_uid: int) -> Reply:
+        """No draft of *row* can exist: the approval and the ledger are checked again, now."""
+        request_id, live = row["request_id"], ("approved", "claimed")
         if store.expired(row):
             return self._refuse(
-                req.request_id, peer_uid, "expired", "approval expired", final_from=live
+                request_id, peer_uid, "expired", "approval expired", final_from=live
             )
         action = json.loads(row["action_json"])
         drift = self._drift(action)
         if drift is not None:
             return self._refuse(
-                req.request_id,
+                request_id,
                 peer_uid,
                 "stale",
                 f"ledger changed since approval{drift}",
@@ -670,101 +817,205 @@ class Executor:
         cannot = self.writer.refusal(action)
         if cannot:
             return self._refuse(
-                req.request_id, peer_uid, "cannot_write", cannot, final_from=live
+                request_id, peer_uid, "cannot_write", cannot, final_from=live
             )
         if row["state"] == "approved":
-            store.set_state(self.db, req.request_id, "claimed", expect=("approved",))
-            store.event(
-                self.db, "claimed", request_id=req.request_id, peer_uid=peer_uid
-            )
-        return self._write(req.request_id, action, peer_uid)
+            store.set_state(self.db, request_id, "claimed", expect=("approved",))
+            store.event(self.db, "claimed", request_id=request_id, peer_uid=peer_uid)
+        return self._write(request_id, action, peer_uid)
 
-    def _write(
-        self, request_id: str, action: dict[str, Any], peer_uid: int
-    ) -> dict[str, Any]:
+    def _write(self, request_id: str, action: dict[str, Any], peer_uid: int) -> Reply:
         """The one create for a claimed request.  Its dispatch is committed first, so a create
         that may have made a draft is never repeated before ``find`` shows what exists."""
+        attempt = 1 + self._count(request_id, "dispatched")
         store.event(
             self.db,
             "dispatched",
             request_id=request_id,
             peer_uid=peer_uid,
-            detail=self.writer.name,
+            detail=f"{self.writer.name}, attempt {attempt}",
         )
         self.db.execute("COMMIT")
         self.db.execute("BEGIN IMMEDIATE")
+        job = functools.partial(self._create, request_id, action)
+        finish = functools.partial(self._record_create, request_id, peer_uid)
+        if self.writer.remote:
+            return self._defer(request_id, job, finish)
+        return finish(job())
+
+    def _create(self, request_id: str, action: dict[str, Any]) -> tuple[Any, ...]:
+        """The writer's create and, when its outcome is unknown, one lookup.  Off the socket
+        loop for a remote writer: no store access here."""
+        writer = self.writer
         try:
-            effect = self.writer.create(request_id, action)
+            return ("effect", writer.create(request_id, action))
         except OutboxConflict as exc:
-            return self._unreconciled(request_id, peer_uid, str(exc))
+            return ("conflict", str(exc))
+        except NotWritten as exc:
+            return ("not_created", str(exc))
         except OutcomeUnknown as exc:
+            return (
+                "unknown",
+                str(exc),
+                self._find(request_id, digest(action), action, ""),
+            )
+        except OSError as exc:
+            return ("write_failed", f"{type(exc).__name__}: {exc.strerror or exc}")
+        except Exception as exc:  # a writer fault: the create may have been sent
+            logger.exception("olo executor: the draft writer failed")
+            return ("write_failed", type(exc).__name__)
+
+    def _find(
+        self, request_id: str, action_hash: str, action: dict[str, Any], draft_id: str
+    ) -> Effect:
+        """The writer's lookup (off the socket loop for a remote writer); a fault is unknown."""
+        try:
+            return self.writer.find(request_id, action_hash, action, draft_id=draft_id)
+        except Exception as exc:
+            logger.exception("olo executor: the draft writer's lookup failed")
+            return Effect("unknown", why=f"the lookup failed ({type(exc).__name__})")
+
+    def _record_create(
+        self, request_id: str, peer_uid: Optional[int], result: tuple[Any, ...]
+    ) -> Reply:
+        kind = result[0]
+        if kind in ("effect", "unknown"):
+            effect = result[1] if kind == "effect" else result[2]
+            if kind == "unknown":
+                store.event(
+                    self.db,
+                    "outcome_unknown",
+                    request_id=request_id,
+                    peer_uid=peer_uid,
+                    detail=result[1],
+                )
+                self._looked_up(request_id, effect, peer_uid)
+            self._remember(request_id, effect, peer_uid)
+            if effect.state == "valid":
+                how = "recovered" if kind == "unknown" else "created"
+                how = "adopted" if effect.adopted else how
+                return self._executed(request_id, peer_uid, effect.draft_id, how)
+            return self._unreconciled(request_id, peer_uid, self._why(effect))
+        if kind == "conflict":
+            return self._unreconciled(request_id, peer_uid, result[1])
+        if kind == "not_created":
+            return self._not_created(request_id, peer_uid, result[1])
+        store.event(
+            self.db,
+            "write_failed",
+            request_id=request_id,
+            peer_uid=peer_uid,
+            detail=result[1],
+        )
+        then = (
+            "anything else is left to an operator: a create that may have been sent is"
+            " never sent again"
+            if self.writer.remote
+            else "with none, one is written while the approval stands"
+        )
+        return {
+            "ok": False,
+            "code": "write_failed",
+            "error": f"the draft write did not complete ({result[1]}). Executing again first"
+            f" reads what the writer holds: the approved draft, complete, is recorded; {then}",
+            "request_id": request_id,
+        }
+
+    def _not_created(self, request_id: str, peer_uid: Optional[int], why: str) -> Reply:
+        """A create the writer knows made nothing.  It may be tried again while the approval
+        stands, ``MAX_CREATE_ATTEMPTS`` times in all (audit G6), never on its own."""
+        store.event(
+            self.db, "not_created", request_id=request_id, peer_uid=peer_uid, detail=why
+        )
+        attempts = self._count(request_id, "not_created")
+        if attempts >= MAX_CREATE_ATTEMPTS:
+            final = (
+                f"the draft was refused {attempts} times ({why}); no draft was created, and"
+                " a new proposal is needed"
+            )
+            store.set_state(
+                self.db,
+                request_id,
+                "refused",
+                expect=("claimed",),
+                result=f"refused: {final}",
+            )
             store.event(
                 self.db,
-                "outcome_unknown",
+                "refused",
                 request_id=request_id,
                 peer_uid=peer_uid,
-                detail=str(exc),
-            )
-            row = store.get(self.db, request_id)
-            return self._reconcile(row, peer_uid) or self._unreconciled(
-                request_id, peer_uid, str(exc)
-            )
-        except (NotWritten, OSError) as exc:
-            why = (
-                str(exc)
-                if isinstance(exc, NotWritten)
-                else (f"{type(exc).__name__}: {exc.strerror or exc}")
-            )
-            store.event(
-                self.db,
-                "not_created" if isinstance(exc, NotWritten) else "write_failed",
-                request_id=request_id,
-                peer_uid=peer_uid,
-                detail=why,
+                detail=final,
             )
             return {
                 "ok": False,
-                "code": "write_failed",
-                "error": f"the draft write did not complete ({why}). Executing again first"
-                " reads what the writer holds: the approved draft, complete, is recorded;"
-                " with none, one is written while the approval stands",
+                "code": "write_refused",
+                "error": f"refused: {final}",
                 "request_id": request_id,
             }
-        if effect.state != "valid":
-            return self._unreconciled(
-                request_id, peer_uid, f"{effect.state}: {effect.why}"
-            )
-        return self._executed(
-            request_id,
-            peer_uid,
-            effect.draft_id,
-            "adopted" if effect.adopted else "created",
-        )
+        left = MAX_CREATE_ATTEMPTS - attempts
+        return {
+            "ok": False,
+            "code": "write_failed",
+            "error": f"the draft was not created ({why}). It may be executed again {left} more"
+            " time(s) while the approval stands",
+            "request_id": request_id,
+        }
 
-    def _reconcile(
+    def _reconcile_local(
         self, row: sqlite3.Row, peer_uid: Optional[int]
-    ) -> Optional[dict[str, Any]]:
-        """Settle a 'claimed' request from what the writer holds: the reply, or None when no
-        draft exists (a write may then be authorised).  At a remote provider, a request whose
-        every create was definitely refused has none to look for."""
-        if not self.writer.absence_is_final and not self._dispatch_open(
-            row["request_id"]
-        ):
-            return None
-        effect = self._effect(row)
+    ) -> Optional[Reply]:
+        """Settle a 'claimed' request from the local outbox, where absence is proof: the reply,
+        or None when no draft exists (a write may then be authorised)."""
+        effect = self.writer.find(
+            row["request_id"], row["action_hash"], json.loads(row["action_json"])
+        )
         if effect.state == "valid":
             return self._executed(
                 row["request_id"], peer_uid, effect.draft_id, "recovered"
             )
         if effect.state == "absent":
             return None
-        return self._unreconciled(
-            row["request_id"], peer_uid, f"{effect.state}: {effect.why}"
+        return self._unreconciled(row["request_id"], peer_uid, self._why(effect))
+
+    def _defer_lookup(
+        self,
+        row: sqlite3.Row,
+        settle: Callable[[str, Optional[int], Effect], Reply],
+        peer_uid: Optional[int],
+    ) -> Deferred:
+        request_id = row["request_id"]
+        job = functools.partial(
+            self._find,
+            request_id,
+            row["action_hash"],
+            json.loads(row["action_json"]),
+            self._known_draft(request_id),
         )
+        return self._defer(
+            request_id, job, functools.partial(settle, request_id, peer_uid)
+        )
+
+    def _settle_claimed(
+        self, request_id: str, peer_uid: Optional[int], effect: Effect
+    ) -> Reply:
+        """A claimed request whose create may have made a draft: the verified draft is
+        recorded; anything else (none found included) is for an operator."""
+        self._looked_up(request_id, effect, peer_uid)
+        self._remember(request_id, effect, peer_uid)
+        if effect.state == "valid":
+            return self._executed(request_id, peer_uid, effect.draft_id, "recovered")
+        return self._unreconciled(request_id, peer_uid, self._why(effect))
+
+    def _why(self, effect: Effect) -> str:
+        why = f"{effect.state}: {effect.why}" if effect.why else effect.state
+        if effect.state == "absent" and not self.writer.absence_is_final:
+            why += "; not found is not proof that no draft was made"
+        return why
 
     def _executed(
         self, request_id: str, peer_uid: Optional[int], draft_id: str, how: str
-    ) -> dict[str, Any]:
+    ) -> Reply:
         if not store.set_state(
             self.db, request_id, "executed", expect=("claimed",), result=draft_id
         ):
@@ -795,9 +1046,10 @@ class Executor:
 
     def _unreconciled(
         self, request_id: str, peer_uid: Optional[int], why: str
-    ) -> dict[str, Any]:
-        """The outbox holds something that is not the approved draft, or cannot be read: whether
-        the draft exists is not known, so nothing is written, adopted or refused."""
+    ) -> Reply:
+        """The writer shows something that is not the approved draft, or nothing it can prove
+        absent: whether the draft exists is not known, so nothing is written, adopted or
+        refused."""
         store.set_state(
             self.db,
             request_id,
@@ -815,10 +1067,17 @@ class Executor:
         return {
             "ok": False,
             "code": "reconciliation_required",
-            "error": f"refused: the outbox does not show this request's approved draft ({why});"
-            " nothing was written. An operator must inspect the outbox",
+            "error": f"refused: the {self.writer.name} writer does not show this request's"
+            f" approved draft ({why}); nothing more was written. An operator must reconcile it",
             "request_id": request_id,
         }
+
+    # ── the remote outcome, kept apart from the state ────────────────────
+    def _count(self, request_id: str, name: str) -> int:
+        return self.db.execute(
+            "SELECT COUNT(*) FROM events WHERE request_id=? AND event=?",
+            (request_id, name),
+        ).fetchone()[0]
 
     def _dispatch_open(self, request_id: str) -> Optional[str]:
         """When the last create of *request_id* that may have made a draft was sent, or None:
@@ -832,24 +1091,95 @@ class Executor:
         closed = sum(r["event"] == "not_created" for r in rows)
         return sent[-1] if len(sent) > closed else None
 
-    def _effect(self, row: sqlite3.Row) -> Effect:
-        """What the writer holds for *row*, where none found after a create that may have made
-        a draft is not taken as none made (a remote draft may not be visible yet)."""
-        effect = self.writer.find(
-            row["request_id"], row["action_hash"], json.loads(row["action_json"])
-        )
-        if (
-            effect.state == "absent"
-            and not self.writer.absence_is_final
-            and self._dispatch_open(row["request_id"])
-        ):
-            return Effect(
-                "unknown",
-                why="a create was sent and its outcome is not known; no draft of this"
-                " request is visible yet",
-            )
-        return effect
+    def _known_draft(self, request_id: str) -> str:
+        """The draft id the provider gave for this request, if it ever did."""
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE request_id=? AND event='draft_created'"
+            " ORDER BY id DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        return row["detail"] if row else ""
 
+    def _remember(
+        self, request_id: str, effect: Effect, peer_uid: Optional[int]
+    ) -> None:
+        if (
+            self.writer.remote
+            and effect.draft_id
+            and effect.draft_id != self._known_draft(request_id)
+        ):
+            store.event(
+                self.db,
+                "draft_created",
+                request_id=request_id,
+                peer_uid=peer_uid,
+                detail=effect.draft_id,
+            )
+
+    def _looked_up(
+        self,
+        request_id: str,
+        effect: Effect,
+        peer_uid: Optional[int],
+        actor: str = "",
+    ) -> None:
+        store.event(
+            self.db,
+            "looked_up",
+            request_id=request_id,
+            actor=actor,
+            peer_uid=peer_uid,
+            detail=json.dumps(
+                {
+                    "outbox": effect.state,
+                    "why": effect.why,
+                    "draft_id": effect.draft_id,
+                    "writer": self.writer.name,
+                }
+            ),
+        )
+
+    def _remote(self, row: sqlite3.Row) -> dict[str, Any]:
+        """What is known of the request's effect at the writer, from the journal alone."""
+        request_id = row["request_id"]
+        sent = self._count(request_id, "dispatched")
+        refused = self._count(request_id, "not_created")
+        known = self._known_draft(request_id)
+        if row["state"] == "executed":
+            return {"outcome": "created", "draft_id": row["result"], "verified": True}
+        if known:
+            return {
+                "outcome": "created",
+                "draft_id": known,
+                "verified": False,
+                "detail": "the provider made this draft; it does not match or cannot be"
+                " read as the approved one now",
+            }
+        if sent == 0:
+            return {"outcome": "none", "detail": "no create was sent"}
+        if sent == refused:
+            return {
+                "outcome": "not_created",
+                "detail": f"every create ({sent}) was refused before or by the provider",
+            }
+        return {
+            "outcome": "unknown",
+            "detail": f"a create was sent at {self._dispatch_open(request_id)} and its result"
+            " is not known: a draft may exist",
+        }
+
+    def _unknown_before(self, commitment_id: str) -> list[str]:
+        """Earlier requests for this commitment closed without knowing whether a draft exists."""
+        return [
+            r["request_id"]
+            for r in self.db.execute(
+                "SELECT request_id FROM requests WHERE state='closed_unresolved'"
+                " AND json_extract(action_json, '$.commitment_id')=? ORDER BY created_at",
+                (commitment_id,),
+            )
+        ]
+
+    # ── what an operator and the start do ────────────────────────────────
     def reconcile(self) -> dict[str, int]:
         """At start: remove a killed writer's temporary files and settle every 'claimed' request
         from the writer, writing nothing (a request with no draft stays 'claimed')."""
@@ -860,13 +1190,15 @@ class Executor:
             "SELECT * FROM requests WHERE state='claimed'"
         ).fetchall()
         for row in claimed:
-            self.db.execute("BEGIN IMMEDIATE")
-            try:
-                reply = self._reconcile(row, None)
-                self.db.execute("COMMIT")
-            except BaseException:
-                self.db.execute("ROLLBACK")
-                raise
+            if self.writer.remote and not self._dispatch_open(row["request_id"]):
+                reply: Optional[Reply] = None
+            elif self.writer.remote:
+                lookup = self._defer_lookup(row, self._settle_claimed, None)
+                reply = self.complete(lookup, lookup.job())
+            else:
+                reply = self._transaction(
+                    functools.partial(self._reconcile_local, row, None)
+                )
             key = (
                 "pending"
                 if reply is None
@@ -875,7 +1207,7 @@ class Executor:
             counts[key] = counts.get(key, 0) + 1
         return counts
 
-    def _status(self, req: protocol.Status, peer_uid: int) -> dict[str, Any]:
+    def _status(self, req: protocol.Status, peer_uid: int) -> Reply:
         row = store.get(self.db, req.request_id)
         if row is None:
             return {
@@ -898,32 +1230,51 @@ class Executor:
             "action": action,
             **self._context(action),
             "history": history,
+            "remote": self._remote(row),
+            "earlier_unknown": [
+                r
+                for r in self._unknown_before(action["commitment_id"])
+                if r != req.request_id
+            ],
             **self._evidence(row),
         }
 
     def _evidence(self, row: sqlite3.Row) -> dict[str, Any]:
-        """What the writer holds now for a request whose outcome is open, read only."""
+        """What the writer holds for a request whose outcome is open: the local outbox read now;
+        a remote writer's last lookup as recorded (``status`` never calls the provider, audit
+        G2)."""
         if (
-            row["state"] not in ("claimed", "reconciliation_required")
+            row["state"]
+            not in ("claimed", "reconciliation_required", "closed_unresolved")
             or self.writer is None
         ):
             return {}
-        effect = self._effect(row)
-        return {
-            "evidence": {
-                "outbox": effect.state,
-                "why": effect.why,
-                "writer": self.writer.name,
+        if not self.writer.remote:
+            effect = self.writer.find(
+                row["request_id"], row["action_hash"], json.loads(row["action_json"])
+            )
+            return {
+                "evidence": {
+                    "outbox": effect.state,
+                    "why": effect.why,
+                    "writer": self.writer.name,
+                }
             }
-        }
+        last = self.db.execute(
+            "SELECT at, detail FROM events WHERE request_id=? AND event='looked_up'"
+            " ORDER BY id DESC LIMIT 1",
+            (row["request_id"],),
+        ).fetchone()
+        if last is None:
+            return {}
+        return {"evidence": {**json.loads(last["detail"]), "at": last["at"]}}
 
-    def _reconcile_request(
-        self, req: protocol.Reconcile, peer_uid: int
-    ) -> dict[str, Any]:
-        """An operator's look at a request whose outcome could not be determined: the outbox is
+    def _reconcile_request(self, req: protocol.Reconcile, peer_uid: int) -> Reply:
+        """An operator's look at a request whose outcome could not be determined: the writer is
         read again and only what it verifies is recorded.  The approved draft, complete:
-        ``executed``.  Nothing under its name: ``refused`` (the approval does not carry
-        over; a new proposal is needed), never a new write.  Anything else: unchanged."""
+        ``executed`` (also for a request closed earlier).  Nothing found: ``refused`` only
+        where absence is proof (the local outbox); at a remote provider nothing is recorded,
+        however long ago the create was (audit G1).  Never a new write."""
         row = store.get(self.db, req.request_id)
         if row is None:
             return self._refuse(
@@ -932,100 +1283,158 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
-        if row["state"] != "reconciliation_required" or self.writer is None:
+        if (
+            row["state"] not in ("reconciliation_required", "closed_unresolved")
+            or self.writer is None
+        ):
             return self._refuse(
                 req.request_id,
                 peer_uid,
                 "not_unresolved",
                 f"nothing to reconcile ({self._closed(row)})",
             )
+        settle = functools.partial(self._settle_reconcile, req.operator)
+        if self.writer.remote:
+            if self._busy:
+                return self._busy_reply(req.request_id)
+            return self._defer_lookup(row, settle, peer_uid)
         effect = self.writer.find(
             req.request_id, row["action_hash"], json.loads(row["action_json"])
         )
-        sent = self._dispatch_open(req.request_id)
-        if (
-            effect.state == "absent"
-            and sent
-            and store.now_utc() < datetime.fromisoformat(sent) + self.writer.settle
-        ):
-            effect = Effect(
-                "unknown",
-                why=f"no draft visible yet; a create was sent at {sent} and one may still"
-                f" appear: reconcile again after {self.writer.settle} has passed",
+        return settle(req.request_id, peer_uid, effect)
+
+    def _settle_reconcile(
+        self, operator: str, request_id: str, peer_uid: Optional[int], effect: Effect
+    ) -> Reply:
+        row = store.get(self.db, request_id)
+        was = row["state"]
+        if was not in ("reconciliation_required", "closed_unresolved"):
+            return self._refuse(
+                request_id,
+                peer_uid,
+                "not_unresolved",
+                f"nothing to reconcile ({self._closed(row)})",
             )
+        self._looked_up(request_id, effect, peer_uid, actor=operator)
+        self._remember(request_id, effect, peer_uid)
         evidence = {
             "outbox": effect.state,
             "why": effect.why,
             "writer": self.writer.name,
         }
-        by = f"reconciled by {req.operator}"
+        by = f"reconciled by {operator}"
         if effect.state == "valid":
+            late = (
+                "; found after the request was closed"
+                if was != "reconciliation_required"
+                else ""
+            )
             store.set_state(
-                self.db,
-                req.request_id,
-                "executed",
-                expect=("reconciliation_required",),
-                result=effect.draft_id,
+                self.db, request_id, "executed", expect=(was,), result=effect.draft_id
             )
             store.event(
                 self.db,
                 "executed",
-                request_id=req.request_id,
-                actor=req.operator,
+                request_id=request_id,
+                actor=operator,
                 peer_uid=peer_uid,
-                detail=f"{by}: the approved draft, verified",
+                detail=f"{by}: the approved draft, verified{late}",
             )
             return {
                 "ok": True,
-                "request_id": req.request_id,
+                "request_id": request_id,
                 "state": "executed",
                 "draft_id": effect.draft_id,
                 "evidence": evidence,
             }
-        if effect.state == "absent":
+        if (
+            effect.state == "absent"
+            and self.writer.absence_is_final
+            and was == "reconciliation_required"
+        ):
             why = (
-                f"{by}: no draft exists under this request; the approval does not carry"
-                " over, a new proposal is needed"
+                f"{by}: no draft exists under this request (the outbox is read directly);"
+                " the approval does not carry over, a new proposal is needed"
             )
             store.set_state(
                 self.db,
-                req.request_id,
+                request_id,
                 "refused",
-                expect=("reconciliation_required",),
+                expect=(was,),
                 result=f"refused: {why}",
             )
             store.event(
                 self.db,
                 "refused",
-                request_id=req.request_id,
-                actor=req.operator,
+                request_id=request_id,
+                actor=operator,
                 peer_uid=peer_uid,
                 detail=why,
             )
             return {
                 "ok": True,
-                "request_id": req.request_id,
+                "request_id": request_id,
                 "state": "refused",
                 "evidence": evidence,
             }
         store.event(
             self.db,
             "reconcile_unresolved",
-            request_id=req.request_id,
-            actor=req.operator,
+            request_id=request_id,
+            actor=operator,
             peer_uid=peer_uid,
-            detail=f"{effect.state}: {effect.why}",
+            detail=self._why(effect),
         )
         return {
             "ok": False,
             "code": "unresolved",
-            "request_id": req.request_id,
-            "error": f"refused: the outbox still does not show this request's approved"
-            f" draft ({effect.state}: {effect.why}); nothing was recorded",
+            "request_id": request_id,
+            "error": f"the {self.writer.name} writer still does not show this request's"
+            f" approved draft ({self._why(effect)}); nothing was recorded",
             "evidence": evidence,
         }
 
-    def _pending(self, req: protocol.Pending, peer_uid: int) -> dict[str, Any]:
+    def _close(self, req: protocol.Close, peer_uid: int) -> Reply:
+        """An operator ends an unresolved request: ``closed_unresolved``, which records that the
+        remote outcome is unknown and never that no draft exists."""
+        row = store.get(self.db, req.request_id)
+        if row is None:
+            return self._refuse(
+                req.request_id, peer_uid, "no_such_request", "no such request"
+            )
+        denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
+        if denied:
+            return denied
+        if not store.set_state(
+            self.db,
+            req.request_id,
+            "closed_unresolved",
+            expect=("reconciliation_required",),
+            result=f"closed by {req.operator}: {req.reason}; whether a draft exists is not"
+            " known",
+        ):
+            return self._refuse(
+                req.request_id,
+                peer_uid,
+                "not_unresolved",
+                f"only a request awaiting reconciliation can be closed ({self._closed(row)})",
+            )
+        store.event(
+            self.db,
+            "closed_unresolved",
+            request_id=req.request_id,
+            actor=req.operator,
+            peer_uid=peer_uid,
+            detail=req.reason,
+        )
+        return {
+            "ok": True,
+            "request_id": req.request_id,
+            "state": "closed_unresolved",
+            "remote": self._remote(row),
+        }
+
+    def _pending(self, req: protocol.Pending, peer_uid: int) -> Reply:
         marks = ",".join("?" * len(store.OPEN_STATES))
         rows = self.db.execute(
             f"SELECT * FROM requests WHERE state IN ({marks}) ORDER BY created_at",
@@ -1054,6 +1463,14 @@ MAX_CONNECTIONS = {BUSINESS: 8, OPERATOR: 8}
 SEND_TIMEOUT = 2.0
 
 
+_INTERNAL_ERROR: Reply = {
+    "ok": False,
+    "code": "internal_error",
+    "error": "the executor could not finish this request; `status` shows what"
+    " it recorded (an execution may be left claimed, and is reconciled first)",
+}
+
+
 @dataclass
 class _Conn:
     sock: socket.socket
@@ -1071,20 +1488,35 @@ class Server:
     broken pipe, timeout, an error while handling it) closes that connection
     only, and the executor goes on serving: an outcome a client did not
     receive is in the store, for ``status`` or a repeated ``execute``.
+
+    A request that needs the remote provider (an operator's ``execute`` or
+    ``reconcile``) hands that I/O to one worker thread, bounded by the
+    writer's own budgets, and is answered when it ends; the loop meanwhile
+    serves everyone else, and the store is only ever touched from the loop
+    (audit G2).
     """
 
     def __init__(self, executor: Executor, listeners: dict[socket.socket, str]) -> None:
         self.executor = executor
         self.listeners = listeners
         self.conns: dict[socket.socket, _Conn] = {}
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="olo-writer")
+        self.jobs: list[tuple[Future[Any], Deferred, socket.socket]] = []
         for listener in listeners:
             listener.setblocking(False)
 
     def run(self, stop: Callable[[], bool] = lambda: False) -> None:
-        while not stop():
-            self.step(0.5)
+        try:
+            while not stop():
+                self.step(0.5)
+        finally:
+            self.worker.shutdown(wait=True)
+            self._finish_jobs()
 
     def step(self, wait: float) -> None:
+        self._finish_jobs()
+        if self.jobs:
+            wait = min(wait, 0.05)
         now = time.monotonic()
         for c in [c for c in self.conns.values() if c.deadline <= now]:
             self._close(c)
@@ -1131,23 +1563,37 @@ class Server:
     def _answer(self, c: _Conn, frame: bytes) -> None:
         del self.conns[c.sock]
         try:
+            out = self.executor.begin(frame, _peer_uid(c.sock), c.role)
+        except Exception:
+            # Contained to this one request: its open transaction rolled back.
+            logger.exception("olo executor: a request failed; it goes on serving")
+            out = _INTERNAL_ERROR
+        if isinstance(out, Deferred):
+            self.jobs.append((self.worker.submit(out.job), out, c.sock))
+            return
+        self._reply(c.sock, out)
+
+    def _finish_jobs(self) -> None:
+        """Record and answer every deferred job that has ended."""
+        done = [j for j in self.jobs if j[0].done()]
+        self.jobs = [j for j in self.jobs if j not in done]
+        for future, deferred, sock in done:
             try:
-                reply = self.executor.handle(frame, _peer_uid(c.sock), c.role)
+                reply = self.executor.complete(deferred, future.result())
             except Exception:
-                # Contained to this one request: its open transaction rolled back.
                 logger.exception("olo executor: a request failed; it goes on serving")
-                reply = {
-                    "ok": False,
-                    "code": "internal_error",
-                    "error": "the executor could not finish this request; `status` shows what"
-                    " it recorded (an execution may be left claimed, and is reconciled first)",
-                }
-            c.sock.settimeout(SEND_TIMEOUT)
-            c.sock.sendall(json.dumps(reply).encode("utf-8") + b"\n")
+                reply = _INTERNAL_ERROR
+            self._reply(sock, reply)
+
+    @staticmethod
+    def _reply(sock: socket.socket, reply: Reply) -> None:
+        try:
+            sock.settimeout(SEND_TIMEOUT)
+            sock.sendall(json.dumps(reply).encode("utf-8") + b"\n")
         except OSError:
             pass  # the client left or does not read: the outcome is in the store
         finally:
-            c.sock.close()
+            sock.close()
 
     def _close(self, c: _Conn) -> None:
         self.conns.pop(c.sock, None)

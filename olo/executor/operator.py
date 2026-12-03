@@ -11,10 +11,15 @@ which runs this module from the executor's root-owned code copy with
     olo-operator execute ID                      retry an approved request: a draft already
                                                  created is checked and recorded, never
                                                  written twice
-    olo-operator reconcile ID --operator NAME    for a request in reconciliation_required:
-                                                 record what the outbox now verifies (the
-                                                 approved draft: executed; nothing: refused)
-    olo-operator status ID                       state, outcome and the executor's history
+    olo-operator reconcile ID --operator NAME    for a request in reconciliation_required or
+                                                 closed_unresolved: record what the writer now
+                                                 verifies (the approved draft: executed; in the
+                                                 local outbox, nothing: refused; in Gmail,
+                                                 nothing found proves nothing)
+    olo-operator close ID --operator NAME --reason TEXT
+                                                 end a request whose outcome cannot be settled
+                                                 (closed_unresolved: a draft may exist)
+    olo-operator status ID                       state, remote outcome and the history
 
 Everything shown comes from the executor over the operator socket, which only
 operator uids can reach: the action and its hash from the executor's store,
@@ -45,13 +50,24 @@ from olo.executor.protocol import OPERATION, canonical_json
 
 BANNER = "CREATE GMAIL DRAFT — DO NOT SEND"
 _INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Zl", "Zp"}
-_FINAL_STATES = ("rejected", "superseded", "executed", "reconciliation_required")
+_FINAL_STATES = (
+    "rejected",
+    "superseded",
+    "executed",
+    "reconciliation_required",
+    "closed_unresolved",
+)
 _STATE_NOTES = {
     "claimed": "execution started and its outcome is not recorded: a draft may exist."
-    " `olo-operator execute {}` checks the outbox first and never writes a second draft",
-    "reconciliation_required": "the outbox holds something that is not this request's"
-    " approved draft, or could not be read.  Inspect the executor's outbox, then"
-    " `olo-operator reconcile {}` records only what it verifies; nothing is retried",
+    " `olo-operator execute {}` checks the writer first and never writes a second draft",
+    "reconciliation_required": "the writer holds something that is not this request's"
+    " approved draft, or nothing it can show, or could not be read.  Look in the outbox"
+    " or the mailbox's drafts, then `olo-operator reconcile {}` records only what it"
+    " verifies; nothing is retried.  If it cannot be settled, `olo-operator close {}`"
+    " ends the request without claiming no draft exists",
+    "closed_unresolved": "closed without knowing whether a draft exists: look for one in"
+    " the mailbox's drafts before writing another.  `olo-operator reconcile {}` still"
+    " records the approved draft if it is found",
 }
 
 
@@ -181,6 +197,7 @@ def show(rv: dict[str, Any]) -> None:
     )
     if rv.get("result"):
         _say(f"Outcome     {rv['result']}")
+    _show_remote(rv)
     _show_evidence(rv)
     _say(f"Business    {action['business_id']}")
     _show_context(rv)
@@ -190,7 +207,7 @@ def show(rv: dict[str, Any]) -> None:
     b_hidden = visible(body, lines=True)[1]
     _say(f"To          {recipient}")
     _say(f"Subject     {subject}")
-    _say(f"Thread      {action['thread_id'] or '(new thread)'}")
+    _say(f"Thread      {_thread(action)}")
     _say("Body        (every line, verbatim, between the bars)")
     for line in body.split("\n"):
         _say(f"  | {line}")
@@ -204,6 +221,31 @@ def show(rv: dict[str, Any]) -> None:
     _say(
         "            an approval binds to exactly these bytes; any other revision needs its own"
     )
+
+
+def _thread(action: dict[str, Any]) -> str:
+    reply = action.get("reply")
+    if not reply:  # recorded before replies were bound to the customer's email
+        return action["thread_id"] or "(new thread)"
+    if reply["mode"] == "new_thread":
+        return f"(new thread: {reply['why']})"
+    return (
+        f"Gmail thread {reply['thread_id']}, in reply to the customer's message"
+        f" {reply['message_id']} {reply['in_reply_to']} (mailbox source {reply['source']})"
+    )
+
+
+def _show_remote(rv: dict[str, Any]) -> None:
+    remote = rv.get("remote")
+    if remote and remote["outcome"] not in ("none", "created"):
+        _say(f"Remote      {remote['outcome'].upper()}: {remote['detail']}")
+    elif remote and remote["outcome"] == "created" and not remote.get("verified"):
+        _say(f"Remote      draft {remote['draft_id']} exists: {remote['detail']}")
+    for rid in rv.get("earlier_unknown") or ():
+        _say(
+            f"WARNING     {rid}, for this commitment, was closed without knowing whether its"
+            " draft exists: check the mailbox's drafts first"
+        )
 
 
 def _passphrase(prompt: str) -> str:
@@ -262,7 +304,8 @@ def _status(s: Session, args: argparse.Namespace) -> None:
             _say(f"  {key.replace('_', ' ')}: {rv[key]}")
     note = _STATE_NOTES.get(rv["state"])
     if note:
-        _say(f"  {note.format(rv['request_id'])}")
+        _say(f"  {note.format(*[rv['request_id']] * 2)}")
+    _show_remote(rv)
     _show_evidence(rv)
     _say("History")
     for e in rv["history"]:
@@ -322,21 +365,27 @@ def _show_evidence(rv: dict[str, Any]) -> None:
     if ev:
         why = f" ({ev['why']})" if ev.get("why") else ""
         where = "Gmail" if ev.get("writer") == "gmail" else "Outbox"
-        _say(f"{where:<12}{_EVIDENCE.get(ev['outbox'], ev['outbox'])}{why}")
+        seen = f"; last looked at {ev['at']}" if ev.get("at") else ""
+        found = _EVIDENCE.get(ev["outbox"], ev["outbox"])
+        if ev.get("writer") == "gmail" and ev["outbox"] == "absent":
+            found = (
+                "no draft of this request found (which does not prove none was made)"
+            )
+        _say(f"{where:<12}{found}{why}{seen}")
 
 
 def _reconcile(s: Session, args: argparse.Namespace) -> None:
-    """Record what the outbox verifies for a request whose outcome was undetermined."""
+    """Record what the writer verifies for a request whose outcome was undetermined."""
     rv = s.review(args.request_id)
     show(rv)
     _say()
-    if rv["state"] != "reconciliation_required":
+    if rv["state"] not in ("reconciliation_required", "closed_unresolved"):
         raise Refused(
             "not_unresolved",
             f"{rv['request_id']} is not awaiting reconciliation (state {rv['state']})",
         )
     passphrase = _passphrase(
-        f"Record what the outbox verifies? Passphrase for operator {args.operator}: "
+        f"Record what the writer verifies? Passphrase for operator {args.operator}: "
     )
     reply = s.call(
         {
@@ -352,9 +401,39 @@ def _reconcile(s: Session, args: argparse.Namespace) -> None:
         )
     else:
         _say(
-            "Recorded refused: no draft exists for this request. The approval does not carry"
-            " over; a new proposal is needed."
+            "Recorded refused: no draft exists for this request in the outbox. The approval"
+            " does not carry over; a new proposal is needed."
         )
+
+
+def _close(s: Session, args: argparse.Namespace) -> None:
+    """End a request whose outcome cannot be settled, recording that a draft may exist."""
+    rv = s.review(args.request_id)
+    show(rv)
+    _say()
+    if rv["state"] != "reconciliation_required":
+        raise Refused(
+            "not_unresolved",
+            f"{rv['request_id']} is not awaiting reconciliation (state {rv['state']})",
+        )
+    passphrase = _passphrase(
+        "Close this request without knowing whether its draft exists?"
+        f" Passphrase for operator {args.operator}: "
+    )
+    s.call(
+        {
+            "op": "close",
+            "request_id": rv["request_id"],
+            "operator": args.operator,
+            "passphrase": passphrase,
+            "reason": args.reason,
+        }
+    )
+    _say(
+        f"Closed by {args.operator} as closed_unresolved: a draft of {rv['request_id']} may"
+        " exist. Look for it in the mailbox's drafts before any new draft is approved;"
+        " `olo-operator reconcile` still records it if it is found."
+    )
 
 
 def _reject(s: Session, args: argparse.Namespace) -> None:
@@ -409,11 +488,19 @@ def _parser() -> argparse.ArgumentParser:
     rj.set_defaults(fn=_reject)
     rc = sub.add_parser(
         "reconcile",
-        help="Record what the outbox verifies for an undetermined request (passphrase prompted)",
+        help="Record what the writer verifies for an undetermined request (passphrase prompted)",
     )
     rc.add_argument("request_id")
     rc.add_argument("--operator", required=True)
     rc.set_defaults(fn=_reconcile)
+    cl = sub.add_parser(
+        "close",
+        help="End an unsettled request without asserting its outcome (passphrase prompted)",
+    )
+    cl.add_argument("request_id")
+    cl.add_argument("--operator", required=True)
+    cl.add_argument("--reason", required=True)
+    cl.set_defaults(fn=_close)
     return p
 
 

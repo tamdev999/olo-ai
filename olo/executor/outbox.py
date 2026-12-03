@@ -1,12 +1,14 @@
 """Where an approved draft goes: the writer contract, and the local outbox (the default).
 
 A writer (``LocalOutbox`` here, ``olo.executor.gmail_drafts.GmailDrafts`` for a Gmail
-draft) offers ``refusal`` (why it cannot write an action at all, before anything is
-claimed), ``create`` and ``find`` (what it holds for a request, as an ``Effect``).  A
-create that fails raises ``NotWritten`` when no draft can exist, ``OutcomeUnknown`` when one
-may.  ``absence_is_final`` says whether ``find`` reporting none proves that a create sent
-earlier did nothing (locally it does; at a remote provider it does not), and ``settle`` how
-long after such a create an operator may take a continued absence as final.
+draft) offers ``refusal`` (why it cannot write an action at all, checked when it is
+proposed and again before anything is claimed), ``create`` and ``find`` (what it holds for
+a request, as an ``Effect``).  A create that fails raises ``NotWritten`` when no draft can
+exist, ``OutcomeUnknown`` when one may.  ``absence_is_final`` says whether ``find``
+reporting none proves that a create sent earlier did nothing: locally it does; at a remote
+provider it never does, however long ago the create was (independent audit G1).
+``remote`` writers do network I/O: the executor runs them off its socket loop, one at a
+time, and never from ``status`` or ``pending`` (audit G2).
 
 Olo holds no ``gmail.compose`` grant: the executor uses this outbox unless its
 configuration selects the Gmail writer.  ``LocalOutbox``
@@ -37,7 +39,6 @@ import os
 import secrets
 import stat
 from dataclasses import dataclass
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -66,12 +67,14 @@ class OutcomeUnknown(RuntimeError):
 class Effect:
     """What the outbox holds for one request.
 
-    ``absent``: no draft (definitively).  ``valid``: the approved draft,
-    complete.  ``invalid``: something is there that is not it (``why``).
-    ``unknown``: it could not be read, so whether a draft exists is not known.
+    ``absent``: no draft found (proof of none only where ``absence_is_final``).
+    ``valid``: the approved draft, complete.  ``invalid``: something is there that is
+    not it (``why``).  ``unknown``: it could not be read, so whether a draft exists is
+    not known.  ``gone``: the provider made this request's draft (``draft_id``) and it is
+    no longer there (sent, deleted or replaced by a person): made, but not verifiable now.
     """
 
-    state: Literal["absent", "valid", "invalid", "unknown"]
+    state: Literal["absent", "valid", "invalid", "unknown", "gone"]
     draft_id: str = ""
     why: str = ""
     adopted: bool = False  # create(): another writer had published this same draft
@@ -94,7 +97,7 @@ class LocalOutbox:
     absence_is_final = (
         True  # a published draft is visible at once, or nothing was published
     )
-    settle = timedelta(0)
+    remote = False
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -106,7 +109,12 @@ class LocalOutbox:
         return self.directory / f"{key}.json"
 
     def find(
-        self, key: str, action_hash: str, action: Optional[dict[str, Any]] = None
+        self,
+        key: str,
+        action_hash: str,
+        action: Optional[dict[str, Any]] = None,
+        *,
+        draft_id: str = "",
     ) -> Effect:
         """What is stored for *key*, checked against the approved *action_hash* (the stored
         draft carries the whole action, so *action* is not needed)."""
