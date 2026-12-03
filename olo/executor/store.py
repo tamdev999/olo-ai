@@ -31,7 +31,8 @@ approved draft still records it ``executed``, with the history kept.
 
 The remote outcome is kept apart from the state, in the append-only events:
 ``dispatched`` (a create was sent and may have made a draft), ``not_created``
-(that create definitely did not), ``draft_created`` (the provider answered
+(that create definitely did not: the provider said so, or the local outbox, read
+directly, holds no draft under the request), ``draft_created`` (the provider answered
 with the draft's id), ``looked_up`` (what a lookup found, and when).
 
 ``claimed`` is entered by one conditional UPDATE inside ``BEGIN IMMEDIATE``

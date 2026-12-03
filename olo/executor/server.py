@@ -995,9 +995,30 @@ class Executor:
             return self._executed(
                 row["request_id"], peer_uid, effect.draft_id, "recovered"
             )
-        if effect.state == "absent":
+        if effect.state == "absent" and self.writer.absence_is_final:
+            self._absent(row["request_id"], peer_uid)
             return None
         return self._unreconciled(row["request_id"], peer_uid, self._why(effect))
+
+    def _absent(
+        self, request_id: str, peer_uid: Optional[int], actor: str = "", when: str = ""
+    ) -> None:
+        """The outbox, read directly, holds nothing under *request_id*, and the writer's
+        absence is proof (``absence_is_final``: the local outbox, never Gmail): each of its
+        creates still open made no draft, and is answered ``not_created`` (appended; its
+        dispatch stays in the history).  Without this a request refused afterwards kept its
+        commitment blocked for good (independent audit of batch 7)."""
+        sent = self._count(request_id, "dispatched")
+        for _ in range(sent - self._count(request_id, "not_created")):
+            store.event(
+                self.db,
+                "not_created",
+                request_id=request_id,
+                actor=actor,
+                peer_uid=peer_uid,
+                detail=f"the {self.writer.name} outbox, read directly{when}, holds no draft"
+                " under this request",
+            )
 
     def _defer_lookup(
         self,
@@ -1312,7 +1333,36 @@ class Executor:
                 else ("recovered" if reply["ok"] else reply["code"])
             )
             counts[key] = counts.get(key, 0) + 1
+        if not self.writer.remote and self.writer.absence_is_final:
+            # Refused with a create still open: one pass over the journal, not one per request.
+            recorded = sum(
+                self._transaction(functools.partial(self._recheck_refused, row))
+                for row in self.db.execute(
+                    "SELECT r.* FROM requests r JOIN (SELECT request_id FROM events"
+                    " WHERE event IN ('dispatched', 'not_created') GROUP BY request_id"
+                    " HAVING SUM(event = 'dispatched') > SUM(event = 'not_created'))"
+                    " USING (request_id) WHERE r.state = 'refused'"
+                ).fetchall()
+            )
+            if recorded:
+                counts["absent_recorded"] = recorded
         return counts
+
+    def _recheck_refused(self, row: sqlite3.Row) -> bool:
+        """A store an earlier executor left (independent audit of batch 7): a local request
+        refused after its outbox showed no draft, with no ``not_created`` recorded, so it kept
+        its commitment blocked.  The outbox is read again now; only an absence seen now is
+        recorded, and anything else there keeps the commitment blocked."""
+        request_id = row["request_id"]
+        if not self._dispatch_open(request_id):
+            return False
+        effect = self.writer.find(
+            request_id, row["action_hash"], json.loads(row["action_json"])
+        )
+        if effect.state != "absent":
+            return False
+        self._absent(request_id, None, when=" at start")
+        return True
 
     def _status(self, req: protocol.Status, peer_uid: int) -> Reply:
         row = store.get(self.db, req.request_id)
@@ -1459,6 +1509,7 @@ class Executor:
                 f"{by}: no draft exists under this request (the outbox is read directly);"
                 " the approval does not carry over, a new proposal is needed"
             )
+            self._absent(request_id, peer_uid, actor=operator)
             store.set_state(
                 self.db,
                 request_id,
