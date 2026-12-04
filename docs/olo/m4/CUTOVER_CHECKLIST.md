@@ -1,6 +1,6 @@
 # M4 cutover checklist: the M3 host onto the protected install
 
-**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5 (§6). The executor runs `eaf958b026` and `builder` is enrolled with `--os-auth`, approving by a typed confirmation with no passphrase (§7). WSL interop is disabled (§8). A6 was given and C9 ran, but the first scheduled run failed: the Google grant had expired (Testing-mode tokens last 7 days). The timer is disabled again; live ingestion is not running and V4/V5 have not passed (§9).** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
+**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5 (§6). The executor runs `eaf958b026` and `builder` is enrolled with `--os-auth`, approving by a typed confirmation with no passphrase (§7). WSL interop is disabled (§8). A6 was given and C9 ran. The first scheduled run failed on the expired Google grant, and the timer was disabled (§9). After the operator renewed the read-only grant, the timer was re-enabled and V4/V5 passed. Live read-only ingestion is running (§10). The grant is in Testing mode and must be renewed every 7 days (next by 2026-12-11 11:15 UTC).** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
 
 Revision checked: `40d9622c3582d3b9ce79dfb489bed8f9f53395f5`.
 
@@ -31,7 +31,7 @@ None of these is assumed. Each is the operator's. A1 to A4 were given on 2026-12
 | A3 | **Other machines**: confirmation that no machine outside this WSL host uses the `livetest` grant | Confirmed: this is the only machine running Olo | P2 |
 | A4 | **The four local homes** holding copies of the grant | Left untouched and unscheduled. Their jobs are never started | P2 |
 | A5 | **Go-ahead for the cutover** (S1 to C8), naming the approved commit | Given 2026-12-04 for S1 to C8 and V1 to V3 at `40d9622c35`; executed (§6) | before S1 |
-| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | Given 2026-12-04 for C9 and V4/V5; C9 stopped after its first run on the expired grant (§9) | C9 |
+| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | Given 2026-12-04 for C9 and V4/V5. Stopped once on the expired grant (§9); resumed after the grant was renewed (§10) | C9 |
 
 ## 3. Commands
 
@@ -151,13 +151,13 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
 
 **Gate A6.** Stop here until the operator gives the separate go-ahead for live ingestion. Until then rollback is lossless.
 
-- [x] **C9** **No clean rollback after this.** Run 2026-12-04; the timer was disabled again after its first run (§9).
+- [x] **C9** **No clean rollback after this.** Run 2026-12-04. Disabled after the first run on the expired grant (§9), and re-enabled after renewal (§10).
   ```
   $PY -c 'from pathlib import Path; from olo.executor import install; [Path("/etc/systemd/system", n).write_text(t) for n, t in install.scheduler_units(Path("/opt/olo/owner"), "olo_hs", Path("/home/olo_hs/accept/home")).items()]'
   systemctl daemon-reload
   systemctl enable --now olo-cron-olo_hs.timer      # only on A6
   ```
-- [ ] **V4, V5** After the first timer runs: `succeeded` ingest runs for both sources, the checkpoints advanced, Hindsight `healthy`. The journal (`journalctl -u olo-cron-olo_hs -u olo-exec-accept`) shows no traceback and no `olo-boot:` line, and nothing maps `/mnt/c`.
+- [x] **V4, V5** (passed 2026-12-04, §10) After the first timer runs: `succeeded` ingest runs for both sources, the checkpoints advanced, Hindsight `healthy`. The journal (`journalctl -u olo-cron-olo_hs -u olo-exec-accept`) shows no traceback and no `olo-boot:` line, and nothing maps `/mnt/c`.
 - [ ] **V6** 14 days after P5 (A2), delete the backup: `rm -rf /var/backups/olo/m3-accept-<P5's date>`. Until then it stays root-only; a rollback uses it.
 
 ## 4. Rollback
@@ -334,3 +334,28 @@ No Gmail signal, contact or identifier changed.
 **Rollback.** The ledger now holds state from 2026-12-04 that the backup does not have: the two failed runs and the Calendar processing above. Restoring `/var/backups/olo/m3-accept-20261204` would discard it. Preserve the current state and these logs. The backup stays root-only until 2026-12-18 (V6).
 
 **While the timer is disabled,** Hindsight has no supervisor. After a WSL restart, start it with C8's command.
+
+## 10. A6 resumed: grant renewed, V4 and V5 passed, 2026-12-04
+
+The operator chose to stay in Google's Testing mode and renew the existing `livetest` grant. Raw outputs: `/root/olo-cutover-20261204/a6/` (root-only; `livetest.json.pre-renew` is the replaced grant).
+
+| Step | Result |
+|---|---|
+| Consent link | `hermes olo google connect --account livetest --manual`, run as `olo_hs` through `$OWN/bin/hermes`. Its stdin was a FIFO that root held open, so the operator's redirect reached the same process; the PKCE verifier never left its memory. The client file was built from the grant's own client in a private tmpfs directory and deleted afterwards. The link was checked before it was handed over: `accounts.google.com`, the grant's client, exactly `gmail.readonly`, `calendar.events.readonly` and `calendar.calendarlist.readonly`, `access_type=offline`, `prompt=consent`, PKCE S256, redirect `http://127.0.0.1:<port>/`. It went to the operator in a local file, not printed |
+| Consent | The operator signed in and approved, then supplied the redirect URL. `connect` exit 0. The new grant has the same mailbox (address hash compared) and the same client as before, exactly the three read-only scopes, profile `full_v1`, status `testing`. Refresh token issued 2026-12-04 11:15:47 UTC. File 0600, now owned `olo_hs:olo_hs`, as the connect tool writes it (previously `olo_hs:olo-accept-ledger`; with mode 0600 the group has no access). One audit event, `google.connected` |
+| Grant check | `hermes olo google status --check`: `live check: OK (token refreshed)`, 7.0 days remaining. Nothing written to Google |
+| Resume | Pre-resume ledger baseline taken, then `systemctl enable --now olo-cron-olo_hs.timer` at 11:16:23 UTC. No other timer, crontab or Hermes process |
+| V4 Gmail | Run at 11:17:23: `succeeded`, 20 batches, 55 fetched, 55 inserted, 0 duplicates, 0 conflicts. Next run at 11:23:09: `succeeded`, 0 fetched (caught up). The cursor advanced from the 2026-11-27 checkpoint with no history gap (`gmail.history_gap`: 0), so continuity held |
+| V4 Calendar | Run at 11:17:23: `succeeded`, 6 batches, 29 fetched, 29 inserted, 0 duplicates, 0 conflicts. The cursor advanced from the 2026-11-27 checkpoint |
+| Processing | 84 new signals (55 Gmail, 29 Calendar). Gmail: 53 skipped, 2 pending. Calendar: 17 resolved, 12 pending. Pending signals wait for later runs, and Gmail prose needs extraction, which stays off (`--extract-max-calls 0`). No model attempt since the resume. One new contact (3 → 4) and one new `meeting` commitment. Pipeline health: every stage `ok` for both sources |
+| Ledger | Integrity ok, 0 foreign-key violations, schema unchanged (35 tables). Changed since the resume baseline: `signals` and `signal_resolution` 371 → 455, `gmail_message_state` 100 → 128, `content_blobs` 158 → 188, `contacts` and `contact_identifiers` 3 → 4, `commitments` 13 → 14, `commitment_versions` 28 → 35, `commitment_aliases` 16 → 17, `ingest_runs` 201 → 204, `audit_events` 742 → 775 (27 `batch.committed`, 3 `run.started`, 3 `run.succeeded`), and the Hindsight outbox below. Nothing was reset or rolled back |
+| V5 Hindsight | `healthy`, 0 failures. §9's pending retain settled `completed` on the first run. A new retain of 44 documents (0 prose) completed. Outbox: 172 confirmed, none pending. Reconcile: 172 confirmed, 0 drifted, 0 missing, 0 unexpected; the server holds 172 |
+| Journal, runtime | Since the resume: 7 ticks finished, 0 failed, no traceback, no `olo-boot:` line (`olo-cron-olo_hs`, `olo-exec-accept`). No Olo process maps `/mnt/c`. Shims unchanged |
+| Isolation | Re-checked with ingestion live. Agent and executor: every ledger write refused, read ok. The agent is refused the executor's state, operator directory and configuration, `$H` and the credentials. `builder` is refused the ledger, the executor's state and configuration, `$H` and the agent's home. Ledger 2750 and `olo.db*` 0640 `olo_hs:olo-accept-ledger`, credentials 0700 |
+| Executor | Active as `olo-accept-exec`, `draft_writer` local, no compose credential, 0 requests |
+
+**Operating notes**
+
+- **Weekly renewal.** Testing-mode grants last 7 days. Renew by 2026-12-11 11:15 UTC with the same flow. After expiry, runs fail with `GoogleAuthRevoked`, and the commitment and projection stages still process what is already ingested (§9).
+- **Hindsight** now has its supervisor job (every minute), so it no longer needs a manual start after a WSL restart while the timer is enabled.
+- **Rollback** to the 12-04 backup would discard everything ingested since. Keep the current state; the backup stays root-only until 2026-12-18 (V6).
