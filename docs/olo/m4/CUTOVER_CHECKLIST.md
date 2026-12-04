@@ -220,3 +220,35 @@ Executed as root in WSL from the checklist above at `40d9622c3582d3b9ce79dfb489b
 - **Hindsight after a WSL restart.** The executor is an enabled unit and returns with WSL. Hindsight was started by C8; until C9's timer runs its supervisor job, it stays stopped after a WSL restart (start it again with C8's command).
 
 **Rollback** is lossless from here: §4, with `BK=/var/backups/olo/m3-accept-20261204`. The backup is kept root-only for 14 days (A2): delete it on 2026-12-18 (V6).
+
+## 7. Executor upgrade to `eaf958b026` and operator enrolment, 2026-12-04
+
+Authorized by the operator: deploy `eaf958b0260d91caeabb95a6252d12db56de1db2` to the executor and enrol `builder` with `--os-auth`. A6 is still not given. Raw outputs: `/root/olo-cutover-20261204/deploy-eaf958b026/` (root-only).
+
+| Step | Result |
+|---|---|
+| Source | `/opt/olo/src-eaf958b026`: HEAD equals the SHA, clean, every file root-owned, nothing group- or other-writable. From `40d9622c35` only `olo/executor/` changed, so the owner's install (`/opt/olo/owner`, ingestion and the plugin) stays at `40d9622c35` |
+| Tests | From a throwaway clone of that source: 5 files, 66 passed, 0 failed (operator binding, operator service under systemd, operator command, executor isolation, trusted runtime) |
+| Upgrade | Executor stopped, then `install.provision` re-run with C7's arguments from the new source. The `code` link moved from `releases/r-407yospb` to `releases/r-ecrj18vd` in one rename (the previous release kept, as designed); launchers root-owned. The ledger, `executor.json`, the unit file, directory modes, outbox and credentials are byte-identical before, after and once restarted; `exec.db` rows identical (it held none), its schema gained `operators.os_auth`. The deployed `olo/` is identical to the commit |
+| Service | Active in 1 s, enabled, `User=olo-accept-exec`, run through `bin/olo-boot.py`; no error in the journal. `op/` 0750 `olo-accept-exec:olo-accept-ops`, `run/` 0750 `olo-accept-exec:olo-accept-agent`, `executor.json` 0640 `root:olo-accept-exec`. `draft_writer` local (default); no compose credential |
+| Isolation | Agent and executor: every ledger write refused, read ok. The agent is refused the executor's state, operator directory, configuration, `$H` and the credentials; `builder` is refused the ledger file, the executor's state and configuration, `$H` and the agent's home. Neither can write the installed operator command or code |
+| Enrolment | `enroll ... builder builder --os-auth`: exit 0. One operator: `builder`, uid 1000, `os_auth` 1, no salt or verifier, not revoked; event `operator_enrolled` "authenticated by its OS user" |
+| Who can decide | On the live sockets: `builder` reaches `pending` and the approval check; the agent cannot connect to the operator socket and its approval on its own socket is `not_permitted`; the executor's identity and root are `peer_refused`; `olo_hs` cannot connect to either. On a copy of the live store: a decision as `builder` with no passphrase is accepted from uid 1000 only (999, 998, 1001 and 0 refused), and refused from 1000 when a passphrase is sent. These probes left four refusal events in the executor's log |
+| Terminal confirmation | No request exists on the live store, so the prompt was not reached live (a piped `approve` of an unknown request stops at `NO SUCH REQUEST`). The deployed code is the commit whose systemd rig test runs the installed command on a pseudo-terminal: a pipe is `NO TERMINAL`, another word `NOT CONFIRMED`, nothing approved; `approve` typed creates the local draft |
+
+### Proposed, not applied: disable WSL interop
+
+`/etc/wsl.conf` today holds only `[boot] systemd=true`. Proposed content:
+
+```
+[boot]
+systemd=true
+
+[interop]
+enabled=false
+appendWindowsPath=false
+```
+
+- **Why.** The interop sockets under `/run/WSL` are writable by every Linux user. Interop execution is off today only because no `WSLInterop` binfmt entry is registered under systemd; a WSL update can register it again, and then any identity, the business agent's included, could start Windows programs as the Windows user. Disabling it removes the Linux-to-Windows direction for every identity.
+- **What stays.** `wsl -u root ...` from Windows (the direction this runbook uses), the `/mnt/c` mount, systemd and every Olo unit. No Olo code starts a Windows program. `appendWindowsPath=false` only removes Windows directories from Linux `PATH` (Olo's services already run with `env -i`).
+- **Applying it** needs a WSL restart (`wsl --shutdown`, then any `wsl` command), the operator's decision. Afterwards: `olo-exec-accept` starts by itself; Hindsight stays stopped until `$OWNER $OWN/bin/hermes olo hindsight start` (C8) while C9 is not given. Check `ls /proc/sys/fs/binfmt_misc/` shows no `WSLInterop`, and `/mnt/c/Windows/System32/whoami.exe` fails as each identity.
