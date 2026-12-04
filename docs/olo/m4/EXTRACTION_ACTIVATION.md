@@ -1,6 +1,6 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-04: proposed, not applied.** Paid extraction is off: the Gmail and Calendar monitors run `--extract-max-calls 0`. This document gives the minimal change that turns it on, what it will do, its cost bound and the checks. Applying it needs the operator's separate approval. It changes no code, provider, scope, executor setting or approval model.
+**Status, 2026-12-04: applied, first run verified, scheduling stopped (§7).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. The first run made 5 calls and found no commitment in the 5 oldest candidates. It exited 1 (`degraded: budget_exhausted`), where §6 had predicted `succeeded`, so the timer was disabled as instructed. 34 candidates are still pending. It changed no code, provider, scope, executor setting or approval model.
 
 Inspected at the deployed owner revision `40d9622c35`, against the live ledger after A6 (CUTOVER_CHECKLIST §10).
 
@@ -93,6 +93,8 @@ Two flags on the Gmail shim only. The Calendar shim is untouched, since Calendar
    ```
 
    Expect `600 olo_hs:olo_hs`. `read -s` does not echo the key, and the input is not saved to shell history. The file sits inside `$H`, which the agent, the executor and `builder` cannot open.
+
+   *As applied (§7):* no new key file was written. The existing M3 key file `/home/olo_hs/deepseek.env` (`600 olo_hs:olo_hs`) holds the same key and was named directly.
 2. **The shim.** With the timer stopped (`systemctl stop`, not disabled), re-run C6's `olo setup` for Gmail only. The options are read from the current shim, with exactly these changes:
    - `--extract-max-calls 0` → `--extract-max-calls 5`;
    - add `--deepseek-key-file /home/olo_hs/accept/home/secrets/deepseek.env`.
@@ -113,3 +115,39 @@ Nothing else changes: not the `olo_hs` identity, the trusted interpreter, the ti
 6. **Boundaries.** The agent and the executor still cannot write the ledger. `draft_writer` is local, with no compose credential and no request in the executor. No `olo-boot:` line, no traceback, no `/mnt/c`.
 7. **The live case** (the operator's step). Send one email from a known customer's verified address, to the business mailbox alone, asking to move an existing appointment with both dates stated. Within one Gmail run after the drain, the ledger shows the appointment still at its confirmed date, with the customer's request pending. Any draft then needs the agent's proposal and `builder`'s typed approval.
 8. **Spend.** The recorded calls times the per-call bound, checked against DeepSeek's billing.
+
+**Correction to item 3.** With a positive cap and backlog left over, the run is not `succeeded`. `olo.health` counts `budget_exhausted` as degrading by design (`COMMITMENT_DEGRADED`; `tests/olo/test_mode_a_health.py`: "only an unexpected failure or an exhausted *positive* budget degrades"), and the runner then exits 1. While the backlog drains, each Gmail run therefore reads `script failed` in cron and `degraded` in `hermes olo status`. The ingest run itself is `succeeded`. §3's rows 10–11 checked the ingest run's status, not the process exit.
+
+## 7. Activation record, 2026-12-04
+
+Applied under the operator's approval of 2026-12-04: the existing key, `--extract-max-calls 5`, the 39-email backlog, stop on anything unexpected. Logs are root-only, under `/root/olo-cutover-20261204/extraction`.
+
+**The key.** No new credential was created. The existing DeepSeek key from M3 was found in two files, both holding the same value: `/root/olo_m3_secrets/deepseek.env` (root, 0600) and `/home/olo_hs/deepseek.env` (`olo_hs:olo_hs`, 0600, a regular file with one link, variable `HINDSIGHT_API_LLM_API_KEY`, which `load_key_file` accepts). Before use, it was checked with DeepSeek's free endpoints only: `/models` listed `deepseek-flash`, and the balance was available. The shim names the `olo_hs` file by path, so the value was not copied, printed or put on a command line. The agent, the executor and `builder` cannot read it. Only the Gmail shim names the path. The value appears in no file under `$H`, `$V`, the cutover logs, `/etc` or the journal.
+
+One earlier exposure was found, not caused by this change. During M3 (2026-11-22 to 11-25), 22 `sudo` command lines passed the key as an environment variable, and `sudo` logged them to `/var/log/auth.log.1` and `/var/log/auth.log.2.gz`. Those files are `640 syslog:adm`; `adm` holds only `syslog`. None of `olo_hs`, the agent, the executor or `builder` can read them. Weekly rotation (`rotate 4`) removes them by about late December. They were left untouched.
+
+**Change** (11:57:48 UTC, timer stopped and still enabled):
+
+| Check | Result |
+|---|---|
+| Gmail shim | Differs only in `--extract-max-calls 0 → 5` and `--deepseek-key-file /home/olo_hs/deepseek.env`; the rest is byte-identical. `700 olo_hs:olo_hs`, no `/mnt/c`, passes the boot check |
+| Calendar shim | Byte-identical |
+| Jobs | The same three, unchanged hashes, on `$OWN/bin/python3`, `no_agent` |
+| `setup` | rc 0, no `olo-boot:` line |
+
+**First run** (timer started 12:00:35; Gmail ran 12:03:35):
+
+| Item | Result |
+|---|---|
+| Calls | 5 (`extraction_cache` 0 → 5), 479 to 482 tokens each, **2,399 in all** |
+| Outcomes | The 5 oldest candidates (2026-11-17; 4 received, 1 business-sent): `no_commitment`, "model found no commitment"; every field of each answer null. 34 remain `pending` with no attempt charged |
+| Ledger | Integrity ok. Signals 455, commitments 14, versions 35 and aliases 17, all unchanged. No customer-confirmed version |
+| Health | Ingest, identity, operator and projection `ok`; commitment `degraded` (`budget_exhausted: 1`); the job exits 1, `script failed`. Delivery is `local` |
+| Calendar, Hindsight | Calendar `ok` with no model call. Hindsight `healthy`, projection 172 confirmed and unchanged, no prose documents |
+| Spend | At most $0.0029, all 2,399 tokens priced as output. About $0.001 at a 400-in / 80-out split. Within the $0.0063 per-run bound |
+
+**Stopped.** The exit 1 contradicted §6 item 3, so the timer was disabled (`disable --now`) at 12:04:01, before the next Gmail tick. No further call was made, and nothing changed after run 1. The shim keeps extraction on, and the timer is disabled, which also pauses read-only Gmail and Calendar ingestion and Hindsight.
+
+**Boundaries after the run.** The agent and the executor cannot write the ledger (every probe refused). The agent cannot open the executor's state, `$H` or the credentials, and `builder` cannot open the ledger, the executor's state or `$H`. `draft_writer` is local, with no compose credential and 0 requests in the executor. No `/mnt/c` mapping, no traceback and no `olo-boot:` line. Google scopes are still `gmail.readonly`, `calendar.events.readonly` and `calendar.calendarlist.readonly`; the grant file is unchanged since its renewal (06:15:47 local). No Gmail or Calendar write was made.
+
+**To resume** (the operator's decision): `systemctl enable --now olo-cron-olo_hs.timer`. With the shim as it is, the backlog drains in about 7 more Gmail runs, each reading `degraded: budget_exhausted` until the last; extraction then reads `ok`. Alternatively, apply §5's Undo first to resume ingestion without extraction.
