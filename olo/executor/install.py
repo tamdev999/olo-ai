@@ -42,7 +42,8 @@ identity importing from it could be made to run the business agent's code.
 Installing copies only from a source that is root's alone
 (``untrusted_source``): stage a verified copy of the checkout first.
 ``systemd_unit`` gives the executor's command to systemd, which restarts it
-if it dies.
+if it dies; ``scheduler_units`` and ``hindsight_unit`` run the ledger owner's
+cron ticks and Hindsight supervisor.
 """
 
 from __future__ import annotations
@@ -587,6 +588,44 @@ def scheduler_units(
         "[Install]\nWantedBy=timers.target\n"
     )
     return {f"olo-cron-{owner}.service": service, f"olo-cron-{owner}.timer": timer}
+
+
+def hindsight_unit(
+    install: Path, owner: str, hermes_home: Path, *, interval: int = 60
+) -> dict[str, str]:
+    """A system unit that runs the ledger owner's Hindsight supervisor
+    (olo.hindsight_service) as a service of its own, replacing its every-minute cron job:
+    pause that job, or two supervisors compete.  As a cron job the supervisor started the
+    server inside a ``hermes cron tick``, whose control group systemd stops when the oneshot
+    tick ends, so the server died with every tick (live drain, 2026-12-04).
+
+    Start is an operator start, then the supervision loop every *interval* seconds; both are
+    in ExecStart because systemd kills what ExecStartPre= forks.  ``start`` refuses while the
+    recorded server is alive, and the loop then supervises that one.  Stop ends the loop
+    first, so no pass restarts the server it is stopping, then runs the operator stop, which
+    ends the server and fast-shuts its embedded database before systemd signals anything
+    left.  When the loop dies systemd skips ExecStop= and signals what is left: SIGINT, the
+    embedded PostgreSQL's fast shutdown and the server's graceful one, then restarts the unit.
+    """
+    hermes = str(install / "bin" / "hermes")
+    run = (
+        f"{shlex.quote(hermes)} olo hindsight start; exec {shlex.quote(hermes)} olo hindsight"
+        f" supervise --loop --interval {interval}"
+    )
+    service = (
+        f"[Unit]\nDescription=Olo Hindsight of {owner} (supervised server)\n"
+        "StartLimitIntervalSec=300\nStartLimitBurst=5\n\n"
+        f"[Service]\nType=simple\nUser={owner}\n"
+        f"Environment={_quote(f'HERMES_HOME={hermes_home}')}\n"
+        f"WorkingDirectory={_quote(str(hermes_home))}\n"
+        f"ExecStart=/bin/sh -c {_quote(run)}\n"
+        "ExecStop=-/bin/kill -s TERM $MAINPID\n"
+        f"ExecStop={_quote(hermes)} olo hindsight stop --reason {_quote('systemd stop')}\n"
+        "KillSignal=SIGINT\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=90\n"
+        "UMask=0077\nNoNewPrivileges=yes\n\n"
+        "[Install]\nWantedBy=multi-user.target\n"
+    )
+    return {f"olo-hindsight-{owner}.service": service}
 
 
 def _quote(arg: str) -> str:

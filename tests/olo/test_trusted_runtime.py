@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -652,6 +653,166 @@ def test_the_unattended_scheduler_runs_the_jobs_inside_the_boundary_across_a_res
             (unit_dir / name).unlink(missing_ok=True)
         run(["systemctl", "daemon-reload"])
         run(["systemctl", "reset-failed", service])
+    assert clean.ran() == {}
+
+
+# ── Live drain, 2026-12-04: Hindsight outlives the scheduler's ticks ─────────
+
+
+def _hindsight_home(box: Box) -> tuple[Path, Path]:
+    """An owner home configured for a business ``hs`` whose ``hindsight-api`` is the
+    stand-in server (with a stand-in embedded database), root-owned and run by the system
+    interpreter: the box's venv would load its hostile ``.pth`` files."""
+    fakes = box.base / "hs-venv"
+    (fakes / "bin").mkdir(parents=True)
+    for name in ("fake_hindsight_api.py", "fake_pg0.py"):
+        shutil.copy(Path(__file__).with_name(name), fakes / name)
+    exe = fakes / "bin" / "hindsight-api"
+    exe.write_text(
+        f'#!/bin/sh\nexec /usr/bin/python3 -I {fakes / "fake_hindsight_api.py"} "$@"\n'
+    )
+    for p in [fakes, *fakes.rglob("*")]:
+        p.chmod(0o755 if p.is_dir() or p == exe else 0o644)
+    home = _owner_home(
+        box,
+        "home-hindsight",
+        {"plugins/olo": box.install / "app" / "olo" / "hermes_plugin"},
+        "olo",
+    )
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (home / "hindsight_port_registry.json").write_text(
+        json.dumps({"hs": {"port": port, "bank_id": "olo-hs"}})
+    )
+    business = home / "businesses" / "hs"
+    business.mkdir(parents=True)
+    (business / ".env").write_text(
+        "HINDSIGHT_API_TENANT_API_KEY=tenant-key\nFAKE_PG0=on\n"
+    )
+    for p in [home, *home.rglob("*")]:
+        os.lchown(p, box.owner.pw_uid, box.owner.pw_gid)
+    made = box.as_owner(
+        str(box.trusted_python),
+        "-c",
+        "from olo.paths import db_path; from olo.store import connect, migrate;"
+        " migrate(connect(db_path()))",
+        home=home,
+    )
+    assert made.returncode == 0, made.stderr[-3000:]
+    configured = box.as_owner(
+        str(box.hermes),
+        "olo",
+        "hindsight",
+        "configure",
+        "--business-id",
+        "hs",
+        "--venv",
+        str(fakes),
+        home=home,
+    )
+    assert configured.returncode == 0, configured.stdout + configured.stderr
+    return home, business
+
+
+def _show(unit: str, prop: str) -> str:
+    return run(["systemctl", "show", "-p", prop, "--value", unit]).stdout.strip()
+
+
+def test_the_hindsight_service_outlives_scheduler_ticks_and_stops_cleanly(
+    clean: Box,
+) -> None:
+    """As a cron job the supervisor started Hindsight inside a oneshot ``hermes cron tick``,
+    and systemd stopped the tick's control group, server included, when the tick ended.
+    ``install.hindsight_unit`` runs the same supervisor as its own service: the server keeps
+    its pid across ticks, the unit restarts the supervisor if it dies, and ``systemctl stop``
+    ends the server and its embedded database through the operator stop."""
+    from olo.executor import install
+
+    home, business = _hindsight_home(clean)
+    owner = clean.owner.pw_name
+    [(hs_name, hs_text)] = install.hindsight_unit(
+        clean.install, owner, home, interval=1
+    ).items()
+    # The probe runs in this process's network namespace (the runner may give the suite its
+    # own); the server joins it, and nothing else about the unit changes.
+    units = {
+        hs_name: hs_text.replace(
+            "\n[Install]",
+            f"NetworkNamespacePath=/proc/{os.getpid()}/ns/net\n\n[Install]",
+        ),
+        **install.scheduler_units(clean.install, owner, home, every="2s"),
+    }
+    tick = f"olo-cron-{owner}.service"
+    pidfile = business / ".pg0" / "instances" / "fake" / "data" / "postmaster.pid"
+
+    def status() -> dict:
+        out = clean.as_owner(str(clean.hermes), "olo", "hindsight", "status", home=home)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return json.loads(out.stdout[out.stdout.index("{") :])
+
+    def serving() -> Optional[tuple[int, int]]:
+        st = status()
+        if st["probe"] != "healthy" or not st["alive"] or not pidfile.exists():
+            return None
+        return st["pid"], int(pidfile.read_text().partition("\n")[0])
+
+    def gone(pid: int) -> bool:
+        return (
+            not Path(f"/proc/{pid}").exists()
+            or "zombie" in Path(f"/proc/{pid}/status").read_text().lower()
+        )
+
+    unit_dir = Path("/etc/systemd/system")
+    try:
+        for name, text in units.items():
+            (unit_dir / name).write_text(text)
+        assert run(["systemctl", "daemon-reload"]).returncode == 0
+        assert (
+            run(["systemctl", "start", hs_name, f"olo-cron-{owner}.timer"]).returncode
+            == 0
+        )
+        wait_until(serving, timeout=60, what="the unit's Hindsight serves")
+        server, database = serving()
+        assert hs_name in Path(f"/proc/{server}/cgroup").read_text()
+        ticks = set()
+        wait_until(
+            lambda: (
+                ticks.add(_show(tick, "ExecMainStartTimestampMonotonic"))
+                or len(ticks) > 3
+            ),
+            timeout=60,
+            what="several scheduler ticks end",
+        )
+        assert serving() == (server, database)
+
+        killed = run(["systemctl", "kill", "-s", "KILL", "--kill-who=main", hs_name])
+        assert killed.returncode == 0, killed.stderr
+        wait_until(
+            lambda: _show(hs_name, "NRestarts") == "1" and serving() is not None,
+            timeout=90,
+            what="systemd restarts the supervisor, and it starts the server",
+        )
+        assert gone(server) and gone(database)
+        server, database = serving()
+
+        assert run(["systemctl", "stop", hs_name]).returncode == 0
+        assert gone(server) and gone(database)
+        assert _show(hs_name, "ActiveState") == "inactive"
+        st = status()
+        assert (st["status"], st["probe"]) == ("stopped", "down")
+        assert st["events"][0]["detail"].startswith(
+            "systemd stop; embedded database stopped"
+        )
+        # Newest first: systemd skips ExecStop= when the supervisor dies, so its restart is
+        # a plain start (the server it left was ended by KillSignal=).
+        assert [e["event"] for e in st["events"]] == ["stopped", "started", "started"]
+    finally:
+        run(["systemctl", "stop", f"olo-cron-{owner}.timer", tick, hs_name])
+        for name in units:
+            (unit_dir / name).unlink(missing_ok=True)
+        run(["systemctl", "daemon-reload"])
+        run(["systemctl", "reset-failed", tick, hs_name])
     assert clean.ran() == {}
 
 
