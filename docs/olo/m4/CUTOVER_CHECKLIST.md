@@ -1,12 +1,12 @@
 # M4 cutover checklist: the M3 host onto the protected install
 
-**Status, 2026-12-04: ready for the operator's authorization. Nothing here has been run on the live home.** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
+**Status, 2026-12-04: complete and ready for the cutover decision. A1 to A4 are answered; A5 (cutover) and A6 (live ingestion) are not given. Nothing here has been run on the live home.** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
 
 Revision checked: `40d9622c3582d3b9ce79dfb489bed8f9f53395f5`.
 
 ## 1. Readiness
 
-**Verdict: READY, pending the authorization inputs below.** No blocker was found.
+**Verdict: READY. The configuration inputs A1 to A4 are answered; the cutover waits on A5, and live ingestion on A6.** No blocker was found.
 
 | Check (2026-12-04, read-only) | Result |
 |---|---|
@@ -17,20 +17,21 @@ Revision checked: `40d9622c3582d3b9ce79dfb489bed8f9f53395f5`.
 | Schedulers and services | None: no Olo, Hermes or Hindsight process, no open file in the home, no crontab, unit, timer or user unit. No Windows scheduled task. Only the system `postgresql@14` runs, which no acceptance home uses |
 | Ledger, Hindsight, Google | pg0 present (150 MB), stopped, no pid file. Registry `accept` on 18800, bank `olo-accept`. The Hindsight venv and model cache are present. One read-only grant (`gmail.readonly`, `calendar.events.readonly`, `calendar.calendarlist.readonly`), 0600, refresh token present, no write scope |
 | Other homes on the same mailbox | Four local homes hold a copy of a grant for the same account. `acceptB` and `acceptE2` (copies of this grant) have no jobs. `/root/olo_live_home` and `/root/olo_m2b_home` (older grants) each define enabled gmail/gcal `livetest` jobs, **but nothing schedules them**. Windows' Hermes home holds no Olo data. Other machines cannot be checked from here |
+| Operator login `builder` (re-checked 2026-12-04 after A1) | Exists: uid 1000, password set, home 0750, member of its own group only (no `sudo`). Distinct from `olo_hs` and from both new service identities, none of which exists yet; `/opt/olo`, `/var/lib/olo` and `/var/backups/olo` are absent |
 | Last ingestion | 2026-11-27. When the timer starts, Gmail resumes from the checkpoint. If Google has pruned that history, the adapter records a gap and backfills (`gmail.history_gap`); it does not fail |
 
 ## 2. Outstanding authorization inputs
 
-None of these is assumed. Each is the operator's.
+None of these is assumed. Each is the operator's. A1 to A4 were given on 2026-12-04 as configuration decisions; they authorize no step.
 
-| # | Input | Needed at |
-|---|---|---|
-| A1 | **Operator logins**: the Linux logins on this host that may approve drafts, and an operator name for each | S1, C7 |
-| A2 | **Backup retention**: how long the backup, which holds the Google refresh token, is kept (suggested 14 days) | V6 |
-| A3 | **Other machines**: confirmation that no machine outside this WSL host uses the `livetest` grant | P2 |
-| A4 | **The four local homes** holding copies of the grant: leave them unscheduled as now (recommended), or have them disabled. Their jobs must never be started either way | P2 |
-| A5 | **Go-ahead for the cutover** (S1 to C8), naming the approved commit | before S1 |
-| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | C9 |
+| # | Input | Decision | Needed at |
+|---|---|---|---|
+| A1 | **Operator logins**: the Linux logins on this host that may approve drafts, and an operator name for each | The existing WSL login `builder`, operator name `builder`. No other human login is created | S1, C7, V3 |
+| A2 | **Backup retention**: how long the backup, which holds the Google refresh token, is kept | 14 days, root-only (`/var/backups/olo` 0700), after `verify` reports `ok` | V6 |
+| A3 | **Other machines**: confirmation that no machine outside this WSL host uses the `livetest` grant | Confirmed: this is the only machine running Olo | P2 |
+| A4 | **The four local homes** holding copies of the grant | Left untouched and unscheduled. Their jobs are never started | P2 |
+| A5 | **Go-ahead for the cutover** (S1 to C8), naming the approved commit | **Not given** | before S1 |
+| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | **Not given** | C9 |
 
 ## 3. Commands
 
@@ -49,7 +50,7 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
 
 ### Preflight (changes nothing in the home)
 
-- [ ] **P1** A5 given. A1, A3 and A4 answered.
+- [ ] **P1** A5 given, naming the commit `$SHA` checks out. (A1 to A4: answered 2026-12-04.)
 - [ ] **P2** Each of these prints nothing:
   ```
   pgrep -af 'hermes|olo|hindsight' ; find /proc/[0-9]*/fd -lname "$H/*" 2>/dev/null
@@ -68,8 +69,7 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
 - [ ] **P4** Tests, from a throwaway copy so `$SRC` stays pristine. All must pass:
   ```
   git clone -q $SRC /var/tmp/olo-p4 && cd /var/tmp/olo-p4 && chmod 755 .
-  unshare -n bash -c 'ip link set lo up; HERMES_PYTHON=/root/olo_linux_venv/bin/python HERMES_TEST_FILE_RETRIES=0 \
-    scripts/run_tests.sh tests/olo/test_migration_rehearsal.py tests/olo/test_migration_backup.py tests/olo/test_trusted_runtime.py'
+  unshare -n bash -c 'ip link set lo up; HERMES_PYTHON=/root/olo_linux_venv/bin/python HERMES_TEST_FILE_RETRIES=0 scripts/run_tests.sh tests/olo/test_migration_rehearsal.py tests/olo/test_migration_backup.py tests/olo/test_trusted_runtime.py'
   cd / && rm -rf /var/tmp/olo-p4
   ```
 - [ ] **P5** Backup, then verify. Expect `"ok": true`; exit 3 means a process held a database, so abort:
@@ -86,12 +86,12 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
 
 ### Staging (new identities and code; the home untouched)
 
-- [ ] **S1** Identities (A1's logins in place of `<login>`):
+- [ ] **S1** Identities. The operator is the existing login `builder` (A1); it is only added to the operators' group:
   ```
   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin olo-accept-agent
   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin olo-accept-exec
   groupadd --system olo-accept-ledger && usermod -aG olo-accept-ledger olo-accept-agent && usermod -aG olo-accept-ledger olo-accept-exec
-  groupadd --system olo-accept-ops && usermod -aG olo-accept-ops <login>     # once per operator login
+  groupadd --system olo-accept-ops && usermod -aG olo-accept-ops builder
   ```
 - [ ] **S2** `mkdir -p -m 0755 /var/lib/olo/accept`
 - [ ] **S3** Install. It is refused if the source or interpreter could be changed by anyone but root:
@@ -126,13 +126,13 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
   M3's options are kept, `--extract-max-calls 0` included: no model is called. Expect jobs `olo-gmail-livetest`, `olo-gcal-livetest` and `olo-hindsight-accept`, each on `$OWN/bin/python3`.
 - [ ] **C7** Executor, operators, agent:
   ```
-  $PY -c 'import json, sys; from pathlib import Path; from olo.executor import install; V = Path("/var/lib/olo/accept"); acct = json.loads((V / "ledger/credentials/google/livetest.json").read_text())["email_address"]; install.provision(V / "exec", "accept", exec_user="olo-accept-exec", agent_user="olo-accept-agent", operator_users=sys.argv[2:], operator_group="olo-accept-ops", ledger=V / "ledger/olo.db", outbox=True, source=Path(sys.argv[1]), mailbox=(acct, "gmail_livetest"))' $SRC <login> [<login>...]
+  $PY -c 'import json, sys; from pathlib import Path; from olo.executor import install; V = Path("/var/lib/olo/accept"); acct = json.loads((V / "ledger/credentials/google/livetest.json").read_text())["email_address"]; install.provision(V / "exec", "accept", exec_user="olo-accept-exec", agent_user="olo-accept-agent", operator_users=sys.argv[2:], operator_group="olo-accept-ops", ledger=V / "ledger/olo.db", outbox=True, source=Path(sys.argv[1]), mailbox=(acct, "gmail_livetest"))' $SRC builder
   $PY -c 'from pathlib import Path; from olo.executor import install; print(install.systemd_unit(Path("/var/lib/olo/accept/exec"), "accept", "olo-accept-exec"))' > /etc/systemd/system/olo-exec-accept.service
   systemctl daemon-reload && systemctl enable --now olo-exec-accept && systemctl is-active olo-exec-accept
   ```
-  Enrol each operator (A1) with a **new** passphrase, typed on stdin:
+  Enrol the operator `builder` (A1). The operator types a **new** passphrase on stdin; it is not reused from anywhere:
   ```
-  runuser -u olo-accept-exec -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /root/olo_linux_venv/bin/python -I -S $V/exec/bin/olo-boot.py executor enroll $V/exec/executor.json <operator-name> <login>
+  runuser -u olo-accept-exec -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /root/olo_linux_venv/bin/python -I -S $V/exec/bin/olo-boot.py executor enroll $V/exec/executor.json builder builder
   ```
   The agent's home, then link and connect as the agent:
   ```
@@ -146,7 +146,7 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
   $AGENT /root/olo_linux_venv/bin/hermes olo actions connect --socket $V/exec/run/executor.sock
   ```
 - [ ] **C8** Hindsight: `$OWNER $OWN/bin/hermes olo hindsight start`. Then `hindsight status` must probe `healthy` within 5 minutes, and `hindsight reconcile` must show 133 confirmed, 0 missing, 0 drifted.
-- [ ] **V1 to V3** Run runbook §5 V1 to V3: agent and executor cannot write the ledger and can read it; the agent is refused the executor's state, operator directory, configuration, `$H` and the credentials; `olo-operator pending` works from an operator login.
+- [ ] **V1 to V3** Run runbook §5 V1 to V3: agent and executor cannot write the ledger and can read it; the agent is refused the executor's state, operator directory, configuration, `$H` and the credentials; `olo-operator pending` works from the operator login: `runuser -u builder -- $V/exec/bin/olo-operator pending`.
 
 **Gate A6.** Stop here until the operator gives the separate go-ahead for live ingestion. Until then rollback is lossless.
 
@@ -157,11 +157,13 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
   systemctl enable --now olo-cron-olo_hs.timer      # only on A6
   ```
 - [ ] **V4, V5** After the first timer runs: `succeeded` ingest runs for both sources, the checkpoints advanced, Hindsight `healthy`. The journal (`journalctl -u olo-cron-olo_hs -u olo-exec-accept`) shows no traceback and no `olo-boot:` line, and nothing maps `/mnt/c`.
-- [ ] **V6** At the end of A2's window, delete `$BK`.
+- [ ] **V6** 14 days after P5 (A2), delete the backup: `rm -rf /var/backups/olo/m3-accept-<P5's date>`. Until then it stays root-only; a rollback uses it.
 
 ## 4. Rollback
 
 Lossless before C9. After C9, anything recorded since the backup is not restored (runbook §3).
+
+In a new shell, set the variables of §3 again, and set `BK` to the backup P5 made (`ls /var/backups/olo`), not to today's date.
 
 ```
 systemctl disable --now olo-cron-olo_hs.timer olo-exec-accept 2>/dev/null
