@@ -1,6 +1,6 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-04: applied, first run verified, scheduling stopped (§7).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. The first run made 5 calls and found no commitment in the 5 oldest candidates. It exited 1 (`degraded: budget_exhausted`), where §6 had predicted `succeeded`, so the timer was disabled as instructed. 34 candidates are still pending. It changed no code, provider, scope, executor setting or approval model.
+**Status, 2026-12-04: applied; scheduling stopped on Hindsight and WSL lifetime faults (§7.1).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. The first run made 5 calls and found no commitment in the 5 oldest candidates. It exited 1 (`degraded: budget_exhausted`), which the operator then accepted as expected. The drain resumed and made 5 more calls, all `no_commitment`. It stopped because the scheduler unit kills the Hindsight server at the end of each tick, and the WSL distro powers off with no session attached. 29 candidates are still pending. Key rotation is open (§8). It changed no code, provider, scope, executor setting or approval model.
 
 Inspected at the deployed owner revision `40d9622c35`, against the live ledger after A6 (CUTOVER_CHECKLIST §10).
 
@@ -151,3 +151,54 @@ One earlier exposure was found, not caused by this change. During M3 (2026-11-22
 **Boundaries after the run.** The agent and the executor cannot write the ledger (every probe refused). The agent cannot open the executor's state, `$H` or the credentials, and `builder` cannot open the ledger, the executor's state or `$H`. `draft_writer` is local, with no compose credential and 0 requests in the executor. No `/mnt/c` mapping, no traceback and no `olo-boot:` line. Google scopes are still `gmail.readonly`, `calendar.events.readonly` and `calendar.calendarlist.readonly`; the grant file is unchanged since its renewal (06:15:47 local). No Gmail or Calendar write was made.
 
 **To resume** (the operator's decision): `systemctl enable --now olo-cron-olo_hs.timer`. With the shim as it is, the backlog drains in about 7 more Gmail runs, each reading `degraded: budget_exhausted` until the last; extraction then reads `ok`. Alternatively, apply §5's Undo first to resume ingestion without extraction.
+
+### 7.1 Drain attempt, 20:01 UTC: stopped on Hindsight and WSL lifetime
+
+The operator accepted `budget_exhausted` as expected while the backlog drains and approved resuming with the cap at 5. A monitor checked each Gmail run. It accepted `degraded: commitment: {'budget_exhausted': N}` and stopped on anything else: a model or content error, more than 5 calls, a failed job or health stage, any new commitment version other than a customer's unconfirmed `request_change`, shrinking history, or failed integrity.
+
+The timer was re-enabled at 20:01:43. The first tick (20:02:42–20:02:56) ran Gmail:
+
+| Item | Result |
+|---|---|
+| Calls | 5 (`extraction_cache` 5 → 10), 2,416 tokens |
+| Outcomes | 5 received emails (4 from 2026-11-17, 1 from 11-18): `no_commitment`. Eligible pending 34 → 29. The 2 business-sent candidates are still pending |
+| Ledger | Integrity ok. No new commitment, version or alias; history unchanged. Projection 172 confirmed |
+| Gmail, Calendar | Each exited 1 on **projection** `bank_unprepared: HindsightUnavailable` (connection reset at `127.0.0.1:18800`). Gmail also reported the expected `budget_exhausted` |
+
+The monitor disabled the timer at 20:02:52, and the tick finished at 20:02:56. Two genuine faults, neither related to extraction:
+
+1. **The scheduler unit stops Hindsight at the end of every tick.** `olo-hindsight-accept` found Hindsight down and restarted it (pid 696, 20:02:44). `olo.hindsight_service` detaches the server with `start_new_session=True`, but that does not leave the systemd cgroup. `olo-cron-olo_hs.service` is a oneshot with `KillMode=control-group`, so systemd ended the server when the tick ended. `hindsight.log` shows "Uvicorn running" and "Shutting down" in the same second, 15:02:56 local, which is when the unit deactivated. Under the timer, Hindsight can therefore never stay up: each minute it is restarted, and the same tick's Gmail and Calendar projection finds it unreachable. During A6 this was masked. The Hindsight serving then (pid 901, started 09:36:30 UTC, before C9) had been started from an interactive root session outside the unit. A6's V4/V5 did not exercise the scheduler-started path.
+2. **The distro powers off without an attached `wsl.exe` session.** Boot −1 ended 14:31:47 local, nine seconds after a "Clock change detected" (a host sleep or resume). That stopped the timer's host and the pid-901 Hindsight. After the drain monitor's session ended, the distro powered off again at 15:03:12 local ("System is powering down"), 16 seconds after the tick. So the scheduler runs only while some Windows-side `wsl.exe` process is attached and the host is awake. During A6, a session was effectively always attached.
+
+**State left.** Timer disabled. Ledger intact: 10 cache rows, 29 eligible pending (27 received, 2 business-sent), 22 unresolved unchanged. No authoritative change. The Gmail cursor and checkpoints are unchanged; nothing was rolled back. Spend so far: 10 calls, 4,815 tokens, at most $0.0058 with every token priced as output, about $0.002 expected. Google scopes, the grant, `draft_writer: local`, the executor and the approvals are unchanged.
+
+**Fixes, each needing the operator's approval** (no unit, code or Windows setting was changed):
+
+- *Hindsight lifetime.* Smallest: a drop-in for `olo-cron-olo_hs.service` setting `KillMode=process`, so the detached server outlives the tick, as it did de facto under A6. Trade-off: stopping the timer no longer stops Hindsight, and systemd logs a "left-over process" note on each tick. Cleaner, as a later code change: Hindsight in its own `User=olo_hs` unit, with the supervisor probing and restarting that unit instead of forking.
+- *WSL lifetime.* A Windows-side keep-alive, for example a Task Scheduler task at logon running `wsl.exe -d Ubuntu-22.04 -u olo_hs -- sleep infinity`. That is Windows-to-Linux and unaffected by `[interop] enabled=false`. Alternatively, a WSL idle setting, if the installed WSL 2.7.10 supports one for instances (to be checked). Either way, the host must not sleep while unattended operation is expected.
+
+## 8. Open item: rotate the DeepSeek key
+
+**Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
+
+**Why.** The key in use was exposed before M4 (§7). During M3 work on 2026-11-22 to 11-25, 22 `sudo … env HINDSIGHT_API_LLM_API_KEY=…` command lines were run. `sudo` logged each full command line, key included, to the system auth log. The copies are now in `/var/log/auth.log.1` and `/var/log/auth.log.2.gz`.
+
+**Current reach.** Those files are `640 syslog:adm`, and `adm` holds only `syslog`. Root can read them; `olo_hs`, the agent, the executor and `builder` cannot. Weekly rotation (`rotate 4`) deletes them by about late December. They also leave the host in any backup or copy of `/var/log` made before then. The logs are not edited: rotation is the remedy, and the logs are evidence.
+
+**Holders of the current value:** `/home/olo_hs/deepseek.env` (in use, named by the Gmail shim) and `/root/olo_m3_secrets/deepseek.env` (M3, unused by M4).
+
+**Rotation, when the operator schedules it:**
+
+1. At DeepSeek, create a new key (the operator, in the provider's console).
+2. As root, replace the in-use file without echoing the value. Write to a temporary file in the same directory, then rename it over the old one, so a running tick never reads a partial file:
+   ```
+   read -rsp 'DeepSeek API key: ' K; echo; umask 077; printf 'DEEPSEEK_API_KEY=%s\n' "$K" > /home/olo_hs/.deepseek.env.new; unset K
+   chown olo_hs:olo_hs /home/olo_hs/.deepseek.env.new && mv /home/olo_hs/.deepseek.env.new /home/olo_hs/deepseek.env
+   stat -c '%a %U:%G %h' /home/olo_hs/deepseek.env
+   ```
+   Expect `600 olo_hs:olo_hs 1`. The shim names the path, so no `setup` re-run is needed.
+3. Delete or update `/root/olo_m3_secrets/deepseek.env`, so no copy of the old value remains.
+4. Verify with the free `GET /models` endpoint, then on the next Gmail run that has eligible mail (no `model_error`).
+5. Revoke the old key at DeepSeek. The log copies are then inert, whenever rotation removes them.
+
+**Prevention.** Pass secrets by key file (`--deepseek-key-file`, an `.env` read by the process), never as `env NAME=value` on a `sudo`, `runuser` or other command line. Command lines are logged and visible in `/proc`.
