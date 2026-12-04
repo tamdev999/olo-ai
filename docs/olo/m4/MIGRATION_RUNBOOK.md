@@ -235,6 +235,8 @@ The aim was to prove the migration on the real ledger, pg0 and shims without tou
 
 ## 5. Runbook
 
+The executable form of this runbook, with the final preflight and the outstanding authorization inputs, is [CUTOVER_CHECKLIST.md](CUTOVER_CHECKLIST.md).
+
 Commands run as root unless stated. `SRC` is the verified source, `OWN=/opt/olo/owner`, `H=/home/olo_hs/accept/home` and `V=/var/lib/olo/accept`. `PY` stands for:
 
 ```
