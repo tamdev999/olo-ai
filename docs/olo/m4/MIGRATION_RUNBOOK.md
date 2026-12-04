@@ -112,8 +112,9 @@ The migration is **in place**. The M3 home keeps its path, because pg0's `instan
 **Units**
 - `olo-exec-accept.service`: `install.systemd_unit`.
 - `olo-cron-olo_hs.service` and `.timer`: `install.scheduler_units(/opt/olo/owner, "olo_hs", <home>)`.
+- `olo-hindsight-olo_hs.service`: `install.hindsight_unit(/opt/olo/owner, "olo_hs", <home>)`, added 2026-12-04 (EXTRACTION_ACTIVATION.md §7.2). It runs the Hindsight supervisor loop. Installing it pauses the `olo-hindsight-<business>` cron job, so only one supervisor runs. Under the timer, that job's server died with every oneshot tick.
 
-Both go in `/etc/systemd/system`. The timer stays **disabled** until the operator authorizes live ingestion (§5 step C9).
+All go in `/etc/systemd/system`. The timer stays **disabled** until the operator authorizes live ingestion (§5 step C9).
 
 ## 3. Backup, restore and rollback
 

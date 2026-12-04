@@ -1,6 +1,15 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-04: applied; scheduling stopped on Hindsight and WSL lifetime faults (§7.1).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. The first run made 5 calls and found no commitment in the 5 oldest candidates. It exited 1 (`degraded: budget_exhausted`), which the operator then accepted as expected. The drain resumed and made 5 more calls, all `no_commitment`. It stopped because the scheduler unit kills the Hindsight server at the end of each tick, and the WSL distro powers off with no session attached. 29 candidates are still pending. Key rotation is open (§8). It changed no code, provider, scope, executor setting or approval model.
+**Status, 2026-12-04 22:10 UTC: applied; drain stopped for operator review of a business-sent delivery confirmation (§7.3).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
+
+The first two drain attempts stopped on lifecycle faults (§7.1). Hindsight now runs as its own systemd unit, and a Windows logon task keeps the distro up (§7.2). Five more runs then went cleanly until two emails about order 4471 were extracted as a `commit` without a date and were rejected (§7.3). The timer is disabled.
+
+Totals:
+- 35 calls and 16,967 tokens.
+- 4 candidates still pending.
+- No commitment or version written.
+
+Key rotation is open (§8). Nothing changed in the provider, scopes, executor settings, approval model or extraction code.
 
 Inspected at the deployed owner revision `40d9622c35`, against the live ledger after A6 (CUTOVER_CHECKLIST §10).
 
@@ -176,6 +185,105 @@ The monitor disabled the timer at 20:02:52, and the tick finished at 20:02:56. T
 
 - *Hindsight lifetime.* Smallest: a drop-in for `olo-cron-olo_hs.service` setting `KillMode=process`, so the detached server outlives the tick, as it did de facto under A6. Trade-off: stopping the timer no longer stops Hindsight, and systemd logs a "left-over process" note on each tick. Cleaner, as a later code change: Hindsight in its own `User=olo_hs` unit, with the supervisor probing and restarting that unit instead of forking.
 - *WSL lifetime.* A Windows-side keep-alive, for example a Task Scheduler task at logon running `wsl.exe -d Ubuntu-22.04 -u olo_hs -- sleep infinity`. That is Windows-to-Linux and unaffected by `[interop] enabled=false`. Alternatively, a WSL idle setting, if the installed WSL 2.7.10 supports one for instances (to be checked). Either way, the host must not sleep while unattended operation is expected.
+
+The operator approved both fixes, choosing a dedicated Hindsight unit over `KillMode=process` on the whole cron service. They were applied as described in §7.2.
+
+### 7.2 Lifecycle fixes, 2026-12-04 21:20–21:46 UTC
+
+**Hindsight: its own unit, the same supervisor.** `install.hindsight_unit` (commit `39642445fb`) generates `olo-hindsight-olo_hs.service`. It runs as `olo_hs`, with `HERMES_HOME` set to the business home, through the trusted install's `bin/hermes`:
+
+| Unit line | Why |
+|---|---|
+| `ExecStart=/bin/sh -c "hermes olo hindsight start; exec hermes olo hindsight supervise --loop --interval 60"` | An operator start, then the existing supervisor every minute, as the cron job ran it. `start` refuses while the recorded server is alive, and the loop then supervises that server. Both commands sit in `ExecStart=` because systemd kills whatever `ExecStartPre=` forks before `ExecStart=` runs |
+| `ExecStop=-/bin/kill -s TERM $MAINPID`, then `ExecStop=hermes olo hindsight stop --reason "systemd stop"` | Ends the loop first, so no pass restarts the server being stopped. Then the operator stop terminates the server and fast-shuts its embedded PostgreSQL |
+| `KillSignal=SIGINT` | When the loop itself dies, systemd 249 skips `ExecStop=` (observed). It signals what is left, then restarts the unit. SIGINT is PostgreSQL's fast shutdown and the server's graceful one |
+| `Restart=on-failure`, `RestartSec=10`, `StartLimitBurst=5` per 300 s, `TimeoutStopSec=90`, `UMask=0077`, `NoNewPrivileges=yes` | |
+
+Database, bank, configuration, interpreter, model cache and the `127.0.0.1:18800` binding are unchanged, and no Olo code on the host changed: the owner install stays at `40d9622c35`. The unit uses only commands that install already has. The Hindsight configuration still names no LLM key file, so Hindsight makes no LLM calls. The `olo-hindsight-accept` cron job (`be8e574b43d6`) is **paused**, not deleted, so only one supervisor runs. Its state stays in `hindsight_service_state` and `hindsight_service_events` as before, so `hermes olo status` and the projection's restart reconciliation are unchanged.
+
+Installed by the audited path:
+- Clone `39642445fb` as root into `/opt/olo/src-39642445fb`: HEAD matches, the tree is clean, everything is root-owned, nothing is group- or other-writable.
+- From a clone of it, 58 of 58 tests pass in `test_trusted_runtime.py`, `test_hindsight_service.py`, `test_hindsight_recovery.py` and `test_migration_rehearsal.py`. The new contract test runs the unit with real systemd next to a 2-second scheduler timer. The server keeps its pid across ticks, a killed supervisor is restarted, and `systemctl stop` ends server and database through the operator stop.
+- Generate the unit from that source. `systemd-analyze verify` is clean.
+
+Verified on the live host:
+
+| Check | Result |
+|---|---|
+| Start | Healthy in about 15 s. Server and PostgreSQL are in `/system.slice/olo-hindsight-olo_hs.service`, as `olo_hs`, listening only on `127.0.0.1:18800`. The server's environment holds no LLM key |
+| A separate oneshot as `olo_hs` (`systemd-run`) | `hindsight status` and `hindsight reconcile` (172 confirmed, ok) reached it. The server pid was unchanged after both oneshots exited |
+| `systemctl restart` | Old server and PostgreSQL gone. Events `stopped` (reason "systemd stop") then `started`. Healthy again in about 10 s |
+| Distro restart (`wsl --terminate Ubuntu-22.04`, then booted by the keep-alive task alone) | systemd's shutdown ran the operator stop (`stopped`, 21:42:20). At boot the unit started the server (`started`, 21:42:36), healthy with 0 failures. Exactly one server, one supervisor and one PostgreSQL |
+| Ledger | Authoritative tables identical before and after every step |
+
+A cosmetic quirk was carried over unchanged. The first pass after a start can record `unhealthy` (1 failed check) until the server answers. `start` keeps the previous `last_healthy_at`, which skips the start grace. It clears at the next pass.
+
+**WSL: a logon keep-alive.** The Windows task `\Olo WSL keep-alive` was registered for the logged-on user. It is not elevated and stores no password.
+
+| Setting | Value |
+|---|---|
+| Trigger | At logon of this Windows user |
+| Action | `conhost.exe --headless C:\Windows\System32\wsl.exe -d Ubuntu-22.04 -u nobody --exec /bin/sleep infinity`. This is Windows-to-Linux, so interop stays disabled. `nobody` with `--exec` means no shell and no Olo identity. The distro's default user is root, and uid 1000 is `builder`, so neither is used. `--headless` shows no window |
+| Settings | No execution time limit (the default would kill it after 72 h). `MultipleInstances=IgnoreNew`. Runs on battery |
+
+Verified:
+- **After a terminate:** the distro stopped. With the task started and no other `wsl.exe` session, `wsl -l -v` still showed it Running at 15, 30, 45, 60, 75 and 90 s.
+- **One session:** inside, exactly one `sleep infinity` runs, as `nobody`.
+- **No duplicates:** starting the task a second time created no second session.
+- **Existing tasks:** no other WSL, Ubuntu or Olo task exists.
+
+The logon trigger itself was not exercised: that needs a sign-out and sign-in. After the next sign-in, `Get-ScheduledTask 'Olo WSL keep-alive'` should show `Running`.
+
+Limitations:
+- **Sign-in required.** The task runs only while the user is signed in; there is no unattended operation after a reboot until someone signs in.
+- **Sleep still suspends everything.** Windows sleep suspends the VM, and scheduled runs resume after wake. The power plan has sleep on AC set to never, and 10 minutes on battery.
+- **Manual shutdowns stop the keep-alive.** `wsl --shutdown` or `wsl --terminate` ends it until the next sign-in or `Start-ScheduledTask 'Olo WSL keep-alive'`.
+- **Root's systemd user session.** WSL now prints a "Failed to start the systemd user session for 'root'" warning on root shells. The system units are unaffected.
+
+### 7.3 Drain resumed, 21:46 UTC: stopped on a business-sent delivery confirmation
+
+The timer was re-enabled at 21:46:35 with the cap unchanged. A monitor ran inside the distro as the transient unit `olo-drain-monitor`, so no Windows session had to stay attached. It applied the §7.1 rules plus several more:
+- **Pre-drain state:** a job or health row is judged only once its job has run since the drain started.
+- **Duplicates:** a model call whose prompt was already cached is a stop, and so is re-extraction of an email already resolved.
+- **Supervisor:** the paused cron supervisor job must stay paused.
+- **One server:** Hindsight must keep one healthy server, with the same pid, under its unit, with no unit restarts.
+
+| Gmail run (local) | Calls | Tokens | Outcomes | Eligible pending |
+|---|---|---|---|---|
+| 1 (16:47) | 5 | 2,489 | 4 received, 1 business-sent (11-18): `no_commitment` | 29 → 24 |
+| 2 (16:53) | 5 | 2,407 | 5 received (11-18, 11-27): `no_commitment` | 24 → 19 |
+| 3 (16:58) | 5 | 2,405 | 5 received (11-27): `no_commitment` | 19 → 14 |
+| 4 (17:04) | 5 | 2,405 | 5 received (11-27): `no_commitment` | 14 → 9 |
+| 5 (17:10) | 5 | 2,446 | 3 received `no_commitment`; 2 **rejected** (below) | 9 → 4 |
+
+Every run exited with the expected `budget_exhausted`. Calendar ran at 16:47 and 17:02 and succeeded. Gmail and Calendar projection reached Hindsight on every run. The server kept pid 504, healthy, with no restart while each tick's control group ended. After Hindsight's restart, the projection stage reconciled on its own (`trigger: restart`, 172 confirmed, ok). There was no duplicate call and no re-extraction.
+
+**Why it stopped (22:10:21).** Two emails of 2026-11-27 10:24, one exchange about order 4471:
+- **The customer's question:** "Could you confirm order 4471 ships on Friday?" The model labelled it `delivery` / `commit` with confidence 0.4. That is a misreading: a customer's question is not a commitment.
+- **The business-sent reply:** "Yes, it ships on Friday." The model labelled it `delivery` / `commit` with confidence 0.8. This is a historical business confirmation.
+
+The extractor rejected both (`action='commit' has no confirmed_date`), because "Friday" is not a date. Nothing was written: no commitment exists for 4471, and commitments and versions are identical to the snapshot before activation. Both emails are now `unresolved` / `rejected`, which turns the operator stage `degraded` (`ledger_unresolved: 2`). The monitor stopped on that, as the operator asked for business-sent confirmations and suspicious results. It disabled the timer at 22:10:23.
+
+**State.**
+
+| Item | Value |
+|---|---|
+| Gmail emails, identity-resolved | 33 `no_commitment` (31 received, 2 sent); 2 `rejected` (the 4471 exchange); 4 pending (received) |
+| Identity-unresolved emails | Unchanged (not extraction candidates) |
+| Spend since activation | 35 calls, 16,967 tokens. At most $0.021 with every token priced as output; about $0.007 expected |
+| Ledger | Integrity ok. 14 commitments and 35 versions unchanged. Projection 172 confirmed. Checkpoints kept; nothing restored or rolled back |
+| Health | Gmail ingest, identity and projection ok. Gmail commitment `degraded` (budget and the 2 rejections). Gmail operator `degraded` (2 unresolved). Calendar ok in every stage |
+| Hindsight | `olo-hindsight-olo_hs` active, healthy, one server. Operator reconcile ok (172 confirmed, 0 missing or drifted) |
+| Scheduler | Timer disabled. The keep-alive task and the Hindsight unit stay up |
+
+Unchanged:
+- Google scopes, the grant, `draft_writer: local` and the Calendar permissions.
+- The executor and the approvals.
+- The cap and the extraction code.
+
+No Gmail or Calendar write was made, and no autonomous action was taken.
+
+**Operator decision needed.** Whether order 4471 has a delivery commitment, and on what date, is the operator's call. The reply's "Friday" relative to 2026-11-27 (a Friday) is ambiguous. The extraction pipeline will not record a commitment without a concrete date, by design. Resuming the timer drains the last 4 candidates. The 2 rejected items stay in the operator queue until resolved.
 
 ## 8. Open item: rotate the DeepSeek key
 

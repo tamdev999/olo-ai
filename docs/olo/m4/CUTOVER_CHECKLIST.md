@@ -1,6 +1,6 @@
 # M4 cutover checklist: the M3 host onto the protected install
 
-**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5 (§6). The executor runs `eaf958b026` and `builder` is enrolled with `--os-auth`, approving by a typed confirmation with no passphrase (§7). WSL interop is disabled (§8). A6 was given and C9 ran. The first scheduled run failed on the expired Google grant, and the timer was disabled (§9). After the operator renewed the read-only grant, the timer was re-enabled and V4/V5 passed. Live read-only ingestion ran (§10) until 2026-12-04 12:04 UTC. Gmail extraction was then enabled, and the timer was disabled after its first run exited `degraded: budget_exhausted` ([EXTRACTION_ACTIVATION.md](EXTRACTION_ACTIVATION.md) §7). The drain resumed at 20:01 UTC and stopped again (§7.1 there). Under the timer, the oneshot unit kills the Hindsight server it starts, and the distro powers off with no `wsl.exe` session attached; A6's V4/V5 had not exercised either. The timer is disabled pending the operator's decision on the fixes. The grant is in Testing mode and must be renewed every 7 days (next by 2026-12-11 11:15 UTC).** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
+**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5 (§6). The executor runs `eaf958b026` and `builder` is enrolled with `--os-auth`, approving by a typed confirmation with no passphrase (§7). WSL interop is disabled (§8). A6 was given and C9 ran. The first scheduled run failed on the expired Google grant, and the timer was disabled (§9). After the operator renewed the read-only grant, the timer was re-enabled and V4/V5 passed. Live read-only ingestion ran (§10) until 2026-12-04 12:04 UTC. Gmail extraction was then enabled, and the timer was disabled after its first run exited `degraded: budget_exhausted` ([EXTRACTION_ACTIVATION.md](EXTRACTION_ACTIVATION.md) §7). The drain resumed at 20:01 UTC and stopped again (§7.1 there). Under the timer, the oneshot unit killed the Hindsight server it started, and the distro powered off with no `wsl.exe` session attached; A6's V4/V5 had not exercised either. Both are fixed (§7.2 there, step C9b): Hindsight runs as `olo-hindsight-olo_hs.service`, and a Windows logon task keeps the distro up. The drain then ran five clean runs. It stopped at 22:10 UTC on a business-sent delivery confirmation for order 4471, which was rejected for lacking a date and now waits for the operator (§7.3 there). The timer is disabled. The grant is in Testing mode and must be renewed every 7 days (next by 2026-12-11 11:15 UTC).** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
 
 Revision checked: `40d9622c3582d3b9ce79dfb489bed8f9f53395f5`.
 
@@ -157,6 +157,14 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
   systemctl daemon-reload
   systemctl enable --now olo-cron-olo_hs.timer      # only on A6
   ```
+- [x] **C9b** Hindsight as its own unit (added 2026-12-04 after the drain stop; [EXTRACTION_ACTIVATION.md](EXTRACTION_ACTIVATION.md) §7.2). Use the verified source of `39642445fb` or later, staged as in P3:
+  ```
+  $PY -c 'from pathlib import Path; from olo.executor import install; [Path("/etc/systemd/system", n).write_text(t) for n, t in install.hindsight_unit(Path("/opt/olo/owner"), "olo_hs", Path("/home/olo_hs/accept/home")).items()]'
+  runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin $OWN/bin/hermes cron pause <olo-hindsight-accept job id>
+  systemctl daemon-reload
+  systemctl enable --now olo-hindsight-olo_hs.service
+  ```
+  The distro also needs the Windows keep-alive task (§7.2 there) to stay up with no terminal open.
 - [x] **V4, V5** (passed 2026-12-04, §10) After the first timer runs: `succeeded` ingest runs for both sources, the checkpoints advanced, Hindsight `healthy`. The journal (`journalctl -u olo-cron-olo_hs -u olo-exec-accept`) shows no traceback and no `olo-boot:` line, and nothing maps `/mnt/c`.
 - [ ] **V6** 14 days after P5 (A2), delete the backup: `rm -rf /var/backups/olo/m3-accept-<P5's date>`. Until then it stays root-only; a rollback uses it.
 
