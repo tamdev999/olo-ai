@@ -51,6 +51,7 @@ NEEDS_SYSTEMD = pytest.mark.skipif(
 
 BIZ = "agentturn"
 OPERATOR, PASSPHRASE = "ops", "the-operators-passphrase-for-tests"
+PASSPHRASE_PROMPT = b"Passphrase for operator"
 SUBJECT = "Re: your delivery ORD-2"
 BODY = "Hello Alice,\n\nThe new delivery date works for us. We will confirm it shortly.\n\nThe team"
 
@@ -130,17 +131,28 @@ class Rig:
         run(["systemctl", "reset-failed", self.unit])
 
     # ── the operator ─────────────────────────────────────────────────────
-    def operator(self, *args: str, answer: Optional[str] = None) -> tuple[int, str]:
+    def operator(
+        self,
+        *args: str,
+        answer: Optional[str] = None,
+        prompt: bytes = PASSPHRASE_PROMPT,
+    ) -> tuple[int, str]:
         """The installed ``olo-operator`` as the operator's user on a pseudo-terminal; *answer*
-        is typed at the passphrase prompt."""
+        is typed at *prompt* (the passphrase prompt)."""
         return self.pty(
             [*setpriv(self.biz.operator), self.biz.operator_cmd, *args],
             {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TERM": "dumb", "HOME": "/"},
             answer,
+            prompt,
         )
 
     @staticmethod
-    def pty(argv: list[str], environ: dict, answer: Optional[str]) -> tuple[int, str]:
+    def pty(
+        argv: list[str],
+        environ: dict,
+        answer: Optional[str],
+        prompt: bytes = PASSPHRASE_PROMPT,
+    ) -> tuple[int, str]:
         master, slave = os.openpty()
         proc = subprocess.Popen(
             argv,
@@ -162,11 +174,7 @@ class Rig:
                 if not chunk:
                     break
                 out += chunk
-                if (
-                    answer is not None
-                    and not typed
-                    and b"Passphrase for operator" in out
-                ):
+                if answer is not None and not typed and prompt in out:
                     os.write(master, answer.encode() + b"\n")
                     typed = True
             elif proc.poll() is not None:

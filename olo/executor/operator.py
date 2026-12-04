@@ -28,8 +28,11 @@ the business agent's identity can write is displayed or relied on, and no
 code it can write runs here.  The action's hash is recomputed here from the
 displayed bytes, and the approval names that hash.  Passphrases are read
 from the terminal only (never arguments, environment or a pipe) and go to
-the executor, which checks them against its own verifier.  Every draft is
-created, never sent.
+the executor, which checks them against its own verifier.  An operator
+enrolled to be authenticated by its OS user (``enroll ... --os-auth``) types
+the decision's word on the terminal instead, with the same refusals; the
+executor accepts it from that operator's uid only.  Every draft is created,
+never sent.
 
 Exit status: 0 done, 1 refused (the reason is printed), 3 executor unavailable.
 Stdlib only.
@@ -285,6 +288,24 @@ def _passphrase(prompt: str) -> str:
     return getpass.getpass(prompt)
 
 
+def _decide(rv: dict[str, Any], operator: str, question: str, word: str) -> str:
+    """The operator's explicit decision, typed on the controlling terminal: the passphrase,
+    or, for an operator authenticated by its OS user, *word* (sent as no passphrase)."""
+    if rv.get("operator_auth", {}).get(operator) != "os":
+        return _passphrase(f"{question} Passphrase for operator {operator}: ")
+    if not sys.stdin.isatty():
+        raise Refused(
+            "no_terminal",
+            "operator decisions are typed on an interactive terminal only",
+        )
+    if (
+        input(f"{question} Type {word} to confirm as operator {operator}: ").strip()
+        != word
+    ):
+        raise Refused("not_confirmed", f"{word} was not typed; nothing was decided")
+    return ""
+
+
 def _fail(code: str, message: str, status: int = 1) -> NoReturn:
     _say(f"olo-operator: {code.upper().replace('_', ' ')}: {message}", err=True)
     raise SystemExit(status)
@@ -346,8 +367,8 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
     show(rv)
     _say()
     approvable(rv)
-    passphrase = _passphrase(
-        f"Approve this draft exactly as shown? Passphrase for operator {args.operator}: "
+    passphrase = _decide(
+        rv, args.operator, "Approve this draft exactly as shown?", "approve"
     )
     approved = s.call(
         {
@@ -413,8 +434,8 @@ def _reconcile(s: Session, args: argparse.Namespace) -> None:
             "not_unresolved",
             f"{rv['request_id']} is not awaiting reconciliation (state {rv['state']})",
         )
-    passphrase = _passphrase(
-        f"Record what the writer verifies? Passphrase for operator {args.operator}: "
+    passphrase = _decide(
+        rv, args.operator, "Record what the writer verifies?", "reconcile"
     )
     reply = s.call(
         {
@@ -445,9 +466,11 @@ def _close(s: Session, args: argparse.Namespace) -> None:
             "not_unresolved",
             f"{rv['request_id']} is not awaiting reconciliation (state {rv['state']})",
         )
-    passphrase = _passphrase(
-        "Close this request without knowing whether its draft exists?"
-        f" Passphrase for operator {args.operator}: "
+    passphrase = _decide(
+        rv,
+        args.operator,
+        "Close this request without knowing whether its draft exists?",
+        "close",
     )
     closed = s.call(
         {
@@ -466,11 +489,10 @@ def _close(s: Session, args: argparse.Namespace) -> None:
 
 
 def _reject(s: Session, args: argparse.Namespace) -> None:
-    show(s.review(args.request_id))
+    rv = s.review(args.request_id)
+    show(rv)
     _say()
-    passphrase = _passphrase(
-        f"Reject this draft? Passphrase for operator {args.operator}: "
-    )
+    passphrase = _decide(rv, args.operator, "Reject this draft?", "reject")
     s.call(
         {
             "op": "reject",

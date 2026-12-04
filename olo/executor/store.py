@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS operators (
     enrolled_at TEXT NOT NULL,
     revoked_at  TEXT,
     uid         INTEGER,   -- the one OS user who may decide as this operator (NULL: re-enrol)
+    os_auth     INTEGER NOT NULL DEFAULT 0,  -- 1: the OS user is the credential, no passphrase
     PRIMARY KEY (business_id, actor)
 );
 CREATE TABLE IF NOT EXISTS requests (
@@ -127,9 +128,14 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=FULL")
     conn.executescript(_DDL)
     _migrate_states(conn)
-    if "uid" not in {r[1] for r in conn.execute("PRAGMA table_info(operators)")}:
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(operators)")}
+    if "uid" not in columns:
         # Enrolled before operators were bound to an OS user: refused until re-enrolled.
         conn.execute("ALTER TABLE operators ADD COLUMN uid INTEGER")
+    if "os_auth" not in columns:
+        conn.execute(
+            "ALTER TABLE operators ADD COLUMN os_auth INTEGER NOT NULL DEFAULT 0"
+        )
     return conn
 
 
@@ -178,29 +184,52 @@ def _derive(passphrase: str, salt: bytes, iterations: int) -> bytes:
 
 
 def enroll(
-    conn: sqlite3.Connection, business_id: str, actor: str, passphrase: str, *, uid: int
+    conn: sqlite3.Connection,
+    business_id: str,
+    actor: str,
+    passphrase: str,
+    *,
+    uid: int,
+    os_auth: bool = False,
 ) -> None:
     """Enrol (or re-key) operator *actor*, who decides from OS user *uid* only.  Only the
     executor's identity or root can open this store, so enrolment is an OS-level act, never
-    something the business user can do."""
-    if len(passphrase) < MIN_PASSPHRASE:
+    something the business user can do.
+
+    *os_auth*: the operator is authenticated by the kernel's word for the operator socket's
+    peer (``SO_PEERCRED``) alone, with no passphrase: for a host whose operator login is used
+    for nothing but deciding.  Code running as that login can then decide too (the
+    passphrase was the defence against that); ``olo-operator`` still asks for a typed
+    confirmation on a terminal."""
+    if os_auth:
+        if passphrase:
+            raise ValueError(
+                "an operator authenticated by its OS user has no passphrase"
+            )
+        salt, key_hash, iterations = b"", b"", 0
+    elif len(passphrase) < MIN_PASSPHRASE:
         raise ValueError(f"passphrase must be at least {MIN_PASSPHRASE} characters")
-    salt = secrets.token_bytes(16)
+    else:
+        salt = secrets.token_bytes(16)
+        key_hash, iterations = _derive(passphrase, salt, ITERATIONS), ITERATIONS
     conn.execute(
-        "INSERT OR REPLACE INTO operators"
-        " (business_id, actor, salt, key_hash, iterations, enrolled_at, revoked_at, uid)"
-        " VALUES (?,?,?,?,?,?,NULL,?)",
+        "INSERT OR REPLACE INTO operators (business_id, actor, salt, key_hash, iterations,"
+        " enrolled_at, revoked_at, uid, os_auth) VALUES (?,?,?,?,?,?,NULL,?,?)",
         (
             business_id,
             actor,
             salt,
-            _derive(passphrase, salt, ITERATIONS),
-            ITERATIONS,
+            key_hash,
+            iterations,
             _iso(now_utc()),
             uid,
+            int(os_auth),
         ),
     )
-    event(conn, "operator_enrolled", actor=actor, detail=f"{business_id}; uid {uid}")
+    how = "; authenticated by its OS user" if os_auth else ""
+    event(
+        conn, "operator_enrolled", actor=actor, detail=f"{business_id}; uid {uid}{how}"
+    )
 
 
 def verify_operator(
@@ -212,9 +241,10 @@ def verify_operator(
     peer_uid: int,
 ) -> bool:
     """True for an enrolled, unrevoked operator of *business_id*, deciding from the OS user it
-    is bound to, with the right passphrase, and fewer than LOCKOUT_FAILURES failures in
-    LOCKOUT_WINDOW from that user (audit P3: the name an operator types is checked against
-    the uid the kernel reports, and another operator's failures cannot lock it out)."""
+    is bound to, with the right passphrase (none for one authenticated by its OS user), and
+    fewer than LOCKOUT_FAILURES failures in LOCKOUT_WINDOW from that user (audit P3: the name
+    an operator types is checked against the uid the kernel reports, and another operator's
+    failures cannot lock it out)."""
     since = _iso(now_utc() - LOCKOUT_WINDOW)
     failures = conn.execute(
         "SELECT COUNT(*) FROM events WHERE event='approval_denied' AND actor=?"
@@ -222,18 +252,32 @@ def verify_operator(
         (actor, peer_uid, since),
     ).fetchone()[0]
     row = conn.execute(
-        "SELECT salt, key_hash, iterations, uid FROM operators"
+        "SELECT salt, key_hash, iterations, uid, os_auth FROM operators"
         " WHERE business_id=? AND actor=? AND revoked_at IS NULL",
         (business_id, actor),
     ).fetchone()
-    return (
-        failures < LOCKOUT_FAILURES
-        and row is not None
-        and row["uid"] == peer_uid
-        and hmac.compare_digest(
-            _derive(passphrase, row["salt"], row["iterations"]), row["key_hash"]
-        )
+    if failures >= LOCKOUT_FAILURES or row is None or row["uid"] != peer_uid:
+        return False
+    if row["os_auth"]:
+        return passphrase == ""
+    return hmac.compare_digest(
+        _derive(passphrase, row["salt"], row["iterations"]), row["key_hash"]
     )
+
+
+def operator_auth(
+    conn: sqlite3.Connection, business_id: str, peer_uid: int
+) -> dict[str, str]:
+    """How each unrevoked operator bound to *peer_uid* is authenticated: ``"os"`` or
+    ``"passphrase"`` (only that uid's own operators; nothing for any other peer)."""
+    return {
+        r["actor"]: "os" if r["os_auth"] else "passphrase"
+        for r in conn.execute(
+            "SELECT actor, os_auth FROM operators"
+            " WHERE business_id=? AND uid=? AND revoked_at IS NULL",
+            (business_id, peer_uid),
+        )
+    }
 
 
 #: Requests still waiting for the operator or for execution, or needing an operator to look.

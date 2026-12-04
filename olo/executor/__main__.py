@@ -3,6 +3,9 @@
     serve <config.json>                         serve the business and operator sockets
     enroll <config.json> <operator> <os user>   enrol an operator, who decides from that OS
                                                 user only; passphrase on stdin
+    enroll <config.json> <operator> <os user> --os-auth
+                                                the same, authenticated by that OS user
+                                                alone: no passphrase is read or kept
 
 Both run as the executor's user (``runuser -u <exec user> -- <launch_argv>``).
 Enrolment opens the executor's own store, which only that user can open: the
@@ -24,7 +27,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     if len(args) == 2 and args[0] == "serve":
         return server.main(args[1:])
-    if len(args) == 4 and args[0] == "enroll":
+    os_auth = args[4:] == ["--os-auth"]
+    if args[:1] == ["enroll"] and (len(args) == 4 or os_auth):
         cfg = server.Config.load(Path(args[1]))
         uid = pwd.getpwnam(args[3]).pw_uid
         if uid not in cfg.operator_uids:
@@ -34,13 +38,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             return 2
         conn = store.connect(cfg.store)
+        passphrase = "" if os_auth else sys.stdin.readline().rstrip("\n")
         store.enroll(
-            conn, cfg.business_id, args[2], sys.stdin.readline().rstrip("\n"), uid=uid
+            conn, cfg.business_id, args[2], passphrase, uid=uid, os_auth=os_auth
         )
         conn.close()
+        how = ", authenticated by that OS user alone" if os_auth else ""
         print(
             f"olo executor: operator {args[2]} enrolled for {cfg.business_id},"
-            f" deciding as {args[3]}"
+            f" deciding as {args[3]}{how}"
         )
         return 0
     print(__doc__, file=sys.stderr)

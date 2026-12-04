@@ -21,8 +21,9 @@ executor's group, never writable by it or its clients).  The recipient,
 customer, Gmail thread and fingerprint of a proposal, the context an
 operator reviews, and the fingerprint rechecked at approval and immediately
 before execution all come from that read, never from a client.  The
-operator's passphrase is checked against the executor's own verifier, the
-approval names the exact action hash and expires, and each request executes
+operator's passphrase is checked against the executor's own verifier (an
+operator enrolled to be authenticated by its OS user has none: the peer uid
+alone), the approval names the exact action hash and expires, and each request executes
 at most once.  A client's word about the ledger or an approval counts for
 nothing.
 """
@@ -1390,6 +1391,10 @@ class Executor:
             "remote": self._remote(row),
             **self._earlier_view(action["commitment_id"], row["basis"], req.request_id),
             **self._evidence(row),
+            # How this peer's own operators decide, so olo-operator asks for the right thing.
+            "operator_auth": store.operator_auth(
+                self.db, self.cfg.business_id, peer_uid
+            ),
         }
 
     def _evidence(self, row: sqlite3.Row) -> dict[str, Any]:

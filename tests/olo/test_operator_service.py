@@ -241,6 +241,52 @@ def test_the_operator_reconciles_an_undetermined_request_with_the_installed_comm
     no_passphrase_anywhere(rig, out, status)
 
 
+def test_an_operator_authenticated_by_its_login_approves_by_typing_the_word_on_a_terminal(
+    rig: Rig, biz: Business
+) -> None:
+    """``enroll --os-auth``: no passphrase is asked or kept; the decision is still typed by a
+    person on a terminal, as the operator's own user, and nothing else changes."""
+    from olo.executor import install
+
+    enrolled = run(
+        [
+            *setpriv(biz.exe),
+            *install.launch_argv(
+                biz.root,
+                "enroll",
+                str(biz.cfg),
+                "solo",
+                biz.operator.pw_name,
+                "--os-auth",
+            ),
+        ],
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        input="",
+    )
+    assert enrolled.returncode == 0, enrolled.stderr
+    assert "authenticated by that OS user alone" in enrolled.stdout
+    rid = agent_proposes(rig)["request_id"]
+    confirm = b"to confirm as operator solo"
+
+    piped = rig.operator_piped("approve", rid, "--operator", "solo", stdin="approve\n")
+    assert piped.returncode == 1 and "NO TERMINAL" in piped.stderr
+    rc, out = rig.operator(
+        "approve", rid, "--operator", "solo", answer="yes", prompt=confirm
+    )
+    assert rc == 1 and "NOT CONFIRMED" in out and "Passphrase" not in out, out
+    rc, status = rig.operator("status", rid)
+    assert "state proposed" in status
+    assert not (biz.root / "state" / "outbox" / f"{rid}.json").exists()
+
+    rc, out = rig.operator(
+        "approve", rid, "--operator", "solo", answer="approve", prompt=confirm
+    )
+    assert rc == 0 and f"Draft created (not sent): local:{rid}" in out, out
+    assert "Passphrase" not in out
+    rc, status = rig.operator("status", rid)
+    assert "state executed" in status and "approved by: solo" in status, status
+
+
 # ── The business agent's user cannot take the executor down or hold up the operator ──────────
 
 

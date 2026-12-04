@@ -103,6 +103,10 @@ def test_an_operator_enrolled_before_binding_must_be_enrolled_again(tmp_path) ->
             "    uid         INTEGER,   -- the one OS user who may decide as this operator"
             " (NULL: re-enrol)\n",
             "",
+        ).replace(
+            "    os_auth     INTEGER NOT NULL DEFAULT 0,"
+            "  -- 1: the OS user is the credential, no passphrase\n",
+            "",
         )
     )
     old.execute("INSERT INTO operators VALUES ('acme','ops',x'00',x'00',1,'t',NULL)")
@@ -111,6 +115,90 @@ def test_an_operator_enrolled_before_binding_must_be_enrolled_again(tmp_path) ->
     conn = store.connect(path)
     assert conn.execute("SELECT uid FROM operators").fetchone()[0] is None
     assert not store.verify_operator(conn, "acme", "ops", PASS, peer_uid=OPERATOR)
+
+
+# ── an operator authenticated by its OS user alone (enroll --os-auth) ────────────────────────
+
+
+def _solo(world: World) -> None:
+    """Operator ``solo``, enrolled with no passphrase, bound to EVE's OS user."""
+    store.enroll(world.ex.db, BIZ, "solo", "", uid=EVE, os_auth=True)
+
+
+def test_an_operator_authenticated_by_its_os_user_decides_from_that_uid_alone(
+    world: World,
+) -> None:
+    _solo(world)
+    p = world.propose()
+    rid, digest = p["request_id"], p["action_hash"]
+    assert _approve(world, rid, digest, "solo", "", OPERATOR)["code"] == "denied"
+    assert _approve(world, rid, digest, "solo", "", AGENT)["code"] == "not_permitted"
+    assert _approve(world, rid, digest, "solo", EVE_PASS, EVE)["code"] == "denied"
+    assert world.status(rid)["state"] == "proposed"
+    assert _approve(world, rid, digest, "solo", "", EVE)["ok"]
+    assert world.status(rid)["approved_by"] == "solo"
+
+
+def test_a_passphrase_operator_is_never_approved_without_its_passphrase(
+    world: World,
+) -> None:
+    _solo(world)  # another operator on the same OS user changes nothing for eve
+    p = world.propose()
+    for name, uid in (("ops", OPERATOR), ("eve", EVE)):
+        assert (
+            _approve(world, p["request_id"], p["action_hash"], name, "", uid)["code"]
+            == "denied"
+        )
+    assert world.status(p["request_id"])["state"] == "proposed"
+
+
+def test_each_peer_is_told_only_how_its_own_operators_decide(world: World) -> None:
+    _solo(world)
+    rid = world.propose()["request_id"]
+    asked = {
+        uid: world.call({"op": "status", "request_id": rid}, uid)["operator_auth"]
+        for uid in (EVE, OPERATOR, AGENT)
+    }
+    assert asked == {
+        EVE: {"eve": "passphrase", "solo": "os"},
+        OPERATOR: {"ops": "passphrase"},
+        AGENT: {},
+    }
+
+
+def test_an_operator_authenticated_by_its_os_user_is_enrolled_without_a_secret(
+    world: World,
+) -> None:
+    with pytest.raises(ValueError):
+        store.enroll(world.ex.db, BIZ, "solo", EVE_PASS, uid=EVE, os_auth=True)
+    _solo(world)
+    row = world.ex.db.execute(
+        "SELECT salt, key_hash, os_auth FROM operators WHERE actor='solo'"
+    ).fetchone()
+    assert (row["salt"], row["key_hash"], row["os_auth"]) == (b"", b"", 1)
+
+
+def test_a_store_from_before_os_authentication_keeps_its_operators_on_passphrases(
+    tmp_path,
+) -> None:
+    path = tmp_path / "exec.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        store._DDL.replace(
+            "    os_auth     INTEGER NOT NULL DEFAULT 0,"
+            "  -- 1: the OS user is the credential, no passphrase\n",
+            "",
+        )
+    )
+    old.execute(
+        "INSERT INTO operators VALUES ('acme','ops',x'00',x'00',1,'t',NULL,?)",
+        (OPERATOR,),
+    )
+    old.commit()
+    old.close()
+    conn = store.connect(path)
+    assert conn.execute("SELECT os_auth FROM operators").fetchone()[0] == 0
+    assert not store.verify_operator(conn, "acme", "ops", "", peer_uid=OPERATOR)
 
 
 # ── reconciliation_required: settled only by what the outbox verifies ──────────────────────
