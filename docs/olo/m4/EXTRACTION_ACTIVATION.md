@@ -1,12 +1,15 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-04 22:10 UTC: applied; drain stopped for operator review of a business-sent delivery confirmation (§7.3).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
+**Status, 2026-12-04 22:51 UTC: applied and drained; the scheduler runs normally (§7.4).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
-The first two drain attempts stopped on lifecycle faults (§7.1). Hindsight now runs as its own systemd unit, and a Windows logon task keeps the distro up (§7.2). Five more runs then went cleanly until two emails about order 4471 were extracted as a `commit` without a date and were rejected (§7.3). The timer is disabled.
+How the drain went:
+- **Lifecycle faults:** the first two attempts stopped on them (§7.1). Hindsight now runs as its own systemd unit, and a Windows logon task keeps the distro up (§7.2).
+- **Order 4471:** two emails were rejected for lacking a date (§7.3). The operator kept them as outstanding review items and resumed.
+- **The rest:** the last 4 candidates found no commitment.
 
 Totals:
-- 35 calls and 16,967 tokens.
-- 4 candidates still pending.
+- 39 calls and 18,881 tokens.
+- No candidate pending.
 - No commitment or version written.
 
 Key rotation is open (§8). Nothing changed in the provider, scopes, executor settings, approval model or extraction code.
@@ -284,6 +287,43 @@ Unchanged:
 No Gmail or Calendar write was made, and no autonomous action was taken.
 
 **Operator decision needed.** Whether order 4471 has a delivery commitment, and on what date, is the operator's call. The reply's "Friday" relative to 2026-11-27 (a Friday) is ambiguous. The extraction pipeline will not record a commitment without a concrete date, by design. Resuming the timer drains the last 4 candidates. The 2 rejected items stay in the operator queue until resolved.
+
+### 7.4 Drain completed, 22:34–22:51 UTC
+
+The operator ruled that order 4471 is not a blocker:
+- Both signals stay `unresolved` / `rejected`, with their source evidence and operator-review status kept.
+- No date is inferred from "Friday".
+- No commitment is created or changed.
+
+Cap, DeepSeek configuration, schema, health semantics and authority rules are unchanged. The monitor accepted exactly those two signal ids as outstanding operator items, and would stop if either changed or if any other item became rejected or unresolved. All other rules were as in §7.3.
+
+| Time (UTC) | Event |
+|---|---|
+| 22:34:03 | Timer re-enabled |
+| 22:35:10 | Gmail: **4 calls, 1,914 tokens. The last 4 candidates (received, 2026-11-27) found no commitment.** Pending 4 → 0. The job reported ok, and the commitment stage ok |
+| 22:35:08 | Calendar exited 1: "2 new item(s) need an operator (2 in total)". The operator queue is shared by both sources. Calendar's previous run (17:02 local) came before the 4471 rejections (17:10), so this was Calendar's first sight of the same two items. The monitor had accepted them on Gmail's operator stage only, so it disabled the timer at 22:35:16 |
+| 22:35:57 | Timer re-enabled as the operator directed (known items, not a new failure). The monitor now accepted them on either source's operator stage, and required a fresh successful Calendar run |
+| 22:41, 22:46, 22:51 | Gmail ok, 0 calls, nothing pending |
+| 22:50:10 | Calendar ok (the items no longer count as new) |
+
+**Final state, 22:51 UTC.**
+
+| Item | Value |
+|---|---|
+| Gmail emails, identity-resolved | 37 `no_commitment` (35 received, 2 business-sent). 2 `rejected`, the 4471 exchange, held for operator review. **0 pending** |
+| Identity-unresolved emails | 11, unchanged (not extraction candidates) |
+| Model usage since activation | 39 calls, 18,881 tokens (10 before §7.3, 25 in §7.3, 4 here). At most $0.023 with every token priced as output; about $0.008 expected |
+| Ledger | Integrity ok. Commitments and versions identical to the snapshot before activation. Projection 172 confirmed. Checkpoints kept |
+| Jobs | `olo-gmail-livetest` ok (17:51 local). `olo-gcal-livetest` ok (17:50). `olo-hindsight-accept` paused (the unit supervises). No traceback or `olo-boot:` line in the scheduler journal |
+| Health | Ingest, identity, commitment and projection ok for both sources. Both operator stages `degraded` by the two outstanding 4471 review items (`ledger_unresolved: 2`). That is by design, and it stays until the operator resolves them |
+| Hindsight | `olo-hindsight-olo_hs` active with 0 unit restarts. One server (pid 504, up since the 21:42 boot test), healthy. Reconcile ok: 172 confirmed, 0 missing, drifted or unexpected |
+| Scheduler | Timer enabled and running. Keep-alive task running |
+
+Unchanged:
+- Google scopes, `draft_writer: local` and the Calendar permissions.
+- Approvals, executor isolation and the extraction cap.
+
+No Gmail or Calendar write was made, and no autonomous action was taken. Key rotation (§8) remains open.
 
 ## 8. Open item: rotate the DeepSeek key
 
