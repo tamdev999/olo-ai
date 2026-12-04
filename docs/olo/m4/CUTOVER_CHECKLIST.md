@@ -236,7 +236,7 @@ Authorized by the operator: deploy `eaf958b0260d91caeabb95a6252d12db56de1db2` to
 | Who can decide | On the live sockets: `builder` reaches `pending` and the approval check; the agent cannot connect to the operator socket and its approval on its own socket is `not_permitted`; the executor's identity and root are `peer_refused`; `olo_hs` cannot connect to either. On a copy of the live store: a decision as `builder` with no passphrase is accepted from uid 1000 only (999, 998, 1001 and 0 refused), and refused from 1000 when a passphrase is sent. These probes left four refusal events in the executor's log |
 | Terminal confirmation | No request exists on the live store, so the prompt was not reached live (a piped `approve` of an unknown request stops at `NO SUCH REQUEST`). The deployed code is the commit whose systemd rig test runs the installed command on a pseudo-terminal: a pipe is `NO TERMINAL`, another word `NOT CONFIRMED`, nothing approved; `approve` typed creates the local draft |
 
-### Proposed, not applied: disable WSL interop
+### Proposed: disable WSL interop (applied in §8)
 
 `/etc/wsl.conf` today holds only `[boot] systemd=true`. Proposed content:
 
@@ -252,3 +252,22 @@ appendWindowsPath=false
 - **Why.** The interop sockets under `/run/WSL` are writable by every Linux user. Interop execution is off today only because no `WSLInterop` binfmt entry is registered under systemd; a WSL update can register it again, and then any identity, the business agent's included, could start Windows programs as the Windows user. Disabling it removes the Linux-to-Windows direction for every identity.
 - **What stays.** `wsl -u root ...` from Windows (the direction this runbook uses), the `/mnt/c` mount, systemd and every Olo unit. No Olo code starts a Windows program. `appendWindowsPath=false` only removes Windows directories from Linux `PATH` (Olo's services already run with `env -i`).
 - **Applying it** needs a WSL restart (`wsl --shutdown`, then any `wsl` command), the operator's decision. Afterwards: `olo-exec-accept` starts by itself; Hindsight stays stopped until `$OWNER $OWN/bin/hermes olo hindsight start` (C8) while C9 is not given. Check `ls /proc/sys/fs/binfmt_misc/` shows no `WSLInterop`, and `/mnt/c/Windows/System32/whoami.exe` fails as each identity.
+
+## 8. WSL interop disabled and the host restarted, 2026-12-04
+
+Authorized by the operator: apply §7's `[interop]` change, restart WSL, verify. A6 is still not given. Raw outputs: `/root/olo-cutover-20261204/interop/` (root-only; `wsl.conf.orig` is the backup, `pre/` and `post/` the baselines).
+
+| Step | Result |
+|---|---|
+| Before | `/etc/wsl.conf` backed up (identical, 0600). No Olo dependency on Linux-to-Windows execution: the only `/mnt/c` mentions in the three trusted trees are two offline benchmark scripts' default read path; no Olo module imports the core code that starts Windows programs (clipboard, terminal and similar interactive features); units, live configuration and shims name none; no process runs from `/mnt`. Even with interop enabled, no identity (root included) could start `whoami.exe`, directly or through `/init` |
+| Applied | `[interop] enabled=false`, `appendWindowsPath=false` appended in one rename; `[boot] systemd=true` bytes unchanged, 0644 `root:root` |
+| Restart | `wsl --shutdown`, then `wsl -u root`. WSL reported its NAT networking setup failed and fell back to VirtioProxy (Windows-side networking, not changed here; Olo uses only loopback) |
+| 1 systemd | PID 1 `systemd`, `is-system-running` = running, no failed unit |
+| 2 Executor | Started by itself at boot: active, enabled, `User=olo-accept-exec`, 0 restarts, no journal error; `op/`, `run/`, `executor.json` modes as in §7; `draft_writer` local, no compose credential |
+| 3 Interop | Sessions get no `WSL_INTEROP` and no Windows `PATH` entries (root session, `builder` login, systemd manager). A `WSLInterop` binfmt entry was present about a minute after boot and gone a minute later; either way it only hands the program to `/init`. With a `builder` WSL session open, every identity (agent, executor, `olo_hs`, `builder`, root) through both `/run/WSL` sockets: 20 of 20 attempts to run `cmd.exe` creating a marker file in Windows failed (`accept4 failed 110`: Windows never connects back), no marker appeared, `whoami.exe` printed nothing. Not explained: one earlier round of four `/init` calls returned exit 0 with no output and could not be reproduced. The `/run/WSL/2_interop` socket stays mode 777 (WSL's own); the refusal happens on the Windows side |
+| 4 Launcher, plugin | The three shims boot through `$OWN/bin/python3`; plugin link `olo_hs` → `$OWN/app/olo/hermes_plugin`; `hermes olo --help` as the owner exit 0; cron jobs defined, no timer or `olo-cron` unit; `olo-operator pending` as `builder` and `hermes olo actions pending` as the agent: 0 open requests |
+| 5 Hindsight | Stopped after the restart (no supervisor while C9 is not given). `hermes olo hindsight start`: healthy in 10 s; reconcile: 133 confirmed of 133, drifted 0, missing 0, unexpected 0 |
+| 6 Baseline | Taken before any probe: the four SQLite stores logically identical, 194 files byte-identical but `agent/logs/agent.log` (the baseline is its exact prefix; the additions are plugin-load lines from two `hermes olo actions pending` runs of these checks), 255 paths' modes and owners identical, outbox unchanged. Since then `exec.db` gained only one `peer_refused` event (the executor identity's probe) |
+| 7 Operator | `builder`: uid 1000, `os_auth` 1, no salt or verifier. On the live sockets `builder` reaches the operator socket only, the agent the business socket only, the executor identity is `peer_refused`, `olo_hs` reaches neither. On a copy of the store, a decision with no passphrase is accepted from uid 1000 only and refused from 1000 with a passphrase. The running code is `eaf958b026` with its terminal gate |
+| Isolation | Agent and executor: every ledger write refused; the agent and `builder` refused the closed paths of §7 |
+| Unchanged | No ingestion run since 2026-11-27, no timer, no OAuth, Gmail, Calendar or mail action |
