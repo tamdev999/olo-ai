@@ -92,7 +92,7 @@ The migration is **in place**. The M3 home keeps its path, because pg0's `instan
 **Code and interpreters**
 - Interpreter: `/root/olo_linux_venv/bin/python`, under `-I -S` only (§7 R2).
 - Source: a root-owned `git clone` of the approved commit, checked by `git rev-parse HEAD`. Never `/mnt/c`.
-- `plugins/olo` points to `/opt/olo/owner/app/olo/hermes_plugin` (§5 step C3).
+- `plugins/olo` points to `/opt/olo/owner/app/olo/hermes_plugin` (§5 step C3). The boot refuses plugin code anyone but root and `olo_hs` could replace (§7 R1).
 - Hindsight: venv `/root/olo_m3_hindsight_venv`, recorded directly with `--hindsight-venv`, no longer through the home's link; model cache `/var/cache/huggingface` (offline).
 
 **Executor configuration** (`executor.json`)
@@ -183,7 +183,7 @@ Code planted in that checkout's plugin and runner leaves a marker if it ever run
 | Phase | Shown |
 |---|---|
 | Backup | Taken before any change; verifies. |
-| The M3 plugin link | **Control:** through the trusted `bin/hermes`, the owner runs the checkout's plugin code. The launcher imports nothing from the checkout, but Hermes loads plugins from the home, and M3's link points into `/mnt/c`. |
+| The M3 plugin link | **Refused.** Hermes loads plugins from the home, and M3's link points into the writable checkout. The installed `bin/hermes` refuses to read the plugin there (`olo-boot: refusing to run untrusted code`, naming the checkout), and none of the checkout's code runs. On the baseline `b1a1e00a07`, before the boot judged plugins, the owner ran the checkout's plugin here (§8). |
 | Re-point, scrub, share | Sharing is refused before the scrub, and nothing moves. With the link re-pointed, `hermes olo status` scrubs without running checkout code, and sharing succeeds. The legacy tables are gone, `operators.db` is 0600 in a 0700 directory, and the ledger is 2750/0640. Every authoritative table is identical. The agent's user cannot open the credential directory. |
 | Executor | `gmail.account` equals the credential's account and `gmail.source` the ingestion source. `draft_writer` is local; no compose credential. Operator enrolled; service started; agent linked. |
 | Draft and duplicate | The agent (real `AIAgent`, scripted loopback model) recalls Hindsight and proposes. The operator approves on a pseudo-terminal, giving one local draft. The same ledger state is refused `draft_exists`, before and after a `SIGKILL` and systemd restart; still one draft. |
@@ -209,6 +209,7 @@ The aim was to prove the migration on the real ledger, pg0 and shims without tou
 | Check | Result |
 |---|---|
 | Backup (`/root/olo_linux_venv/bin/python -I -S`) | 3 databases `ok`, nothing held open, 3,065 entries, 154 MB. **First run: verify failed on 22 empty directories**, among them pg0's `pg_tblspc`, `pg_notify` and `pg_wal/archive_status`. The tool now creates every directory, with a regression test proven red without it. |
+| Plugin boundary on M3's real link | Re-run on the guarded boot. The copy's `plugins/olo` still links into the real `/mnt/c` checkout. The installed `bin/hermes olo --help`, as the owner, exits 2 with `olo-boot: refusing to run untrusted code` naming `/mnt/c`. Re-pointed to the install: exit 0, no refusal. |
 | Share before scrub | Refused; nothing moved. |
 | Scrub and share | Owner's `status` exit 0. Integrity ok, schema 5. The legacy tables were dropped, and every other table kept. All 13 authoritative tables are identical (digests of every row). Modes 2750 / 0640 / 0600. |
 | Mailbox | Ingestion sources `gmail_livetest` and `gcal_livetest`. `gmail.account` equals the credential's account. `draft_writer` local, no compose credential. 39 of 40 received mails pass the executor's addressing check. |
@@ -217,7 +218,7 @@ The aim was to prove the migration on the real ledger, pg0 and shims without tou
 | Agent recall | The agent's own `olo_customer_context` for all 3 customers: identity `verified`, memory `ok` (14 memories for one). |
 | Drafts on real data | Not exercised: the ledger holds no pending request. Proposals need one, and none was fabricated. Covered by §4.1. |
 | Boundaries | Agent and executor: 6 write paths refused, read ok. Agent: `PermissionError` on the executor's state, operator directory and configuration, and on the owner's home. |
-| Shims | Without `--force`: refused. With M3's exact options and `--force`, and a non-secret placeholder credential under the alias (the real one was not copied): all three shims now name the install and not `/mnt/c`. Jobs `olo-gmail-livetest`, `olo-gcal-livetest` and `olo-hindsight-accept` pin the trusted interpreter. Not run: no grant on the copy, no network. |
+| Shims | Without `--force`: refused. With M3's exact options and `--force`, and a non-secret placeholder credential under the alias (the real one was not copied): all three shims now name the install and not `/mnt/c`. Jobs `olo-gmail-livetest`, `olo-gcal-livetest` and `olo-hindsight-accept` pin the trusted interpreter. All three shims pass the boot's code check as the owner. Not run: no grant on the copy, no network. |
 | Rollback | Restore exit 0. Every authoritative table and the table set equal M3's, owned by `olo_hs`. |
 | Afterwards | Work directory and units gone. **The M3 home's fingerprint is unchanged.** |
 
@@ -240,6 +241,14 @@ Commands run as root unless stated. `SRC` is the verified source, `OWN=/opt/olo/
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH=$SRC /root/olo_linux_venv/bin/python
 ```
 
+`OWNER` stands for the ledger owner's environment:
+
+```
+runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin
+```
+
+Every command through `$OWN/bin/hermes` or `$OWN/bin/python3` runs under `OWNER`. Run as root, or without `HERMES_HOME`, it would serve root's own Hermes home and its plugins instead of `$H`.
+
 **IRREVERSIBLE** marks a step that changes something only the backup can undo.
 
 ### Preflight (no change)
@@ -255,7 +264,7 @@ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH=$SRC /root/olo_linux_venv/b
 
   Also confirm that no other machine uses the `livetest` grant (A).
 - **P3** Clone the approved commit as root and check it: `git clone <origin> /opt/olo/src-<sha>`, then `git -C ... checkout <sha>`. `git rev-parse HEAD` must equal the approved SHA and `git status --porcelain` must be empty.
-- **P4** Run the rehearsal from that clone: `scripts/run_tests.sh tests/olo/test_migration_rehearsal.py tests/olo/test_migration_backup.py`. All must pass.
+- **P4** Run the rehearsal and the trusted-runtime tests from that clone: `scripts/run_tests.sh tests/olo/test_migration_rehearsal.py tests/olo/test_migration_backup.py tests/olo/test_trusted_runtime.py`. All must pass. They run in disposable homes and users; none touches `$H`.
 - **P5** Back up: `/root/olo_linux_venv/bin/python -I -S $SRC/scripts/olo/m4/migration_backup.py backup $H /var/backups/olo/m3-accept-<date>`.
   - Exit 0 is required. Exit 3 means a process held a database: abort.
   - Then run `verify`.
@@ -268,26 +277,40 @@ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH=$SRC /root/olo_linux_venv/b
   - `groupadd --system olo-accept-ledger`, then add both users to it;
   - `groupadd --system olo-accept-ops`, then add each operator login to it.
 - **S2** `mkdir -p /var/lib/olo/accept /opt/olo`, owned by root, mode 0755.
-- **S3** Install the owner's code: `PY -c 'from olo.executor import install; install.install_app(Path("/opt/olo/owner"), source=Path("$SRC"))'`. Refused if the source or interpreter could be changed by anyone but root.
+- **S3** Install the owner's code: `PY -c 'from olo.executor import install; install.install_app(Path("/opt/olo/owner"), source=Path("$SRC"))'`. Refused if the source or interpreter could be changed by anyone but root. Installing runs nothing from any Hermes home.
+- **S4** Prove that the installed launcher enforces the plugin boundary, on a scratch home (`$H` untouched). The writable copy is the approved plugin itself, so even a launcher without the check would run nothing untrusted:
+
+  ```
+  T=$(mktemp -d /var/tmp/olo-boundary-XXXXXX); chmod 0755 $T
+  mkdir -p $T/home/plugins $T/writable
+  cp -r $OWN/app/olo/hermes_plugin $T/writable/
+  chown -R nobody:nogroup $T/writable; chmod -R a+rwX $T/writable
+  ln -s $T/writable/hermes_plugin $T/home/plugins/olo
+  printf 'plugins:\n  enabled: [olo]\n' > $T/home/config.yaml
+  chown -R olo_hs:olo_hs $T/home; chmod 0700 $T/home
+  runuser -u olo_hs -- env -i HOME=$T/home HERMES_HOME=$T/home PATH=/usr/bin:/bin $OWN/bin/hermes olo --help
+  ```
+
+  It must exit non-zero, and its error output must hold `olo-boot: refusing to run untrusted code` naming `$T/writable`. Then `ln -sfn $OWN/app/olo/hermes_plugin $T/home/plugins/olo` and `chown -h olo_hs:olo_hs $T/home/plugins/olo`. The same command must now exit 0 with no `olo-boot:` line. Then `rm -rf $T`.
 
 ### Cutover
 
 - **C1** Confirm P2 again. From here until C9, nothing may run the M3 shims.
 - **C2** Hindsight stays stopped; it is started again at C8.
-- **C3** Re-point the plugin link. This must come before any command through `$OWN/bin/hermes`, because with M3's link the owner runs checkout code (§4.1):
+- **C3** Re-point the plugin link. No step before this one runs anything through `$OWN/bin/hermes` against `$H`. With M3's link into `/mnt/c`, the launcher refuses the Olo plugin (§4.1, §7 R1), so `olo` commands are missing until the link is re-pointed:
 
   ```
   ln -sfn $OWN/app/olo/hermes_plugin $H/plugins/olo
   chown -h olo_hs:olo_hs $H/plugins/olo
   ```
 
-  Check that `readlink -f $H/plugins/olo` is under `$OWN/`.
-- **C4** **IRREVERSIBLE.** The scrub: `runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin $OWN/bin/hermes olo status`. It drops the two empty legacy tables, rewrites `olo.db` and truncates its log. Exit 0 is required.
+  Check that `readlink -f $H/plugins/olo` is under `$OWN/`. Then `OWNER $OWN/bin/hermes olo --help` must exit 0 with no `olo-boot:` line. This shows the home's plugin passes the boot's check before C4 changes anything (`--help` opens no ledger).
+- **C4** **IRREVERSIBLE.** The scrub: `OWNER $OWN/bin/hermes olo status`. It drops the two empty legacy tables, rewrites `olo.db` and truncates its log. Exit 0 is required.
 - **C5** Share the ledger: `install.share_ledger(Path("$H"), Path("$V/ledger"), owner="olo_hs", group="olo-accept-ledger")`. Check:
   - `$H/olo` is a link to `$V/ledger`;
   - the ledger is 2750 and `olo.db*` are 0640;
   - `$V/ledger/credentials` is 0700 and owned by `olo_hs`.
-- **C6** Rewrite the shims from the install. As `olo_hs`, through `$OWN/bin/hermes`, run `olo setup` once per source, with M3's exact options (read them from the old shims' `_r.main([...])` before overwriting; the backup keeps them) and the two Hindsight options:
+- **C6** Rewrite the shims from the install. Run `OWNER $OWN/bin/hermes olo setup` once per source, with M3's exact options (read them from the old shims' `_r.main([...])` before overwriting; the backup keeps them) and the two Hindsight options:
 
   ```
   olo setup --source gmail --option account=livetest <M3's S5 options> \
@@ -298,14 +321,14 @@ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH=$SRC /root/olo_linux_venv/b
       --hindsight-hf-home /var/cache/huggingface --schedule --force
   ```
 
-  Then `$OWN/bin/python3 -c 'from cron.jobs import list_jobs; ...'` must list the three jobs, each with interpreter `$OWN/bin/python3`, and `grep -L /mnt/c $H/scripts/*.py` must list all three shims. The jobs exist but nothing runs them until C9.
+  Then `OWNER $OWN/bin/python3 -c 'from cron.jobs import list_jobs; ...'` must list the three jobs, each with interpreter `$OWN/bin/python3`, and `grep -L /mnt/c $H/scripts/*.py` must list all three shims. Each shim must pass the boot's check: `OWNER $OWN/bin/python3 -c 'import sys; open(sys.argv[1], "rb").close()' <shim>` exits 0. The jobs exist but nothing runs them until C9.
 - **C7** Provision the executor and add its units:
   - `install.provision(Path("$V/exec"), "accept", exec_user="olo-accept-exec", agent_user="olo-accept-agent", operator_users=[...], operator_group="olo-accept-ops", ledger=Path("$V/ledger/olo.db"), outbox=True, source=Path("$SRC"), mailbox=(<the credential's email_address>, "gmail_livetest"))`. Read the account in the same Python process from `$V/ledger/credentials/google/livetest.json`; never type or print it.
   - Write `install.systemd_unit(...)` to `/etc/systemd/system/olo-exec-accept.service`, then `systemctl enable --now olo-exec-accept`.
   - Enrol each operator with a new passphrase (ACTION_BOUNDARY §6 step 6).
   - Set up the agent's home, `hermes olo link-ledger` and `actions connect` (§6 step 7).
-- **C8** Start Hindsight as `olo_hs`: `$OWN/bin/hermes olo hindsight start`. `status` must probe `healthy`, and `reconcile` must show 133 confirmed with 0 missing and 0 drifted (or the counts at P5).
-- **C9** **The point of no clean rollback.** Install the scheduler units (`install.scheduler_units(...)`) to `/etc/systemd/system/`. Only on the operator's go-ahead, run `systemctl enable --now olo-cron-olo_hs.timer`. Live ingestion with the existing read grant resumes, as in M3; no scope changes.
+- **C8** Start Hindsight: `OWNER $OWN/bin/hermes olo hindsight start`. `status` must probe `healthy`, and `reconcile` must show 133 confirmed with 0 missing and 0 drifted (or the counts at P5).
+- **C9** **The point of no clean rollback.** Install the scheduler units (`install.scheduler_units(...)`) to `/etc/systemd/system/`. Only on the operator's explicit go-ahead, given after S4, C3 and C6's boundary checks passed, run `systemctl enable --now olo-cron-olo_hs.timer`. Live ingestion with the existing read grant resumes, as in M3; no scope changes.
 
 ### Validation (after C7, again after C9)
 
@@ -318,16 +341,16 @@ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH=$SRC /root/olo_linux_venv/b
   - no new run failed;
   - the projection has no new failures;
   - `hermes olo hindsight status` probes `healthy`.
-- **V5** `journalctl -u olo-cron-olo_hs -u olo-exec-accept` shows no traceback, and no process runs anything from `/mnt/c`: `grep -l /mnt/c /proc/*/maps` and `ls -l /proc/*/cwd` for Olo processes.
+- **V5** `journalctl -u olo-cron-olo_hs -u olo-exec-accept` shows no traceback and no `olo-boot: refusing to run untrusted code` line. No process runs anything from `/mnt/c`: check `grep -l /mnt/c /proc/*/maps` and `ls -l /proc/*/cwd` for Olo processes.
 - **V6** After the rollback window the operator chooses (suggested: 14 days), delete the backup (it holds the refresh token).
 
 ### Rollback
 
 Before C9, rollback is lossless. After C9, see the boundary in §3.
 
-1. `systemctl disable --now olo-cron-olo_hs.timer olo-exec-accept`, then `$OWN/bin/hermes olo hindsight stop` as `olo_hs`.
+1. `systemctl disable --now olo-cron-olo_hs.timer olo-exec-accept`, then `OWNER $OWN/bin/hermes olo hindsight stop`.
 2. `mv $H $H.migrated-<date>` and `mv $V/ledger $V/ledger.migrated-<date>`. Both are kept for reconciliation; nothing is deleted.
-3. `restore /var/backups/olo/m3-accept-<date> $H`. It must report `ok` with no problems. The M3 home is back exactly, with M3's plugin link and shims, owned by `olo_hs`.
+3. `restore /var/backups/olo/m3-accept-<date> $H`. It must report `ok` with no problems. The M3 home is back exactly, with M3's plugin link and shims, owned by `olo_hs`. With that link, `$OWN/bin/hermes` refuses the home's Olo plugin again; M3's own runtime does not use the boot.
 4. Leave the new users, `/opt/olo` and `$V/exec` in place but stopped. They hold no M3 state.
 5. A later retry starts again at P2, with a new backup.
 
@@ -335,10 +358,12 @@ Before C9, rollback is lossless. After C9, see the boundary in §3.
 
 - Any P2 check is non-empty, or the P4 rehearsal fails.
 - The backup exits non-zero, or `verify` or the P6 restore reports a problem.
-- After C3, `readlink -f $H/plugins/olo` is not under `$OWN/`.
+- In S4, the launcher loads the plugin from the writable copy, or does not load it from `$OWN`. The install does not enforce the boundary: do not start the cutover.
+- After C3, `readlink -f $H/plugins/olo` is not under `$OWN/`, or `OWNER $OWN/bin/hermes olo --help` fails or prints an `olo-boot:` line.
+- Any trusted command, at any step, prints `olo-boot: refusing to run untrusted code`. Never loosen the owner or mode it names to get past it, and never point a plugin back at `/mnt/c`. Find out what made the path writable.
 - C4 exits non-zero, or reports the ledger busy (the move resumes on the next run, but nothing may share it before it completes).
 - C5 is refused, or modes differ from §2.
-- After C6, any shim still names `/mnt/c`, or any job's interpreter is not `$OWN/bin/python3`.
+- After C6, any shim still names `/mnt/c` or fails the boot's check, or any job's interpreter is not `$OWN/bin/python3`.
 - Any V1 or V2 write succeeds, or any listed path is readable by the agent.
 - In C8, Hindsight does not probe `healthy` within 5 minutes, or `reconcile` shows missing or drifted documents.
 - After C9, an ingestion run fails with an authorization error. Do not reconnect or refresh the grant; that is the operator's decision.
@@ -358,12 +383,13 @@ Before C9, rollback is lossless. After C9, see the boundary in §3.
 | Google grants | Read-only scopes unchanged. The grant stays with the ledger owner; there is no compose grant and no new consent. |
 | Shims and jobs | M3's options are kept. Shims and jobs move to the install and its interpreter. |
 | Agent profile | Restricted as in M3: re-applied by `setup`, which offers only `olo_customer_context` until the executor is connected. |
+| Plugin and shim code paths | After C3 the home's plugin, and after C6 the three shims, pass the boot's code check on the real copy. Before C3, M3's link is refused (§4.2). |
 
 ## 7. Risks and recommendation
 
 | # | Risk | Mitigation | Residual |
 |---|---|---|---|
-| R1 | **The profile's plugin directory is not checked by the trusted boot.** The owner's `bin/hermes` loads whatever `plugins/olo` points at; M3's points into `/mnt/c` (§4.1 control). | C3 re-points it before any trusted run, and the abort condition checks it. The home is 0700 and the owner's, so only the owner or root can change the link afterwards. | A future link back to a writable place would not be refused. A guard in `olo-boot.py` (refuse plugins resolving outside root-owned, non-writable paths) is a recommended follow-up. It changes audited boot code, so it is not made here. |
+| R1 | **A Hermes home can point the trusted launcher at plugin code others can write.** M3's `plugins/olo` points into `/mnt/c`. On the baseline, the owner's `bin/hermes` ran the checkout's plugin through it (§4.1, §8.1). | **Enforced by the boot.** Before any entry runs, `olo-boot.py` installs an audit hook (`boot._guard_code`). It refuses to read a Python source, bytecode or extension module, or a plugin manifest, that anyone but root and the running identity could replace. It judges every component and every symbolic link on the path, nested links included. Proven through the real launcher: direct, chained and nested links into a writable directory are refused, and the install's link and the owner's own plugin load (`test_trusted_runtime`). M3's real `/mnt/c` link is refused on the copy (§4.2). S4 checks the installed launcher before cutover; C3 and the abort conditions check the home. | The owner and root stay trusted: code the owner puts in its own 0700 home runs. The check covers what Python reads to run. A command a plugin starts as a subprocess (for example a portable plugin's MCP server) is judged only by that command's own launcher. Data a trusted plugin reads (templates, skill text) is not judged. The business agent is outside this policy by design. |
 | R2 | The trusted interpreter is a development venv (`/root/olo_linux_venv`) with an editable `hermes_agent` mapping and one world-writable `.lock` file. | `-I -S` never runs its `.pth` files. Boot checks the interpreter, the site directories and their ancestors (ACTION_BOUNDARY §1, §5). | Accepted, as in the audited design. A dedicated root-owned venv is cleaner and can replace it at any upgrade. |
 | R3 | The scrub (C4) is irreversible. | The tables are empty. Backup and restore are tested on the real copy. | None beyond restoring from backup. |
 | R4 | Rollback after C9 loses post-cutover records. | The boundary is documented. Gmail and Calendar re-ingest from the restored checkpoints. Outbox records stay in the executor's directory. | Manual reconciliation of drafts approved after cutover. |
@@ -379,9 +405,27 @@ Before C9, rollback is lossless. After C9, see the boundary in §3.
 - the rollback window is chosen;
 - C9 is a separate, explicit go-ahead.
 
-Nothing found blocks the migration. R1's follow-up guard is recommended before any future change that could repoint plugins, and does not block. **No live step has been run. The next decision is the operator's.**
+Nothing found blocks the migration. R1 is now enforced by the boot, and S4 and C3 check it. **No live step has been run. The next decision is the operator's.**
 
 ## 8. Acceptance evidence
+
+### 8.1 Pre-cutover hardening: the plugin boundary
+
+The rehearsal's control (§4.1, on `b1a1e00a07`) showed the owner's trusted launcher running the checkout's plugin through M3's link. The boot now judges plugin code (§7 R1). All runs used `b1a1e00a07` with this change applied, in a root-owned clone on the WSL host, offline.
+
+| Evidence | Result |
+|---|---|
+| Through the real launcher (`test_trusted_runtime`, `test_migration_rehearsal`), red on the base boot, green with the guard | With `boot.py` as on `b1a1e00a07`, five cases ran the attacker's code as the owner. `plugins/olo` linked into the writable checkout, directly and through a link of the owner's own: the checkout's plugin ran. A `.py` linked below an owner plugin: the helper ran. An extension module linked the same way: it loaded. The rehearsal's M3 link: the checkout's plugin ran. With the guard, all five run nothing and name the refused path; the install's link and the owner's own plugin still load. The business agent's own Hermes still loads its plugin from the writable checkout: green on both. |
+| Real-data dry run (§4.2), re-run on the guarded boot | M3's real `/mnt/c` link refused (exit 2, names `/mnt/c`), re-pointed link loads, and every other check as in §4.2. The three new shims pass the boot's check. The M3 home's fingerprint is unchanged. |
+| S4, executed as written | With a disposable owner and install: the writable copy is refused (exit 2, names it); the install's link loads (exit 0, no `olo-boot:` line). Nothing left behind. |
+| Full `tests/olo` suite, retries off | 127 files: **2,357 passed, 0 failed, 2 skipped** (the same pre-existing skips). The 5 new tests pass; F1 to F3, the scheduler (`test_installed_schedule`), release pinning and the local outbox tests are unchanged and pass. An earlier run, made while another test run shared the host, failed `live_seed/test_mode_b_acceptance.py::test_b1` once. That file passes alone 3 times with this change and on the bare baseline, and in the clean run. |
+| `test_migration_rehearsal.py` | 8 passed, 3 consecutive runs. |
+| Ownership tests as `nobody` | 72 passed. `test_trusted_runtime` skips without root, by design. |
+| Static checks | ruff `check` and `format --check` clean on the changed Python files. `scripts/check` output is identical to the baseline's (0 differing lines; the same pre-existing failures). Core diff 0 files. The secret and personal-data scan of the diff (patterns as in §8.2) finds nothing. |
+
+ACTION_BOUNDARY.md's audit history is unchanged. Its §1 host facts describe the check, a status line points here, and §6 step 2 says what M3's link now does.
+
+### 8.2 Migration preparation
 
 All runs used the baseline `21e68a9639` with this change applied, in a root-owned clone on the WSL host, offline: a private network namespace with loopback only.
 

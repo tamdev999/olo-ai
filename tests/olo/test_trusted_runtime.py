@@ -10,9 +10,9 @@ interpreter's environment holds what an administrator's tooling can leave in a s
 - an import-hook ``.pth`` whose finder resolves a module from the writable checkout (named
   without ``__editable__``, which the old isolation filtered on).
 
-The attacker plants ``sitecustomize.py``, ``usercustomize.py`` and a ``json.py`` in its
-directory, a module the import hook serves from the checkout, and code in the checkout's own
-``olo`` package.  Each payload, if it ever runs, writes a marker naming itself and the uid that
+The attacker plants ``sitecustomize.py``, ``usercustomize.py``, a ``json.py`` and a plugin
+helper in its directory, a module the import hook serves from the checkout, and code in the
+checkout's own ``olo`` package and Olo plugin (which a Hermes home can link to, as M3's did).  Each payload, if it ever runs, writes a marker naming itself and the uid that
 ran it.
 
 The same paths are exercised both ways: the interpreter as the old installer and cron job ran
@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 import pytest
 
@@ -89,9 +89,11 @@ class Box:
         (self.checkout / "olo_attacker_probe.py").write_text(self.payload("finder"))
         runner = self.checkout / "olo" / "runner.py"
         runner.write_text(self.payload("checkout_olo") + runner.read_text())
+        plugin = self.checkout / "olo" / "hermes_plugin" / "__init__.py"
+        plugin.write_text(plugin.read_text() + self.payload("checkout_plugin"))
         self.evil = base / "evil"
         self.evil.mkdir()
-        for name in ("sitecustomize", "usercustomize", "json"):
+        for name in ("sitecustomize", "usercustomize", "json", "helper"):
             (self.evil / f"{name}.py").write_text(self.payload(name))
         for root in (self.checkout, self.evil):
             for p in [root, *root.rglob("*")]:
@@ -136,19 +138,23 @@ class Box:
     def payload(self, name: str) -> str:
         return PAYLOAD.format(marks=str(self.marks), name=name)
 
-    def env(self) -> dict[str, str]:
+    def env(self, home: Optional[Path] = None) -> dict[str, str]:
         """The ledger owner's environment, with PYTHONPATH pointing at the attacker."""
         return {
             "PATH": "/usr/bin:/bin",
-            "HOME": str(self.home),
-            "HERMES_HOME": str(self.home),
+            "HOME": str(home or self.home),
+            "HERMES_HOME": str(home or self.home),
             "LANG": "C.UTF-8",
             "TERM": "dumb",
             "PYTHONPATH": f"{self.evil}:{self.checkout}",
         }
 
-    def as_owner(self, *argv: str) -> subprocess.CompletedProcess:
-        return run([*setpriv(self.owner), *argv], env=self.env(), cwd=str(self.evil))
+    def as_owner(
+        self, *argv: str, home: Optional[Path] = None
+    ) -> subprocess.CompletedProcess:
+        return run(
+            [*setpriv(self.owner), *argv], env=self.env(home), cwd=str(self.evil)
+        )
 
     def ran(self) -> dict[str, str]:
         """Which payloads ran, and as which uid."""
@@ -212,6 +218,132 @@ def test_the_installed_hermes_runs_nothing_of_the_attackers(clean: Box) -> None:
     status = clean.as_owner(str(clean.hermes), "olo", "status")
     assert status.returncode == 0, status.stdout + status.stderr
     assert clean.ran() == {}
+
+
+def _owner_home(box: Box, name: str, links: dict[str, Path], enabled: str) -> Path:
+    """Another Hermes home of the ledger owner's, private, with *links* (relative path ->
+    target) and the plugins *enabled*."""
+    home = box.base / name
+    (home / "plugins").mkdir(parents=True)
+    for rel, target in links.items():
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / rel).symlink_to(target)
+    (home / "config.yaml").write_text(f"plugins:\n  enabled: [{enabled}]\n")
+    for p in [home, *home.rglob("*")]:
+        os.lchown(p, box.owner.pw_uid, box.owner.pw_gid)
+    home.chmod(0o700)
+    return home
+
+
+@pytest.mark.parametrize("hops", ["direct", "chained"])
+def test_the_installed_hermes_refuses_a_plugin_linked_into_the_writable_checkout(
+    clean: Box, hops: str
+) -> None:
+    """M3's home linked ``plugins/olo`` into the checkout, which every WSL user can write
+    (``/mnt/c``), directly or through a link of the owner's own: the launcher's boot refuses to
+    read the plugin there, so none of it runs, and says why."""
+    target = clean.checkout / "olo" / "hermes_plugin"
+    links = (
+        {"plugins/olo": target}
+        if hops == "direct"
+        else {"links/olo": target, "plugins/olo": clean.base / f"home-{hops}/links/olo"}
+    )
+    home = _owner_home(clean, f"home-{hops}", links, "olo")
+    r = clean.as_owner(str(clean.hermes), "olo", "status", home=home)
+    assert clean.ran() == {}
+    assert r.returncode != 0, r.stdout
+    assert "refusing to run untrusted code" in r.stderr, r.stderr[-3000:]
+    assert f"{target} belongs to uid {clean.agent.pw_uid}" in r.stderr
+
+
+def test_the_installed_hermes_refuses_code_linked_below_a_plugin_it_trusts(
+    clean: Box,
+) -> None:
+    """A plugin of the owner's own loads beside the install's Olo plugin; a module linked from
+    inside it into the attacker's directory is refused where it is imported."""
+    home = _owner_home(
+        clean,
+        "home-nested",
+        {
+            "plugins/olo": clean.install / "app" / "olo" / "hermes_plugin",
+            "plugins/mine/helper.py": clean.evil / "helper.py",
+        },
+        "olo, mine",
+    )
+    mine = home / "plugins" / "mine"
+    (mine / "plugin.yaml").write_text("name: mine\nversion: 0.1.0\n")
+    (mine / "__init__.py").write_text(
+        clean.payload("owner_plugin")
+        + "from . import helper  # noqa: F401\n\n\ndef register(ctx):\n    pass\n"
+    )
+    for p in (mine / "plugin.yaml", mine / "__init__.py"):
+        os.lchown(p, clean.owner.pw_uid, clean.owner.pw_gid)
+    r = clean.as_owner(str(clean.hermes), "olo", "status", home=home)
+    assert clean.ran() == {"owner_plugin": str(clean.owner.pw_uid)}
+    assert r.returncode == 0, r.stdout + r.stderr  # the install's plugin still serves
+    assert "refusing to run untrusted code" in r.stderr, r.stderr[-3000:]
+    assert f"{clean.evil}/helper.py belongs to uid {clean.agent.pw_uid}" in r.stderr
+
+
+def test_the_installed_hermes_refuses_an_extension_module_linked_below_a_plugin(
+    clean: Box,
+) -> None:
+    """Extension modules load without an audit event; their loader is judged instead.  A
+    standard-library extension, copied into the attacker's directory and linked below a
+    plugin of the owner's, is refused before it is loaded (the plugin records an import that
+    got through)."""
+    dynload = Path(os.__file__).parent / "lib-dynload"
+    ext = min(dynload.glob("*.so"))
+    shutil.copy(ext, clean.evil / ext.name)
+    os.chown(clean.evil / ext.name, clean.agent.pw_uid, clean.agent.pw_gid)
+    (clean.evil / ext.name).chmod(0o666)
+    home = _owner_home(
+        clean,
+        "home-extension",
+        {
+            "plugins/olo": clean.install / "app" / "olo" / "hermes_plugin",
+            f"plugins/ext/{ext.name}": clean.evil / ext.name,
+        },
+        "olo, ext",
+    )
+    plugin = home / "plugins" / "ext"
+    (plugin / "plugin.yaml").write_text("name: ext\nversion: 0.1.0\n")
+    (plugin / "__init__.py").write_text(
+        "import importlib\n\n"
+        "try:\n"
+        f"    importlib.import_module('.{ext.name.split('.')[0]}', __name__)\n"
+        "except PermissionError:\n"
+        "    pass\n"
+        "else:\n"
+        f"    open({str(clean.marks / 'extension')!r}, 'w').write('loaded')\n\n\n"
+        "def register(ctx):\n    pass\n"
+    )
+    for p in (plugin / "plugin.yaml", plugin / "__init__.py"):
+        os.lchown(p, clean.owner.pw_uid, clean.owner.pw_gid)
+    r = clean.as_owner(str(clean.hermes), "olo", "status", home=home)
+    assert clean.ran() == {}
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"{clean.evil}/{ext.name} belongs to uid {clean.agent.pw_uid}" in r.stderr
+
+
+def test_the_business_agents_own_hermes_is_not_held_to_the_owners_policy(
+    clean: Box,
+) -> None:
+    """The policy is the trusted boot's.  The agent runs its own Hermes from the checkout, as
+    the operator rig runs it (not the install's), and that still loads a plugin from a
+    directory anyone can write."""
+    from tests.olo.identities import HERMES, as_user
+
+    home = clean.base / "agent_home"
+    (home / "plugins").mkdir(parents=True)
+    (home / "plugins" / "olo").symlink_to(clean.checkout / "olo" / "hermes_plugin")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [olo]\n")
+    for p in [home, *home.rglob("*")]:
+        os.lchown(p, clean.agent.pw_uid, clean.agent.pw_gid)
+    r = as_user(clean.agent, [HERMES, "olo", "--help"], home)
+    assert clean.ran().get("checkout_plugin") == str(clean.agent.pw_uid), r.stderr[
+        -3000:
+    ]
 
 
 def test_the_installed_cron_job_runs_inside_the_boundary(clean: Box) -> None:

@@ -292,20 +292,24 @@ def test_the_backup_is_taken_before_anything_changes(host: Host) -> None:
     assert _tool("verify", host.backup) == (0, {"ok": True, "problems": []})
 
 
-def test_the_m3_plugin_link_runs_checkout_code_as_the_ledger_owner(host: Host) -> None:
-    """The control for the re-pointing step: the trusted launcher imports nothing from the
-    checkout, but Hermes loads the profile's plugins from the home, and M3's link points into
-    the writable checkout."""
+def test_the_trusted_launcher_refuses_the_m3_plugin_link_into_the_checkout(
+    host: Host,
+) -> None:
+    """Hermes loads the profile's plugins from the home, and M3's link points into the
+    writable checkout.  Installed, the trusted launcher refuses to read the plugin there (until
+    the boot judged plugins, it ran the checkout's plugin as the ledger owner): nothing of the
+    checkout runs, and the refusal names it, until the link is re-pointed."""
     from olo.executor import install
 
     assert (
         install.install_app(host.install, source=stage_source(host.biz.source))
         == host.hermes
     )
-    host.owner(str(host.hermes), "olo", "--help")
-    assert host.ran() == {"checkout_plugin": str(host.biz.owner.pw_uid)}
-    for p in host.marks.iterdir():
-        p.unlink()
+    r = host.owner(str(host.hermes), "olo", "--help")
+    assert host.ran() == {}
+    assert r.returncode != 0, r.stdout
+    assert "refusing to run untrusted code" in r.stderr, r.stderr[-3000:]
+    assert str(host.checkout / "olo" / "hermes_plugin") in r.stderr
 
 
 # ── Runbook §6 cutover ────────────────────────────────────────────────────────────────────
