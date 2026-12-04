@@ -1,6 +1,6 @@
 # M4 cutover checklist: the M3 host onto the protected install
 
-**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5. Live ingestion is not enabled: A6 is not given and C9 has not run. The operator's passphrase enrolment is outstanding. The record is §6.** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
+**Status, 2026-12-04: cut over through C8 and validated (V1 to V3) under A5 (§6). The executor runs `eaf958b026` and `builder` is enrolled with `--os-auth`, approving by a typed confirmation with no passphrase (§7). WSL interop is disabled (§8). A6 was given and C9 ran, but the first scheduled run failed: the Google grant had expired (Testing-mode tokens last 7 days). The timer is disabled again; live ingestion is not running and V4/V5 have not passed (§9).** This is the executable form of [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md) §5. The runbook explains each step. This file gives the exact commands, expected results and gates. It authorizes nothing.
 
 Revision checked: `40d9622c3582d3b9ce79dfb489bed8f9f53395f5`.
 
@@ -31,7 +31,7 @@ None of these is assumed. Each is the operator's. A1 to A4 were given on 2026-12
 | A3 | **Other machines**: confirmation that no machine outside this WSL host uses the `livetest` grant | Confirmed: this is the only machine running Olo | P2 |
 | A4 | **The four local homes** holding copies of the grant | Left untouched and unscheduled. Their jobs are never started | P2 |
 | A5 | **Go-ahead for the cutover** (S1 to C8), naming the approved commit | Given 2026-12-04 for S1 to C8 and V1 to V3 at `40d9622c35`; executed (§6) | before S1 |
-| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | **Not given** | C9 |
+| A6 | **Separate go-ahead for live ingestion** (C9 enables the timer) | Given 2026-12-04 for C9 and V4/V5; C9 stopped after its first run on the expired grant (§9) | C9 |
 
 ## 3. Commands
 
@@ -130,10 +130,11 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
   $PY -c 'from pathlib import Path; from olo.executor import install; print(install.systemd_unit(Path("/var/lib/olo/accept/exec"), "accept", "olo-accept-exec"))' > /etc/systemd/system/olo-exec-accept.service
   systemctl daemon-reload && systemctl enable --now olo-exec-accept && systemctl is-active olo-exec-accept
   ```
-  Enrol the operator `builder` (A1). The operator types a **new** passphrase on stdin; it is not reused from anywhere:
+  Enrol the operator `builder` (A1). Done on 2026-12-04 with `--os-auth` (§7): the OS login is the credential, and each decision is confirmed by typing its word on a terminal. No passphrase is stored or asked for:
   ```
-  runuser -u olo-accept-exec -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /root/olo_linux_venv/bin/python -I -S $V/exec/bin/olo-boot.py executor enroll $V/exec/executor.json builder builder
+  runuser -u olo-accept-exec -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /root/olo_linux_venv/bin/python -I -S $V/exec/bin/olo-boot.py executor enroll $V/exec/executor.json builder builder --os-auth
   ```
+  (Without `--os-auth`, the operator instead types a new passphrase on stdin.)
   The agent's home, then link and connect as the agent:
   ```
   A=$V/agent; mkdir -m 0700 $A $A/plugins
@@ -150,7 +151,7 @@ OWNER="runuser -u olo_hs -- env -i HOME=$H HERMES_HOME=$H PATH=/usr/bin:/bin"
 
 **Gate A6.** Stop here until the operator gives the separate go-ahead for live ingestion. Until then rollback is lossless.
 
-- [ ] **C9** **No clean rollback after this.**
+- [x] **C9** **No clean rollback after this.** Run 2026-12-04; the timer was disabled again after its first run (§9).
   ```
   $PY -c 'from pathlib import Path; from olo.executor import install; [Path("/etc/systemd/system", n).write_text(t) for n, t in install.scheduler_units(Path("/opt/olo/owner"), "olo_hs", Path("/home/olo_hs/accept/home")).items()]'
   systemctl daemon-reload
@@ -206,7 +207,7 @@ Executed as root in WSL from the checklist above at `40d9622c3582d3b9ce79dfb489b
 | C4 | Scrub exit 0: 37 → 35 tables (the two empty legacy tables), the 13 authoritative tables identical, integrity ok |
 | C5 | Ledger 2750, `olo.db*` 0640, `olo_hs:olo-accept-ledger`; `credentials` 0700/0600 `olo_hs`; `$H/olo` → `$V/ledger`; data identical to C4 |
 | C6 | Shims rewritten from the install with M3's options (`--extract-max-calls 0` kept); 0 of 3 name `/mnt/c`; all 3 pass the boot's check; jobs `olo-gmail-livetest` (5m), `olo-gcal-livetest` (15m), `olo-hindsight-accept` (1m), each on `/opt/olo/owner/bin/python3`. Nothing schedules them |
-| C7 | Provisioned with operator `builder`, local outbox (no compose credential), mailbox bound to the grant's account. `olo-exec-accept` active and enabled as `olo-accept-exec`; both sockets up in 2 s. Agent home `$V/agent`: `link-ledger` exit 0 (agent restricted to `olo_customer_context`), `actions connect` exit 0, 0 open requests. **Operator enrolment not done**: the passphrase is the operator's to type |
+| C7 | Provisioned with operator `builder`, local outbox (no compose credential), mailbox bound to the grant's account. `olo-exec-accept` active and enabled as `olo-accept-exec`; both sockets up in 2 s. Agent home `$V/agent`: `link-ledger` exit 0 (agent restricted to `olo_customer_context`), `actions connect` exit 0, 0 open requests. Operator enrolment left to the operator at the time; since done with `--os-auth` (§7) |
 | C8 | Hindsight started as `olo_hs`, `healthy` in 10 s, listening on 127.0.0.1:18800 only (LLM provider `none`, auto-consolidation off). Reconcile: 133 confirmed, 0 missing, 0 drifted, 0 unexpected |
 | V1 | Agent: every ledger write refused (`sql_write`, file, `-wal`, `-shm`, replace, plant), read ok; refused `$V/exec/state`, `$V/exec/op`, `executor.json`, `$H`, the credentials |
 | V2 | Executor: the same ledger result; unit user `olo-accept-exec`; refused `$H` and the credentials. `builder` is refused the ledger, the executor's state and configuration, `$H` and the agent's home |
@@ -215,9 +216,9 @@ Executed as root in WSL from the checklist above at `40d9622c3582d3b9ce79dfb489b
 
 **Deviations and observations**
 
-- **Operator enrolment (C7) is outstanding.** It needs the operator's new passphrase (at least 12 characters) and was left to the operator. Until it is done `olo-operator approve` cannot succeed; nothing else depends on it.
-- **Three root-owned files in `$H`**, made on 2026-11-30 by a root-run Hermes before M4 and kept as they were: `auth.lock`, `cache/tool_discovery_cache.json` and `backups/config/config.yaml.good.20261130-061551`. The dry run could not see them (its copy was re-owned). Effect today: owner commands print the non-fatal `Could not back up ... config.yaml (good): Permission denied`; every step still passed. They were not changed. Decide before C9 whether to give them to `olo_hs` (its own directories already let it replace them, so no one gains access).
-- **Hindsight after a WSL restart.** The executor is an enabled unit and returns with WSL. Hindsight was started by C8; until C9's timer runs its supervisor job, it stays stopped after a WSL restart (start it again with C8's command).
+- **Operator enrolment (C7)** was left to the operator at the time. Resolved: `builder` was enrolled with `--os-auth` on 2026-12-04 (§7); no passphrase is needed.
+- **Three root-owned files in `$H`**, made on 2026-11-30 by a root-run Hermes before M4 and kept as they were: `auth.lock`, `cache/tool_discovery_cache.json` and `backups/config/config.yaml.good.20261130-061551`. The dry run could not see them (its copy was re-owned). Effect today: owner commands print the non-fatal `Could not back up ... config.yaml (good): Permission denied`; every step still passed. They were not changed then. Resolved: given to `olo_hs` on 2026-12-04; before C9 no file in `$H` was owned by anyone else.
+- **Hindsight after a WSL restart.** The executor is an enabled unit and returns with WSL. Hindsight was started by C8; while C9's timer is not enabled to run its supervisor job, it stays stopped after a WSL restart (start it again with C8's command).
 
 **Rollback** is lossless from here: §4, with `BK=/var/backups/olo/m3-accept-20261204`. The backup is kept root-only for 14 days (A2): delete it on 2026-12-18 (V6).
 
@@ -271,3 +272,65 @@ Authorized by the operator: apply §7's `[interop]` change, restart WSL, verify.
 | 7 Operator | `builder`: uid 1000, `os_auth` 1, no salt or verifier. On the live sockets `builder` reaches the operator socket only, the agent the business socket only, the executor identity is `peer_refused`, `olo_hs` reaches neither. On a copy of the store, a decision with no passphrase is accepted from uid 1000 only and refused from 1000 with a passphrase. The running code is `eaf958b026` with its terminal gate |
 | Isolation | Agent and executor: every ledger write refused; the agent and `builder` refused the closed paths of §7 |
 | Unchanged | No ingestion run since 2026-11-27, no timer, no OAuth, Gmail, Calendar or mail action |
+
+## 9. A6: C9 run, stopped on an expired Google grant, 2026-12-04
+
+Authorized by the operator: A6, that is C9 and V4/V5, with the existing read-only grant and `--extract-max-calls 0`. The instruction was to stop scheduling if an authorization or credential check failed, without reconnecting OAuth. That is what happened. Raw outputs: `/root/olo-cutover-20261204/a6/` (root-only; `pre_c9_ledger_all.json` and `post_c9_ledger_all.json` are the table-by-table digests).
+
+**Preflight, all passed**
+
+| Check | Result |
+|---|---|
+| Install | Owner source `40d9622c35` and executor source `eaf958b026`: clean, root-owned, nothing group- or other-writable; `/opt/olo/owner` likewise. Plugin link into the install. No file in `$H` owned by anyone but `olo_hs` |
+| Identities | `olo_hs` 1001; `olo-accept-agent` 999 and `olo-accept-exec` 998 in `olo-accept-ledger`; `builder` 1000 in `olo-accept-ops` |
+| Executor, operator | Active and enabled as `olo-accept-exec`; one operator, `builder`, uid 1000, `os_auth` 1, not revoked; 0 requests; `draft_writer` local, no compose credential |
+| Hindsight | `healthy`, last reconcile 133 confirmed, 0 drifted, missing or unexpected |
+| Backup | `/var/backups/olo/m3-accept-20261204`: 0700 `root:root` under a 0700 parent, 151 MB, `verify` ok |
+| Network | As `olo_hs`, over WSL's VirtioProxy fallback: `oauth2`, `gmail` and `www.googleapis.com` resolve and complete TLS in 0.1 to 0.2 s (unauthenticated `GET /`: 404). Not a blocker; nothing changed |
+| Schedulers | No Olo or Hermes process besides the executor and Hindsight; no timer, crontab, `/etc/cron.d` entry, user unit or lingering user; no Windows scheduled task. The four other homes holding a copy of the grant (`/root/olo_live_home`, `/root/olo_m2b_home`, `acceptB`, `acceptE2`): not open by any process, unchanged since 2026-11-27/28 |
+| Jobs | `olo-gmail-livetest` (5m), `olo-gcal-livetest` (15m), `olo-hindsight-accept` (1m): script jobs on `$OWN/bin/python3`, no agent, model, provider or prompt, delivery local. Both monitors `--extract-max-calls 0`, `--projection-max-prose-docs 0`; Hindsight's LLM and decision providers `none`. No paid call is possible |
+| Grant | Unchanged since the restart baseline; 0600 `olo_hs`; scopes as in §1 (read-only). Refresh token issued 2026-11-27 10:17 UTC |
+
+**C9 and the first run**
+
+| Step | Result |
+|---|---|
+| Ledger baseline | Taken at 10:52:06 UTC, before the first tick (all 35 tables; integrity ok) |
+| C9 | The checklist's command wrote `olo-cron-olo_hs.service` (oneshot, `User=olo_hs`, `hermes cron tick`, `UMask=0077`, `NoNewPrivileges=yes`) and `.timer` (every 1 min), both 0644 root; `daemon-reload`; `enable --now` exit 0 |
+| First tick | 10:52:50 to 10:52:53 UTC, all three jobs. `olo-hindsight-accept` ok. **`olo-gmail-livetest` and `olo-gcal-livetest` failed**: `GoogleAuthRevoked: google auth revoked or expired for account 'livetest'` (Testing-mode tokens expire 7 days after consent). The token was issued 7 days and 35 minutes earlier |
+| Stopped | `systemctl disable --now olo-cron-olo_hs.timer` at 10:53:11 UTC: timer disabled and inactive, no tick running. Exactly one tick ran. The unit files stay in `/etc/systemd/system`, disabled |
+| Not done | No OAuth reconnect, scope change or other repair. The grant file is byte-identical |
+
+**What the one tick changed in the ledger** (integrity ok)
+
+| Table | Before → after | Why |
+|---|---|---|
+| `ingest_runs` | 199 → 201 | One `failed` run per source, 0 fetched, 0 inserted |
+| `sync_checkpoints` | unchanged | Gmail still at 2026-11-27 23:05 UTC, Calendar at 23:01 UTC. Checkpoint continuity is preserved for the next run |
+| `audit_events` | 737 → 741 | `run.started` and `run.failed` for each source |
+| `pipeline_health` | 10 rows updated | `ingest` failed for both sources; identity, commitment, projection and operator stages ok |
+| `signal_resolution` | 371 rows, 6 updated | By design, `run_source` runs the commitment and projection stages over signals already ingested, even when the fetch fails. Five Calendar signals ingested on 2026-11-27 and still pending were processed with no model (0 attempts): 4 applied, 1 skipped as a stale revision; 1 more stays pending (`no_commitment`) |
+| `commitments`, `commitment_versions`, `commitment_aliases` | 12 → 13, 25 → 28, 14 → 16 | From those Calendar signals: an existing commitment gained version 3 (restored) and 4 (cancelled); one new `meeting` commitment at version 1 |
+| `hindsight_projection`, `hindsight_operations`, `hindsight_operation_docs` | 133 → 136, 23 → 24, 150 → 159 | One retain of 9 documents (0 prose): 3 new, 6 updated in place. It stays `submitted` and the 9 outbox rows `pending` until a projection run settles it |
+
+No Gmail signal, contact or identifier changed.
+
+**After stopping**
+
+| Check | Result |
+|---|---|
+| Hindsight | `healthy`. Reconcile: the server holds 136 documents, as the ledger wants; 127 confirmed, 0 drifted, 0 missing, 0 unexpected; the 9 in flight are left to the projection stage |
+| Isolation | The agent and the executor: every ledger write refused, read ok; the agent is refused the executor's state, operator directory and configuration, `$H` and the credentials; `builder` is refused the ledger, the executor's state and configuration, `$H` and the agent's home. Ledger 2750, `olo.db*` 0640 `olo_hs:olo-accept-ledger`, credentials 0700 |
+| Executor | Active as `olo-accept-exec`, `draft_writer` local, no compose credential, 0 requests |
+| Journal | Since C9: no traceback and no `olo-boot:` line (`olo-cron-olo_hs`, `olo-exec-accept`); no Olo process maps `/mnt/c`; shims unchanged |
+| V4, V5 | **Not passed**: no run succeeded, and the checkpoints did not advance because nothing could be fetched |
+
+**Before ingestion can resume** (each step is the operator's decision)
+
+1. Renew the read-only grant. `hermes olo google connect --account livetest` as `olo_hs` is an OAuth consent, the operator's step. The scopes must stay `gmail.readonly`, `calendar.events.readonly` and `calendar.calendarlist.readonly`.
+2. The OAuth app is in Testing mode, so a renewed grant expires again after 7 days. Either renew it weekly, or move the app to production publishing status in Google Cloud Console.
+3. Re-enable: `systemctl enable --now olo-cron-olo_hs.timer`, then V4/V5 again. The first successful runs settle the pending Hindsight retain, and Gmail resumes from its 2026-11-27 checkpoint. If Google has pruned that history, the run records `gmail.history_gap` and backfills.
+
+**Rollback.** The ledger now holds state from 2026-12-04 that the backup does not have: the two failed runs and the Calendar processing above. Restoring `/var/backups/olo/m3-accept-20261204` would discard it. Preserve the current state and these logs. The backup stays root-only until 2026-12-18 (V6).
+
+**While the timer is disabled,** Hindsight has no supervisor. After a WSL restart, start it with C8's command.

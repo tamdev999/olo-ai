@@ -327,7 +327,7 @@ Every command through `$OWN/bin/hermes` or `$OWN/bin/python3` runs under `OWNER`
 - **C7** Provision the executor and add its units:
   - `install.provision(Path("$V/exec"), "accept", exec_user="olo-accept-exec", agent_user="olo-accept-agent", operator_users=[...], operator_group="olo-accept-ops", ledger=Path("$V/ledger/olo.db"), outbox=True, source=Path("$SRC"), mailbox=(<the credential's email_address>, "gmail_livetest"))`. Read the account in the same Python process from `$V/ledger/credentials/google/livetest.json`; never type or print it.
   - Write `install.systemd_unit(...)` to `/etc/systemd/system/olo-exec-accept.service`, then `systemctl enable --now olo-exec-accept`.
-  - Enrol each operator with a new passphrase (ACTION_BOUNDARY §6 step 6).
+  - Enrol each operator (ACTION_BOUNDARY §6 step 6): with a new passphrase, or with `--os-auth` so the OS login is the credential and each decision is confirmed on a terminal. On this host `builder` is enrolled with `--os-auth` (CUTOVER_CHECKLIST §7).
   - Set up the agent's home, `hermes olo link-ledger` and `actions connect` (§6 step 7).
 - **C8** Start Hindsight: `OWNER $OWN/bin/hermes olo hindsight start`. `status` must probe `healthy`, and `reconcile` must show 133 confirmed with 0 missing and 0 drifted (or the counts at P5).
 - **C9** **The point of no clean rollback.** Install the scheduler units (`install.scheduler_units(...)`) to `/etc/systemd/system/`. Only on the operator's explicit go-ahead, given after S4, C3 and C6's boundary checks passed, run `systemctl enable --now olo-cron-olo_hs.timer`. Live ingestion with the existing read grant resumes, as in M3; no scope changes.
