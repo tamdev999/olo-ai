@@ -612,10 +612,10 @@ The second external action. When the business accepts a customer's pending resch
 
 `calendar.move_event` is a proposal of its own, separate from the reply draft. Each action has one effect, one grant and one recovery rule. A reschedule the business accepts is therefore two proposals, two approvals and two effects: the reply draft and the move.
 
-The agent names the commitment, and nothing else, except in one case. When the request came by email and the ledger holds only its date, the agent also names the start time it read in the customer's email. The executor reads everything else from the ledger and records it in the action, which the operator approves:
+The agent names the commitment, and nothing else, except in one case. When the request came by email and the email gives no time with the new date, the agent also names the start time the customer asked for. The executor reads everything else from the ledger and records it in the action, which the operator approves:
 - the event: `calendar_id`, `event_id` (from the commitment's provider key, `gcal:<calendar>:<event>`), and its `time_zone`;
 - `from`: the event's current start and end, exact instants with offsets, which must be the ledger's confirmed slot;
-- `to`: the new start and end. The start is the pending request's date, and its start time when the ledger has one. The end keeps the event's duration;
+- `to`: the new start and end. The start is the pending request's date at its start time: the ledger's for a request made in Calendar; for one made by email, the time the customer wrote with that date in the request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's own clock. The email's time is read deterministically from the customer's own unquoted words, only when written right at the date; two times, or "10 or 11am", give no time and the proposal is refused. An agent's time must agree with the ledger's or the email's. The end keeps the event's duration;
 - the ledger fingerprint (`basis`), as for a draft. A ledger change after approval stops the move (`stale`).
 
 It is refused at proposal when:

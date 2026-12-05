@@ -11,9 +11,9 @@ Nothing here holds a credential, decides or writes a draft.
   thread and ledger fingerprint from the ledger itself; a newer proposal for
   the same commitment supersedes one not yet approved.
 * ``propose_move``: moving the commitment's Calendar event to the slot its
-  customer asked for, naming only the commitment and, when the request came
-  by email, the start time the customer asked for.  The executor reads the
-  event, where it is and the requested date from the ledger.  Offered only
+  customer asked for, naming only the commitment and, when the customer's
+  email gives no time with the date, the start time they asked for.  The
+  executor reads the event, where it is and the requested slot from the ledger.  Offered only
   where the executor makes moves (``executor_operations``).
 * ``pending``, ``status``: what the executor holds, for this business.
 

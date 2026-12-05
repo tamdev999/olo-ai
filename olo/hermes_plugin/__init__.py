@@ -111,10 +111,10 @@ MOVE_SCHEMA = {
             },
             "start_time": {
                 "type": "string",
-                "description": "The start time the customer asked for, 24-hour HH:MM in the "
-                               "event's own time zone, exactly as their message says it. "
-                               "Required when the request records only a date (a request "
-                               "made by email); otherwise omit it.",
+                "description": "Only when the customer asked by email and gave no time "
+                               "with the new date: the start time they asked for, 24-hour "
+                               "HH:MM in the event's own time zone. A time their email gives "
+                               "with the date is read from it; otherwise omit this.",
             },
         },
         "required": ["commitment_id"],

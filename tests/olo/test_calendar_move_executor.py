@@ -25,8 +25,6 @@ from tests.olo.test_calendar_commitments import ALICE, OWNER, calendar, event
 from tests.olo.test_s5_pipeline import SOURCE
 from tests.olo.test_live_reschedule_extraction import (
     APPOINTMENT,
-    BOTH,
-    LIVE_BODY,
     Business,
     request,
 )
@@ -41,15 +39,22 @@ FROM = ("2026-12-15T15:00:00-05:00", "2026-12-15T16:00:00-05:00")
 TO = {"start": "2026-12-17T15:00:00-05:00", "end": "2026-12-17T16:00:00-05:00"}
 #: The customer's request, as Gmail names a message.
 GMAIL_ID = "18c0ffee0000a001"
+#: The request, giving the new date but no time.
+ASKED = (
+    "I have an appointment with you on Tuesday, December 15, 2026. Could we move it to "
+    "Thursday, December 17, 2026?"
+)
 
 
 class MoveWorld:
     """One business whose customer asked to move the appointment from Dec 15 to Dec 17."""
 
-    def __init__(self, cal, gcal, tmp: Path, *, writer: bool = True) -> None:
+    def __init__(
+        self, cal, gcal, tmp: Path, *, writer: bool = True, asked: str = ASKED
+    ) -> None:
         self.cal, self.gcal, self.tmp = cal, gcal, tmp
         self.biz = Business(cal, tmp)
-        row = self.biz.receive(GMAIL_ID, LIVE_BODY, request(BOTH))
+        row = self.biz.receive(GMAIL_ID, f"Hi, {asked} Thanks, Joe", request(asked))
         assert row["commitment_outcome"] == "applied"
         self.commitment = self.biz.appointment
         conn = sqlite3.connect(cal.db, isolation_level=None)
@@ -268,6 +273,25 @@ def test_a_delegated_operator_moves_nothing_outside_a_test_executor(world) -> No
 
 
 # ── what is proposed, and beside what ────────────────────────────────────────
+
+
+def test_the_time_the_customers_email_gives_is_the_moves_without_naming_it(
+    tmp_path,
+) -> None:
+    asked = (
+        "I have an appointment with you on Tuesday, December 15, 2026 at 3:00 PM. Could "
+        "we move it to Thursday, December 17, 2026 at 4:30 PM instead?"
+    )
+    with calendar(tmp_path) as cal, FakeCalendarServer(OWNER) as gcal:
+        world = MoveWorld(cal, gcal, tmp_path, asked=asked)
+        p = world.propose(start_time="")
+        assert p["action"]["to"] == {
+            "start": "2026-12-17T16:30:00-05:00",
+            "end": "2026-12-17T17:30:00-05:00",
+        }
+        refused = world.propose(start_time="15:00")
+        assert refused["code"] == "ledger_refused"
+        assert "asked for 16:30 in their email" in refused["error"]
 
 
 def test_a_move_is_built_from_the_ledger_and_needs_the_time_an_email_leaves_out(

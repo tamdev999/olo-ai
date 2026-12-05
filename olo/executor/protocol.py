@@ -8,8 +8,8 @@ method or a scope: the only effects an executor can have are the two operations
 below, on the content the operator approved.
 
 A proposal names only the commitment and the text (``propose``), or the commitment
-and, for a move, the start time the customer asked for when the ledger holds only
-their date (``propose_move``).  Everything else in the
+and, for a move, the start time the customer asked for when neither the ledger nor their
+email states one with the date (``propose_move``).  Everything else in the
 action (business, customer, recipient, the ledger fingerprint and the
 ``reply``: which customer message the draft answers, in which Gmail thread,
 with which ``In-Reply-To``/``References``, or an explicit new conversation)
@@ -242,7 +242,7 @@ class Move:
 @dataclass(frozen=True)
 class ProposeMove:
     """A Calendar move the business agent asks for: the commitment, and the start time the
-    customer asked for when the ledger holds only their date ("" otherwise)."""
+    customer asked for when neither the ledger nor their email states one ("" otherwise)."""
 
     business_id: str
     commitment_id: str

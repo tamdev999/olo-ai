@@ -5,9 +5,11 @@ Reads olo.db and builds what the executor's Calendar writer does; it holds no cr
 executes nothing.  As for a draft (``olo.draft_action``), every fact the move depends on
 comes from the ledger: the event (the commitment's provider key, ``gcal:<calendar>:<event>``),
 its latest revision as ingested (where it is, who organises it, its time zone), and the
-customer's pending request.  The one thing a proposal may add is the start time the customer
-asked for, when the ledger holds only the requested date (a request made by email); then it
-is required, and where the ledger holds a time it must agree.
+customer's pending request.  A request made in Calendar carries its new start; one made by
+email carries the date, and the time is the one the customer wrote with that date in the
+request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's own clock.
+Only when the email states none may the proposal add the start time (then it is required);
+where the ledger or the email states one, a proposal's time must agree with it.
 
 ``move_proposal`` returns the action's fields, or raises ``DraftRefused`` saying why no move
 can be proposed.
@@ -25,7 +27,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from olo.calendar_commitments import CALENDAR_EVENT_KINDS
 from olo.draft_action import DraftRefused, business_id, ledger_basis
 from olo.executor.protocol import instant
+from olo.extractor import stated_times
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
+from olo.signal_content import load_prepared_signal
 
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 
@@ -81,28 +85,62 @@ def _problem(payload: dict[str, Any]) -> str:
     return ""
 
 
-def _new_start(
-    state: dict[str, Any], start_time: str, begins: datetime, zone: str
-) -> datetime:
-    """The requested start: the ledger's, or the requested date at *start_time* in the event's
-    time zone (its offset when it names none)."""
-    ledger = instant(state.get("pending_proposed_start"))
+def _emailed(
+    conn: sqlite3.Connection, commitment_id: str, state: dict[str, Any]
+) -> frozenset[Optional[time]]:
+    """The times the pending request's own email states with the requested date."""
+    row = conn.execute(
+        "SELECT r.source, r.signal_id FROM signal_resolution r"
+        "  JOIN commitment_versions v ON v.commitment_id = r.commitment_id"
+        "   AND v.version = r.commitment_version"
+        " WHERE v.commitment_id=? AND v.source_doc_id=? AND r.commitment_outcome='applied'",
+        (commitment_id, state["pending_source_doc_id"]),
+    ).fetchone()
+    if row is None:
+        return frozenset()
+    prepared = load_prepared_signal(conn, row[0], row[1])
+    return stated_times(prepared, state["pending_proposed_date"])
+
+
+def _asked(start_time: str, emailed: frozenset[Optional[time]]) -> Optional[time]:
+    """The start time on the requested date: the email's, or the proposal's when it states
+    none."""
     asked: Optional[time] = None
     if start_time:
         m = _HHMM.fullmatch(start_time)
         if m is None:
             raise DraftRefused("the start time must be HH:MM (24-hour)")
         asked = time(int(m.group(1)), int(m.group(2)))
+    if None in emailed or len(emailed) > 1:
+        raise DraftRefused(
+            "the customer's email gives no single definite time for that date: ask them"
+        )
+    if emailed:
+        (said,) = emailed
+        if asked is not None and asked != said:
+            raise DraftRefused(
+                f"the customer asked for {said:%H:%M} in their email, not {start_time}"
+            )
+        return said
+    return asked
+
+
+def _new_start(
+    state: dict[str, Any], asked: Optional[time], begins: datetime, zone: str
+) -> datetime:
+    """The requested start: the ledger's, or the requested date at *asked* in the event's
+    time zone (its offset when it names none)."""
+    ledger = instant(state.get("pending_proposed_start"))
     if ledger is not None:
         if asked is not None and ledger.timetz().replace(tzinfo=None) != asked:
             raise DraftRefused(
-                f"the customer asked for {ledger.isoformat()}, not {start_time}"
+                f"the customer asked for {ledger.isoformat()}, not {asked:%H:%M}"
             )
         return ledger
     if asked is None:
         raise DraftRefused(
-            "the ledger holds only the requested date: name the start time the customer"
-            " asked for (HH:MM)"
+            "the customer's request gives only the date: name the start time they asked"
+            " for (HH:MM)"
         )
     day = date.fromisoformat(state["pending_proposed_date"])
     if zone:
@@ -145,7 +183,12 @@ def move_proposal(
             "the event's latest revision is not the ledger's confirmed slot"
         )
     zone = _time_zone(conn, source, payload)
-    starts = _new_start(state, start_time, begins, zone)
+    emailed = (
+        frozenset()
+        if state.get("pending_proposed_start")
+        else _emailed(conn, commitment_id, state)
+    )
+    starts = _new_start(state, _asked(start_time, emailed), begins, zone)
     if starts == begins:
         raise DraftRefused("the requested slot is where the event already is")
     return {

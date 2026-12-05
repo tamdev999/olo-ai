@@ -49,7 +49,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import date as _date
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from enum import Enum
 from itertools import pairwise
 from typing import Any, Callable, Optional
@@ -87,6 +87,7 @@ __all__ = [
     "DEFAULT_DEEPSEEK_MODEL",
     "make_deepseek_model_fn",
     "migrate_extraction_cache",
+    "stated_times",
 ]
 
 _CONFIDENCE_THRESHOLD: float = 0.7
@@ -710,6 +711,56 @@ def _grounds(mention: _DateMention, iso: str, reference: Optional[_date] = None)
         (month, day), = mention.month_days
         return _resolve_yearless(month, day, reference) == iso
     return False
+
+
+# ── Source evidence: the clock time stated with a date ──────────────────────
+
+_CLOCK = (r"(?:(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<ap>[ap])\.?\s?m\b\.?"
+          r"|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)\b)")
+#: "December 18, 2026 at 10:00 AM", "Dec 18, 3pm", "December 17 at the same time, 10:00 AM".
+_TIME_AFTER = re.compile(r",?\s*(?:at\s+|@\s*)?(?:the\s+same\s+time,?\s*)?" + _CLOCK,
+                         re.IGNORECASE)
+#: "10am on Friday, December 18".
+_TIME_BEFORE = re.compile(
+    r"(?<![\d:])(?:at\s+|@\s*)?" + _CLOCK
+    + r"\s+on\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?$", re.IGNORECASE)
+_OTHER_AFTER = re.compile(r"\s*(?:or|/)\s*\d", re.IGNORECASE)
+#: "December 18 at 10", "December 18 at 10 or 11am": a time, but not a definite one.
+_BARE_AFTER = re.compile(r",?\s*(?:at\s+|@\s*)\d", re.IGNORECASE)
+_OTHER_BEFORE = re.compile(r"\d\s*(?:or|/)\s*$", re.IGNORECASE)
+
+
+def _clock(m: re.Match[str]) -> Optional[time]:
+    if m.group("h24") is not None:
+        return time(int(m.group("h24")), int(m.group("m24")))
+    hour = int(m.group("h"))
+    if not 1 <= hour <= 12:
+        return None
+    return time(hour % 12 + (12 if m.group("ap").lower() == "p" else 0), int(m.group("m") or 0))
+
+
+def stated_times(prepared: PreparedSignal, iso: str) -> frozenset[Optional[time]]:
+    """The clock times the author's own text attaches to its mentions of the date *iso*.
+
+    A time counts only when written right at the date ("December 18, 2026 at 10:00 AM",
+    "10am on December 18"), in 12-hour form with am/pm or as 24-hour HH:MM; a date the author
+    sets aside ("instead of December 17") is not *iso*'s.  None stands for a time attached
+    but not definite ("at 10", "at 10 or 11am", "at 13pm").  Empty when no time is stated with it.
+    """
+    text = prepared.authored_text
+    found: set[Optional[time]] = set()
+    for mention in _date_mentions(text):
+        if not _grounds(mention, iso, _reference_date(prepared)) or _set_aside(text, mention):
+            continue
+        after = _TIME_AFTER.match(text, mention.end)
+        if after is not None:
+            found.add(None if _OTHER_AFTER.match(text, after.end()) else _clock(after))
+        elif _BARE_AFTER.match(text, mention.end):
+            found.add(None)
+        before = _TIME_BEFORE.search(text, 0, mention.start)
+        if before is not None:
+            found.add(None if _OTHER_BEFORE.search(text, 0, before.start()) else _clock(before))
+    return frozenset(found)
 
 
 def _explained_by(mention: _DateMention, extracted: set[str]) -> bool:

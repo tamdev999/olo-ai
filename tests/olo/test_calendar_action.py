@@ -3,18 +3,21 @@
 The appointment comes from the real Calendar path (GcalAdapter against the fake Google API)
 and the customer's request from the real Gmail commitment stage, into one olo.db, as in
 test_live_reschedule_extraction.py.  The move's every fact is the ledger's: the event, where
-it is, its time zone and the requested date; the proposal adds only the start time a request
-made by email does not carry.
+it is, its time zone, the requested date and the time the customer wrote with it in the
+request's own email; the proposal adds a start time only when that email gives none.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from datetime import time
 
 import pytest
 
 from olo.calendar_action import move_proposal
 from olo.draft_action import DraftRefused, ledger_basis
+from olo.extractor import stated_times
+from olo.signal_content import PREP_READY, PreparedSignal
 from olo.store import connect
 from tests.olo.test_calendar_commitments import ALICE, calendar, event
 from tests.olo.test_executor_recovery import World
@@ -30,6 +33,11 @@ from tests.olo.test_s5_pipeline import Pipeline
 pytestmark = pytest.mark.not_integration
 
 FROM = {"start": "2026-12-15T15:00:00-05:00", "end": "2026-12-15T16:00:00-05:00"}
+#: The live customer's second email (2026-12-05), word for word.
+LIVE_18 = ("I have an appointment with you on Tuesday, December 15, 2026 at 10:00 AM. Could we "
+           "move it to Friday, December 18, 2026 at 10:00 AM instead?")
+DATE_ONLY = ("I have an appointment with you on Tuesday, December 15, 2026. Could we move it to "
+             "Thursday, December 17, 2026?")
 
 
 class _Organised(Business):
@@ -59,13 +67,13 @@ def _ledger(biz) -> sqlite3.Connection:
     return conn
 
 
-def _requested(biz) -> None:
-    row = biz.receive("r1", LIVE_BODY, request(BOTH))       # Dec 15 -> Dec 17, by email
+def _requested(biz, body: str = LIVE_BODY, passage: str = BOTH, **kw) -> None:
+    row = biz.receive("r1", body, request(passage, **kw))   # Dec 15 -> Dec 17, by email
     assert row["commitment_outcome"] == "applied"
 
 
 def test_a_move_to_the_customers_request_is_built_from_the_ledger(biz) -> None:
-    _requested(biz)
+    _requested(biz, f"Hi, {DATE_ONLY} Thanks, Joe", DATE_ONLY)
     conn = _ledger(biz)
     fields = move_proposal(conn, biz.appointment, start_time="15:00")
     assert fields == {
@@ -84,7 +92,7 @@ def test_a_move_to_the_customers_request_is_built_from_the_ledger(biz) -> None:
 
 
 def test_the_time_a_request_by_email_does_not_carry_must_be_named(biz) -> None:
-    _requested(biz)
+    _requested(biz, f"Hi, {DATE_ONLY} Thanks, Joe", DATE_ONLY)
     conn = _ledger(biz)
     with pytest.raises(DraftRefused, match="name the start time"):
         move_proposal(conn, biz.appointment)
@@ -93,6 +101,57 @@ def test_the_time_a_request_by_email_does_not_carry_must_be_named(biz) -> None:
             move_proposal(conn, biz.appointment, start_time=bad)
     later = move_proposal(conn, biz.appointment, start_time="09:30")["to"]
     assert later == {"start": "2026-12-17T09:30:00-05:00", "end": "2026-12-17T10:30:00-05:00"}
+
+
+def test_the_time_the_customer_wrote_with_the_date_is_the_moves(biz) -> None:
+    """The live request: the new slot's time is read from the customer's own email, on the
+    event's clock; a proposal may repeat it but never change it."""
+    _requested(biz, f"Hi,\n{LIVE_18}\nThanks, Joe", LIVE_18, proposed="2026-12-18")
+    conn = _ledger(biz)
+    want = {"start": "2026-12-18T10:00:00-05:00", "end": "2026-12-18T11:00:00-05:00"}
+    assert move_proposal(conn, biz.appointment)["to"] == want
+    assert move_proposal(conn, biz.appointment, start_time="10:00")["to"] == want
+    with pytest.raises(DraftRefused, match="asked for 10:00 in their email, not 15:00"):
+        move_proposal(conn, biz.appointment, start_time="15:00")
+
+
+def test_the_same_time_restated_with_the_new_date_is_read(biz) -> None:
+    """The first live email: "Thursday, December 17, 2026 at the same time, 10:00 AM"."""
+    _requested(biz)
+    to = move_proposal(_ledger(biz), biz.appointment)["to"]
+    assert to["start"] == "2026-12-17T10:00:00-05:00"
+
+
+def test_an_email_naming_no_definite_time_is_asked_again(biz) -> None:
+    body = ("Could we move my December 15, 2026 appointment to Thursday, December 17, 2026 at "
+            "10 or 11am?")
+    _requested(biz, body, body)
+    with pytest.raises(DraftRefused, match="no single definite time"):
+        move_proposal(_ledger(biz), biz.appointment, start_time="10:00")
+
+
+def _said(text: str, iso: str = "2026-12-18") -> frozenset:
+    signal = PreparedSignal(kind="email.content", status=PREP_READY, full_text=text,
+                            authored_text=text, occurred_at="2026-12-05T00:12:13Z")
+    return stated_times(signal, iso)
+
+
+@pytest.mark.parametrize("text, said", [
+    (LIVE_18, {time(10)}),
+    ("Can we do 3pm on Friday, December 18, 2026?", {time(15)}),
+    ("Friday, December 18, 2026, 15:30 works for me.", {time(15, 30)}),
+    ("How about December 18 at 12:15 p.m.?", {time(12, 15)}),     # year from the email's date
+    ("Could we move it to Friday, December 18, 2026?", set()),
+    ("On December 15, 2026 at 10:00 AM I can't; December 18, 2026 suits me.", set()),
+    ("Move it to December 18, 2026, instead of December 17, 2026 at 9am.", set()),
+    ("December 18, 2026 at 10", {None}),
+    ("December 18, 2026 at 10am or 2pm", {None}),
+    ("10 or 11am on December 18, 2026", {None}),
+    ("December 18, 2026 at 13pm", {None}),
+    ("December 18, 2026 at 10am, or else December 18, 2026 at 2pm", {time(10), time(14)}),
+])
+def test_the_time_stated_with_a_date(text, said) -> None:
+    assert _said(text) == frozenset(said)
 
 
 def test_without_a_pending_request_there_is_nothing_to_move_to(biz) -> None:
