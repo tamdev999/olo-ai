@@ -65,8 +65,9 @@ LOCKOUT_WINDOW = timedelta(minutes=15)
 
 #: The actions outside this host an operator may be enrolled to authorise, each by name.  A
 #: grant covers its one action and nothing else: ``gmail.draft`` creates a draft in the
-#: business's mailbox, and never sends one.  An action added later gets a grant of its own.
-GRANTS = frozenset({"gmail.draft"})
+#: business's mailbox, and never sends one; ``calendar.move`` moves one Calendar event the
+#: business organises to the slot its customer asked for, telling no one (``sendUpdates=none``).
+GRANTS = frozenset({"gmail.draft", "calendar.move"})
 
 _DDL = """\
 CREATE TABLE IF NOT EXISTS operators (
@@ -250,8 +251,9 @@ def enroll(
     confirmation on a terminal.
 
     *reach*: the ``GRANTS`` the operator may also approve and execute outside this host
-    (``gmail.draft``: a draft in the business's Gmail).  With none, its decisions reach the
-    local outbox only, whatever the executor is configured to write.
+    (``gmail.draft``: a draft in the business's Gmail; ``calendar.move``: a move of a
+    Calendar event).  With none, its decisions reach the local outbox only, whatever the
+    executor is configured to write.
 
     *delegated*: the operator decides for the business's owner (a development operator, or
     an approving process for a demonstration), so its reach counts only on an executor

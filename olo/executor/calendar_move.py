@@ -3,10 +3,14 @@
 Design: docs/olo/m4/ACTION_BOUNDARY.md §10.  The executor is the only caller and runs it off
 its socket loop; the business agent has no route to it and no credential.
 
-Two Calendar API calls and nothing else (``_ROUTES``); none sends mail::
+Two Calendar API calls for a move and nothing else (``_ROUTES``); none sends mail::
 
     GET   /calendar/v3/calendars/{calendar}/events/{event}
     PATCH /calendar/v3/calendars/{calendar}/events/{event}?sendUpdates=none   If-Match: <etag>
+
+and one read when a new grant is checked before it is kept (``owns``)::
+
+    GET   /calendar/v3/calendars/{account}/events?maxResults=1
 
 The approved action names the event and two slots, each a start and an end as exact
 instants: ``from`` (where the operator saw it) and ``to``.  The move is made only while the
@@ -25,7 +29,6 @@ Standard library only: the executor runs from a root-owned copy with ``python -I
 
 from __future__ import annotations
 
-import re
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -34,11 +37,10 @@ from typing import Any, Optional
 from olo.executor import google_api
 from olo.executor.google_api import Budget, NoAnswer, Unclear, Unsent, error
 from olo.executor.outbox import Effect, NotWritten, OutcomeUnknown
+from olo.executor.protocol import CALENDAR_ID, EVENT_ID, MOVE_OPERATION, instant
 
 API = "https://www.googleapis.com"
 SCOPE = "https://www.googleapis.com/auth/calendar.events"
-#: The operation a request carries for this writer.
-OPERATION = "calendar.move_event"
 #: One move (read, PATCH, and a read after a 412) and one lookup: seconds and calls.
 CREATE_SECONDS, CREATE_CALLS = 12.0, 4
 LOOKUP_SECONDS, LOOKUP_CALLS = 10.0, 2
@@ -49,35 +51,21 @@ _ROUTES = {
     ("GET", "event"): "calendars/{calendar}/events/{event}",
     ("PATCH", "event"): "calendars/{calendar}/events/{event}",
 }
-#: A calendar id (an address, or Google's ``…@group.calendar.google.com``) and an event id.
-_CALENDAR_ID = re.compile(r"[A-Za-z0-9._%+@-]{1,255}")
-_EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
 _GRANT = google_api.Grant(
     "Calendar", "calendar account", SCOPE, "calendar.events", "calendar-refresh"
 )
-
-
-def _instant(value: Any) -> Optional[datetime]:
-    """An RFC 3339 date-time with an offset, as an aware datetime; else None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
 
 
 def _slot(event: dict[str, Any]) -> Optional[tuple[datetime, datetime]]:
     start, end = event.get("start") or {}, event.get("end") or {}
     if not isinstance(start, dict) or not isinstance(end, dict):
         return None
-    begins, ends = _instant(start.get("dateTime")), _instant(end.get("dateTime"))
+    begins, ends = instant(start.get("dateTime")), instant(end.get("dateTime"))
     return (begins, ends) if begins and ends else None
 
 
 def _approved(slot: dict[str, str]) -> tuple[datetime, datetime]:
-    begins, ends = _instant(slot["start"]), _instant(slot["end"])
+    begins, ends = instant(slot["start"]), instant(slot["end"])
     assert begins is not None and ends is not None  # checked by refusal()
     return begins, ends
 
@@ -111,23 +99,34 @@ class CalendarMoves:
     remote = True
     grant = "calendar.move"
 
-    def __init__(self, credential: Path, account: str, *, api: str = API) -> None:
+    def __init__(
+        self,
+        credential: Path,
+        account: str,
+        *,
+        calendars: frozenset[str] = frozenset(),
+        api: str = API,
+    ) -> None:
         self.credential, self.account = credential, account
+        #: The calendars moves are made on: the account's own unless the config names others.
+        self.calendars = calendars or frozenset({account})
         self._endpoint = google_api.Endpoint.of(api, API)
 
     # ── the writer contract ──────────────────────────────────────────────
     def refusal(self, action: dict[str, Any]) -> str:
-        if action.get("operation") != OPERATION:
-            return f"the Calendar writer only moves events ({OPERATION})"
-        if not _CALENDAR_ID.fullmatch(str(action.get("calendar_id", ""))):
+        if action.get("operation") != MOVE_OPERATION:
+            return f"the Calendar writer only moves events ({MOVE_OPERATION})"
+        if not CALENDAR_ID.fullmatch(str(action.get("calendar_id", ""))):
             return "the action names no valid calendar"
-        if not _EVENT_ID.fullmatch(str(action.get("event_id", ""))):
+        if action["calendar_id"] not in self.calendars:
+            return "the event is not on a calendar this executor moves events on"
+        if not EVENT_ID.fullmatch(str(action.get("event_id", ""))):
             return "the action names no valid event"
         for name in ("from", "to"):
             slot = action.get(name)
             if not isinstance(slot, dict) or set(slot) != {"start", "end"}:
                 return f"the action's {name} slot is not a start and an end"
-            begins, ends = _instant(slot["start"]), _instant(slot["end"])
+            begins, ends = instant(slot["start"]), instant(slot["end"])
             if begins is None or ends is None or ends <= begins:
                 return f"the action's {name} slot is not two exact instants, in order"
         if _approved(action["from"]) == _approved(action["to"]):
@@ -201,6 +200,30 @@ class CalendarMoves:
         if event is None:
             return Effect("gone", self._result(action), "the event no longer exists")
         return self._judged(event, action)
+
+    def owns(self, token: str) -> bool:
+        """Whether *token* is the owner's of the account's own calendar (``events.list``
+        answers ``accessRole: owner``): how a new grant is checked before the executor keeps
+        it.  A calendar shared with the person who consented is not enough."""
+        target = (
+            f"/calendar/v3/calendars/{urllib.parse.quote(self.account, safe='')}/events?"
+            + urllib.parse.urlencode([("maxResults", "1")])
+        )
+        try:
+            status, data = google_api.call(
+                self._endpoint,
+                "GET",
+                target,
+                token=token,
+                budget=Budget(LOOKUP_SECONDS, 1),
+            )
+        except (Unsent, NoAnswer):
+            return False
+        return (
+            status == 200
+            and isinstance(data, dict)
+            and data.get("accessRole") == "owner"
+        )
 
     # ── the event ────────────────────────────────────────────────────────
     def _judged(self, event: dict[str, Any], action: dict[str, Any]) -> Effect:
@@ -281,8 +304,8 @@ class CalendarMoves:
         calendar, event = str(action["calendar_id"]), str(action["event_id"])
         if (
             path is None
-            or not _CALENDAR_ID.fullmatch(calendar)
-            or not _EVENT_ID.fullmatch(event)
+            or not CALENDAR_ID.fullmatch(calendar)
+            or not EVENT_ID.fullmatch(event)
         ):
             raise ValueError(f"not a Calendar call this writer makes: {method}")
         target = "/calendar/v3/" + path.format(

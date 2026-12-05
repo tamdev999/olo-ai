@@ -1,4 +1,5 @@
-"""``olo-operator``: the operator's review and decision on a draft, run as an operator's OS user.
+"""``olo-operator``: the operator's review and decision on a draft or a Calendar move, run as an
+operator's OS user.
 
 Installed root-owned by ``install.provision`` as ``<root>/bin/olo-operator``,
 which runs this module from the executor's root-owned code copy with
@@ -32,7 +33,7 @@ the executor, which checks them against its own verifier.  An operator
 enrolled to be authenticated by its OS user (``enroll ... --os-auth``) types
 the decision's word on the terminal instead, with the same refusals; the
 executor accepts it from that operator's uid only.  Every draft is created,
-never sent.
+never sent; a Calendar move notifies no one (``MOVE_BANNER``).
 
 Exit status: 0 done, 1 refused (the reason is printed), 3 executor unavailable.
 Stdlib only.
@@ -47,11 +48,13 @@ import sys
 import unicodedata
 from pathlib import Path
 from typing import Any, NoReturn, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from olo.executor.client import ExecutorUnavailable, request
-from olo.executor.protocol import OPERATION, canonical_json
+from olo.executor.protocol import MOVE_OPERATION, OPERATION, canonical_json, instant
 
 BANNER = "CREATE GMAIL DRAFT — DO NOT SEND"
+MOVE_BANNER = "MOVE CALENDAR EVENT — NO EMAIL"
 _INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Zl", "Zp"}
 _FINAL_STATES = (
     "rejected",
@@ -122,9 +125,34 @@ def approvable(rv: dict[str, Any]) -> None:
         moved = f" ({rv['source_drift']})" if rv.get("source_drift") else ""
         raise Refused(
             "stale",
-            f"the ledger changed since this draft was proposed{moved}; it cannot be approved."
-            " A new proposal is needed",
+            f"the ledger changed since this {_noun(rv['action'])} was proposed{moved}; it"
+            " cannot be approved. A new proposal is needed",
         )
+
+
+def _is_move(action: dict[str, Any]) -> bool:
+    return action.get("operation") == MOVE_OPERATION
+
+
+def _noun(action: dict[str, Any]) -> str:
+    return "move" if _is_move(action) else "draft"
+
+
+def _local(value: str, zone: str) -> str:
+    """An instant as the event's own wall-clock time, with its offset."""
+    when = instant(value)
+    if when is None:
+        return value
+    try:
+        when = when.astimezone(ZoneInfo(zone)) if zone else when
+    except ZoneInfoNotFoundError:
+        pass
+    return when.strftime("%a %Y-%m-%d %H:%M (UTC%z)")
+
+
+def _slot(action: dict[str, Any], name: str) -> str:
+    slot, zone = action[name], action.get("time_zone") or ""
+    return f"{_local(slot['start'], zone)} to {_local(slot['end'], zone)}"
 
 
 def visible(text: str, *, lines: bool = False) -> tuple[str, int]:
@@ -183,7 +211,7 @@ def _show_context(rv: dict[str, Any]) -> None:
         f"Ledger      version {ctx['latest_version']}"
         f" (latest confirmed {ctx['confirmed_version']}); {current}"
     )
-    if ctx["recipient"] != action["recipient"]:
+    if not _is_move(action) and ctx["recipient"] != action["recipient"]:
         now = ctx["recipient"] or "no single verified address"
         _say(
             f"Address     the customer's verified address is now {now}: cannot be approved"
@@ -195,13 +223,7 @@ def _show_context(rv: dict[str, Any]) -> None:
         )
 
 
-def show(rv: dict[str, Any]) -> None:
-    action = rv["action"]
-    _say(BANNER)
-    _say(
-        f"  {OPERATION}: an unsent draft in the business's mailbox. Nothing is sent to anyone."
-    )
-    _say()
+def _show_header(rv: dict[str, Any]) -> None:
     _say(
         f"Request     {rv['request_id']}  state {rv['state']}  proposed {rv['created_at']}"
     )
@@ -209,9 +231,47 @@ def show(rv: dict[str, Any]) -> None:
         _say(f"Outcome     {rv['result']}")
     _show_remote(rv)
     _show_evidence(rv)
-    _say(f"Business    {action['business_id']}")
+    _say(f"Business    {rv['action']['business_id']}")
     _show_context(rv)
     _say()
+
+
+def _show_hash(rv: dict[str, Any]) -> None:
+    _say()
+    _say(f"Action hash {rv['action_hash']}")
+    _say(
+        "            an approval binds to exactly these bytes; any other revision needs its own"
+    )
+
+
+def _show_move(rv: dict[str, Any]) -> None:
+    action = rv["action"]
+    _say(MOVE_BANNER)
+    _say(
+        f"  {MOVE_OPERATION}: moves one event in the business's Calendar, start and end only."
+        " Google emails no one about it; the customer hears from the reply you approve."
+    )
+    _say()
+    _show_header(rv)
+    zone = action.get("time_zone") or "none recorded (the offsets below are kept)"
+    _say(f"Calendar    {action['calendar_id']}")
+    _say(f"Event       {action['event_id']}")
+    _say(f"Time zone   {zone}")
+    _say(f"From        {_slot(action, 'from')}  (where the event must still be)")
+    _say(f"To          {_slot(action, 'to')}")
+    _show_hash(rv)
+
+
+def show(rv: dict[str, Any]) -> None:
+    action = rv["action"]
+    if _is_move(action):
+        return _show_move(rv)
+    _say(BANNER)
+    _say(
+        f"  {OPERATION}: an unsent draft in the business's mailbox. Nothing is sent to anyone."
+    )
+    _say()
+    _show_header(rv)
     recipient, subject, body = action["recipient"], action["subject"], action["body"]
     r_hidden, s_hidden = visible(recipient)[1], visible(subject)[1]
     b_hidden = visible(body, lines=True)[1]
@@ -226,11 +286,7 @@ def show(rv: dict[str, Any]) -> None:
         _say(
             f"WARNING     {hidden} invisible or formatting character(s), shown escaped above"
         )
-    _say()
-    _say(f"Action hash {rv['action_hash']}")
-    _say(
-        "            an approval binds to exactly these bytes; any other revision needs its own"
-    )
+    _show_hash(rv)
 
 
 def _thread(action: dict[str, Any]) -> str:
@@ -252,7 +308,7 @@ def _show_remote(rv: dict[str, Any]) -> None:
     elif remote and remote["outcome"] == "created" and not remote.get("verified"):
         _say(f"Remote      draft {remote['draft_id']} exists: {remote['detail']}")
     for d in rv.get("earlier_drafts") or ():
-        _say(f"WARNING     {_earlier(d)}")
+        _say(f"WARNING     {_earlier(d, _noun(rv['action']))}")
     if rv.get("earlier_unknown"):
         _say(
             "            check the mailbox's drafts before approving another: an earlier"
@@ -260,8 +316,11 @@ def _show_remote(rv: dict[str, Any]) -> None:
         )
 
 
-def _earlier(d: dict[str, Any]) -> str:
-    """One earlier request for the same commitment, as the operator needs to weigh it."""
+def _earlier(d: dict[str, Any], noun: str = "draft") -> str:
+    """One earlier request of the same operation for the same commitment, as the operator
+    needs to weigh it."""
+    if noun == "move":
+        return _earlier_move(d)
     ledger = (
         "for the same ledger state"
         if d.get("same_ledger")
@@ -275,6 +334,19 @@ def _earlier(d: dict[str, Any]) -> str:
         what = "may have made a draft (not known)"
     else:
         what = "is approved or being executed"
+    return f"{d['request_id']} ({d['state']}) {what}, {ledger}"
+
+
+def _earlier_move(d: dict[str, Any]) -> str:
+    ledger = (
+        "for the same ledger state"
+        if d.get("same_ledger")
+        else "for an earlier state of the ledger"
+    )
+    what = {
+        "created": "moved the event",
+        "unknown": "may have moved the event (not known)",
+    }.get(d["outcome"], "is approved or being executed")
     return f"{d['request_id']} ({d['state']}) {what}, {ledger}"
 
 
@@ -312,6 +384,15 @@ def _fail(code: str, message: str, status: int = 1) -> NoReturn:
 
 
 def _report_execution(reply: dict[str, Any]) -> None:
+    if reply["draft_id"].startswith("gcal:"):  # the Calendar writer's result: the event
+        again = " (already moved; nothing new was done)" if reply["duplicate"] else ""
+        found = (
+            " (found moved after an interrupted execution)"
+            if reply.get("recovered")
+            else ""
+        )
+        _say(f"Event moved, no email sent: {reply['draft_id']}{again}{found}")
+        return
     if reply["duplicate"]:
         _say(
             f"Already executed: draft {reply['draft_id']} exists; nothing new was written."
@@ -327,10 +408,17 @@ def _report_execution(reply: dict[str, Any]) -> None:
 
 def _pending(s: Session, args: argparse.Namespace) -> None:
     rows = s.call({"op": "pending"})["requests"]
-    _say(f"Open draft requests for {s.business_id}: {len(rows)}")
+    _say(f"Open requests for {s.business_id}: {len(rows)}")
     for r in rows:
         a = r["action"]
         ledger = "" if r["ledger_current"] else "  LEDGER CHANGED"
+        if _is_move(a):
+            _say(
+                f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  MOVE event"
+                f" {a['event_id']}  commitment {a['commitment_id']}"
+                f"  to {_slot(a, 'to')}{ledger}"
+            )
+            continue
         _say(
             f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  to {a['recipient']}"
             f"  commitment {a['commitment_id']}"
@@ -368,7 +456,10 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
     _say()
     approvable(rv)
     passphrase = _decide(
-        rv, args.operator, "Approve this draft exactly as shown?", "approve"
+        rv,
+        args.operator,
+        f"Approve this {_noun(rv['action'])} exactly as shown?",
+        "approve",
     )
     approved = s.call(
         {
@@ -410,13 +501,24 @@ _EVIDENCE = {
 }
 
 
+_MOVE_EVIDENCE = {
+    "valid": "the event is at the approved new slot (moved)",
+    "absent": "the event is still at the approved from slot (not moved)",
+    "invalid": "the event is neither where it was nor where it was to go, or cannot be moved",
+    "gone": "the event no longer exists in Calendar",
+    "unknown": "could not be read",
+}
+_WHERE = {"gmail": "Gmail", "gcal": "Calendar"}
+
+
 def _show_evidence(rv: dict[str, Any]) -> None:
     ev = rv.get("evidence")
     if ev:
         why = f" ({ev['why']})" if ev.get("why") else ""
-        where = "Gmail" if ev.get("writer") == "gmail" else "Outbox"
+        where = _WHERE.get(ev.get("writer", ""), "Outbox")
         seen = f"; last looked at {ev['at']}" if ev.get("at") else ""
-        found = _EVIDENCE.get(ev["outbox"], ev["outbox"])
+        known = _MOVE_EVIDENCE if ev.get("writer") == "gcal" else _EVIDENCE
+        found = known.get(ev["outbox"], ev["outbox"])
         if ev.get("writer") == "gmail" and ev["outbox"] == "absent":
             found = (
                 "no draft of this request found (which does not prove none was made)"

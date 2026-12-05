@@ -20,7 +20,7 @@ import sqlite3
 
 import pytest
 
-from olo.executor import server, store
+from olo.executor import protocol, server, store
 from olo.executor.outbox import draft_bytes
 from tests.olo.test_executor_recovery import AGENT, BIZ, OPERATOR, PASS, World
 
@@ -311,6 +311,6 @@ def test_the_executor_never_writes_while_reconciling(world: World, monkeypatch) 
     def no_write(*args, **kwargs):
         raise AssertionError("reconcile wrote a draft")
 
-    monkeypatch.setattr(world.ex.writer, "create", no_write)
+    monkeypatch.setattr(world.ex.writers[protocol.OPERATION], "create", no_write)
     assert _reconcile(world, rid)["state"] == "refused"
     assert not os.listdir(world.outbox)

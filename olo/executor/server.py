@@ -59,9 +59,9 @@ from olo.executor import protocol, store
 from olo.executor.config import (
     Config,
     LedgerUnavailable,
-    _writer,
     open_ledger,
     self_check,
+    writers,
 )
 from olo.executor.outbox import (
     Effect,
@@ -89,7 +89,9 @@ logger = logging.getLogger(__name__)
 
 #: What each socket accepts.
 _ROLE_OPS: dict[str, frozenset[type]] = {
-    BUSINESS: frozenset({protocol.Propose, protocol.Status, protocol.Pending}),
+    BUSINESS: frozenset(
+        {protocol.Propose, protocol.ProposeMove, protocol.Status, protocol.Pending}
+    ),
     OPERATOR: frozenset(
         {
             protocol.Status,
@@ -129,11 +131,13 @@ class Executor:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.db = store.connect(cfg.store)
-        self.writer = _writer(cfg)
+        #: The writer of each operation this executor makes (``config.writers``).
+        self.writers = writers(cfg)
         #: The request whose provider I/O is running: one at a time (audit G2).
         self._busy = ""
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
+            protocol.ProposeMove: self._propose_move,
             protocol.Approve: self._approve,
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,
@@ -153,15 +157,27 @@ class Executor:
         finally:
             conn.close()
 
+    # ── the writer of a request's operation ──────────────────────────────
+    def _writer_for(self, action: dict[str, Any]) -> Optional[Any]:
+        """The writer of *action*'s operation, or None when this executor does not make it."""
+        return self.writers.get(action.get("operation", protocol.OPERATION))
+
+    def _writer_of(self, request_id: str) -> Optional[Any]:
+        row = store.get(self.db, request_id)
+        return self._writer_for(json.loads(row["action_json"])) if row else None
+
     def _drift(self, action: dict[str, Any]) -> Optional[str]:
         """Why the ledger no longer supports *action* (read now), or None when it does: the
-        commitment's fingerprint must be the one proposed, and the recipient still the
-        customer's one verified address."""
+        commitment's fingerprint must be the one proposed, and, for a draft, the recipient
+        still the customer's one verified address.  (A move's event and its slot are in the
+        fingerprint: any new revision of the event changes it.)"""
 
         def check(conn: sqlite3.Connection) -> Optional[str]:
             try:
                 if ledger_basis(conn, action["commitment_id"]) != action["basis"]:
                     return ""
+                if action.get("operation") == protocol.MOVE_OPERATION:
+                    return None
                 if customer_email(conn, action["contact_id"]) != action["recipient"]:
                     return " (the customer's verified address changed)"
                 moved = reply_drift(conn, action, mailbox=self.cfg.mailbox)
@@ -177,11 +193,15 @@ class Executor:
         """What the operator is shown about the action's commitment, read from the ledger now
         (``context`` None: the commitment is gone, or ``ledger_error`` says why it was not read)."""
 
+        move = action.get("operation") == protocol.MOVE_OPERATION
+
         def context(conn: sqlite3.Connection) -> tuple[Optional[dict[str, Any]], str]:
             try:
                 ctx = ledger_context(conn, action["commitment_id"])
             except DraftRefused:
                 return None, ""
+            if move:
+                return ctx, ""
             return ctx, reply_drift(conn, action, mailbox=self.cfg.mailbox) or ""
 
         try:
@@ -195,7 +215,7 @@ class Executor:
             "source_drift": moved,
             "ledger_current": ctx is not None
             and ctx["basis"] == action["basis"]
-            and ctx["recipient"] == action["recipient"]
+            and (move or ctx["recipient"] == action["recipient"])
             and not moved,
         }
 
@@ -380,10 +400,10 @@ class Executor:
             "request_id": request_id,
         }
 
-    def _beyond(self, who: str, reach: list[store.Reach]) -> str:
-        """Why *who* (an operator, or a uid's operators) may not authorise this writer's
-        action, or ""."""
-        grant, test = self.writer.grant, self.cfg.test_executor
+    def _beyond(self, writer: Any, who: str, reach: list[store.Reach]) -> str:
+        """Why *who* (an operator, or a uid's operators) may not authorise *writer*'s action,
+        or ""."""
+        grant, test = writer.grant, self.cfg.test_executor
         if any(r.allows(grant, test_executor=test) for r in reach):
             return ""
         if any(grant in r.grants for r in reach):
@@ -399,23 +419,76 @@ class Executor:
         biz = self.cfg.business_id
         approver = row["approved_by"] or ""
         reach = store.operator_reach(self.db, biz, approver)
+        writer = self._writer_for(json.loads(row["action_json"]))
         return self._beyond(
-            f"uid {peer_uid}'s operators", store.peer_reach(self.db, biz, peer_uid)
-        ) or self._beyond(f"{approver}, who approved it,", [reach] if reach else [])
+            writer,
+            f"uid {peer_uid}'s operators",
+            store.peer_reach(self.db, biz, peer_uid),
+        ) or self._beyond(
+            writer, f"{approver}, who approved it,", [reach] if reach else []
+        )
 
     @staticmethod
     def _closed(row: sqlite3.Row) -> str:
         return f"state {row['state']}" + (f"; {row['result']}" if row["result"] else "")
 
     def _propose(self, req: protocol.Propose, peer_uid: int) -> dict[str, Any]:
-        replaces = (
-            self.db.execute(
-                "SELECT 1 FROM requests WHERE state='proposed'"
-                " AND json_extract(action_json, '$.commitment_id')=? LIMIT 1",
-                (req.commitment_id,),
-            ).fetchone()
-            is not None
+        """A draft reply: the text from the agent, everything else from the ledger."""
+
+        def proposal(conn: sqlite3.Connection) -> protocol.Draft:
+            return protocol.draft(
+                draft_proposal(
+                    conn,
+                    req.commitment_id,
+                    subject=req.subject,
+                    body=req.body,
+                    mailbox=self.cfg.mailbox,
+                )
+            )
+
+        return self._proposed(protocol.OPERATION, req, proposal, peer_uid)
+
+    def _propose_move(self, req: protocol.ProposeMove, peer_uid: int) -> dict[str, Any]:
+        """A Calendar move: everything from the ledger, but the start time a request made by
+        email does not carry (ACTION_BOUNDARY §10.1)."""
+        if protocol.MOVE_OPERATION not in self.writers:
+            store.refusal_event(
+                self.db,
+                "request_refused",
+                peer_uid=peer_uid,
+                detail="no calendar writer",
+            )
+            return {
+                "ok": False,
+                "code": "cannot_write",
+                "error": "refused: this executor does not move Calendar events",
+            }
+
+        def proposal(conn: sqlite3.Connection) -> protocol.Move:
+            from olo.calendar_action import move_proposal
+
+            return protocol.move(
+                move_proposal(conn, req.commitment_id, start_time=req.start_time)
+            )
+
+        return self._proposed(protocol.MOVE_OPERATION, req, proposal, peer_uid)
+
+    def _proposed(
+        self,
+        operation: str,
+        req: protocol.Propose | protocol.ProposeMove,
+        build: Callable[[sqlite3.Connection], protocol.Draft | protocol.Move],
+        peer_uid: int,
+    ) -> dict[str, Any]:
+        """Record a proposal *build* makes from the ledger, unless it is refused.  A proposal
+        replaces only its own operation's unapproved one for the commitment."""
+        same = (
+            "SELECT request_id FROM requests WHERE state='proposed'"
+            " AND json_extract(action_json, '$.commitment_id')=?"
+            " AND coalesce(json_extract(action_json, '$.operation'), ?)=?"
         )
+        mine = (req.commitment_id, protocol.OPERATION, operation)
+        replaces = self.db.execute(same, mine).fetchone() is not None
         limit = store.proposal_limit(self.db, replaces=replaces)
         if limit:
             store.refusal_event(
@@ -426,38 +499,28 @@ class Executor:
                 "code": "too_many_proposals",
                 "error": f"refused: {limit}",
             }
-
-        def proposal(conn: sqlite3.Connection) -> dict[str, Any]:
-            return draft_proposal(
-                conn,
-                req.commitment_id,
-                subject=req.subject,
-                body=req.body,
-                mailbox=self.cfg.mailbox,
-            )
-
         try:
-            fields = self._read(proposal)
-            if fields["business_id"] != self.cfg.business_id:
+            made = self._read(build)
+            if made.business_id != self.cfg.business_id:
                 raise DraftRefused("the ledger is bound to another business")
-            draft = protocol.draft(fields)
         except (DraftRefused, protocol.ProtocolError) as exc:
             store.refusal_event(
                 self.db, "request_refused", peer_uid=peer_uid, detail=f"ledger: {exc}"
             )
             return {"ok": False, "code": "ledger_refused", "error": f"refused: {exc}"}
         request_id = "req_" + secrets.token_hex(16)
-        action = draft.action(request_id)
-        action_hash = draft.action_hash(request_id)
-        cannot = self.writer.refusal(action) if self.writer is not None else ""
+        action = made.action(request_id)
+        action_hash = made.action_hash(request_id)
+        writer = self.writers.get(operation)
+        cannot = writer.refusal(action) if writer is not None else ""
         if cannot:  # nothing an operator could approve here would be written (audit G8)
             store.refusal_event(
                 self.db, "request_refused", peer_uid=peer_uid, detail=cannot
             )
             return {"ok": False, "code": "cannot_write", "error": f"refused: {cannot}"}
-        # A draft for this commitment that exists, may exist or is approved is never joined by
-        # a second (audit G1, B1).
-        conflict = self._conflict(action, draft.basis, request_id)
+        # An effect for this commitment that exists, may exist or is approved is never joined
+        # by a second of the same operation (audit G1, B1).
+        conflict = self._conflict(action, made.basis, request_id)
         if conflict is not None:
             code, why = conflict
             store.refusal_event(
@@ -467,23 +530,16 @@ class Executor:
         now = store._iso(store.now_utc())
         # A revision replaces what the operator has not approved yet: an approval is only ever
         # for the one revision it names.
-        earlier = [
-            r["request_id"]
-            for r in self.db.execute(
-                "SELECT request_id FROM requests WHERE state='proposed'"
-                " AND json_extract(action_json, '$.commitment_id')=?",
-                (draft.commitment_id,),
-            )
-        ]
+        earlier = [r["request_id"] for r in self.db.execute(same, mine)]
         self.db.execute(
             "INSERT INTO requests (request_id, business_id, action_json, action_hash, basis, state,"
             " created_at, updated_at) VALUES (?,?,?,?,?,'proposed',?,?)",
             (
                 request_id,
-                draft.business_id,
+                made.business_id,
                 protocol.canonical_json(action),
                 action_hash,
-                draft.basis,
+                made.basis,
                 now,
                 now,
             ),
@@ -510,7 +566,7 @@ class Executor:
             "action_hash": action_hash,
             "action": action,
             "superseded": earlier,
-            **self._earlier_view(draft.commitment_id, draft.basis, request_id),
+            **self._earlier_view(action, made.basis, request_id),
         }
 
     def _approve(self, req: protocol.Approve, peer_uid: int) -> dict[str, Any]:
@@ -522,9 +578,10 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
-        if self.writer is not None and self.writer.remote:
+        writer = self._writer_for(json.loads(row["action_json"]))
+        if writer is not None and writer.remote:
             reach = store.operator_reach(self.db, self.cfg.business_id, req.operator)
-            beyond = self._beyond(req.operator, [reach] if reach else [])
+            beyond = self._beyond(writer, req.operator, [reach] if reach else [])
             if beyond:
                 return self._beyond_reach(
                     req.request_id, peer_uid, beyond, req.operator
@@ -639,27 +696,28 @@ class Executor:
             return self._refuse(
                 req.request_id, peer_uid, code, f"not approved ({self._closed(row)})"
             )
-        if self.writer is None:
+        writer = self._writer_for(json.loads(row["action_json"]))
+        if writer is None:
             return self._refuse(
                 req.request_id,
                 peer_uid,
                 "no_writer",
-                "no draft writer configured (gmail.compose not granted)",
+                "no writer configured for this action (its grant is not held here)",
             )
-        if self.writer.remote:
+        if writer.remote:
             beyond = self._external_refusal(row, peer_uid)
             if beyond:
                 return self._beyond_reach(req.request_id, peer_uid, beyond)
-        if self.writer.remote and self._busy:
+        if writer.remote and self._busy:
             return self._busy_reply(req.request_id)
         # 'claimed' means a draft may already exist: what the writer holds is settled first,
         # and only a draft that definitely does not exist is subject to the approval and the
         # ledger again (audit V4).  At a remote provider, a create that may have made a draft
         # is only ever looked for, never sent again (audit G1, G6).
         if row["state"] == "claimed":
-            if self.writer.remote and self._dispatch_open(req.request_id):
+            if writer.remote and self._dispatch_open(req.request_id):
                 return self._defer_lookup(row, self._settle_claimed, peer_uid)
-            if not self.writer.remote:
+            if not writer.remote:
                 settled = self._reconcile_local(row, peer_uid)
                 if settled is not None:
                     return settled
@@ -682,7 +740,7 @@ class Executor:
                 f"ledger changed since approval{drift}",
                 final_from=live,
             )
-        cannot = self.writer.refusal(action)
+        cannot = self._writer_for(action).refusal(action)
         if cannot:
             return self._refuse(
                 request_id, peer_uid, "cannot_write", cannot, final_from=live
@@ -699,12 +757,13 @@ class Executor:
         """The one create for a claimed request.  Its dispatch is committed first, so a create
         that may have made a draft is never repeated before ``find`` shows what exists."""
         attempt = 1 + self._count(request_id, "dispatched")
+        writer = self._writer_for(action)
         store.event(
             self.db,
             "dispatched",
             request_id=request_id,
             peer_uid=peer_uid,
-            detail=f"{self.writer.name}, attempt {attempt}",
+            detail=f"{writer.name}, attempt {attempt}",
         )
         self.db.execute("COMMIT")
         self.db.execute("BEGIN IMMEDIATE")
@@ -714,8 +773,8 @@ class Executor:
         finish = functools.partial(self._record_create, request_id, peer_uid)
         # A create job that fails may have sent the create: its dispatch stays open, and only a
         # lookup follows (as after a crash).
-        failed = ("write_failed", "the draft writer's job failed")
-        if self.writer.remote:
+        failed = ("write_failed", "the writer's job failed")
+        if writer.remote:
             return self._defer(request_id, job, finish, failed)
         return finish(job())
 
@@ -724,7 +783,7 @@ class Executor:
     ) -> tuple[Any, ...]:
         """The writer's create and, when its outcome is unknown, one lookup.  Off the socket
         loop for a remote writer: no store access here (*taken*: ``_taken``, read before)."""
-        writer = self.writer
+        writer = self._writer_for(action)
         try:
             return ("effect", writer.create(request_id, action))
         except OutboxConflict as exc:
@@ -753,7 +812,7 @@ class Executor:
     ) -> Effect:
         """The writer's lookup (off the socket loop for a remote writer); a fault is unknown."""
         try:
-            return self.writer.find(
+            return self._writer_for(action).find(
                 request_id, action_hash, action, draft_id=draft_id, taken=taken
             )
         except Exception as exc:
@@ -780,7 +839,9 @@ class Executor:
                 how = "recovered" if kind == "unknown" else "created"
                 how = "adopted" if effect.adopted else how
                 return self._executed(request_id, peer_uid, effect.draft_id, how)
-            return self._unreconciled(request_id, peer_uid, self._why(effect))
+            return self._unreconciled(
+                request_id, peer_uid, self._why(request_id, effect)
+            )
         if kind == "conflict":
             return self._unreconciled(request_id, peer_uid, result[1])
         if kind == "not_created":
@@ -795,7 +856,7 @@ class Executor:
         then = (
             "anything else is left to an operator: a create that may have been sent is"
             " never sent again"
-            if self.writer.remote
+            if self._writer_of(request_id).remote
             else "with none, one is written while the approval stands"
         )
         return {
@@ -852,17 +913,19 @@ class Executor:
     ) -> Optional[Reply]:
         """Settle a 'claimed' request from the local outbox, where absence is proof: the reply,
         or None when no draft exists (a write may then be authorised)."""
-        effect = self.writer.find(
-            row["request_id"], row["action_hash"], json.loads(row["action_json"])
-        )
+        action = json.loads(row["action_json"])
+        writer = self._writer_for(action)
+        effect = writer.find(row["request_id"], row["action_hash"], action)
         if effect.state == "valid":
             return self._executed(
                 row["request_id"], peer_uid, effect.draft_id, "recovered"
             )
-        if effect.state == "absent" and self.writer.absence_is_final:
+        if effect.state == "absent" and writer.absence_is_final:
             self._absent(row["request_id"], peer_uid)
             return None
-        return self._unreconciled(row["request_id"], peer_uid, self._why(effect))
+        return self._unreconciled(
+            row["request_id"], peer_uid, self._why(row["request_id"], effect)
+        )
 
     def _absent(
         self, request_id: str, peer_uid: Optional[int], actor: str = "", when: str = ""
@@ -880,8 +943,8 @@ class Executor:
                 request_id=request_id,
                 actor=actor,
                 peer_uid=peer_uid,
-                detail=f"the {self.writer.name} outbox, read directly{when}, holds no draft"
-                " under this request",
+                detail=f"the {self._writer_of(request_id).name} writer, read directly{when},"
+                " holds nothing under this request",
             )
 
     def _defer_lookup(
@@ -915,11 +978,14 @@ class Executor:
         self._remember(request_id, effect, peer_uid)
         if effect.state == "valid":
             return self._executed(request_id, peer_uid, effect.draft_id, "recovered")
-        return self._unreconciled(request_id, peer_uid, self._why(effect))
+        return self._unreconciled(request_id, peer_uid, self._why(request_id, effect))
 
-    def _why(self, effect: Effect) -> str:
+    def _why(self, request_id: str, effect: Effect) -> str:
         why = f"{effect.state}: {effect.why}" if effect.why else effect.state
-        if effect.state == "absent" and not self.writer.absence_is_final:
+        if (
+            effect.state == "absent"
+            and not self._writer_of(request_id).absence_is_final
+        ):
             why += "; not found is not proof that no draft was made"
         return why
 
@@ -960,6 +1026,7 @@ class Executor:
         """The writer shows something that is not the approved draft, or nothing it can prove
         absent: whether the draft exists is not known, so nothing is written, adopted or
         refused."""
+        writer = self._writer_of(request_id)
         store.set_state(
             self.db,
             request_id,
@@ -977,8 +1044,9 @@ class Executor:
         return {
             "ok": False,
             "code": "reconciliation_required",
-            "error": f"refused: the {self.writer.name} writer does not show this request's"
-            f" approved draft ({why}); nothing more was written. An operator must reconcile it",
+            "error": f"refused: the {writer.name} writer does not show this request's"
+            f" approved {'move' if writer.name == 'gcal' else 'draft'} ({why}); nothing"
+            " more was written. An operator must reconcile it",
             "request_id": request_id,
         }
 
@@ -1024,7 +1092,7 @@ class Executor:
         self, request_id: str, effect: Effect, peer_uid: Optional[int]
     ) -> None:
         if (
-            self.writer.remote
+            self._writer_of(request_id).remote
             and effect.draft_id
             and effect.draft_id != self._known_draft(request_id)
         ):
@@ -1054,7 +1122,7 @@ class Executor:
                     "outbox": effect.state,
                     "why": effect.why,
                     "draft_id": effect.draft_id,
-                    "writer": self.writer.name,
+                    "writer": self._writer_of(request_id).name,
                 }
             ),
         )
@@ -1088,15 +1156,23 @@ class Executor:
             " is not known: a draft may exist",
         }
 
-    def _earlier(self, commitment_id: str, request_id: str) -> list[dict[str, Any]]:
-        """Every other request for this commitment that made a draft, may have made one, or is
-        approved to make one, whatever its state now (audit B1): what the journal knows of each.
-        ``was_unknown``: its outcome was unknown at some point, even if it is settled now."""
+    def _earlier(self, action: dict[str, Any], request_id: str) -> list[dict[str, Any]]:
+        """Every other request of *action*'s operation for its commitment that made its effect,
+        may have, or is approved to, whatever its state now (audit B1): what the journal knows
+        of each.  ``was_unknown``: its outcome was unknown at some point, even if it is settled
+        now.  A draft reply and a Calendar move are separate effects and never block each
+        other."""
         out = []
         for r in self.db.execute(
             "SELECT * FROM requests WHERE json_extract(action_json, '$.commitment_id')=?"
+            " AND coalesce(json_extract(action_json, '$.operation'), ?)=?"
             " AND request_id != ? ORDER BY created_at",
-            (commitment_id, request_id),
+            (
+                action["commitment_id"],
+                protocol.OPERATION,
+                action.get("operation", protocol.OPERATION),
+                request_id,
+            ),
         ):
             remote = self._remote(r)
             approved = r["state"] == "approved" and not store.expired(r)
@@ -1133,13 +1209,15 @@ class Executor:
         for its commitment is in flight, approved, or made (or may have made) a draft for the
         same ledger state.  Checked at proposal, approval and execution; nothing replaces a
         draft that exists or may exist (that is for a person, in the mailbox)."""
-        for d in self._earlier(action["commitment_id"], request_id):
+        move = action.get("operation") == protocol.MOVE_OPERATION
+        for d in self._earlier(action, request_id):
             rid, state = d["request_id"], d["state"]
             if state in ("claimed", "reconciliation_required"):
                 return (
                     "outcome_unknown",
-                    f"{rid} for this commitment is being executed or may already have made a"
-                    " draft; an operator must settle or close it first",
+                    f"{rid} for this commitment is being executed or may already have"
+                    f" {'moved the event' if move else 'made a draft'}; an operator must"
+                    " settle or close it first",
                 )
             if state == "approved":
                 return (
@@ -1149,6 +1227,19 @@ class Executor:
                 )
             if d["basis"] != basis:
                 continue  # a draft for an earlier state of the ledger: shown, not blocking
+            if d["outcome"] == "created" and move:
+                return (
+                    "move_exists",
+                    f"{rid} already moved the event for this commitment as the ledger"
+                    " stands; it is never moved twice for the same request",
+                )
+            if move:
+                return (
+                    "outcome_unknown",
+                    f"{rid} may already have moved the event for this commitment as the"
+                    f" ledger stands (whether it did is not known). Reconcile {rid}, or"
+                    " look at the event in Calendar yourself",
+                )
             if d["outcome"] == "created":
                 return (
                     "draft_exists",
@@ -1166,11 +1257,11 @@ class Executor:
         return None
 
     def _earlier_view(
-        self, commitment_id: str, basis: str, request_id: str
+        self, action: dict[str, Any], basis: str, request_id: str
     ) -> dict[str, Any]:
-        """What the operator is shown of the other requests for this commitment
-        (``same_ledger``: made for the ledger state this request was proposed on)."""
-        earlier = self._earlier(commitment_id, request_id)
+        """What the operator is shown of the other requests of this operation for this
+        commitment (``same_ledger``: made for the ledger state this request was proposed on)."""
+        earlier = self._earlier(action, request_id)
         return {
             "earlier_drafts": [
                 {
@@ -1186,16 +1277,19 @@ class Executor:
     def reconcile(self) -> dict[str, int]:
         """At start: remove a killed writer's temporary files and settle every 'claimed' request
         from the writer, writing nothing (a request with no draft stays 'claimed')."""
-        if self.writer is None:
+        if not self.writers:
             return {}
-        counts = {"swept": self.writer.sweep()}
+        counts = {"swept": sum(w.sweep() for w in self.writers.values())}
         claimed = self.db.execute(
             "SELECT * FROM requests WHERE state='claimed'"
         ).fetchall()
         for row in claimed:
-            if self.writer.remote and not self._dispatch_open(row["request_id"]):
+            writer = self._writer_for(json.loads(row["action_json"]))
+            if writer is None or (
+                writer.remote and not self._dispatch_open(row["request_id"])
+            ):
                 reply: Optional[Reply] = None
-            elif self.writer.remote:
+            elif writer.remote:
                 lookup = self._defer_lookup(row, self._settle_claimed, None)
                 reply = self.complete(lookup, lookup.run())
             else:
@@ -1208,7 +1302,7 @@ class Executor:
                 else ("recovered" if reply["ok"] else reply["code"])
             )
             counts[key] = counts.get(key, 0) + 1
-        if not self.writer.remote and self.writer.absence_is_final:
+        if any(not w.remote and w.absence_is_final for w in self.writers.values()):
             # Refused with a create still open: one pass over the journal, not one per request.
             recorded = sum(
                 self._transaction(functools.partial(self._recheck_refused, row))
@@ -1231,9 +1325,11 @@ class Executor:
         request_id = row["request_id"]
         if not self._dispatch_open(request_id):
             return False
-        effect = self.writer.find(
-            request_id, row["action_hash"], json.loads(row["action_json"])
-        )
+        action = json.loads(row["action_json"])
+        writer = self._writer_for(action)
+        if writer is None or writer.remote or not writer.absence_is_final:
+            return False
+        effect = writer.find(request_id, row["action_hash"], action)
         if effect.state != "absent":
             return False
         self._absent(request_id, None, when=" at start")
@@ -1263,7 +1359,7 @@ class Executor:
             **self._context(action),
             "history": history,
             "remote": self._remote(row),
-            **self._earlier_view(action["commitment_id"], row["basis"], req.request_id),
+            **self._earlier_view(action, row["basis"], req.request_id),
             **self._evidence(row),
             # How this peer's own operators decide, so olo-operator asks for the right thing.
             "operator_auth": store.operator_auth(
@@ -1275,21 +1371,21 @@ class Executor:
         """What the writer holds for a request whose outcome is open: the local outbox read now;
         a remote writer's last lookup as recorded (``status`` never calls the provider, audit
         G2)."""
+        action = json.loads(row["action_json"])
+        writer = self._writer_for(action)
         if (
             row["state"]
             not in ("claimed", "reconciliation_required", "closed_unresolved")
-            or self.writer is None
+            or writer is None
         ):
             return {}
-        if not self.writer.remote:
-            effect = self.writer.find(
-                row["request_id"], row["action_hash"], json.loads(row["action_json"])
-            )
+        if not writer.remote:
+            effect = writer.find(row["request_id"], row["action_hash"], action)
             return {
                 "evidence": {
                     "outbox": effect.state,
                     "why": effect.why,
-                    "writer": self.writer.name,
+                    "writer": writer.name,
                 }
             }
         last = self.db.execute(
@@ -1315,9 +1411,11 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
+        action = json.loads(row["action_json"])
+        writer = self._writer_for(action)
         if (
             row["state"] not in ("reconciliation_required", "closed_unresolved")
-            or self.writer is None
+            or writer is None
         ):
             return self._refuse(
                 req.request_id,
@@ -1326,13 +1424,11 @@ class Executor:
                 f"nothing to reconcile ({self._closed(row)})",
             )
         settle = functools.partial(self._settle_reconcile, req.operator)
-        if self.writer.remote:
+        if writer.remote:
             if self._busy:
                 return self._busy_reply(req.request_id)
             return self._defer_lookup(row, settle, peer_uid)
-        effect = self.writer.find(
-            req.request_id, row["action_hash"], json.loads(row["action_json"])
-        )
+        effect = writer.find(req.request_id, row["action_hash"], action)
         return settle(req.request_id, peer_uid, effect)
 
     def _settle_reconcile(
@@ -1349,10 +1445,11 @@ class Executor:
             )
         self._looked_up(request_id, effect, peer_uid, actor=operator)
         self._remember(request_id, effect, peer_uid)
+        writer = self._writer_of(request_id)
         evidence = {
             "outbox": effect.state,
             "why": effect.why,
-            "writer": self.writer.name,
+            "writer": writer.name,
         }
         by = f"reconciled by {operator}"
         if effect.state == "valid":
@@ -1381,7 +1478,7 @@ class Executor:
             }
         if (
             effect.state == "absent"
-            and self.writer.absence_is_final
+            and writer.absence_is_final
             and was == "reconciliation_required"
         ):
             why = (
@@ -1416,14 +1513,14 @@ class Executor:
             request_id=request_id,
             actor=operator,
             peer_uid=peer_uid,
-            detail=self._why(effect),
+            detail=self._why(request_id, effect),
         )
         return {
             "ok": False,
             "code": "unresolved",
             "request_id": request_id,
-            "error": f"the {self.writer.name} writer still does not show this request's"
-            f" approved draft ({self._why(effect)}); nothing was recorded",
+            "error": f"the {writer.name} writer still does not show this request's"
+            f" approved draft ({self._why(request_id, effect)}); nothing was recorded",
             "evidence": evidence,
         }
 
@@ -1471,10 +1568,15 @@ class Executor:
     def _closing(self, row: sqlite3.Row, remote: dict[str, Any]) -> str:
         """What a closed request's result keeps of its remote outcome and of why it was not
         settled (audit B2): a draft the provider made stays named, never "not known"."""
+        action = json.loads(row["action_json"])
+        writer = self._writer_for(action)
+        move = action.get("operation") == protocol.MOVE_OPERATION
+        made, noun = ("moved the event", "move") if move else ("made draft", "draft")
         if remote["outcome"] == "created":
             known = (
-                f"the {self.writer.name} writer made draft {remote['draft_id']} for this request;"
-                " it is not verified as the approved draft now"
+                f"the {writer.name if writer else 'configured'} writer {made}"
+                f" {remote['draft_id']} for this request;"
+                f" it is not verified as the approved {noun} now"
             )
         elif remote["outcome"] in ("none", "not_created"):
             known = "no create made a draft (none was sent, or every one was refused)"
@@ -1492,7 +1594,8 @@ class Executor:
         for r in rows:
             action = json.loads(r["action_json"])
             out.append({**store.public(r), "action": action, **self._context(action)})
-        return {"ok": True, "requests": out}
+        # The operations this executor makes: the business agent is offered a tool for each.
+        return {"ok": True, "requests": out, "operations": sorted(self.writers)}
 
 
 def _peer_uid(conn: socket.socket) -> int:

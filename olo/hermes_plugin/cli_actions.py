@@ -50,7 +50,10 @@ def _cmd_connect(args: argparse.Namespace) -> None:
     from olo.actions import connect_executor, open_ledger
 
     open_requests = connect_executor(open_ledger(), Path(args.socket))
+    from olo.actions import executor_operations
+
     print(f"Executor connected: {args.socket} ({len(open_requests)} open request(s))")
+    print(f"  it makes: {', '.join(sorted(executor_operations()))}")
 
 
 @_guarded
@@ -58,9 +61,16 @@ def _cmd_pending(args: argparse.Namespace) -> None:
     from olo.actions import open_ledger, pending
 
     rows = pending(open_ledger())
-    print(f"Open draft requests: {len(rows)}")
+    print(f"Open requests: {len(rows)}")
     for r in rows:
         a = r["action"]
+        if "to" in a:  # a Calendar move
+            print(
+                f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  move event"
+                f" {a['event_id']}  commitment {a['commitment_id']}"
+                f"  from {a['from']['start']} to {a['to']['start']}"
+            )
+            continue
         print(
             f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  to {a['recipient']}"
             f"  commitment {a['commitment_id']}  subject {json.dumps(a['subject'], ensure_ascii=False)}"

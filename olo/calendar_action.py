@@ -24,26 +24,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from olo.calendar_commitments import CALENDAR_EVENT_KINDS
 from olo.draft_action import DraftRefused, business_id, ledger_basis
+from olo.executor.protocol import instant
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
 
-OPERATION = "calendar.move_event"
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
-
-
-def _instant(value: Any) -> Optional[datetime]:
-    if not isinstance(value, str) or "T" not in value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
 
 
 def _event_key(business_key: str) -> tuple[str, str]:
     if not business_key.startswith(PROVIDER_KEY_PREFIX):
         raise DraftRefused("the commitment is not a Calendar event")
-    calendar_id, _, event_id = business_key[len(PROVIDER_KEY_PREFIX):].rpartition(":")
+    calendar_id, _, event_id = business_key[len(PROVIDER_KEY_PREFIX) :].rpartition(":")
     if not calendar_id or not event_id:
         raise DraftRefused(f"the commitment's key {business_key!r} names no event")
     return calendar_id, event_id
@@ -96,7 +86,7 @@ def _new_start(
 ) -> datetime:
     """The requested start: the ledger's, or the requested date at *start_time* in the event's
     time zone (its offset when it names none)."""
-    ledger = _instant(state.get("pending_proposed_start"))
+    ledger = instant(state.get("pending_proposed_start"))
     asked: Optional[time] = None
     if start_time:
         m = _HHMM.fullmatch(start_time)
@@ -146,10 +136,10 @@ def move_proposal(
     problem = _problem(payload)
     if problem:
         raise DraftRefused(problem)
-    begins, ends = _instant(payload.get("start")), _instant(payload.get("end"))
+    begins, ends = instant(payload.get("start")), instant(payload.get("end"))
     if begins is None or ends is None or ends <= begins:
         raise DraftRefused("the event is not a timed event")
-    confirmed = _instant(state.get("scheduled_start"))
+    confirmed = instant(state.get("scheduled_start"))
     if confirmed is None or confirmed != begins:
         raise DraftRefused(
             "the event's latest revision is not the ledger's confirmed slot"

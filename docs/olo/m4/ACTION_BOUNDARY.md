@@ -602,9 +602,11 @@ The batch-7 closure review: Neon's `reverify_batch7.py` was run unchanged on Lin
 | P1-B1A-B1B-gmail, P1-approved-conflict, P1-concurrent-atomicity, P2-B8-B9-provenance, P3-B11-credential-walk, P3-B7-B7D-mime-subject, P4-B2-truthful-close, P4-B10-source-drift-pre-passphrase, P4-B4-pacing-and-cap, P5-compatibility | PASS | PASS |
 | P4-B4-slow-drip-watchdog, and P4-B5-worker-exception-releases-busy after it (covered in `test_draft_conflicts.py`) | stops: on Linux the cut socket ends the body short, and `http.client` returns the short read instead of raising, so `_call` gives a 200 whose JSON does not parse rather than `_NoAnswer` | the same. Both callers fail closed on it: a create's outcome is `unknown`, a lookup is `unknown`. The deadline itself holds (`test_gmail_draft_writer.py`). |
 
-## 10. Moving a Calendar event (design; not built yet)
+## 10. Moving a Calendar event
 
 The second external action. When the business accepts a customer's pending reschedule, the executor moves the Calendar event that holds the commitment to the slot the customer asked for. Nothing is moved until an operator approves exactly that move.
+
+**Status, 2026-12-05:** steps 1–5 of §10.5 and the consent and refresher of step 6 are built and verified offline (§10.6). No executor is configured with the Calendar writer, no Calendar grant exists, and no operator holds `calendar.move`. A live move waits on the owner's consent and decision (step 6).
 
 ### 10.1 The action
 
@@ -658,3 +660,21 @@ No insert, delete, invitation send or attendee change.
 4. The operator's `inspect`: `MOVE CALENDAR EVENT — NO EMAIL`, with from and to in the event's time zone.
 5. The agent's `olo_propose_calendar_move` tool, offered only where the executor has the writer.
 6. The credential's consent and refresher, provisioning, and a supervised live move on the test calendar. A live move needs the owner's Google consent for `calendar.events`, and the owner's decision whether `dev-operator` may approve Calendar moves on the test executor.
+
+### 10.6 What is built (offline)
+
+- **The writer**, `olo/executor/calendar_move.py` (`CalendarMoves`, name `gcal`, grant `calendar.move`, `absence_is_final`, remote). It moves events only on the calendars the configuration names. The Google wire it shares with the Gmail writer is `olo/executor/google_api.py`.
+- **The ledger side**, `olo/calendar_action.py` (`move_proposal`): the action's fields from the ledger alone, refused as §10.1 says. The time zone is the event's own, from its stored resource. A start time named for a request made by email is required and must be HH:MM; where the ledger holds the requested time, a named one must agree.
+- **The protocol**, `olo/executor/protocol.py`: `propose_move` (`commitment_id`, `start_time`, which is `""` or HH:MM), and the `calendar.move_event` action (`Move`, schema 1). The business socket accepts `propose_move`; approval, execution, reconciliation and closing are the same operator requests as for a draft.
+- **The executor** chooses the writer by the action's operation (`config.writers`). The per-commitment rules of §9.4 apply within one operation. A move and a reply for the same request never block or supersede each other, and a move never joins another move. A move's drift check is its ledger fingerprint alone: any new revision of the event changes it. `pending` names the operations the executor makes.
+- **The configuration** (`executor.json`):
+  - `calendar`: `account` (the address whose consent the credential holds), `credential` (an absolute path, its own file beside the Gmail one), and optionally `calendars` (the calendar ids moves are made on; the account's own by default). Without `calendar`, a move is refused at proposal.
+  - `test_only_calendar_api`: only `http://127.0.0.1:<port>`, and only with `calendar`.
+  - `self_check` holds the Calendar credential to the same rules as the Gmail one (§9.3), and reports it missing.
+- **The operator's `inspect`** shows `MOVE CALENDAR EVENT — NO EMAIL`, the calendar, the event, its time zone, and from and to as the event's own wall-clock times with their offsets. It asks "Approve this move exactly as shown?". `pending` lists a move by its event and new start.
+- **The agent's tool**, `olo_propose_calendar_move` (`commitment_id`, `start_time`). It is offered only when the connected executor said, at `hermes olo actions connect`, that it makes moves. Its answer says the event has not moved. The customer brief's guidance says a move happens only once an operator approves it and it is made.
+- **The grant**, `calendar-consent <config> <client.json>` and `calendar-refresh <config>` (`olo/executor/gmail_token.py`, shared with the Gmail grant as `Target`s). Consent asks for `calendar.events` alone, with the calendar's account as the hint. The grant is kept only when Google granted exactly that scope and the token's holder **owns** the account's calendar: `events.list` with `maxResults=1` on it must answer `accessRole: owner`. A calendar merely shared with the person who consented is refused. The grant is `credentials/calendar_events_grant.json`, beside the writer's credential, and never touches the Gmail grant's files. `install.token_units(..., which="calendar")` gives its refresh timer, `<unit>-calendar-token`.
+- **Tests:** `test_calendar_move_writer.py` (the writer against the fake), `test_calendar_action.py` (the ledger side), `test_calendar_move_executor.py` (proposal, approval by grant, execution, lost answers, ledger changes, the operator's view, moves beside replies, over a real ledger, and the configuration), `test_calendar_token.py` (consent, the owner check, refresh).
+
+On the accept test host the Calendar commitments' calendar is the business account's own (the same address as the Gmail mailbox), so `calendar.calendars` needs no value there.
+

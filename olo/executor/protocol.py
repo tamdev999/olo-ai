@@ -1,17 +1,19 @@
-"""The executor's wire protocol: eight closed request shapes, validated before anything else runs.
+"""The executor's wire protocol: nine closed request shapes, validated before anything else runs.
 
 One request per connection: a single JSON object of at most ``MAX_FRAME`` bytes,
 newline-terminated.  Each operation has an exact key set; unknown keys, wrong
 types, over-long strings, control characters and malformed identifiers are
 refused.  Nothing in a request names a file, a command, code, a Gmail API
-method or a scope: the only effect an executor can have is the one operation
+method or a scope: the only effects an executor can have are the two operations
 below, on the content the operator approved.
 
-A proposal names only the commitment and the text.  Everything else in the
+A proposal names only the commitment and the text (``propose``), or the commitment
+and, for a move, the start time the customer asked for when the ledger holds only
+their date (``propose_move``).  Everything else in the
 action (business, customer, recipient, the ledger fingerprint and the
 ``reply``: which customer message the draft answers, in which Gmail thread,
 with which ``In-Reply-To``/``References``, or an explicit new conversation)
-is read by the executor from the ledger itself and validated here (``draft``)
+is read by the executor from the ledger itself and validated here (``draft``, ``move``)
 before it is recorded and hashed; an execution carries no ledger state at all.
 
 Stdlib only: the executor runs from a root-owned copy of the ``olo`` package
@@ -24,11 +26,17 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 #: The only action this executor performs: a Gmail draft (never sent) replying to a
 #: customer's pending reschedule request.
 OPERATION = "gmail.draft_reply"
+#: The second: move a Calendar event the business organises to the slot its customer asked for
+#: (ACTION_BOUNDARY §10).  Never sends mail.
+MOVE_OPERATION = "calendar.move_event"
+#: The schema of a move action.
+MOVE_SCHEMA_VERSION = 1
 #: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
 SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024
@@ -56,6 +64,13 @@ _SUBJECT_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 #: An RFC 2047 encoded-word (``=?charset?B|Q?text?=``).
 _ENCODED_WORD = re.compile(r"=\?[^?\s]*\?[BbQq]\?[^?\s]*\?=")
 _BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+#: A Google calendar id (an address, or ``…@group.calendar.google.com``) and an event id.
+CALENDAR_ID = re.compile(r"[A-Za-z0-9._%+@-]{1,255}")
+EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
+#: An IANA time zone name, or none.
+_TIME_ZONE = re.compile(r"(?:[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2})?")
+#: A start time the customer named: 24-hour HH:MM, or none.
+_START_TIME = re.compile(r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?")
 
 
 def is_gmail_thread_id(value: str) -> bool:
@@ -165,6 +180,75 @@ class Propose:
     body: str
 
 
+def instant(value: Any) -> datetime | None:
+    """An RFC 3339 date-time with an offset, as an aware datetime; else None."""
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+@dataclass(frozen=True)
+class Slot:
+    """Where an event is: a start and an end, exact instants with offsets, in order."""
+
+    start: str
+    end: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"start": self.start, "end": self.end}
+
+
+@dataclass(frozen=True)
+class Move:
+    """What the operator approves for a move: which event, from where to where, and the ledger
+    state it was proposed on.  Everything is read from the ledger (``olo.calendar_action``)."""
+
+    business_id: str
+    contact_id: str
+    commitment_id: str
+    basis: str
+    calendar_id: str
+    event_id: str
+    time_zone: str
+    source: Slot
+    to: Slot
+
+    def action(self, request_id: str) -> dict[str, Any]:
+        return {
+            "schema": MOVE_SCHEMA_VERSION,
+            "operation": MOVE_OPERATION,
+            "request_id": request_id,
+            "business_id": self.business_id,
+            "contact_id": self.contact_id,
+            "commitment_id": self.commitment_id,
+            "basis": self.basis,
+            "calendar_id": self.calendar_id,
+            "event_id": self.event_id,
+            "time_zone": self.time_zone,
+            "from": self.source.as_dict(),
+            "to": self.to.as_dict(),
+        }
+
+    def action_hash(self, request_id: str) -> str:
+        return hashlib.sha256(
+            canonical_json(self.action(request_id)).encode("utf-8")
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
+class ProposeMove:
+    """A Calendar move the business agent asks for: the commitment, and the start time the
+    customer asked for when the ledger holds only their date ("" otherwise)."""
+
+    business_id: str
+    commitment_id: str
+    start_time: str
+
+
 @dataclass(frozen=True)
 class Approve:
     business_id: str
@@ -226,7 +310,17 @@ class Pending:
     business_id: str
 
 
-Request = Propose | Approve | Reject | Execute | Reconcile | Close | Status | Pending
+Request = (
+    Propose
+    | ProposeMove
+    | Approve
+    | Reject
+    | Execute
+    | Reconcile
+    | Close
+    | Status
+    | Pending
+)
 
 
 def _subject(value: Any) -> str:
@@ -316,6 +410,46 @@ def draft(d: dict) -> Draft:
     )
 
 
+def _slot(value: Any, what: str) -> Slot:
+    if not isinstance(value, dict) or set(value) != {"start", "end"}:
+        raise ProtocolError(f"{what}: a start and an end")
+    begins, ends = instant(value["start"]), instant(value["end"])
+    if begins is None or ends is None or ends <= begins:
+        raise ProtocolError(f"{what}: two exact instants with offsets, in order")
+    return Slot(
+        _text(value["start"], what, max_len=40), _text(value["end"], what, max_len=40)
+    )
+
+
+def move(d: dict) -> Move:
+    """A move's fields (built by the executor from the ledger), validated."""
+    source, to = _slot(d["from"], "from"), _slot(d["to"], "to")
+    if (instant(source.start), instant(source.end)) == (
+        instant(to.start),
+        instant(to.end),
+    ):
+        raise ProtocolError("the move goes nowhere")
+    return Move(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        basis=_text(d["basis"], "basis", _HEX64),
+        calendar_id=_text(d["calendar_id"], "calendar_id", CALENDAR_ID, max_len=255),
+        event_id=_text(d["event_id"], "event_id", EVENT_ID, max_len=1024),
+        time_zone=_text(d["time_zone"], "time_zone", _TIME_ZONE, max_len=64),
+        source=source,
+        to=to,
+    )
+
+
+def _propose_move(d: dict) -> ProposeMove:
+    return ProposeMove(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        start_time=_text(d["start_time"], "start_time", _START_TIME, max_len=5),
+    )
+
+
 def _approve(d: dict) -> Approve:
     return Approve(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
@@ -382,6 +516,10 @@ _SHAPES = {
     "propose": (
         frozenset({"business_id", "commitment_id", "subject", "body"}),
         _propose,
+    ),
+    "propose_move": (
+        frozenset({"business_id", "commitment_id", "start_time"}),
+        _propose_move,
     ),
     "approve": (
         frozenset(

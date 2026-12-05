@@ -24,6 +24,7 @@ from olo.executor import calendar_move
 from olo.executor.calendar_move import CalendarMoves
 from olo.executor.google_api import Budget
 from olo.executor.outbox import NotWritten, OutcomeUnknown
+from olo.executor.protocol import MOVE_OPERATION
 from tests.olo.fake_calendar import FakeCalendarServer
 
 pytestmark = pytest.mark.platforms("linux")
@@ -34,7 +35,7 @@ ZONE = "America/New_York"
 FROM = {"start": "2026-12-15T10:00:00-05:00", "end": "2026-12-15T11:00:00-05:00"}
 TO = {"start": "2026-12-18T10:00:00-05:00", "end": "2026-12-18T11:00:00-05:00"}
 ACTION = {
-    "operation": calendar_move.OPERATION,
+    "operation": MOVE_OPERATION,
     "calendar_id": CAL,
     "event_id": EVENT,
     "time_zone": ZONE,

@@ -3,7 +3,9 @@
 ``Config`` is ``executor.json``, parsed where it enters; ``self_check`` says why this process
 must not serve (its identity, its private directories and credentials, its sockets, and a
 ledger that only its owner can write); ``open_ledger`` is the read-only connection every
-ledger fact comes from; ``writers`` builds the writer of each operation the config enables.
+ledger fact comes from; ``writers`` builds the writer of each operation the config enables:
+a draft reply always (the local outbox, or Gmail), and a Calendar move only when
+``calendar`` names the business calendar and the executor's own credential for it.
 
 Stdlib only: the executor runs from a root-owned copy of the ``olo`` package with ``python -I``.
 """
@@ -31,6 +33,56 @@ def _uids(raw: Any, what: str) -> frozenset[int]:
 
 
 @dataclass(frozen=True)
+class CalendarWriter:
+    """The Calendar move writer: the account whose consent the credential holds, the
+    calendars it may move events on (the account's own by default), and its own credential,
+    a separate file and a separate consent from the Gmail one (ACTION_BOUNDARY §10.4)."""
+
+    account: str
+    calendars: frozenset[str]
+    credential: Path
+    api: str
+
+    @classmethod
+    def load(cls, raw: dict[str, Any]) -> Optional[CalendarWriter]:
+        cal = raw.get("calendar")
+        if cal is None:
+            if "test_only_calendar_api" in raw:
+                raise ValueError(
+                    "test_only_calendar_api is only for the calendar writer"
+                )
+            return None
+        from olo.executor.calendar_move import API
+        from olo.executor.google_api import loopback_api
+
+        if not isinstance(cal, dict) or set(cal) - {
+            "account",
+            "calendars",
+            "credential",
+        }:
+            raise ValueError("calendar takes account, calendars and credential only")
+        account = protocol._text(
+            cal.get("account"), "calendar.account", protocol._EMAIL
+        )
+        calendars = cal.get("calendars", [account])
+        if not isinstance(calendars, list) or not calendars:
+            raise ValueError(
+                "calendar.calendars must list the calendars moves are made on"
+            )
+        for c in calendars:
+            protocol._text(c, "calendar.calendars", protocol.CALENDAR_ID)
+        credential = Path(
+            protocol._text(cal.get("credential"), "calendar.credential", max_len=4096)
+        )
+        if not credential.is_absolute():
+            raise ValueError("calendar.credential must be an absolute path")
+        api = raw.get("test_only_calendar_api", API)
+        if api != API and not loopback_api(api):
+            raise ValueError("test_only_calendar_api must be http://127.0.0.1:<port>")
+        return cls(account, frozenset(calendars), credential, api)
+
+
+@dataclass(frozen=True)
 class Config:
     business_id: str
     allowed_uids: frozenset[int]  # the business agent's identity: the business socket
@@ -55,6 +107,8 @@ class Config:
     #: reach counts.  Never set for a business's production executor: there, only operators
     #: who are not delegated authorise anything outside the host.
     test_executor: bool = False
+    #: The Calendar move writer, or None: no move is proposed, approved or made.
+    calendar: Optional[CalendarWriter] = None
 
     @property
     def mailbox(self) -> Optional[Mailbox]:
@@ -120,6 +174,7 @@ class Config:
             gmail_account=account,
             gmail_source=source,
             test_executor=test_executor,
+            calendar=CalendarWriter.load(raw),
         )
 
 
@@ -180,6 +235,17 @@ def _ledger_problems(cfg: Config, me: int) -> list[str]:
     return found
 
 
+def _credentials(cfg: Config) -> list[tuple[str, Path]]:
+    """Each credential the executor holds, named as its checks report it: the Gmail one
+    when it is there, and the Calendar writer's, which must be."""
+    found = []
+    if cfg.credential and cfg.credential.exists():
+        found.append(("credential", cfg.credential))
+    if cfg.calendar is not None:
+        found.append(("calendar credential", cfg.calendar.credential))
+    return found
+
+
 def self_check(cfg: Config) -> list[str]:
     """Why this process must not serve, or [] when it may."""
     me = os.geteuid()
@@ -199,14 +265,14 @@ def self_check(cfg: Config) -> list[str]:
         found.append(
             f"the gmail draft writer needs the executor's credential {cfg.credential}"
         )
-    if cfg.credential and cfg.credential.exists():
-        private += [
-            ("credential directory", cfg.credential.parent),
-            ("credential", cfg.credential),
-        ]
+    for what, credential in _credentials(cfg):
+        if not credential.exists():
+            found.append(f"the calendar writer needs its {what} {credential}")
+            continue
         from olo.executor.google_api import credential_problems
 
-        found += credential_problems(cfg.credential, me)
+        private += [(f"{what} directory", credential.parent), (what, credential)]
+        found += credential_problems(credential, me)
     for what, path in private:
         st = path.stat()
         if st.st_uid != me or st.st_mode & 0o077:
@@ -224,15 +290,28 @@ def self_check(cfg: Config) -> list[str]:
     return found + _ledger_problems(cfg, me)
 
 
-def _writer(cfg: Config) -> Optional[Any]:
-    """The draft writer *cfg* selects: the local outbox unless Gmail is chosen explicitly."""
+def writers(cfg: Config) -> dict[str, Any]:
+    """The writer of each operation *cfg* enables: a draft reply (the local outbox unless Gmail
+    is chosen explicitly; none without an outbox), and a Calendar move only when configured."""
+    found: dict[str, Any] = {}
     if cfg.draft_writer == "gmail":
         from olo.executor.gmail_drafts import GmailDrafts
 
-        return GmailDrafts(
+        found[protocol.OPERATION] = GmailDrafts(
             cfg.credential,
             cfg.gmail_account,
             source=cfg.gmail_source,
             api=cfg.gmail_api,
         )
-    return LocalOutbox(cfg.outbox) if cfg.outbox else None
+    elif cfg.outbox:
+        found[protocol.OPERATION] = LocalOutbox(cfg.outbox)
+    if cfg.calendar is not None:
+        from olo.executor.calendar_move import CalendarMoves
+
+        found[protocol.MOVE_OPERATION] = CalendarMoves(
+            cfg.calendar.credential,
+            cfg.calendar.account,
+            calendars=cfg.calendar.calendars,
+            api=cfg.calendar.api,
+        )
+    return found

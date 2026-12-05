@@ -1,24 +1,30 @@
-"""The executor's own ``gmail.compose`` grant: consent once, then keep its access token current.
+"""The executor's own grants, ``gmail.compose`` and ``calendar.events``: consent once to each,
+then keep its access token current.
 
 Run as the executor's user (``install.launch_argv``), never as root::
 
     gmail-consent <config.json> <client.json>
+    calendar-consent <config.json> <client.json>
                                    prints the consent URL; takes Google's answer at a loopback
                                    port, or its address pasted on the terminal
 
-    gmail-refresh <config.json>    renews the access token when it is near its end
+    gmail-refresh <config.json>
+    calendar-refresh <config.json> renews the access token when it is near its end
 
-The grant is the executor's alone (docs/olo/m4/ACTION_BOUNDARY.md §9.3).  It lives beside
-the writer's credential, in the executor's private ``credentials/`` directory:
+Each grant is the executor's alone (docs/olo/m4/ACTION_BOUNDARY.md §9.3, §10.4), a separate
+consent with its own files, beside its writer's credential in the executor's private
+``credentials/`` directory (``Target``):
 
-- ``gmail_compose_grant.json``: the business mailbox, the OAuth client, the refresh token and
-  when it was granted.  Read by this module only.
-- ``<credential>`` (``gmail_compose.json``): the account, ``[gmail.compose]``, the current
-  access token and its end, the file the draft writer reads (``gmail_drafts._token``).
+- the grant (``gmail_compose_grant.json``, ``calendar_events_grant.json``): the account, the
+  OAuth client, the refresh token and when it was granted.  Read by this module only.
+- the writer's credential (``gmail_compose.json``; the Calendar writer's is named by
+  ``calendar.credential``): the account, the one scope, the current access token and its
+  end, the file the writer reads (``google_api.access_token``).
 
-Consent asks Google for ``gmail.compose`` and nothing else, without
-``include_granted_scopes``.  A grant is kept only when Google granted exactly that scope and
-the token opens the configured business mailbox; otherwise nothing is written.  A grant is
+Consent asks Google for the one scope and nothing else, without ``include_granted_scopes``.
+A grant is kept only when Google granted exactly that scope and the token opens the
+configured account: the business mailbox, or the business calendar as its owner; otherwise
+nothing is written.  A grant is
 never revoked here: with an OAuth client shared with ingestion, revoking one token may end
 the other grant too, so revoking is a person's decision.
 
@@ -52,12 +58,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional, TextIO
 
-from olo.executor.gmail_drafts import API, SCOPE, GmailDrafts
+from olo.executor import calendar_move, gmail_drafts
 from olo.executor.google_api import CALL_TIMEOUT, credential_problems, loopback_api
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 GRANT_FILE = "gmail_compose_grant.json"
+CALENDAR_GRANT_FILE = "calendar_events_grant.json"
 #: How long consent waits for the browser's redirect.
 CONSENT_SECONDS = 900.0
 #: The access token is renewed when it ends sooner than this; the refresh timer runs more
@@ -92,8 +99,62 @@ class Client:
     client_secret: str
 
 
-def grant_path(credential: Path) -> Path:
-    return credential.parent / GRANT_FILE
+def grant_path(credential: Path, name: str = GRANT_FILE) -> Path:
+    return credential.parent / name
+
+
+@dataclass(frozen=True)
+class Target:
+    """One of the executor's grants: its scope, the account it must open, and its files."""
+
+    command: str  # "gmail" or "calendar": gmail-consent, calendar-refresh, ...
+    label: str  # the scope's short name, as said to a person
+    scope: str
+    account: str
+    credential: Path
+    grant_file: str
+    holder: str  # what to sign in as
+    opens: Callable[[str], bool]  # the access token opens the account
+
+    @property
+    def grant(self) -> Path:
+        return grant_path(self.credential, self.grant_file)
+
+
+def target(cfg: Any, which: str = "gmail", *, api: Optional[str] = None) -> Target:
+    """The grant *which* names, as *cfg* configures it (*api*: a loopback fake's, for tests)."""
+    if which == "calendar":
+        cal = cfg.calendar
+        if cal is None:
+            raise Refused("the configuration names no calendar writer")
+        moves = calendar_move.CalendarMoves(
+            cal.credential, cal.account, api=api or calendar_move.API
+        )
+        return Target(
+            "calendar",
+            "calendar.events",
+            calendar_move.SCOPE,
+            cal.account,
+            cal.credential,
+            CALENDAR_GRANT_FILE,
+            "the business calendar's owner",
+            moves.owns,
+        )
+    if not (cfg.credential and cfg.gmail_account):
+        raise Refused("the configuration names no credential path or business mailbox")
+    drafts = gmail_drafts.GmailDrafts(
+        cfg.credential, cfg.gmail_account, api=api or gmail_drafts.API
+    )
+    return Target(
+        "gmail",
+        "gmail.compose",
+        gmail_drafts.SCOPE,
+        cfg.gmail_account,
+        cfg.credential,
+        GRANT_FILE,
+        "the business mailbox",
+        lambda token: drafts.mailbox_of(token).lower() == cfg.gmail_account.lower(),
+    )
 
 
 def masked(address: str) -> str:
@@ -165,10 +226,12 @@ def _read(path: Path) -> dict[str, Any]:
     return data
 
 
-def _access_file(account: str, token: str, expires_in: int, now: datetime) -> dict:
+def _access_file(
+    t: Target, token: str, expires_in: int, now: datetime
+) -> dict[str, Any]:
     return {
-        "account": account,
-        "scopes": [SCOPE],
+        "account": t.account,
+        "scopes": [t.scope],
         "access_token": token,
         "expires_at": (now + timedelta(seconds=expires_in)).isoformat(),
     }
@@ -221,15 +284,17 @@ def _post(url: str, form: dict[str, str]) -> tuple[int, Any]:
         return resp.status, None
 
 
-def _tokens(status: int, data: Any, *, refreshing: bool) -> tuple[str, int, str]:
+def _tokens(
+    t: Target, status: int, data: Any, *, refreshing: bool
+) -> tuple[str, int, str]:
     """(access token, seconds it lasts, refresh token or "") from a token answer, or the
-    refusal.  A scope other than exactly gmail.compose is refused."""
+    refusal.  A scope other than exactly *t*'s is refused."""
     err = data.get("error") if isinstance(data, dict) else None
     if status != 200 or err:
         if refreshing and err == "invalid_grant":
             raise ConsentNeeded(
                 "Google no longer honours the executor's grant (revoked, or ended: a Google"
-                " app in Testing ends it after 7 days); run gmail-consent again"
+                f" app in Testing ends it after 7 days); run {t.command}-consent again"
             )
         if status >= 500 or status in (408, 429) or data is None:
             raise Unavailable(f"Google's token endpoint answered {status}")
@@ -240,10 +305,10 @@ def _tokens(status: int, data: Any, *, refreshing: bool) -> tuple[str, int, str]
     scope = data.get("scope")
     if not refreshing or scope is not None:
         granted = set(scope.split()) if isinstance(scope, str) else set()
-        if granted != {SCOPE}:
+        if granted != {t.scope}:
             named = ", ".join(sorted(s.rsplit("/", 1)[-1] for s in granted)) or "none"
             raise Refused(
-                f"Google granted {named}; the executor keeps only a gmail.compose-only grant"
+                f"Google granted {named}; the executor keeps only a {t.label}-only grant"
                 " (nothing was written)"
             )
     refresh = data.get("refresh_token")
@@ -322,19 +387,19 @@ def consent(
     client: Client,
     announce: Callable[[str], None],
     *,
+    which: str = "gmail",
     auth_url: str = AUTH_URL,
     token_url: str = TOKEN_URL,
-    api: str = API,
+    api: Optional[str] = None,
     seconds: float = CONSENT_SECONDS,
     paste: Optional[TextIO] = None,
     tell: Callable[[str], None] = lambda _m: None,
 ) -> str:
-    """Ask the business mailbox's owner for the executor's ``gmail.compose`` grant (PKCE,
-    loopback redirect or the pasted address), and keep it only if it is exactly that scope
-    for that mailbox."""
-    if not (cfg.credential and cfg.gmail_account):
-        raise Refused("the configuration names no credential path or business mailbox")
-    for path in (cfg.credential, grant_path(cfg.credential)):
+    """Ask the account's owner for the executor's grant *which* names (PKCE, loopback
+    redirect or the pasted address), and keep it only if it is exactly that scope for that
+    account."""
+    t = target(cfg, which, api=api)
+    for path in (t.credential, t.grant):
         problems = _path_problems(path, os.geteuid())
         if problems:
             raise Refused(f"nothing was asked: {problems[0]}")
@@ -356,13 +421,13 @@ def consent(
                     "response_type": "code",
                     "client_id": client.client_id,
                     "redirect_uri": redirect,
-                    "scope": SCOPE,
+                    "scope": t.scope,
                     "state": server.state,  # type: ignore[attr-defined]
                     "code_challenge": challenge,
                     "code_challenge_method": "S256",
                     "access_type": "offline",
                     "prompt": "consent",
-                    "login_hint": cfg.gmail_account,
+                    "login_hint": t.account,
                 }
             )
         )
@@ -373,6 +438,7 @@ def consent(
         raise Refused(f"consent not given ({answer.get('error', 'no code')})")
     now = datetime.now(UTC)
     access, life, refresh = _tokens(
+        t,
         *_post(
             token_url,
             {
@@ -388,26 +454,25 @@ def consent(
     )
     if not refresh:
         raise Refused("Google returned no refresh token; nothing was written")
-    writer = GmailDrafts(cfg.credential, cfg.gmail_account, api=api)
-    if writer.mailbox_of(access).lower() != cfg.gmail_account.lower():
+    if not t.opens(access):
         raise Refused(
-            f"the grant does not open {masked(cfg.gmail_account)}; nothing was written"
-            " (sign in as the business mailbox)"
+            f"the grant does not open {masked(t.account)}; nothing was written"
+            f" (sign in as {t.holder})"
         )
     _keep(
-        grant_path(cfg.credential),
+        t.grant,
         {
-            "account": cfg.gmail_account,
-            "scopes": [SCOPE],
+            "account": t.account,
+            "scopes": [t.scope],
             "client_id": client.client_id,
             "client_secret": client.client_secret,
             "refresh_token": refresh,
             "granted_at": now.isoformat(),
         },
     )
-    _keep(cfg.credential, _access_file(cfg.gmail_account, access, life, now))
+    _keep(t.credential, _access_file(t, access, life, now))
     return (
-        f"the executor's gmail.compose grant for {masked(cfg.gmail_account)} is kept;"
+        f"the executor's {t.label} grant for {masked(t.account)} is kept;"
         f" its access token lasts until {(now + timedelta(seconds=life)).isoformat()}"
     )
 
@@ -429,30 +494,31 @@ def _current_until(credential: Path) -> Optional[datetime]:
 def refresh(
     cfg: Any,
     *,
+    which: str = "gmail",
     token_url: str = TOKEN_URL,
     force: bool = False,
     warn: Callable[[str], None] = lambda _m: None,
 ) -> str:
-    """Renew the writer's access token from the executor's grant when it ends within
-    RENEW_BEFORE (or *force*)."""
-    if not (cfg.credential and cfg.gmail_account):
-        raise Refused("the configuration names no credential path or business mailbox")
-    grant = _read(grant_path(cfg.credential))
-    if str(grant.get("account", "")).lower() != cfg.gmail_account.lower():
-        raise Refused("the executor's grant is for another mailbox")
-    if grant.get("scopes") != [SCOPE] or not grant.get("refresh_token"):
-        raise Refused("the executor's grant is not a gmail.compose grant")
+    """Renew the writer's access token from the executor's grant *which* names when it ends
+    within RENEW_BEFORE (or *force*)."""
+    t = target(cfg, which)
+    grant = _read(t.grant)
+    if str(grant.get("account", "")).lower() != t.account.lower():
+        raise Refused(f"the executor's grant is for another account than {t.holder}'s")
+    if grant.get("scopes") != [t.scope] or not grant.get("refresh_token"):
+        raise Refused(f"the executor's grant is not a {t.label} grant")
     now = datetime.now(UTC)
     granted = datetime.fromisoformat(grant["granted_at"])
     if now - granted > GRANT_WARN_AGE:
         warn(
             f"the executor's grant is {(now - granted).days} days old; a Google app in Testing"
-            " ends it after 7 days (then run gmail-consent again)"
+            f" ends it after 7 days (then run {t.command}-consent again)"
         )
-    until = _current_until(cfg.credential)
+    until = _current_until(t.credential)
     if until is not None and until - now > RENEW_BEFORE and not force:
         return f"the access token is current until {until.isoformat()}"
     access, life, rotated = _tokens(
+        t,
         *_post(
             token_url,
             {
@@ -465,14 +531,16 @@ def refresh(
         refreshing=True,
     )
     if rotated and rotated != grant["refresh_token"]:
-        _keep(grant_path(cfg.credential), {**grant, "refresh_token": rotated})
-    _keep(cfg.credential, _access_file(cfg.gmail_account, access, life, now))
+        _keep(t.grant, {**grant, "refresh_token": rotated})
+    _keep(t.credential, _access_file(t, access, life, now))
     return f"renewed; the access token lasts until {(now + timedelta(seconds=life)).isoformat()}"
 
 
-def _consent_command(cfg: Any, client_file: Path, tell: Callable[[str], None]) -> str:
-    """``gmail-consent`` on a terminal: the URL on stdout, guidance on stderr, and the
-    redirect's address accepted when pasted (a terminal only)."""
+def _consent_command(
+    cfg: Any, which: str, client_file: Path, tell: Callable[[str], None]
+) -> str:
+    """``gmail-consent`` or ``calendar-consent`` on a terminal: the URL on stdout, guidance
+    on stderr, and the redirect's address accepted when pasted (a terminal only)."""
     try:
         client = parse_client(client_file.read_text(encoding="utf-8")[:MAX_ANSWER])
     except OSError as exc:
@@ -480,9 +548,10 @@ def _consent_command(cfg: Any, client_file: Path, tell: Callable[[str], None]) -
             f"the OAuth client file cannot be read ({exc.strerror})"
         ) from None
     paste = sys.stdin if sys.stdin.isatty() else None
+    holder = target(cfg, which).holder
 
     def announce(url: str) -> None:
-        tell("open this address, sign in as the business mailbox and allow access:")
+        tell(f"open this address, sign in as {holder} and allow access:")
         print(url, flush=True)
         if paste is not None:
             tell(
@@ -490,12 +559,12 @@ def _consent_command(cfg: Any, client_file: Path, tell: Callable[[str], None]) -
                 " address here and press Enter"
             )
 
-    return consent(cfg, client, announce, paste=paste, tell=tell)
+    return consent(cfg, client, announce, which=which, paste=paste, tell=tell)
 
 
 def main(args: list[str]) -> int:
-    """``gmail-consent <config> <client.json>`` or ``gmail-refresh <config>``
-    (``olo.executor.__main__``)."""
+    """``<gmail|calendar>-consent <config> <client.json>`` or ``<gmail|calendar>-refresh
+    <config>`` (``olo.executor.__main__``)."""
     from olo.executor.config import Config
 
     command, cfg = args[0], Config.load(Path(args[1]))
@@ -509,11 +578,12 @@ def main(args: list[str]) -> int:
     def tell(message: str) -> None:
         print(f"olo executor: {message}", file=sys.stderr, flush=True)
 
+    which, _, step = command.partition("-")
     try:
-        if command == "gmail-consent":
-            done = _consent_command(cfg, Path(args[2]), tell)
+        if step == "consent":
+            done = _consent_command(cfg, which, Path(args[2]), tell)
         else:
-            done = refresh(cfg, warn=tell)
+            done = refresh(cfg, which=which, warn=tell)
     except Refused as exc:
         print(f"olo executor: {command}: {exc}", file=sys.stderr)
         return exc.status

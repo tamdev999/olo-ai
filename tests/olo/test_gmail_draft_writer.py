@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.executor import config, gmail_drafts, google_api, server, store
+from olo.executor import config, gmail_drafts, google_api, protocol, server, store
 from olo.executor.client import request
 from olo.executor.outbox import LocalOutbox, digest
 from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
@@ -225,7 +225,7 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
     for d in ("local/run", "local/op"):
         (tmp_path / d).mkdir(parents=True)
     local = World(tmp_path / "local")
-    assert isinstance(local.ex.writer, LocalOutbox)
+    assert isinstance(local.ex.writers[protocol.OPERATION], LocalOutbox)
     cfg = json.loads(local.cfg_path.read_text())
     gm = {"draft_writer": "gmail", "credential": "/x", "gmail": {"account": MAILBOX}}
     for bad in (
@@ -437,7 +437,7 @@ def test_a_request_the_writer_cannot_carry_is_refused_at_proposal(world, gmail) 
     """A reply bound to another mailbox's email, or an executor that does not know its own
     mailbox's source, cannot put a reply in a thread: refused before any operator sees it."""
     world.configure(gmail.api, source="gmail_elsewhere")
-    w = world.ex.writer
+    w = world.ex.writers[protocol.OPERATION]
     thread = {
         "mode": "thread",
         "source": SOURCE,
@@ -450,7 +450,9 @@ def test_a_request_the_writer_cannot_carry_is_refused_at_proposal(world, gmail) 
     assert w.refusal({"reply": {"mode": "new_thread", "why": "w"}}) == ""
     assert "recorded before replies" in w.refusal({"thread_id": ""})
     world.configure(gmail.api, source="")
-    assert "gmail.source" in world.ex.writer.refusal({"reply": thread})
+    assert "gmail.source" in world.ex.writers[protocol.OPERATION].refusal(
+        {"reply": thread}
+    )
     assert gmail.calls == []
 
 
@@ -1138,13 +1140,19 @@ def test_a_lookup_beyond_its_budget_is_unknown(world, gmail, monkeypatch) -> Non
         gmail_drafts, "LOOKUP_CALLS", 20
     )  # a mailbox larger than a lookup
     calls = len(gmail.calls)
-    assert world.ex.writer.find(rid, action_hash, action).state == "unknown"
+    assert (
+        world.ex.writers[protocol.OPERATION].find(rid, action_hash, action).state
+        == "unknown"
+    )
     assert len(gmail.calls) - calls <= 20
     monkeypatch.undo()
     gmail.hold["get"], gmail.release = 1.0, threading.Event()  # a slow provider
     monkeypatch.setattr(gmail_drafts, "LOOKUP_SECONDS", 3.0)
     started = time.monotonic()
-    assert world.ex.writer.find(rid, action_hash, action).state == "unknown"
+    assert (
+        world.ex.writers[protocol.OPERATION].find(rid, action_hash, action).state
+        == "unknown"
+    )
     assert time.monotonic() - started < 6.0
     gmail.release.set()
 
@@ -1163,7 +1171,10 @@ def test_a_lookups_calls_are_paced(world, gmail) -> None:
     rid = _lost_and_hidden(world, gmail, created=False)
     action, action_hash = world.action(rid)
     calls, started = len(gmail.calls), time.monotonic()
-    assert world.ex.writer.find(rid, action_hash, action).state == "absent"
+    assert (
+        world.ex.writers[protocol.OPERATION].find(rid, action_hash, action).state
+        == "absent"
+    )
     made = len(gmail.calls) - calls
     assert made >= 20
     assert time.monotonic() - started >= (made - 1) * google_api.MIN_INTERVAL * 0.9
@@ -1212,7 +1223,7 @@ def test_an_answer_that_trickles_in_forever_is_cut_at_the_deadline(
         world.configure(f"http://127.0.0.1:{listener.getsockname()[1]}")
         monkeypatch.setattr(gmail_drafts, "LOOKUP_SECONDS", 2.0)
         started = time.monotonic()
-        found = world.ex.writer.find(rid, action_hash, action)
+        found = world.ex.writers[protocol.OPERATION].find(rid, action_hash, action)
         assert found.state == "unknown" and "could not be read" in found.why, found
         assert time.monotonic() - started < 2.0 + 3.0
     finally:
@@ -1235,7 +1246,10 @@ def test_quota_exhaustion_is_a_refusal_for_a_create_and_unknown_for_a_lookup(
     assert world.execute(rid2)["code"] == "reconciliation_required"
     gmail.quota = 1  # the profile check, then a listing that is refused
     action, action_hash = world.action(rid2)
-    assert world.ex.writer.find(rid2, action_hash, action).state == "unknown"
+    assert (
+        world.ex.writers[protocol.OPERATION].find(rid2, action_hash, action).state
+        == "unknown"
+    )
 
 
 def test_a_slow_gmail_never_holds_up_the_operators_other_requests(

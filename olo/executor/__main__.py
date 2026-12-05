@@ -9,8 +9,10 @@
     enroll ... --may=<grant>                    the operator may also approve and execute
                                                 that one action outside this host
                                                 (``store.GRANTS``: gmail.draft creates a
-                                                Gmail draft, never sends); without one, its
-                                                decisions reach the local outbox only
+                                                Gmail draft, never sends; calendar.move
+                                                moves a Calendar event, emailing no one);
+                                                without one, its decisions reach the
+                                                local outbox only
     enroll ... --delegated                      the operator decides for the owner (a
                                                 development operator, a demo's approving
                                                 process): its grants count only where the
@@ -18,6 +20,10 @@
     gmail-consent <config.json> <client.json>   the executor's own gmail.compose grant
                                                 (``gmail_token``), from Google's OAuth client
     gmail-refresh <config.json>                 renew the executor's access token
+    calendar-consent <config.json> <client.json>
+                                                the executor's own calendar.events grant,
+                                                a separate consent by the calendar's owner
+    calendar-refresh <config.json>              renew its access token
 
 All run as the executor's user (``runuser -u <exec user> -- <launch_argv>``).
 Enrolment opens the executor's own store, which only that user can open: the
@@ -39,7 +45,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     if len(args) == 2 and args[0] == "serve":
         return server.main(args[1:])
-    if (args[:1], len(args)) in ((["gmail-consent"], 3), (["gmail-refresh"], 2)):
+    tokens = {"gmail-consent": 3, "gmail-refresh": 2}
+    tokens |= {"calendar-consent": 3, "calendar-refresh": 2}
+    if args and tokens.get(args[0]) == len(args):
         from olo.executor import gmail_token
 
         return gmail_token.main(args)

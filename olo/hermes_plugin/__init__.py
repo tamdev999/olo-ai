@@ -1,11 +1,14 @@
-"""Olo AI Hermes plugin — the `hermes olo` CLI and the business agent's two tools (toolset ``olo``).
+"""Olo AI Hermes plugin — the `hermes olo` CLI and the business agent's tools (toolset ``olo``).
 
 ``olo_customer_context`` reads the authoritative customer brief
 (olo.agent_context); it never acts.  Available when the active profile has an
 Olo database.  ``olo_propose_reply`` submits a reply to a customer's pending
 reschedule for the operator's approval (olo.actions.propose); it creates and
 sends nothing, and the recipient comes from the ledger.  Available once an
-executor is connected (``hermes olo actions connect``).  In a business profile
+executor is connected (``hermes olo actions connect``).  ``olo_propose_calendar_move``
+proposes moving the commitment's Calendar event to the slot the customer asked
+for (olo.actions.propose_move); nothing moves until an operator approves it.
+Available only when the connected executor makes moves.  In a business profile
 these are the agent's only tools (olo.agent_profile): setup restricts the
 profile's toolsets, and a ``pre_tool_call`` hook blocks any other tool at
 dispatch.
@@ -83,6 +86,38 @@ PROPOSE_SCHEMA = {
             },
         },
         "required": ["commitment_id", "subject", "body"],
+    },
+}
+
+
+MOVE_NAME = "olo_propose_calendar_move"
+
+MOVE_SCHEMA = {
+    "name": MOVE_NAME,
+    "description": (
+        "Propose moving a commitment's Calendar event to the slot its customer asked for, for "
+        "the business's operator to review. Nothing moves now: only if the operator approves "
+        "this exact move is the event moved, and Google emails no one about it (answer the "
+        "customer with olo_propose_reply). The event, where it is and the requested date come "
+        "from the ledger. Only a Calendar commitment the business organises, with a pending "
+        "customer request (see olo_customer_context), can be moved."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "commitment_id": {
+                "type": "string",
+                "description": "The commitment's id (commitment_id in olo_customer_context).",
+            },
+            "start_time": {
+                "type": "string",
+                "description": "The start time the customer asked for, 24-hour HH:MM in the "
+                               "event's own time zone, exactly as their message says it. "
+                               "Required when the request records only a date (a request "
+                               "made by email); otherwise omit it.",
+            },
+        },
+        "required": ["commitment_id"],
     },
 }
 
@@ -174,6 +209,43 @@ def propose_reply_tool(args: dict, **_kw) -> str:
     })
 
 
+def _executor_moves() -> bool:
+    """A connected executor that makes Calendar moves (it said so when it was connected)."""
+    from olo.actions import executor_operations
+    from olo.executor.protocol import MOVE_OPERATION
+
+    return _executor_connected() and MOVE_OPERATION in executor_operations()
+
+
+def propose_move_tool(args: dict, **_kw) -> str:
+    """Tool handler: propose a Calendar move for the operator's approval."""
+    from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose_move
+
+    try:
+        conn = open_ledger()
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    try:
+        reply = propose_move(conn, str(args.get("commitment_id") or ""),
+                             start_time=str(args.get("start_time") or ""))
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    except ExecutorUnavailable:
+        return json.dumps({"error": "the business's executor is unavailable; nothing was proposed"})
+    finally:
+        conn.close()
+    action = reply["action"]
+    return json.dumps({
+        "status": "proposed",
+        "request_id": reply["request_id"],
+        "from": action["from"],
+        "to": action["to"],
+        "time_zone": action["time_zone"],
+        "replaces": reply["superseded"],
+        "note": "Waiting for the operator's approval. The event has not moved.",
+    })
+
+
 def register(ctx) -> None:
     """Register the `hermes olo` CLI command group, the agent's tools and the business-agent guard."""
     from olo.agent_profile import business_agent_guard
@@ -193,6 +265,10 @@ def register(ctx) -> None:
     ctx.register_tool(
         name=PROPOSE_NAME, toolset="olo", schema=PROPOSE_SCHEMA, handler=propose_reply_tool,
         check_fn=_executor_connected, description=PROPOSE_SCHEMA["description"],
+    )
+    ctx.register_tool(
+        name=MOVE_NAME, toolset="olo", schema=MOVE_SCHEMA, handler=propose_move_tool,
+        check_fn=_executor_moves, description=MOVE_SCHEMA["description"],
     )
     ctx.register_hook("pre_tool_call", business_agent_guard)
     # A toolset a Hermes update added is denied from the next process start on.

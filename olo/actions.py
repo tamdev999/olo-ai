@@ -1,7 +1,7 @@
-"""olo/actions.py — the business agent's side of the operator-approved draft (M4): propose and look.
+"""olo/actions.py — the business agent's side of the operator-approved actions (M4): propose and look.
 
-Run as the business agent's OS user: by the agent's ``olo_propose_reply``
-tool and by ``hermes olo actions``.  Every request goes to the business's
+Run as the business agent's OS user: by the agent's ``olo_propose_reply`` and
+``olo_propose_calendar_move`` tools and by ``hermes olo actions``.  Every request goes to the business's
 executor (``olo.executor``) over its business socket; the socket's path is
 recorded in ``<olo home>/executor.json`` by ``hermes olo actions connect``.
 Nothing here holds a credential, decides or writes a draft.
@@ -10,6 +10,11 @@ Nothing here holds a credential, decides or writes a draft.
   commitment and the text.  The executor reads the recipient, customer,
   thread and ledger fingerprint from the ledger itself; a newer proposal for
   the same commitment supersedes one not yet approved.
+* ``propose_move``: moving the commitment's Calendar event to the slot its
+  customer asked for, naming only the commitment and, when the request came
+  by email, the start time the customer asked for.  The executor reads the
+  event, where it is and the requested date from the ledger.  Offered only
+  where the executor makes moves (``executor_operations``).
 * ``pending``, ``status``: what the executor holds, for this business.
 
 Approval, rejection and execution are not available here: the executor
@@ -30,15 +35,18 @@ from typing import Any
 
 from olo.draft_action import business_id
 from olo.executor.client import ExecutorUnavailable, request
+from olo.executor.protocol import OPERATION
 
 __all__ = [
     "ActionRefused",
     "ExecutorUnavailable",
     "connect_executor",
+    "executor_operations",
     "executor_socket",
     "open_ledger",
     "pending",
     "propose",
+    "propose_move",
     "status",
 ]
 
@@ -87,6 +95,17 @@ def executor_socket() -> Path:
     return Path(json.loads(path.read_text(encoding="utf-8"))["socket"])
 
 
+def executor_operations() -> frozenset[str]:
+    """The operations the connected executor said it makes when it was connected (an executor
+    connected before it said so makes draft replies only); none when none is connected."""
+    path = _settings()
+    if not path.is_file():
+        return frozenset()
+    return frozenset(
+        json.loads(path.read_text(encoding="utf-8")).get("operations", [OPERATION])
+    )
+
+
 def _call(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     reply = request(executor_socket(), {**payload, "business_id": business_id(conn)})
     if not reply.get("ok"):
@@ -119,7 +138,11 @@ def connect_executor(
         raise ActionRefused(reply.get("code", "refused"), reply.get("error", "refused"))
     path = _settings()
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"socket": str(socket_path)}), encoding="utf-8")
+    settings = {
+        "socket": str(socket_path),
+        "operations": reply.get("operations", [OPERATION]),
+    }
+    tmp.write_text(json.dumps(settings), encoding="utf-8")
     tmp.chmod(0o600)
     tmp.replace(path)
     return reply["requests"]
@@ -136,6 +159,20 @@ def propose(
             "commitment_id": commitment_id,
             "subject": subject,
             "body": body,
+        },
+    )
+
+
+def propose_move(
+    conn: sqlite3.Connection, commitment_id: str, *, start_time: str = ""
+) -> dict[str, Any]:
+    """Submit a move of *commitment_id*'s Calendar event to its customer's pending request."""
+    return _call(
+        conn,
+        {
+            "op": "propose_move",
+            "commitment_id": commitment_id,
+            "start_time": start_time,
         },
     )
 

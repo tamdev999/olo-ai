@@ -11,6 +11,9 @@ and no more capable:
   ``end`` only, each ``{"dateTime", "timeZone"?}``.  A ``dateTime`` is stored as Google does:
   the same instant, written in the event's time zone when one is given.  Each change gives
   the event a new etag.
+- ``GET calendars/{calendar}/events?maxResults=1``: the list's ``accessRole``, ``owner`` on
+  the account's own calendar and ``owners`` (``writer`` on any other), and no events: how
+  a new grant is checked.
 - Bearer tokens only: 401 for an unknown token, 403 for one without ``calendar.events``.
   Any other call is recorded in ``foreign`` and answered 404; nothing sends mail.
 
@@ -60,6 +63,8 @@ class FakeCalendar:
     api: str = ""
     #: Called as a PATCH arrives, before it is checked: a person's change racing the writer.
     before_patch: Optional[Callable[[], None]] = None
+    #: Tokens that belong to someone the account's calendar is only shared with.
+    shared: set[str] = field(default_factory=set)
 
     def token(self, scopes: tuple[str, ...] = (EVENTS,)) -> str:
         t = secrets.token_hex(8)
@@ -138,6 +143,8 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         with fake.lock:
             fake.calls.append((method, url.path, url.query))
+        if method == "GET" and self._listed(url.path, url.query):
+            return
         key = self._event_key(url.path)
         if key is None or method not in ("GET", "PATCH"):
             fake.foreign.append((method, self.path))
@@ -166,6 +173,24 @@ class _Handler(BaseHTTPRequestHandler):
         return self._json(
             fault.status, {"error": {"code": fault.status, "message": "x"}}
         )
+
+    def _listed(self, path: str, query: str) -> bool:
+        """``events.list`` with ``maxResults=1``, answered here; False for any other call."""
+        rest = path.removeprefix(_PREFIX)
+        parts = rest.split("/")
+        if rest == path or len(parts) != 2 or parts[1] != "events":
+            return False
+        if parse_qs(query) != {"maxResults": ["1"]}:
+            return False
+        why = self._auth()
+        if why:
+            self._json(401 if why == "401" else 403, {"error": {"message": why}})
+            return True
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        mine = unquote(parts[0]) == self.fake.account and token not in self.fake.shared
+        role = "owner" if mine else "writer"
+        self._json(200, {"kind": "calendar#events", "accessRole": role, "items": []})
+        return True
 
     def _event_key(self, path: str) -> Optional[tuple[str, str]]:
         if not path.startswith(_PREFIX):
