@@ -601,3 +601,60 @@ The batch-7 closure review: Neon's `reverify_batch7.py` was run unchanged on Lin
 | REG-LOCAL-OUTBOX-RECONCILE-DEADLOCK, REG-LOCAL-OUTBOX-EXPIRED-DEADLOCK | CONFIRMED | PASS: the replacement is proposed |
 | P1-B1A-B1B-gmail, P1-approved-conflict, P1-concurrent-atomicity, P2-B8-B9-provenance, P3-B11-credential-walk, P3-B7-B7D-mime-subject, P4-B2-truthful-close, P4-B10-source-drift-pre-passphrase, P4-B4-pacing-and-cap, P5-compatibility | PASS | PASS |
 | P4-B4-slow-drip-watchdog, and P4-B5-worker-exception-releases-busy after it (covered in `test_draft_conflicts.py`) | stops: on Linux the cut socket ends the body short, and `http.client` returns the short read instead of raising, so `_call` gives a 200 whose JSON does not parse rather than `_NoAnswer` | the same. Both callers fail closed on it: a create's outcome is `unknown`, a lookup is `unknown`. The deadline itself holds (`test_gmail_draft_writer.py`). |
+
+## 10. Moving a Calendar event (design; not built yet)
+
+The second external action. When the business accepts a customer's pending reschedule, the executor moves the Calendar event that holds the commitment to the slot the customer asked for. Nothing is moved until an operator approves exactly that move.
+
+### 10.1 The action
+
+`calendar.move_event` is a proposal of its own, separate from the reply draft. Each action has one effect, one grant and one recovery rule. A reschedule the business accepts is therefore two proposals, two approvals and two effects: the reply draft and the move.
+
+The agent names the commitment, and nothing else, except in one case. When the request came by email and the ledger holds only its date, the agent also names the start time it read in the customer's email. The executor reads everything else from the ledger and records it in the action, which the operator approves:
+- the event: `calendar_id`, `event_id` (from the commitment's provider key, `gcal:<calendar>:<event>`), and its `time_zone`;
+- `from`: the event's current start and end, exact instants with offsets, which must be the ledger's confirmed slot;
+- `to`: the new start and end. The start is the pending request's date, and its start time when the ledger has one. The end keeps the event's duration;
+- the ledger fingerprint (`basis`), as for a draft. A ledger change after approval stops the move (`stale`).
+
+It is refused at proposal when:
+- the commitment is not a Calendar event;
+- there is no pending request by the customer;
+- the event is recurring, is an occurrence of a series, or is cancelled;
+- the business does not organise it (only the organiser moves an event for everyone);
+- a start time named by the agent contradicts the ledger's.
+
+### 10.2 The calls, and nothing else
+
+| Call | Use |
+|---|---|
+| `GET calendars/{calendar_id}/events/{event_id}` | Before the move: the event must still be at `from`, organised by the business, not recurring, not cancelled. Its `etag` is kept. Afterwards: the read-back, and the lookup after a lost answer |
+| `PATCH calendars/{calendar_id}/events/{event_id}?sendUpdates=none`, `If-Match: <etag>` | Body `{"start", "end"}` only, each `{"dateTime", "timeZone"}` |
+
+No insert, delete, invitation send or attendee change.
+
+`sendUpdates=none`: Google sends no email about the move. The customer learns of it from the approved reply, and the executor never sends mail. Their own calendar copy still shows the new time.
+
+### 10.3 At most once, without a correlation token
+
+`If-Match` makes the move conditional on the event being exactly as read before it. A PATCH that applied changes the `etag`, so any repeat fails with 412 and changes nothing. That is why a create here may be retried, unlike a Gmail draft:
+- **2xx:** read back. At `to`, the move is executed.
+- **412:** the event changed since it was read. Read again: at `to`, executed; otherwise refused (`NotWritten`). Someone else moved or edited it, and the approval was for moving it from `from`.
+- **400, 401, 403, 404, 429, or never sent:** `NotWritten`.
+- **Anything else, or no answer:** the outcome is unknown, and the event is read:
+  - at `to`: executed;
+  - at `from` with the same `etag`: not moved (`absent`). A retry under the same `If-Match` is safe, so absence is final for this writer;
+  - anything else: `invalid`, `reconciliation_required`, for an operator.
+
+### 10.4 Who may approve it
+
+- A new grant, `calendar.move`. No operator holds it today, `dev-operator` included. A delegated operator holds it only if enrolled with it, and only on a test executor (§3).
+- The executor's own Calendar credential is a separate file and a separate consent from the compose grant: `https://www.googleapis.com/auth/calendar.events`, for the business's calendar. That is the mailbox owner's consent. The ingestion grant stays read-only.
+
+### 10.5 Build order
+
+1. The writer, with a strict fake of the two calls: `from` and `to` checks, `If-Match`, 412, lost answers, read-back, time zones and DST, and no other call ever made.
+2. The ledger side: the action from the commitment, the provider key, the latest event revision and the pending request.
+3. Protocol and executor: requests carry their operation. The writer and grant are chosen per operation, and the per-commitment conflict rules apply per operation.
+4. The operator's `inspect`: `MOVE CALENDAR EVENT — NO EMAIL`, with from and to in the event's time zone.
+5. The agent's `olo_propose_calendar_move` tool, offered only where the executor has the writer.
+6. The credential's consent and refresher, provisioning, and a supervised live move on the test calendar. A live move needs the owner's Google consent for `calendar.events`, and the owner's decision whether `dev-operator` may approve Calendar moves on the test executor.
