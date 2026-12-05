@@ -190,7 +190,7 @@ Not part of this cutover. Each is a separate approval.
 | Demo step | Today | Missing |
 |---|---|---|
 | A real customer's Gmail reschedule email is ingested | Ingestion is live after C9. The email must come from the customer's verified address, To the business mailbox alone | — |
-| Olo retrieves the customer's history | `olo_customer_context`: ledger first, Hindsight memories labelled (dry run: 3 customers verified, recall ok) | The agent needs a model provider to converse (paid calls) |
+| Olo retrieves the customer's history | `olo_customer_context`: ledger first, Hindsight memories labelled (dry run: 3 customers verified, recall ok) | — (since 2026-12-05 the agent has its own DeepSeek provider; EXTRACTION_ACTIVATION.md §7.7) |
 | The confirmed appointment and the pending requested change | The ledger models both. Calendar moves apply without a model | Gmail prose is not extracted: M3 runs `--extract-max-calls 0`. A reschedule *email* needs extraction enabled: a DeepSeek key file for the owner and a call cap above 0, which means paid calls |
 | A business-approved reply draft | Proposal, operator approval and duplicate refusal work; the draft goes to the local outbox (`$V/exec/state/outbox`) | A draft *in Gmail* needs the executor's own `gmail.compose` grant, `draft_writer: gmail` and the supervised live check (ACTION_BOUNDARY §9.10) |
 | An approved Calendar update | Olo reads Calendar only, and has no Calendar write path. A change the business makes in Calendar is ingested and applied | An Olo-proposed, operator-approved Calendar write would be a new action, scope and approval path |

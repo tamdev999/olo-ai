@@ -3,6 +3,7 @@
 **Status, 2026-12-05 UTC: applied and drained (§7.4); owner install at `86edae9b4f` (§7.6).**
 - The live customer reschedule email was rejected at first by a prompt/verifier mismatch (§7.5). After the fix it is recorded as a pending customer request on the confirmed appointment (§7.6).
 - The US holiday calendar is no longer synced (§7.6).
+- The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7). The corrected proposal `req_ab371b60…` waits for the operator. Nothing is approved and the outbox is empty.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -442,6 +443,56 @@ The 147 ingested holiday signals are kept. The other calendars kept their sync s
 
 No Gmail draft or send, Calendar write, OAuth change or approval was made. Key rotation (§8) remains open.
 
+### 7.7 The agent's reply proposal, 2026-12-05 03:00–05:00 UTC
+
+**Model provider (operator-authorized, persistent).** The business agent `olo-accept-agent` had no model provider. The operator authorized persistent DeepSeek access for it, keeping its permissions, isolation and the human approval.
+- No new key. Root read the existing key file in Python and created `$V/agent/.env` with `O_EXCL|O_NOFOLLOW`, `600 olo-accept-agent:olo-accept-agent`, holding only `DEEPSEEK_API_KEY`. The value was not printed or put on a command line.
+- `hermes config set` as the agent added only `model: {provider: deepseek, default: deepseek-flash}` to its `config.yaml`.
+- Rechecked afterwards:
+  - `agent_profile.violations()` is empty, and every platform offers only `olo_customer_context` and `olo_propose_reply`.
+  - The agent is refused the executor's credentials, state and operator directory, the owner's key file and home, and ledger writes (read-only `OperationalError`).
+  - The executor configuration is unchanged.
+- The agent's turns send its customer brief (ledger facts and, since below, the request email's text) to DeepSeek.
+
+**First proposal (03:14 UTC, session `local-78dc1a7d…`).** The operator's prompt named the customer, asked for a reply for approval, and said nothing was confirmed or changed in the calendar. In one session (18 s) the agent:
+- read the context;
+- proposed with its own subject, which the executor refused (`ledger_refused`: a reply in the customer's thread keeps its subject);
+- proposed with `Re: Reschedule my December 15 appointment`, then revised once. `req_64bac3b2…` superseded `req_613159bf…`.
+
+The body kept December 15 at 10:00 AM as in force and the move unconfirmed, but asked the customer for a time on the 17th. **The operator did not approve it:** the email asked for 10:00 AM.
+
+**Why.** Email extraction records the requested date, not the time: version 2 has `proposed_start` NULL. The brief showed nothing else of the request, so the agent could not see the time. The brief also still said `"actions": "disabled"`, which had been stale since the agent could propose.
+
+**Fix (`2d990dcc1a`).** A `pending_request` made by email now carries `message`: that email's authored text (quoted history removed, at most 4,000 characters).
+- It is found only through the ledger: the request's version, the signal recorded for that version, resolved to this customer, of kind `email.content`, with a trusted customer direction.
+- It stays a request, never a confirmation or an instruction.
+- `actions` is now `read_only`. The guidance says a proposal waits for an operator, and that neither proposing nor approving changes the ledger or the calendar.
+- Tests: red on `3130c2a9a5` (5 failed), green after. `tests/olo`: 2,386 passed, 0 failed.
+- Verified root-owned source `/opt/olo/src-2d990dcc1a`: clean HEAD, nothing group- or other-writable, 123 tests passed from a clone of it.
+- The agent runs from it (`PYTHONPATH`). The owner install stays at `86edae9b4f`: nothing it runs needed the change.
+
+**Corrected proposal (04:53 UTC, session `local-abf38200…`).** The operator's review was passed to the agent as its prompt.
+- The agent re-read the context. Its brief now carried the customer's words: "Could we move it to Thursday, December 17, 2026 at the same time, 10:00 AM?"
+- It proposed `req_ab371b60e59ef6bb4eba7b3388621491`, which superseded `req_64bac3b2…`.
+- Body: the requested move from Tuesday, December 15, 2026 at 10:00 AM to Thursday, December 17, 2026 at 10:00 AM; "December 17 at 10:00 AM is not yet confirmed"; a follow-up after review. No claim that the appointment or calendar changed.
+- Subject: the customer's own, `Reschedule my December 15 appointment`, without `Re:`. The executor compares subjects with reply prefixes removed, so it accepts either. The draft's Subject header is the proposed text, and the threading headers come from the ledger either way.
+- `olo-operator inspect`:
+  - recipient `s***@gmail.com`;
+  - Gmail thread `1a2438b7cf4397bd`, in reply to the customer's message, mailbox source `gmail_livetest`;
+  - ledger version 2, unchanged since the proposal;
+  - action hash `e91ed722…30007f`.
+
+| Check | Result |
+|---|---|
+| Ledger (signal resolutions, versions, commitments) | Unchanged through both runs: 15 commitments, 37 versions |
+| Order 4471 | Untouched |
+| Outbox | Empty; nothing approved |
+| Gmail, Calendar, OAuth scopes, executor `draft_writer` | Unchanged (local outbox; no compose credential) |
+
+**Next.** The operator reviews `req_ab371b60…`:
+- `approve` writes the draft once to the local outbox;
+- `reject`, then a new proposal, changes it.
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
@@ -450,7 +501,7 @@ No Gmail draft or send, Calendar write, OAuth change or approval was made. Key r
 
 **Current reach.** Those files are `640 syslog:adm`, and `adm` holds only `syslog`. Root can read them; `olo_hs`, the agent, the executor and `builder` cannot. Weekly rotation (`rotate 4`) deletes them by about late December. They also leave the host in any backup or copy of `/var/log` made before then. The logs are not edited: rotation is the remedy, and the logs are evidence.
 
-**Holders of the current value:** `/home/olo_hs/deepseek.env` (in use, named by the Gmail shim) and `/root/olo_m3_secrets/deepseek.env` (M3, unused by M4).
+**Holders of the current value:** `/home/olo_hs/deepseek.env` (in use, named by the Gmail shim), `/var/lib/olo/accept/agent/.env` (the business agent's provider since 2026-12-05, §7.7) and `/root/olo_m3_secrets/deepseek.env` (M3, unused by M4).
 
 **Rotation, when the operator schedules it:**
 
@@ -462,7 +513,7 @@ No Gmail draft or send, Calendar write, OAuth change or approval was made. Key r
    stat -c '%a %U:%G %h' /home/olo_hs/deepseek.env
    ```
    Expect `600 olo_hs:olo_hs 1`. The shim names the path, so no `setup` re-run is needed.
-3. Delete or update `/root/olo_m3_secrets/deepseek.env`, so no copy of the old value remains.
+3. Replace the agent's copy the same way: write `/var/lib/olo/accept/agent/.env.new` (`DEEPSEEK_API_KEY=…`), `chown olo-accept-agent:olo-accept-agent`, mode 0600, and rename it over `/var/lib/olo/accept/agent/.env`. Then delete or update `/root/olo_m3_secrets/deepseek.env`, so no copy of the old value remains.
 4. Verify with the free `GET /models` endpoint, then on the next Gmail run that has eligible mail (no `model_error`).
 5. Revoke the old key at DeepSeek. The log copies are then inert, whenever rotation removes them.
 
