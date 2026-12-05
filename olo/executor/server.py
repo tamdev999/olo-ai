@@ -918,7 +918,9 @@ class Executor:
         )
         self.db.execute("COMMIT")
         self.db.execute("BEGIN IMMEDIATE")
-        job = functools.partial(self._create, request_id, action)
+        job = functools.partial(
+            self._create, request_id, action, self._taken(request_id)
+        )
         finish = functools.partial(self._record_create, request_id, peer_uid)
         # A create job that fails may have sent the create: its dispatch stays open, and only a
         # lookup follows (as after a crash).
@@ -927,9 +929,11 @@ class Executor:
             return self._defer(request_id, job, finish, failed)
         return finish(job())
 
-    def _create(self, request_id: str, action: dict[str, Any]) -> tuple[Any, ...]:
+    def _create(
+        self, request_id: str, action: dict[str, Any], taken: frozenset[str]
+    ) -> tuple[Any, ...]:
         """The writer's create and, when its outcome is unknown, one lookup.  Off the socket
-        loop for a remote writer: no store access here."""
+        loop for a remote writer: no store access here (*taken*: ``_taken``, read before)."""
         writer = self.writer
         try:
             return ("effect", writer.create(request_id, action))
@@ -941,7 +945,7 @@ class Executor:
             return (
                 "unknown",
                 str(exc),
-                self._find(request_id, digest(action), action, ""),
+                self._find(request_id, digest(action), action, "", taken),
             )
         except OSError as exc:
             return ("write_failed", f"{type(exc).__name__}: {exc.strerror or exc}")
@@ -950,11 +954,18 @@ class Executor:
             return ("write_failed", type(exc).__name__)
 
     def _find(
-        self, request_id: str, action_hash: str, action: dict[str, Any], draft_id: str
+        self,
+        request_id: str,
+        action_hash: str,
+        action: dict[str, Any],
+        draft_id: str,
+        taken: frozenset[str],
     ) -> Effect:
         """The writer's lookup (off the socket loop for a remote writer); a fault is unknown."""
         try:
-            return self.writer.find(request_id, action_hash, action, draft_id=draft_id)
+            return self.writer.find(
+                request_id, action_hash, action, draft_id=draft_id, taken=taken
+            )
         except Exception as exc:
             logger.exception("olo executor: the draft writer's lookup failed")
             return Effect("unknown", why=f"the lookup failed ({type(exc).__name__})")
@@ -1096,6 +1107,7 @@ class Executor:
             row["action_hash"],
             json.loads(row["action_json"]),
             self._known_draft(request_id),
+            self._taken(request_id),
         )
         return self._defer(
             request_id,
@@ -1198,6 +1210,16 @@ class Executor:
         sent = [r["at"] for r in rows if r["event"] == "dispatched"]
         closed = sum(r["event"] == "not_created" for r in rows)
         return sent[-1] if len(sent) > closed else None
+
+    def _taken(self, request_id: str) -> frozenset[str]:
+        """The drafts recorded for any other request: never this one's by content alone."""
+        rows = self.db.execute(
+            "SELECT result FROM requests WHERE request_id != ? AND state = 'executed'"
+            " UNION SELECT detail FROM events WHERE request_id != ?"
+            " AND event = 'draft_created'",
+            (request_id, request_id),
+        )
+        return frozenset(r[0] for r in rows if r[0])
 
     def _known_draft(self, request_id: str) -> str:
         """The draft id the provider gave for this request, if it ever did."""

@@ -513,8 +513,7 @@ def test_the_drafts_text_is_the_approved_text_as_gmail_stores_it(
     raw = gmail_drafts.message_bytes(key, action, h, MAILBOX)
     stored = gmail.drafts[gmail.put(raw)].raw
     assert stored != raw
-    mid = gmail_drafts.message_id(key, h, MAILBOX)
-    assert gmail_drafts.mismatch(stored, action, MAILBOX, msg_id=mid) == ""
+    assert gmail_drafts.mismatch(stored, action, MAILBOX) == ""
     for other in (
         {**action, "body": body + "x"},
         {**action, "body": "x" + body},
@@ -523,7 +522,6 @@ def test_the_drafts_text_is_the_approved_text_as_gmail_stores_it(
         {**action, "recipient": "alice.b@example.com"},  # the local part is exact
     ):
         assert gmail_drafts.mismatch(stored, other, MAILBOX), other
-    assert gmail_drafts.mismatch(stored, action, MAILBOX, msg_id="<other@example.com>")
     assert gmail_drafts.mismatch(stored, action, "someone@else.test")
 
 
@@ -651,25 +649,82 @@ def test_a_lost_answer_after_the_draft_was_made_is_recovered_not_repeated(
     assert "outcome_unknown" in [e for e, _ in world.events(rid)]
 
 
-@pytest.mark.parametrize("answer", ["received", "lost"])
-def test_a_provider_message_id_records_by_draft_id_and_fails_closed_when_lost(
+@pytest.mark.parametrize("answer", ["received", "lost", "lost_and_late"])
+def test_a_draft_whose_message_id_gmail_replaced_is_still_found_after_a_lost_answer(
     world, gmail, answer
 ) -> None:
-    """Whether Gmail keeps a client Message-ID is unverified offline (G7). If it replaces it,
-    an answered create is still recorded by its draft id; after a lost answer the draft cannot
-    be found, and the request stays unresolved, never created twice."""
+    """Gmail replaces the client's Message-ID (seen live, EXTRACTION_ACTIVATION §7.12).  An
+    answered create is recorded by the draft id Gmail gave; after a lost answer the request's
+    draft is the one that is exactly the approved action, found when it is listed, however
+    late, and never created twice."""
     gmail.rewrite_message_id = True
     rid, _ = world.approved()
-    if answer == "lost":
+    if answer != "received":
         gmail.fail("create", "drop", created=True)
+    if answer == "lost_and_late":
+        gmail.hide(10_000)
     reply = world.execute(rid)
-    if answer == "received":
-        assert reply["ok"] and not reply.get("recovered"), reply
-    else:
+    if answer == "lost_and_late":
         assert reply["code"] == "reconciliation_required", reply
-        assert world.execute(rid)["code"] == "reconciliation_required"
-        assert world.reconcile(rid)["code"] == "unresolved"
-    assert gmail.creates() == 1 and len(gmail.drafts) == 1
+        _show(gmail)
+        reply = world.reconcile(rid)
+        assert reply["ok"] and reply["state"] == "executed", reply
+    else:
+        assert reply["ok"] and reply.get("recovered") == (answer == "lost"), reply
+    [draft] = gmail.drafts.values()
+    assert world.status(rid)["state"] == "executed"
+    assert reply["draft_id"] == f"gmail:{draft.id}" and gmail.creates() == 1
+    assert world.execute(rid)["duplicate"] and gmail.creates() == 1
+
+
+@pytest.mark.parametrize("other", ["copy", "edited_copy"])
+def test_without_its_message_id_only_one_exact_draft_is_the_requests(
+    world, gmail, other: str
+) -> None:
+    """With the Message-ID replaced, two drafts that are each exactly the approved action are
+    ``invalid`` (which one is the request's is not known), never a choice; an edited copy
+    beside the request's draft is not a second candidate."""
+    gmail.rewrite_message_id = True
+    rid, _ = world.approved()
+    action, action_hash = world.action(rid)
+    gmail.fail("create", "drop", created=True)
+    gmail.hide(10_000)
+    assert world.execute(rid)["code"] == "reconciliation_required"
+    copy = action if other == "copy" else {**action, "body": BODY + " Thanks!"}
+    gmail.put(gmail_drafts.message_bytes(rid, copy, action_hash, MAILBOX))
+    _show(gmail)
+    reply = world.reconcile(rid)
+    if other == "copy":
+        assert (
+            reply["code"] == "unresolved" and reply["evidence"]["outbox"] == "invalid"
+        )
+        assert "2 drafts may be" in reply["evidence"]["why"]
+        assert world.status(rid)["state"] == "reconciliation_required"
+    else:
+        assert reply["ok"] and reply["state"] == "executed", reply
+    assert gmail.creates() == 1
+
+
+def test_a_draft_recorded_for_another_request_is_never_this_ones_by_its_content(
+    tmp_path, gmail
+) -> None:
+    """Two requests with the same text: the first's draft, recorded for it, is never adopted
+    for the second, whose create's answer was lost before it made anything."""
+    gmail.rewrite_message_id = True
+    world = GmailWorld(tmp_path, gmail.api, gmail.token(), keys=("ORD-1", "ORD-2"))
+    first, _ = world.approved(0)
+    assert world.execute(first)["ok"]
+    [made] = gmail.drafts
+    second, _ = world.approved(1)
+    a1, a2 = world.action(first)[0], world.action(second)[0]
+    same = ("recipient", "subject", "body", "reply")
+    assert [a1[k] for k in same] == [a2[k] for k in same]
+    gmail.fail("create", "drop", created=False)
+    assert world.execute(second)["code"] == "reconciliation_required"
+    assert world.status(second)["evidence"]["outbox"] == "absent"
+    assert world.reconcile(second)["code"] == "unresolved"
+    assert world.status(first)["remote"]["draft_id"] == f"gmail:{made}"
+    assert gmail.creates() == 2 and list(gmail.drafts) == [made]
 
 
 def test_a_draft_that_appears_after_any_wait_is_still_recorded(
@@ -749,7 +804,8 @@ def test_a_draft_changed_in_gmail_is_never_recorded_as_never_created(
     world, gmail, monkeypatch, change: str
 ) -> None:
     """Audit G1 (FALSE-REFUSAL-HEADER-STRIP): whatever a person does to the draft in Gmail,
-    and however long after, the request is never recorded as refused or "no draft"."""
+    and however long after, the request is never recorded as refused or "no draft".  A draft
+    whose Message-ID was stripped is still exactly the approved one: it is recorded."""
     rid = _lost_and_hidden(world, gmail)
     [draft] = gmail.drafts.values()
     if change == "edited":
@@ -763,9 +819,13 @@ def test_a_draft_changed_in_gmail_is_never_recorded_as_never_created(
     _show(gmail)
     _later(monkeypatch, 60 * 24)
     left = world.reconcile(rid)
-    assert not left["ok"] and left["code"] == "unresolved", left
-    assert left["evidence"]["outbox"] == ("invalid" if change == "edited" else "absent")
-    assert world.status(rid)["state"] == "reconciliation_required"
+    if change == "header_stripped":
+        assert left["ok"] and left["state"] == "executed", left
+    else:
+        assert not left["ok"] and left["code"] == "unresolved", left
+        expected = "invalid" if change == "edited" else "absent"
+        assert left["evidence"]["outbox"] == expected
+        assert world.status(rid)["state"] == "reconciliation_required"
     assert gmail.creates() == 1
 
 

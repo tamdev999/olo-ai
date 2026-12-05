@@ -1,8 +1,8 @@
 """The executor's Gmail draft writer: the approved reply as a draft in the business's mailbox.
 
-Offline-verified only (against ``tests/olo/fake_gmail.py``): Olo holds no ``gmail.compose``
-grant, so no installed executor selects this writer (``draft_writer: gmail``; see
-docs/olo/m4/ACTION_BOUNDARY.md §9).  The executor (``olo.executor.server``) is the only
+Selected by ``draft_writer: gmail`` with the executor's own ``gmail.compose`` grant (see
+docs/olo/m4/ACTION_BOUNDARY.md §9); verified offline against ``tests/olo/fake_gmail.py`` and
+live on the accept test executor (docs/olo/m4/EXTRACTION_ACTIVATION.md §7.12).  The executor (``olo.executor.server``) is the only
 caller and runs it off its socket loop; the business agent has no route to it and no
 credential.
 
@@ -16,10 +16,11 @@ Four Gmail API calls and nothing else (``_ROUTES``); none sends mail::
 The draft is one ``text/plain; charset="utf-8"`` part of exactly the approved body, ``To``
 the approved recipient alone, with the approved subject, and for a reply in the customer's
 thread the approved ``In-Reply-To`` and ``References`` (and ``threadId`` in the request).
-Its ``Message-ID`` is the correlation token: an opaque hash of the request id and action
-hash at the business's own domain, as any mail client writes one.  No other header of
-Olo's is added, so a draft a person sends from Gmail carries no internal identifier
-(independent audit G7).
+Its ``Message-ID`` is an opaque hash of the request id and action hash at the business's own
+domain, as any mail client writes one.  Gmail replaces it with its own (seen live,
+docs/olo/m4/EXTRACTION_ACTIVATION.md §7.12), so it identifies a draft only at a provider that
+keeps it.  No other header of Olo's is added, so a draft a person sends from Gmail carries no
+internal identifier (independent audit G7).
 
 Verification is semantic, not byte-for-byte (audit G3): Gmail re-serialises what it stores
 (it adds ``From``, ``Date``, may re-encode the body or fold headers).  A draft counts only
@@ -33,10 +34,13 @@ not processed (no connection, the credential or mailbox check failing before the
 or HTTP 400, 401, 403 or 429); everything else that is not a draft id (408, other 4xx, 5xx,
 no or garbled answer) is ``OutcomeUnknown`` (audit G6).  ``find`` reads a draft id the
 provider gave earlier directly; without one it lists drafts (no search query: Gmail's
-index is not documented to cover headers, and lags) and reads each one's Message-ID,
-within a time and request budget, skipping ids listed twice and stopping on a repeated
-page token (audit G5).  Not found is never proof of not made (``absence_is_final`` is
-False); a spent budget is ``unknown``, never ``absent`` (audit G2).
+index is not documented to cover headers, and lags) and reads each one, within a time and
+request budget, skipping ids listed twice and stopping on a repeated page token (audit G5).
+The request's draft is the one draft that is exactly the approved action (in the customer's
+thread, for a reply) and is not recorded for another request, or that carries its
+Message-ID; two such drafts are ``invalid``, never a choice.  Not found is never proof of
+not made (``absence_is_final`` is False); a spent budget is ``unknown``, never ``absent``
+(audit G2).
 
 Standard library only: the executor runs from a root-owned copy with ``python -I``.
 """
@@ -295,19 +299,15 @@ def _tokens(msg: Any, name: str) -> list[str]:
     return [t for v in values for t in str(v).split()]
 
 
-def mismatch(
-    raw: bytes, action: dict[str, Any], account: str, *, msg_id: Optional[str] = None
-) -> str:
-    """Why the draft *raw* is not the approved *action*, or "".  With *msg_id*, the draft must
-    also carry that Message-ID (a draft found by it, not by the id Gmail gave Olo)."""
+def mismatch(raw: bytes, action: dict[str, Any], account: str) -> str:
+    """Why the draft *raw* is not the approved *action*, or "".  Its Message-ID is not
+    compared: Gmail writes its own."""
     msg = BytesParser(policy=email.policy.default).parsebytes(raw)
     if msg.is_multipart() or msg.get_content_type() != "text/plain":
         return f"the draft is {msg.get_content_type()}, not one text/plain part"
     for name in ("To", "Subject"):
         if len(msg.get_all(name) or []) != 1:
             return f"the draft does not have exactly one {name} header"
-    if msg_id is not None and _tokens(msg, "Message-ID") != [msg_id]:
-        return "the draft's Message-ID is not this request's"
     if msg.get_all("Cc") or msg.get_all("Bcc"):
         return "the draft has other recipients (Cc or Bcc)"
     to = [a.addr_spec for a in msg["To"].addresses]
@@ -425,9 +425,11 @@ class GmailDrafts:
         action: Optional[dict[str, Any]] = None,
         *,
         draft_id: str = "",
+        taken: frozenset[str] = frozenset(),
     ) -> Effect:
         """The request's draft, checked against the whole approved *action*: by the *draft_id*
-        Gmail gave for it, else by its Message-ID among the mailbox's drafts."""
+        Gmail gave for it, else among the mailbox's drafts, where *taken* (``gmail:`` ids
+        recorded for other requests) are never this request's by their content alone."""
         if action is None:
             return Effect("unknown", why="no approved action to check a draft against")
         budget = _Budget(LOOKUP_SECONDS, LOOKUP_CALLS)
@@ -444,40 +446,50 @@ class GmailDrafts:
                     " Drafts: it was sent, deleted or replaced in Gmail",
                 )
             wanted = message_id(key, action_hash, self.account)
-            carrying, read = self._carrying(wanted, budget)
-            if not carrying:
+            found, read = self._candidates(wanted, action, taken, budget)
+            if not found:
                 return Effect(
                     "absent",
                     why=f"none of the {read} drafts in the mailbox is this request's",
                 )
-            if len(carrying) > 1:
+            if len(found) > 1:
                 return Effect(
                     "invalid",
-                    why=f"{len(carrying)} drafts carry this request: {', '.join(carrying)}",
+                    why=f"{len(found)} drafts may be this request's: {', '.join(found)}",
                 )
-            return self._verified(carrying[0], action, budget, msg_id=wanted)
+            [(found_id, data)] = found.items()
+            return self._judged(found_id, data, action)
         except _Unclear as exc:
             return Effect("unknown", why=str(exc))
 
     # ── reading the mailbox ──────────────────────────────────────────────
     def _verified(
-        self,
-        draft_id: str,
-        action: dict[str, Any],
-        budget: _Budget,
-        *,
-        msg_id: Optional[str] = None,
+        self, draft_id: str, action: dict[str, Any], budget: _Budget
     ) -> Effect:
+        data = self._raw(draft_id, budget)
+        return (
+            Effect("absent") if data is None else self._judged(draft_id, data, action)
+        )
+
+    def _raw(self, draft_id: str, budget: _Budget) -> Optional[tuple[bytes, Any]]:
+        """Draft *draft_id* as stored (its RFC 822 bytes and thread), or None when it is gone."""
         data = self._get(
             ("GET", "draft"), budget, draft_id=draft_id, query=[("format", "raw")]
         )
         if data is None:
-            return Effect("absent")
+            return None
         try:
-            raw = base64.urlsafe_b64decode(data["message"]["raw"] + "==")
-            thread = data["message"].get("threadId")
+            return (
+                base64.urlsafe_b64decode(data["message"]["raw"] + "=="),
+                data["message"].get("threadId"),
+            )
         except (KeyError, TypeError, AttributeError, ValueError, binascii.Error):
             raise _Unclear(f"draft {draft_id}: malformed drafts.get answer") from None
+
+    def _judged(
+        self, draft_id: str, data: tuple[bytes, Any], action: dict[str, Any]
+    ) -> Effect:
+        raw, thread = data
         reply = action.get("reply") or {}
         if reply.get("mode") == "thread" and thread != reply["thread_id"]:
             return Effect(
@@ -486,16 +498,23 @@ class GmailDrafts:
                 f"Gmail put the draft in thread {thread}, not the customer's"
                 f" {reply['thread_id']}",
             )
-        why = mismatch(raw, action, self.account, msg_id=msg_id)
+        why = mismatch(raw, action, self.account)
         if why:
             return Effect("invalid", f"gmail:{draft_id}", f"draft {draft_id}: {why}")
         return Effect("valid", draft_id=f"gmail:{draft_id}")
 
-    def _carrying(self, wanted: str, budget: _Budget) -> tuple[list[str], int]:
-        """The drafts whose Message-ID is *wanted* (every listed draft is read: no search), and
-        how many were read.  An id listed twice is read once; a page token seen before, more
-        than ``MAX_PAGES`` pages or a spent budget is _Unclear, never "none"."""
-        found: list[str] = []
+    def _candidates(
+        self,
+        wanted: str,
+        action: dict[str, Any],
+        taken: frozenset[str],
+        budget: _Budget,
+    ) -> tuple[dict[str, tuple[bytes, Any]], int]:
+        """The drafts that may be the request's (every listed draft is read: no search), and
+        how many were read: each carrying Message-ID *wanted*, and each that is exactly the
+        approved *action* and not *taken*.  An id listed twice is read once; a page token seen
+        before, more than ``MAX_PAGES`` pages or a spent budget is _Unclear, never "none"."""
+        found: dict[str, tuple[bytes, Any]] = {}
         seen: set[str] = set()
         tokens: set[str] = set()
         token: Optional[str] = None
@@ -513,8 +532,11 @@ class GmailDrafts:
                     raise _Unclear("malformed drafts.list answer")
                 if draft_id not in seen:
                     seen.add(draft_id)
-                    if wanted in self._message_ids(draft_id, budget, len(seen)):
-                        found.append(draft_id)
+                    data = self._read(draft_id, budget, len(seen))
+                    if data is not None and self._may_be(
+                        draft_id, data, wanted, action, taken
+                    ):
+                        found[draft_id] = data
             token = page.get("nextPageToken")
             if not token:
                 return found, len(seen)
@@ -525,28 +547,29 @@ class GmailDrafts:
             tokens.add(token)
         raise _Unclear(f"more than {MAX_PAGES} pages of drafts: not all could be read")
 
-    def _message_ids(self, draft_id: str, budget: _Budget, n: int) -> list[str]:
+    def _read(
+        self, draft_id: str, budget: _Budget, n: int
+    ) -> Optional[tuple[bytes, Any]]:
         try:
-            data = self._get(
-                ("GET", "draft"),
-                budget,
-                draft_id=draft_id,
-                query=[("format", "metadata"), ("metadataHeaders", "Message-ID")],
-            )
+            return self._raw(draft_id, budget)  # None: deleted since it was listed
         except _Unclear as exc:
             raise _Unclear(f"{exc} (after reading {n - 1} drafts)") from None
-        if data is None:  # deleted since it was listed
-            return []
-        try:
-            headers = data["message"]["payload"]["headers"]
-            return [
-                t
-                for h in headers
-                if str(h["name"]).lower() == "message-id"
-                for t in str(h["value"]).split()
-            ]
-        except (KeyError, TypeError):
-            raise _Unclear(f"draft {draft_id}: malformed drafts.get answer") from None
+
+    def _may_be(
+        self,
+        draft_id: str,
+        data: tuple[bytes, Any],
+        wanted: str,
+        action: dict[str, Any],
+        taken: frozenset[str],
+    ) -> bool:
+        msg = BytesParser(policy=email.policy.default).parsebytes(data[0])
+        if wanted in _tokens(msg, "Message-ID"):
+            return True
+        return (
+            f"gmail:{draft_id}" not in taken
+            and self._judged(draft_id, data, action).state == "valid"
+        )
 
     def _check_mailbox(self, budget: _Budget) -> None:
         data = self._get(("GET", "profile"), budget)

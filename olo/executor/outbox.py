@@ -116,9 +116,11 @@ class LocalOutbox:
         action: Optional[dict[str, Any]] = None,
         *,
         draft_id: str = "",
+        taken: frozenset[str] = frozenset(),
     ) -> Effect:
         """What is stored for *key*, checked against the approved *action_hash* (the stored
-        draft carries the whole action, so *action* is not needed)."""
+        draft carries the whole action, so *action* is not needed; a draft is named by its
+        key, so *taken* is never needed)."""
         path = self._path(key)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

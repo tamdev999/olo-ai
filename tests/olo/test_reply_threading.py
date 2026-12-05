@@ -595,6 +595,28 @@ def test_a_draft_gmail_puts_in_another_thread_is_never_recorded(world, gmail) ->
     assert gmail.creates() == 1
 
 
+@pytest.mark.parametrize("threaded", [True, False])
+def test_after_a_lost_answer_only_a_draft_in_the_customers_thread_is_the_reply(
+    world, gmail, threaded: bool
+) -> None:
+    """Gmail replaces the draft's Message-ID, so after a lost answer the reply is found by its
+    approved content, and only in the customer's thread: the same text elsewhere is not it."""
+    gmail.rewrite_message_id = True
+    gmail.misthread = not threaded
+    cid, _, _ = _conversation(world, gmail)
+    p = _propose(world, cid)
+    _approve(world, p)
+    gmail.fail("create", "drop", created=True)
+    reply = world.execute(p["request_id"])
+    if threaded:
+        assert reply["ok"] and reply["recovered"], reply
+        assert world.status(p["request_id"])["state"] == "executed"
+    else:
+        assert reply["code"] == "reconciliation_required", reply
+        assert world.status(p["request_id"])["evidence"]["outbox"] == "absent"
+    assert gmail.creates() == 1
+
+
 def test_the_operator_sees_where_the_reply_goes(world, gmail, capsys) -> None:
     cid, request_id, request_rfc = _conversation(world, gmail)
     p = _propose(world, cid)
