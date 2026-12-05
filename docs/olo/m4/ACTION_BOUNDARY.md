@@ -11,7 +11,7 @@
 - Before any Google write, the layout in §6 must be installed on the real host (§8). It is not installed there yet: the M3 profile still runs as one user from the `/mnt/c` checkout.
 - **Migration preparation (2026-12-03):** the M3 host's migration to this layout is inventoried, planned and rehearsed, on sanitized fixtures and on a copy of the real data, but **not executed**: [MIGRATION_RUNBOOK.md](MIGRATION_RUNBOOK.md). Running it is the operator's decision.
 - **Gmail activation, offline part (2026-12-05):**
-  - An operator's reach is recorded at enrolment and enforced by the executor (§3). An operator enrolled without `--external` (such as the delegated development operator, `dev-operator`) can neither approve nor execute a draft the Gmail writer would make.
+  - An operator's reach is recorded at enrolment, action by action, and enforced by the executor (§3). An operator without the `gmail.draft` grant can neither approve nor execute a draft the Gmail writer would make. A delegated operator (one deciding for the owner, such as `dev-operator`) holds a grant only on an executor configured as a test executor.
   - The executor's own grant is obtained and kept current by `gmail-consent` and `gmail-refresh` (§9.3).
   - Both are verified offline (§9.11). No grant exists yet.
 - **Pre-cutover hardening (2026-12-03):** the boot now refuses plugin code anyone but root and the running identity could replace (§1 host facts; runbook R1, S4). The rehearsal showed the owner's launcher ran the checkout's plugin through M3's `/mnt/c` link; it is now refused.
@@ -100,16 +100,17 @@ Passphrases are read only from an interactive terminal (`getpass`). A pipe is re
 
 **An operator authenticated by its OS user** (`enroll ... --os-auth`, chosen per operator at enrolment) has no passphrase: none is read, sent or kept. The executor accepts its decisions only from the uid it is bound to, as the kernel reports it on the operator socket, and only with no passphrase. `olo-operator` then asks for the decision's word (`approve`, `reject`, `reconcile` or `close`), typed on an interactive terminal; a pipe is refused, a different word decides nothing, and there is no argument or flag that skips it. A passphrase operator is never approved without its passphrase. Use it only where the operator's login runs nothing but deciding (§5, trust assumption 2).
 
-**An operator's reach** is recorded at enrolment and enforced by the executor itself, whatever client sends the decision:
-- **Local only** is the default (`enroll ...` without `--external`), and what every operator enrolled before this was recorded keeps until it is enrolled again (fail closed). Its approvals and executions reach the local outbox only.
-- **External** (`enroll ... --external`) may also approve and execute a draft the executor writes outside its host: with `draft_writer: gmail`, a draft in the business's mailbox.
+**An operator's reach** is recorded at enrolment, one action at a time, and enforced by the executor itself, whatever client sends the decision:
+- **Local only** is the default (`enroll ...` with no grant), and what every operator enrolled before reach was recorded keeps until it is enrolled again (fail closed). Its approvals and executions reach the local outbox only.
+- **A grant** (`enroll ... --may=<grant>`) lets the operator also approve and execute that one action outside the host. The executor knows one grant, `gmail.draft`: with `draft_writer: gmail`, create a draft in the business's mailbox. It never covers sending, and no writer sends. An action added later (a send, a Calendar change) gets a grant of its own, which no existing operator holds. The enrol command refuses an unknown grant. An operator enrolled with the earlier `--external` flag holds `gmail.draft`, the one action that flag allowed; the store records the move as an `operator_reach` event when it is first opened.
+- **A delegated operator** (`enroll ... --delegated`) decides for the business's owner: Claude during development (`dev-operator`), or the approving process of a live demonstration. Its grants count only on an executor whose configuration sets `"test_executor": true` (a development or demonstration mailbox). On any other executor it is local only, and the enrol command refuses to give it a grant there. In production the business's owner, enrolled without `--delegated`, authorises consequential actions. The business agent's user is never an operator (§2).
 
 With the Gmail writer, the executor refuses (`LOCAL ONLY`, not final, recorded with the operator and uid):
-- an approval by a local-only operator;
-- an execution from a uid with no external operator;
-- an execution of an approval a local-only operator gave, even when the executor was switched to Gmail after it.
+- an approval by an operator without `gmail.draft` here;
+- an execution from a uid with no operator holding `gmail.draft` here;
+- an execution of an approval given by an operator without `gmail.draft` here: one enrolled for local drafts (even when the executor was switched to Gmail after it), or a delegated one once the executor is no longer a test executor.
 
-`reject`, `reconcile` (a lookup, never a write), `close`, `status` and `pending` are open to every operator. This is how a delegated development operator handles local drafts while the business's own operator alone authorises anything written outside the host.
+`reject`, `reconcile` (a lookup, never a write), `close`, `status` and `pending` are open to every operator.
 
 Exit status: 0 done, 1 refused, 3 executor unavailable. Each refusal is labelled:
 
@@ -124,7 +125,7 @@ Exit status: 0 done, 1 refused, 3 executor unavailable. Each refusal is labelled
 | `REJECTED` | An operator rejected it. |
 | `EXECUTED` | Already done. |
 | `DENIED` | Wrong passphrase, or an unknown or revoked operator. |
-| `LOCAL ONLY` | The operator, the executing uid or the approval's operator may decide local drafts only, and this executor writes to Gmail. Not final: an operator enrolled with `--external` decides. |
+| `LOCAL ONLY` | The operator, the executing uid or the approval's operator does not hold `gmail.draft` on this executor, and it writes to Gmail. Not final: an operator holding it decides. |
 | `NOT APPROVED` | It cannot execute in its state. |
 | `WRITE FAILED` | The write failed; retry with `execute` before the approval expires. For Gmail, only after a definite refusal, and at most three creates in all (§9.4). |
 | `WRITER BUSY` | Another Gmail operation is running; try again shortly. Not final. |
@@ -192,7 +193,7 @@ As root, once per business:
 3. **Share the ledger** with `install.share_ledger(<owner home>, <ledger dir>, owner=..., group=<ledger group>)`. `<ledger dir>` must be new, in a directory only root can write (for example `/var/lib/olo/<business>/ledger`). Sharing is refused while operator secrets an older Olo kept in the ledger may still be in its files: first run `hermes olo status` as the owner while nothing reads the ledger, which moves them to `olo_private/operators.db` and checkpoints the log. Until that completes, the ledger and its `-wal`, `-shm` and `-journal` files stay owner-only. Those older versions kept passphrase verifiers in a file the ledger group could read, so operators enrolled before this move should choose new passphrases.
 4. **Provision the executor** with `install.provision(<root>, <business>, exec_user=..., agent_user=..., operator_users=[...], operator_group=..., ledger=<ledger dir>/olo.db, outbox=..., mailbox=(<business mailbox address>, gmail_<alias>))`. `<root>` goes under `/var/lib`, because the unit's `PrivateTmp` hides the temporary directory. `mailbox` is optional: `(address, source)` names the business mailbox and its ingestion source, and is written as `gmail.account` and `gmail.source` (§9.1). Pass it whenever customers write to the business through Gmail, **even with `draft_writer: local`**. A reply to a Gmail-originated request (source `gmail:<id>`) is checked against that mailbox and source before it is proposed (§9.7), with either writer, and is refused (`ledger_refused`) without them. It grants no Google access: with `draft_writer: local` the local outbox is still the only writer. Without `mailbox`, requests that did not come through Gmail (a calendar entry, a phone call) and schema-1 local actions persisted by an earlier executor keep working unchanged. An executor provisioned before batch 7 gains it by adding `"gmail": {"account": ..., "source": ...}` to its configuration.
 5. **Install the service.** Write `install.systemd_unit(...)` to `/etc/systemd/system/`, then run `systemctl enable --now`.
-6. **Enrol each operator** as the executor's user: `runuser -u <exec user> -- <launch_argv> enroll <config> <operator> <operator's login>`, with the passphrase on stdin, or with `--os-auth` and no passphrase (§3; §5, trust assumption 2). The operator name is bound to that login's uid: a decision in its name is accepted only from that uid, and lockout counts failures per name and uid, so one operator cannot lock out another (audit P3). Operators enrolled before the binding are refused until enrolled again. Add `--external` only for an operator who may authorise drafts written outside the host (§3, an operator's reach); without it, its decisions reach the local outbox only.
+6. **Enrol each operator** as the executor's user: `runuser -u <exec user> -- <launch_argv> enroll <config> <operator> <operator's login>`, with the passphrase on stdin, or with `--os-auth` and no passphrase (§3; §5, trust assumption 2). The operator name is bound to that login's uid: a decision in its name is accepted only from that uid, and lockout counts failures per name and uid, so one operator cannot lock out another (audit P3). Operators enrolled before the binding are refused until enrolled again. Add `--may=gmail.draft` only for an operator who may authorise drafts written in the business's Gmail (§3, an operator's reach); without a grant, its decisions reach the local outbox only. Add `--delegated` for an operator deciding for the owner; it holds a grant only where the configuration sets `test_executor`, which a production executor never does.
 7. **Set up the agent** in its own Hermes home, as the agent's user: `hermes olo link-ledger <ledger dir>/olo.db`, then `hermes olo actions connect --socket <root>/run/executor.sock`. For recall, root copies `hindsight_port_registry.json` and `businesses/<id>/.env` from the owner's home into the agent's, owned by the agent with mode 0600.
 8. **Operators** run `<root>/bin/olo-operator` from their own logins.
 
@@ -265,6 +266,8 @@ The executor's configuration chooses the writer explicitly:
   - `credential`, the path of the executor's own Gmail credential (§9.3);
   - `gmail.account`, the business mailbox's address.
 - `gmail.account` and `gmail.source` (the ingestion source of that mailbox, `gmail_<alias>`) name the business mailbox for **either** writer (batch 7). A reply goes in a customer's thread only when their email came from that source and was addressed To that account alone (§9.7). Without both, a request that answers a Gmail message is refused at proposal, with the local outbox too; requests from outside Gmail are unaffected. `install.provision(..., mailbox=(account, source))` writes them.
+
+`test_executor: true` marks a development or demonstration executor, where a delegated operator's grants count (§3). It is false by default, must be a JSON boolean, and is never set for a business's production executor.
 
 `gmail` takes no other key. The API is Google's, `https://gmail.googleapis.com`, and cannot be configured (audit G8). An offline fake is named under a separate top-level key, `test_only_gmail_api`, which accepts only `http://127.0.0.1:<port>` and is refused for the local writer. `self_check` reports a missing credential. No installed executor selects `gmail`, and none should until §9.10 is done.
 
@@ -541,12 +544,15 @@ Each step below is a separate approval and none is done:
 - a group-readable or symlinked grant is not read and nothing is sent;
 - the endpoint is Google's or loopback, the commands refuse root, and the refresh unit writes only the credentials.
 
-`tests/olo/test_operator_reach.py` (5 cases), with the same fake:
-- a local-only operator's approval and execution of a Gmail draft are refused, and the external operator's are not;
+`tests/olo/test_operator_reach.py` (10 cases), with the same fake:
+- an operator without `gmail.draft` has its approval and execution of a Gmail draft refused, and the one holding it does not;
 - a local approval is not executed after a switch to Gmail;
-- a local-only operator still writes local drafts;
-- operators from before reach was recorded are local-only;
-- the enrol command records `--external` only when given.
+- an operator without a grant still writes local drafts;
+- a delegated operator holding `gmail.draft` is refused on an executor that is not a test executor, approves and executes on a test executor, and its approval is not executed (even by the business's operator) once the executor is no longer one;
+- `test_executor` must be a boolean and is false by default;
+- operators from before reach was recorded are local-only; one enrolled with the earlier `--external` flag holds `gmail.draft` only, recorded once as an event;
+- a grant must name a known action (`gmail.send` is refused);
+- the enrol command records only the grants it is given, refuses an unknown grant, the earlier flag, a repeated flag, and a delegated grant outside a test executor, and records a delegated operator on a test executor.
 
 Every test's teardown asserts that no send was attempted, nothing was created in another mailbox, and only the four routes were called. The four files, with the executor recovery, IPC, operator command and draft-action tests, pass as root and as an unprivileged user (`nobody`) on the WSL host (214 passed; the foreign-owner row needs root). The audit's own script is in §9.12.
 

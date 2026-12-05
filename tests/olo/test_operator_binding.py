@@ -95,10 +95,12 @@ def test_an_operators_own_failures_still_lock_it_out(world: World) -> None:
     )
 
 
-#: The operators column added after both schemas below (an operator's reach).
+#: The operators columns added after both schemas below (an operator's reach).
 _EXTERNAL = (
-    "    external    INTEGER NOT NULL DEFAULT 0,"
-    "  -- 1: may authorise a write outside this host\n"
+    "    reach       TEXT NOT NULL DEFAULT '',    -- the GRANTS it may authorise outside"
+    " this host\n"
+    "    delegated   INTEGER NOT NULL DEFAULT 0,  -- 1: acts for the owner, on a test"
+    " executor only\n"
 )
 
 

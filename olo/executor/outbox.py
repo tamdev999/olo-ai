@@ -98,6 +98,7 @@ class LocalOutbox:
         True  # a published draft is visible at once, or nothing was published
     )
     remote = False
+    grant = ""  # local: every operator may authorise it
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory

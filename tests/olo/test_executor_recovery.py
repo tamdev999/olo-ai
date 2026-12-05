@@ -82,7 +82,9 @@ class World:
         self.ex = server.Executor(self.cfg)
         # The business's own operator: it may also authorise the Gmail writer's drafts
         # (the worlds built on this one select it).
-        store.enroll(self.ex.db, BIZ, "ops", PASS, uid=OPERATOR, external=True)
+        store.enroll(
+            self.ex.db, BIZ, "ops", PASS, uid=OPERATOR, reach=frozenset({"gmail.draft"})
+        )
 
     def _event(
         self, key: str, doc: str, hour: int, actor: str, action: str, **dates: str

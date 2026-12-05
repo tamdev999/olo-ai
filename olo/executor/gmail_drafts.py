@@ -341,6 +341,8 @@ class GmailDrafts:
     name = "gmail"
     absence_is_final = False
     remote = True
+    #: What an operator must be enrolled to authorise for this writer (``store.GRANTS``).
+    grant = "gmail.draft"
 
     def __init__(
         self, credential: Path, account: str, *, source: str = "", api: str = API

@@ -1,18 +1,19 @@
 #!/bin/bash
-# Development only: approve one local-outbox draft on the accept test executor as dev-operator.
-# Run as root, installed root-owned beside dev_operator_approve.py (EXTRACTION_ACTIVATION.md §7.8).
-# Refuses unless the executor writes to its local outbox only and holds no Gmail write credential.
+# Development only: approve one draft on the accept test executor as dev-operator.
+# Run as root, installed root-owned beside dev_operator_approve.py (EXTRACTION_ACTIVATION.md §7.8,
+# §7.11). Refuses unless the executor is configured as a test executor; what dev-operator may
+# authorise there (local drafts, and Gmail drafts through its gmail.draft grant) the executor
+# enforces itself (ACTION_BOUNDARY.md §3, an operator's reach).
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: $0 <request id>" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 /root/olo_linux_venv/bin/python -I - /var/lib/olo/accept/exec/executor.json <<'PY'
-import json, os, sys
+import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 problems = [why for why, bad in (
     ("business is not accept", d.get("business_id") != "accept"),
-    ("draft_writer is not local", d.get("draft_writer", "local") != "local"),
-    ("no local outbox", not d.get("outbox")),
-    ("a Gmail write credential exists", bool(d.get("credential")) and os.path.exists(d["credential"])),
+    ("not a test executor", d.get("test_executor") is not True),
+    ("draft_writer is neither local nor gmail", d.get("draft_writer", "local") not in ("local", "gmail")),
 ) if bad]
 if problems:
     sys.exit("dev-operator: refused: " + "; ".join(problems))

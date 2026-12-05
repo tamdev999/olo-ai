@@ -6,10 +6,15 @@
     enroll <config.json> <operator> <os user> --os-auth
                                                 the same, authenticated by that OS user
                                                 alone: no passphrase is read or kept
-    enroll ... --external                       (with or without --os-auth) the operator may
-                                                also approve and execute a write outside
-                                                this host (a Gmail draft); without it, its
+    enroll ... --may=<grant>                    the operator may also approve and execute
+                                                that one action outside this host
+                                                (``store.GRANTS``: gmail.draft creates a
+                                                Gmail draft, never sends); without one, its
                                                 decisions reach the local outbox only
+    enroll ... --delegated                      the operator decides for the owner (a
+                                                development operator, a demo's approving
+                                                process): its grants count only where the
+                                                configuration sets test_executor
     gmail-consent <config.json> <client.json>   the executor's own gmail.compose grant
                                                 (``gmail_token``), from Google's OAuth client
     gmail-refresh <config.json>                 renew the executor's access token
@@ -39,14 +44,27 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         return gmail_token.main(args)
     flags = args[4:]
-    os_auth, external = "--os-auth" in flags, "--external" in flags
-    known = len(flags) == len(set(flags)) and set(flags) <= {"--os-auth", "--external"}
+    grants = {f.removeprefix("--may=") for f in flags if f.startswith("--may=")}
+    switches = {f for f in flags if not f.startswith("--may=")}
+    os_auth, delegated = "--os-auth" in switches, "--delegated" in switches
+    known = (
+        len(flags) == len(set(flags))
+        and switches <= {"--os-auth", "--delegated"}
+        and grants <= store.GRANTS
+    )
     if args[:1] == ["enroll"] and len(args) >= 4 and known:
         cfg = server.Config.load(Path(args[1]))
         uid = pwd.getpwnam(args[3]).pw_uid
         if uid not in cfg.operator_uids:
             print(
                 f"olo executor: {args[3]} is not one of this business's operator users",
+                file=sys.stderr,
+            )
+            return 2
+        if delegated and grants and not cfg.test_executor:
+            print(
+                "olo executor: a delegated operator's grants count on a test executor only,"
+                " and this configuration does not set test_executor",
                 file=sys.stderr,
             )
             return 2
@@ -59,18 +77,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             passphrase,
             uid=uid,
             os_auth=os_auth,
-            external=external,
+            reach=frozenset(grants),
+            delegated=delegated,
         )
         conn.close()
         how = ", authenticated by that OS user alone" if os_auth else ""
         reach = (
-            "; it may authorise external actions"
-            if external
+            f"; it may authorise {', '.join(sorted(grants))}"
+            if grants
             else "; its decisions reach the local outbox only"
         )
+        role = ", as a delegated operator (test executors only)" if delegated else ""
         print(
             f"olo executor: operator {args[2]} enrolled for {cfg.business_id},"
-            f" deciding as {args[3]}{how}{reach}"
+            f" deciding as {args[3]}{how}{reach}{role}"
         )
         return 0
     print(__doc__, file=sys.stderr)

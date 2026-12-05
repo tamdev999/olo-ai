@@ -128,6 +128,10 @@ class Config:
     #: email came from that source, addressed To that address alone (audit G4, B8).
     gmail_account: str = ""
     gmail_source: str = ""
+    #: A test executor (a development or demonstration mailbox), where a delegated operator's
+    #: reach counts.  Never set for a business's production executor: there, only operators
+    #: who are not delegated authorise anything outside the host.
+    test_executor: bool = False
 
     @property
     def mailbox(self) -> Optional[Mailbox]:
@@ -171,6 +175,9 @@ class Config:
                 )
         elif "test_only_gmail_api" in raw:
             raise ValueError("test_only_gmail_api is only for the gmail draft writer")
+        test_executor = raw.get("test_executor", False)
+        if not isinstance(test_executor, bool):
+            raise ValueError("test_executor must be true or false")
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS
@@ -188,6 +195,7 @@ class Config:
             gmail_api=api,
             gmail_account=account,
             gmail_source=source,
+            test_executor=test_executor,
         )
 
 
@@ -566,7 +574,7 @@ class Executor:
         self, request_id: str, peer_uid: int, why: str, actor: str = ""
     ) -> dict[str, Any]:
         """An operator's decision the writer would carry outside this host, by an operator
-        enrolled for local drafts only: refused, not final (another operator may decide)."""
+        without the writer's grant here: refused, not final (another operator may decide)."""
         store.event(
             self.db,
             "refused",
@@ -582,22 +590,28 @@ class Executor:
             "request_id": request_id,
         }
 
+    def _beyond(self, who: str, reach: list[store.Reach]) -> str:
+        """Why *who* (an operator, or a uid's operators) may not authorise this writer's
+        action, or ""."""
+        grant, test = self.writer.grant, self.cfg.test_executor
+        if any(r.allows(grant, test_executor=test) for r in reach):
+            return ""
+        if any(grant in r.grants for r in reach):
+            return (
+                f"{who} may authorise {grant} as a delegated operator, on a test executor"
+                " only, and this executor is not one"
+            )
+        return f"{who} may not authorise {grant}: local drafts only"
+
     def _external_refusal(self, row: sqlite3.Row, peer_uid: int) -> str:
         """Why this execution may not reach the remote writer, or "": both the operator who
-        approved it and the OS user executing it must hold external reach."""
+        approved it and the OS user executing it must hold the writer's grant here."""
         biz = self.cfg.business_id
-        if not store.external_peer(self.db, biz, peer_uid):
-            return (
-                f"uid {peer_uid}'s operators may execute local drafts only; a"
-                f" {self.writer.name} draft is executed by an operator enrolled with --external"
-            )
-        if not store.external_operator(self.db, biz, row["approved_by"] or ""):
-            return (
-                f"approved by {row['approved_by']}, who may approve local drafts only; a"
-                f" {self.writer.name} draft needs an approval by an operator enrolled with"
-                " --external"
-            )
-        return ""
+        approver = row["approved_by"] or ""
+        reach = store.operator_reach(self.db, biz, approver)
+        return self._beyond(
+            f"uid {peer_uid}'s operators", store.peer_reach(self.db, biz, peer_uid)
+        ) or self._beyond(f"{approver}, who approved it,", [reach] if reach else [])
 
     @staticmethod
     def _closed(row: sqlite3.Row) -> str:
@@ -718,18 +732,13 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
-        if (
-            self.writer is not None
-            and self.writer.remote
-            and not store.external_operator(self.db, self.cfg.business_id, req.operator)
-        ):
-            return self._beyond_reach(
-                req.request_id,
-                peer_uid,
-                f"{req.operator} may approve local drafts only; a {self.writer.name} draft"
-                " needs an operator enrolled with --external",
-                req.operator,
-            )
+        if self.writer is not None and self.writer.remote:
+            reach = store.operator_reach(self.db, self.cfg.business_id, req.operator)
+            beyond = self._beyond(req.operator, [reach] if reach else [])
+            if beyond:
+                return self._beyond_reach(
+                    req.request_id, peer_uid, beyond, req.operator
+                )
         if row["state"] != "proposed":
             return self._refuse(
                 req.request_id,

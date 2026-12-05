@@ -53,6 +53,7 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -61,6 +62,11 @@ ITERATIONS = 600_000
 MIN_PASSPHRASE = 12
 LOCKOUT_FAILURES = 5
 LOCKOUT_WINDOW = timedelta(minutes=15)
+
+#: The actions outside this host an operator may be enrolled to authorise, each by name.  A
+#: grant covers its one action and nothing else: ``gmail.draft`` creates a draft in the
+#: business's mailbox, and never sends one.  An action added later gets a grant of its own.
+GRANTS = frozenset({"gmail.draft"})
 
 _DDL = """\
 CREATE TABLE IF NOT EXISTS operators (
@@ -73,7 +79,8 @@ CREATE TABLE IF NOT EXISTS operators (
     revoked_at  TEXT,
     uid         INTEGER,   -- the one OS user who may decide as this operator (NULL: re-enrol)
     os_auth     INTEGER NOT NULL DEFAULT 0,  -- 1: the OS user is the credential, no passphrase
-    external    INTEGER NOT NULL DEFAULT 0,  -- 1: may authorise a write outside this host
+    reach       TEXT NOT NULL DEFAULT '',    -- the GRANTS it may authorise outside this host
+    delegated   INTEGER NOT NULL DEFAULT 0,  -- 1: acts for the owner, on a test executor only
     PRIMARY KEY (business_id, actor)
 );
 CREATE TABLE IF NOT EXISTS requests (
@@ -137,13 +144,44 @@ def connect(path: Path) -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE operators ADD COLUMN os_auth INTEGER NOT NULL DEFAULT 0"
         )
-    if "external" not in columns:
-        # Enrolled before an operator's reach was recorded: local drafts only until an
-        # operator is enrolled again with ``--external`` (fail closed).
+    if "reach" not in columns or "external" in columns:
+        _migrate_reach(conn, had_external="external" in columns)
+    if "delegated" not in columns:
         conn.execute(
-            "ALTER TABLE operators ADD COLUMN external INTEGER NOT NULL DEFAULT 0"
+            "ALTER TABLE operators ADD COLUMN delegated INTEGER NOT NULL DEFAULT 0"
         )
     return conn
+
+
+def _migrate_reach(conn: sqlite3.Connection, *, had_external: bool) -> None:
+    """Operators enrolled before reach was recorded keep local drafts only until enrolled
+    again (fail closed).  An operator enrolled with the earlier ``external`` flag could
+    authorise one action outside this host, a Gmail draft: that is now its grant, recorded
+    as an event, in one transaction with dropping the flag."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(operators)")}
+        if "reach" not in columns:
+            conn.execute(
+                "ALTER TABLE operators ADD COLUMN reach TEXT NOT NULL DEFAULT ''"
+            )
+        if had_external:
+            moved = conn.execute(
+                "SELECT business_id, actor FROM operators WHERE external=1"
+            ).fetchall()
+            conn.execute("UPDATE operators SET reach='gmail.draft' WHERE external=1")
+            for biz, actor in moved:
+                event(
+                    conn,
+                    "operator_reach",
+                    actor=actor,
+                    detail=f"{biz}; enrolled with --external: may authorise gmail.draft",
+                )
+            conn.execute("ALTER TABLE operators DROP COLUMN external")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def _migrate_states(conn: sqlite3.Connection) -> None:
@@ -198,7 +236,8 @@ def enroll(
     *,
     uid: int,
     os_auth: bool = False,
-    external: bool = False,
+    reach: frozenset[str] = frozenset(),
+    delegated: bool = False,
 ) -> None:
     """Enrol (or re-key) operator *actor*, who decides from OS user *uid* only.  Only the
     executor's identity or root can open this store, so enrolment is an OS-level act, never
@@ -210,10 +249,16 @@ def enroll(
     passphrase was the defence against that); ``olo-operator`` still asks for a typed
     confirmation on a terminal.
 
-    *external*: the operator may also approve and execute an action the executor carries out
-    outside its own host (a draft in the business's Gmail).  Without it the operator's
-    decisions reach the local outbox only, whatever the executor is configured to write
-    (a delegated development operator)."""
+    *reach*: the ``GRANTS`` the operator may also approve and execute outside this host
+    (``gmail.draft``: a draft in the business's Gmail).  With none, its decisions reach the
+    local outbox only, whatever the executor is configured to write.
+
+    *delegated*: the operator decides for the business's owner (a development operator, or
+    an approving process for a demonstration), so its reach counts only on an executor
+    configured as a test executor; on any other it is local only."""
+    unknown = set(reach) - GRANTS
+    if unknown:
+        raise ValueError(f"no such grant: {', '.join(sorted(unknown))}")
     if os_auth:
         if passphrase:
             raise ValueError(
@@ -227,7 +272,8 @@ def enroll(
         key_hash, iterations = _derive(passphrase, salt, ITERATIONS), ITERATIONS
     conn.execute(
         "INSERT OR REPLACE INTO operators (business_id, actor, salt, key_hash, iterations,"
-        " enrolled_at, revoked_at, uid, os_auth, external) VALUES (?,?,?,?,?,?,NULL,?,?,?)",
+        " enrolled_at, revoked_at, uid, os_auth, reach, delegated)"
+        " VALUES (?,?,?,?,?,?,NULL,?,?,?,?)",
         (
             business_id,
             actor,
@@ -237,39 +283,60 @@ def enroll(
             _iso(now_utc()),
             uid,
             int(os_auth),
-            int(external),
+            " ".join(sorted(reach)),
+            int(delegated),
         ),
     )
     how = "; authenticated by its OS user" if os_auth else ""
-    reach = "; may authorise external actions" if external else "; local drafts only"
+    may = f"; may authorise {', '.join(sorted(reach))}" if reach else ""
+    role = "; delegated: its reach counts on a test executor only" if delegated else ""
     event(
         conn,
         "operator_enrolled",
         actor=actor,
-        detail=f"{business_id}; uid {uid}{how}{reach}",
+        detail=f"{business_id}; uid {uid}{how}{may or '; local drafts only'}{role}",
     )
 
 
-def external_operator(conn: sqlite3.Connection, business_id: str, actor: str) -> bool:
-    """True when unrevoked operator *actor* may authorise an action outside this host."""
+@dataclass(frozen=True)
+class Reach:
+    """What one unrevoked operator may authorise outside this host."""
+
+    grants: frozenset[str]
+    delegated: bool
+
+    def allows(self, grant: str, *, test_executor: bool) -> bool:
+        return grant in self.grants and (test_executor or not self.delegated)
+
+
+def _reach(row: sqlite3.Row) -> Reach:
+    return Reach(frozenset(row["reach"].split()), bool(row["delegated"]))
+
+
+def operator_reach(
+    conn: sqlite3.Connection, business_id: str, actor: str
+) -> Optional[Reach]:
+    """Unrevoked operator *actor*'s reach, or None when there is no such operator."""
     row = conn.execute(
-        "SELECT external FROM operators"
+        "SELECT reach, delegated FROM operators"
         " WHERE business_id=? AND actor=? AND revoked_at IS NULL",
         (business_id, actor),
     ).fetchone()
-    return bool(row and row["external"])
+    return _reach(row) if row else None
 
 
-def external_peer(conn: sqlite3.Connection, business_id: str, peer_uid: int) -> bool:
-    """True when OS user *peer_uid* is bound to an unrevoked operator with external reach."""
-    return (
-        conn.execute(
-            "SELECT 1 FROM operators WHERE business_id=? AND uid=? AND external=1"
-            " AND revoked_at IS NULL",
+def peer_reach(
+    conn: sqlite3.Connection, business_id: str, peer_uid: int
+) -> list[Reach]:
+    """The reach of each unrevoked operator bound to OS user *peer_uid*."""
+    return [
+        _reach(r)
+        for r in conn.execute(
+            "SELECT reach, delegated FROM operators"
+            " WHERE business_id=? AND uid=? AND revoked_at IS NULL",
             (business_id, peer_uid),
-        ).fetchone()
-        is not None
-    )
+        )
+    ]
 
 
 def verify_operator(

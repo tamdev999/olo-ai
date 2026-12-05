@@ -1,10 +1,12 @@
-"""Approve one local-outbox draft as the delegated development operator ``dev-operator``.
+"""Approve one draft as the delegated development operator ``dev-operator``.
 
-Development only, on the ``accept`` test executor (EXTRACTION_ACTIVATION.md §7.8).
+Development only, on the ``accept`` test executor (EXTRACTION_ACTIVATION.md §7.8, §7.11).
 ``dev_operator_approve.sh`` runs this as root-installed code under ``olo-dev-op``,
-the OS user ``dev-operator`` is enrolled for (``enroll ... --os-auth``), after
-checking that the executor writes to its local outbox only and holds no Gmail
-write credential.
+the OS user ``dev-operator`` is enrolled for (``enroll ... --os-auth --delegated
+--may=gmail.draft``), after checking that the executor is configured as a test
+executor.  With the Gmail writer the draft is created in the business's mailbox
+and never sent; the executor refuses it unless dev-operator holds ``gmail.draft``
+there, which a delegated operator does on a test executor only.
 
 It is an operator client like ``olo-operator`` and uses its code, from the
 executor's root-owned release.  The executor decides as it does for any
@@ -62,7 +64,7 @@ def main(argv: list[str]) -> int:
         print(f"dev-operator: EXECUTOR UNAVAILABLE: {exc}", file=sys.stderr)
         return 3
     what = "already existed; nothing new was written" if done["duplicate"] else "created (not sent)"
-    print(f"Local draft {done['draft_id']} {what}.")
+    print(f"Draft {done['draft_id']} {what}.")
     return 0
 
 
