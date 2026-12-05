@@ -5,7 +5,7 @@
 - The US holiday calendar is no longer synced (§7.6).
 - The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7).
 - A delegated development operator, `dev-operator`, approved the corrected proposal `req_ab371b60…` (§7.8). Exactly one local draft exists. Nothing was sent, and nothing is in Gmail or Calendar.
-- The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. No grant exists yet, and the writer is still local.
+- The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. The mailbox owner consented. The executor holds its own `gmail.compose` grant and writes Gmail drafts (§7.10). No Gmail draft has been made yet.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -585,6 +585,32 @@ Two caveats (ACTION_BOUNDARY §9.3):
 - The mailbox owner's consent.
 - Then enable the timer and set `draft_writer: gmail`. From then on, `dev-operator` can review, reject and reconcile, but every Gmail draft needs `builder`.
 - The supervised live check (ACTION_BOUNDARY §9.10).
+
+### 7.10 The executor's Gmail grant, and the switch to the Gmail writer, 2026-12-05 08:45–08:54 UTC
+
+**Consent.**
+- The deployed code ran `gmail_token.consent` as `olo-accept-exec`, with a one-hour window. Its OAuth client came from ingestion's credential: a private copy, read into memory and deleted at start.
+- The consent link was given to the mailbox owner as a file, so the client id was never printed. The owner signed in and allowed `gmail.compose`.
+- Google redirected to the command's loopback port. A Windows browser reaches a WSL loopback listener on this host, as checked before the consent (a plain request from Windows got the listener's answer). No address was pasted.
+
+**Result** (raw log root-only, `/root/olo-m4-gmail/consent.log`).
+- The grant was kept: exactly `gmail.compose`, for `o***@gmail.com`, granted 08:53:10 UTC.
+- `credentials/` holds `gmail_compose_grant.json` and `gmail_compose.json`, both `600 olo-accept-exec`. No client copy is left.
+
+**Refresh.**
+- `gmail-refresh` as the executor answered that the token was current.
+- `olo-exec-accept-token.timer` is enabled. Its first run ran as the executor and found the token current.
+- A forced renewal against Google returned a new access token, still `gmail.compose` only. With it, `users.getProfile` opens the business mailbox (a read; no draft was made).
+
+**The writer.**
+- `executor.json` gained `"draft_writer": "gmail"` and nothing else. It is still `640 root:olo-accept-exec`.
+- The executor restarted with 0 restarts, passed its start checks (credential path, modes) and serves both sockets.
+- From here, every Gmail draft needs an operator with external reach (`builder`). `dev-operator` can list, inspect, reject and reconcile.
+- The ledger, the requests and the local outbox are unchanged.
+
+**Before the supervised live check (ACTION_BOUNDARY §9.10):**
+- **A new customer message.** The only open request (order `5vgjtscvm7tsh7ugru6dd2g0s5`'s Dec 17) already has its local draft, and a second draft for the same ledger state is refused by design.
+- **The approving operator.** `builder`, or `dev-operator` enrolled with `--external` on this test executor only. This is the owner's decision.
 
 ## 8. Open item: rotate the DeepSeek key
 
