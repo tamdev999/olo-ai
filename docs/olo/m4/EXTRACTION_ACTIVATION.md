@@ -717,6 +717,19 @@ Tests (red on the base, then green; `tests/olo` 2423 passed, 0 failed):
 
 The first email of §7.12 stays as it was in the operator queue. It is not re-extracted.
 
+**Deployment (2026-12-05 13:03 UTC).** Raw outputs are root-only, in `/root/olo-m4-gmail/d3/`.
+- **Source:** a verified, root-owned clone `/opt/olo/src-c622910b55`. Its HEAD matches, the tree is clean, and nothing is group- or other-writable.
+- **Executor:** it was stopped and re-provisioned with §7.11's arguments into release `r-i8vyg69h`, whose `olo/` is identical to the clone. `executor.json` was restored exactly (`draft_writer: gmail`, `test_executor: true`). The service restarted with 0 restarts, and the token timer is active.
+- **Owner:** with the timer stopped and no tick running, `install_app` switched `app` from `r-zlt2k03s` to `r-vp23fu5x`. The release is root-owned and nothing is group- or other-writable. `EXTRACTION_VERSION` is still 4. Hindsight was healthy after about 15 s, and the timer was restarted.
+- **Unchanged:** modes, credential files, the outbox (1 file), the ledger (signal resolutions, versions, commitments), the executor's requests and operators, and its 29 events.
+
+**Live check, read-only (13:04 UTC).** The deployed writer ran as `olo-accept-exec` against the real mailbox, through `drafts.list` and `drafts.get` only:
+- With no draft id, `find` for §7.12's request returned `valid`, `gmail:r-298885978431747998`, the draft already recorded for it, in 0.8 s.
+- For another request, with that draft recorded (`taken`), it returned `absent`.
+- With a different approved body, it returned `absent`.
+
+The revision rule has not been exercised by a live email yet. That needs a new customer email.
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
