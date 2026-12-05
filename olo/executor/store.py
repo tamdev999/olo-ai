@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS operators (
     revoked_at  TEXT,
     uid         INTEGER,   -- the one OS user who may decide as this operator (NULL: re-enrol)
     os_auth     INTEGER NOT NULL DEFAULT 0,  -- 1: the OS user is the credential, no passphrase
+    external    INTEGER NOT NULL DEFAULT 0,  -- 1: may authorise a write outside this host
     PRIMARY KEY (business_id, actor)
 );
 CREATE TABLE IF NOT EXISTS requests (
@@ -136,6 +137,12 @@ def connect(path: Path) -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE operators ADD COLUMN os_auth INTEGER NOT NULL DEFAULT 0"
         )
+    if "external" not in columns:
+        # Enrolled before an operator's reach was recorded: local drafts only until an
+        # operator is enrolled again with ``--external`` (fail closed).
+        conn.execute(
+            "ALTER TABLE operators ADD COLUMN external INTEGER NOT NULL DEFAULT 0"
+        )
     return conn
 
 
@@ -191,6 +198,7 @@ def enroll(
     *,
     uid: int,
     os_auth: bool = False,
+    external: bool = False,
 ) -> None:
     """Enrol (or re-key) operator *actor*, who decides from OS user *uid* only.  Only the
     executor's identity or root can open this store, so enrolment is an OS-level act, never
@@ -200,7 +208,12 @@ def enroll(
     peer (``SO_PEERCRED``) alone, with no passphrase: for a host whose operator login is used
     for nothing but deciding.  Code running as that login can then decide too (the
     passphrase was the defence against that); ``olo-operator`` still asks for a typed
-    confirmation on a terminal."""
+    confirmation on a terminal.
+
+    *external*: the operator may also approve and execute an action the executor carries out
+    outside its own host (a draft in the business's Gmail).  Without it the operator's
+    decisions reach the local outbox only, whatever the executor is configured to write
+    (a delegated development operator)."""
     if os_auth:
         if passphrase:
             raise ValueError(
@@ -214,7 +227,7 @@ def enroll(
         key_hash, iterations = _derive(passphrase, salt, ITERATIONS), ITERATIONS
     conn.execute(
         "INSERT OR REPLACE INTO operators (business_id, actor, salt, key_hash, iterations,"
-        " enrolled_at, revoked_at, uid, os_auth) VALUES (?,?,?,?,?,?,NULL,?,?)",
+        " enrolled_at, revoked_at, uid, os_auth, external) VALUES (?,?,?,?,?,?,NULL,?,?,?)",
         (
             business_id,
             actor,
@@ -224,11 +237,38 @@ def enroll(
             _iso(now_utc()),
             uid,
             int(os_auth),
+            int(external),
         ),
     )
     how = "; authenticated by its OS user" if os_auth else ""
+    reach = "; may authorise external actions" if external else "; local drafts only"
     event(
-        conn, "operator_enrolled", actor=actor, detail=f"{business_id}; uid {uid}{how}"
+        conn,
+        "operator_enrolled",
+        actor=actor,
+        detail=f"{business_id}; uid {uid}{how}{reach}",
+    )
+
+
+def external_operator(conn: sqlite3.Connection, business_id: str, actor: str) -> bool:
+    """True when unrevoked operator *actor* may authorise an action outside this host."""
+    row = conn.execute(
+        "SELECT external FROM operators"
+        " WHERE business_id=? AND actor=? AND revoked_at IS NULL",
+        (business_id, actor),
+    ).fetchone()
+    return bool(row and row["external"])
+
+
+def external_peer(conn: sqlite3.Connection, business_id: str, peer_uid: int) -> bool:
+    """True when OS user *peer_uid* is bound to an unrevoked operator with external reach."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM operators WHERE business_id=? AND uid=? AND external=1"
+            " AND revoked_at IS NULL",
+            (business_id, peer_uid),
+        ).fetchone()
+        is not None
     )
 
 

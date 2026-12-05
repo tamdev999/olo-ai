@@ -562,6 +562,43 @@ class Executor:
             "request_id": request_id,
         }
 
+    def _beyond_reach(
+        self, request_id: str, peer_uid: int, why: str, actor: str = ""
+    ) -> dict[str, Any]:
+        """An operator's decision the writer would carry outside this host, by an operator
+        enrolled for local drafts only: refused, not final (another operator may decide)."""
+        store.event(
+            self.db,
+            "refused",
+            request_id=request_id,
+            actor=actor,
+            peer_uid=peer_uid,
+            detail=why,
+        )
+        return {
+            "ok": False,
+            "code": "local_only",
+            "error": f"refused: {why}",
+            "request_id": request_id,
+        }
+
+    def _external_refusal(self, row: sqlite3.Row, peer_uid: int) -> str:
+        """Why this execution may not reach the remote writer, or "": both the operator who
+        approved it and the OS user executing it must hold external reach."""
+        biz = self.cfg.business_id
+        if not store.external_peer(self.db, biz, peer_uid):
+            return (
+                f"uid {peer_uid}'s operators may execute local drafts only; a"
+                f" {self.writer.name} draft is executed by an operator enrolled with --external"
+            )
+        if not store.external_operator(self.db, biz, row["approved_by"] or ""):
+            return (
+                f"approved by {row['approved_by']}, who may approve local drafts only; a"
+                f" {self.writer.name} draft needs an approval by an operator enrolled with"
+                " --external"
+            )
+        return ""
+
     @staticmethod
     def _closed(row: sqlite3.Row) -> str:
         return f"state {row['state']}" + (f"; {row['result']}" if row["result"] else "")
@@ -681,6 +718,18 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
+        if (
+            self.writer is not None
+            and self.writer.remote
+            and not store.external_operator(self.db, self.cfg.business_id, req.operator)
+        ):
+            return self._beyond_reach(
+                req.request_id,
+                peer_uid,
+                f"{req.operator} may approve local drafts only; a {self.writer.name} draft"
+                " needs an operator enrolled with --external",
+                req.operator,
+            )
         if row["state"] != "proposed":
             return self._refuse(
                 req.request_id,
@@ -798,6 +847,10 @@ class Executor:
                 "no_writer",
                 "no draft writer configured (gmail.compose not granted)",
             )
+        if self.writer.remote:
+            beyond = self._external_refusal(row, peer_uid)
+            if beyond:
+                return self._beyond_reach(req.request_id, peer_uid, beyond)
         if self.writer.remote and self._busy:
             return self._busy_reply(req.request_id)
         # 'claimed' means a draft may already exist: what the writer holds is settled first,

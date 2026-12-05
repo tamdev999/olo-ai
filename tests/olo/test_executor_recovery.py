@@ -80,7 +80,9 @@ class World:
         )
         self.cfg = server.Config.load(self.cfg_path)
         self.ex = server.Executor(self.cfg)
-        store.enroll(self.ex.db, BIZ, "ops", PASS, uid=OPERATOR)
+        # The business's own operator: it may also authorise the Gmail writer's drafts
+        # (the worlds built on this one select it).
+        store.enroll(self.ex.db, BIZ, "ops", PASS, uid=OPERATOR, external=True)
 
     def _event(
         self, key: str, doc: str, hour: int, actor: str, action: str, **dates: str

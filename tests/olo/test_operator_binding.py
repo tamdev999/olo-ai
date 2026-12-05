@@ -95,6 +95,13 @@ def test_an_operators_own_failures_still_lock_it_out(world: World) -> None:
     )
 
 
+#: The operators column added after both schemas below (an operator's reach).
+_EXTERNAL = (
+    "    external    INTEGER NOT NULL DEFAULT 0,"
+    "  -- 1: may authorise a write outside this host\n"
+)
+
+
 def test_an_operator_enrolled_before_binding_must_be_enrolled_again(tmp_path) -> None:
     path = tmp_path / "exec.db"
     old = sqlite3.connect(path)
@@ -103,11 +110,13 @@ def test_an_operator_enrolled_before_binding_must_be_enrolled_again(tmp_path) ->
             "    uid         INTEGER,   -- the one OS user who may decide as this operator"
             " (NULL: re-enrol)\n",
             "",
-        ).replace(
+        )
+        .replace(
             "    os_auth     INTEGER NOT NULL DEFAULT 0,"
             "  -- 1: the OS user is the credential, no passphrase\n",
             "",
         )
+        .replace(_EXTERNAL, "")
     )
     old.execute("INSERT INTO operators VALUES ('acme','ops',x'00',x'00',1,'t',NULL)")
     old.commit()
@@ -188,7 +197,7 @@ def test_a_store_from_before_os_authentication_keeps_its_operators_on_passphrase
             "    os_auth     INTEGER NOT NULL DEFAULT 0,"
             "  -- 1: the OS user is the credential, no passphrase\n",
             "",
-        )
+        ).replace(_EXTERNAL, "")
     )
     old.execute(
         "INSERT INTO operators VALUES ('acme','ops',x'00',x'00',1,'t',NULL,?)",

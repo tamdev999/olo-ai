@@ -568,6 +568,18 @@ class GmailDrafts:
             raise _Unclear(f"Gmail could not be read: {_error(status, data)}")
         return data
 
+    def mailbox_of(self, token: str) -> str:
+        """The address of the mailbox *token* opens (``users.getProfile``), or "" when it cannot
+        be read: how a new grant is checked before the executor keeps it."""
+        try:
+            status, data = self._call(
+                "GET", "profile", token=token, budget=_Budget(CREATE_SECONDS, 1)
+            )
+        except (_Unsent, _NoAnswer):
+            return ""
+        address = data.get("emailAddress") if isinstance(data, dict) else None
+        return address if status == 200 and isinstance(address, str) else ""
+
     # ── the wire ─────────────────────────────────────────────────────────
     def _token(self) -> str:
         """The executor's own access token, if it is a compose-only grant for this mailbox,
@@ -598,7 +610,7 @@ class GmailDrafts:
             )
         if expired:
             raise _Unclear(
-                "the executor's Gmail access token has expired (refreshing it is not built)"
+                "the executor's Gmail access token has expired (gmail-refresh has not renewed it)"
             )
         return token
 

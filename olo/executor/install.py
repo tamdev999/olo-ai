@@ -567,6 +567,39 @@ def systemd_unit(
     )
 
 
+def token_units(
+    root: Path,
+    exec_user: str,
+    unit: str,
+    *,
+    python: Optional[str] = None,
+    every: str = "15min",
+) -> dict[str, str]:
+    """systemd units that keep the executor's Gmail access token current (``gmail_token``):
+    ``gmail-refresh`` as the executor's user every *every*, able to write its private
+    ``credentials/`` directory and nothing else.  The operator writes them to
+    /etc/systemd/system beside *unit* (the executor's own unit) and enables the timer only
+    after ``gmail-consent`` has kept a grant."""
+    argv = " ".join(
+        _quote(a)
+        for a in launch_argv(
+            root, "gmail-refresh", str(root / "executor.json"), python=python
+        )
+    )
+    service = (
+        f"[Unit]\nDescription=Renew the Gmail access token of {unit}\n\n"
+        f"[Service]\nType=oneshot\nUser={exec_user}\nGroup={exec_user}\nExecStart={argv}\n"
+        "UMask=0077\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\n"
+        f"ProtectHome=read-only\nReadWritePaths={root / 'credentials'}\n"
+    )
+    timer = (
+        f"[Unit]\nDescription=Renew the Gmail access token of {unit}, every {every}\n\n"
+        f"[Timer]\nOnActiveSec=10s\nOnUnitActiveSec={every}\nAccuracySec=10s\n\n"
+        "[Install]\nWantedBy=timers.target\n"
+    )
+    return {f"{unit}-token.service": service, f"{unit}-token.timer": timer}
+
+
 def scheduler_units(
     install: Path, owner: str, hermes_home: Path, *, every: str = "1min"
 ) -> dict[str, str]:
