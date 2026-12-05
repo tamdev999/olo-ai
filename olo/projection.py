@@ -199,7 +199,7 @@ def _signal_documents(
 ) -> list[dict]:
     from olo.adapters.contacts import load_contact_index
     from olo.m3.feeder import _load_entity_meta_from_db, build_signal_item
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
 
     _, contact_info = load_contact_index(conn)
     entity_cache = _load_entity_meta_from_db(conn)

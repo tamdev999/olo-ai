@@ -401,7 +401,7 @@ def build_hindsight_items(
         # the store (no cross-source reads), verifies its sha256 and renders
         # it — plain-text blobs verbatim, Gmail documents as subject + body.
         from olo.signal_content import load_content
-        from olo.store import get_blob_raw
+        from olo.blobs import get_blob_raw
         loaded = load_content(payload, lambda sha: get_blob_raw(source, sha, conn))
         sha256 = loaded.sha256
 

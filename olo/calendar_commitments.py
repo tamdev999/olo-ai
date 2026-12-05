@@ -601,7 +601,7 @@ def inherited_contact(conn: sqlite3.Connection, source: str, payload: dict) -> t
 
 def _event_document(conn: sqlite3.Connection, source: str, payload: dict) -> Optional[dict]:
     """The stored full event resource, or None when the blob is unreadable."""
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
     refs = payload.get("content_refs") or []
     if not refs:
         return None

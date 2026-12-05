@@ -383,7 +383,7 @@ def _fail(code: str, message: str, status: int = 1) -> NoReturn:
     raise SystemExit(status)
 
 
-def _report_execution(reply: dict[str, Any]) -> None:
+def report_execution(reply: dict[str, Any]) -> None:
     if reply["draft_id"].startswith("gcal:"):  # the Calendar writer's result: the event
         again = " (already moved; nothing new was done)" if reply["duplicate"] else ""
         found = (
@@ -484,11 +484,11 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
             " created and never writes a second one.",
             status=3,
         )
-    _report_execution(reply)
+    report_execution(reply)
 
 
 def _execute(s: Session, args: argparse.Namespace) -> None:
-    _report_execution(s.call({"op": "execute", "request_id": args.request_id}))
+    report_execution(s.call({"op": "execute", "request_id": args.request_id}))
 
 
 _EVIDENCE = {

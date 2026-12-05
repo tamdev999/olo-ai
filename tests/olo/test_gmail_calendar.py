@@ -123,7 +123,7 @@ def test_googles_attachment_backed_invitation_names_its_uid(tmp_path) -> None:
         # The exact calendar bytes are stored; the email's own document is untouched.
         conn = connect(b.db)
         try:
-            from olo.store import get_blob_raw
+            from olo.blobs import get_blob_raw
             assert get_blob_raw(SOURCE, sha, conn) == ics
             doc = json.loads(get_blob_raw(SOURCE, json.loads(conn.execute(
                 "SELECT payload FROM signals WHERE external_id='c:m1'").fetchone()[0])

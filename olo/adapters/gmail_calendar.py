@@ -317,7 +317,7 @@ def _needs_parts(doc: Mapping) -> bool:
 
 def _candidates(conn: sqlite3.Connection, source: str) -> list[tuple[str, Mapping]]:
     from olo.signal_content import load_content
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
     rows = conn.execute(
         "SELECT s.payload FROM signals s WHERE s.source=? AND s.kind='email.content'"
         "   AND NOT EXISTS (SELECT 1 FROM signals c WHERE c.source=s.source"

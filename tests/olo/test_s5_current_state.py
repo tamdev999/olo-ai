@@ -39,7 +39,8 @@ from olo.current_state import (
 from olo.ledger import LedgerEvent, migrate, replay_events
 from olo.projection import LEDGER_CURRENT_TAG, LEDGER_SUPERSEDED_TAG, _ledger_documents
 from olo.signal_content import load_content
-from olo.store import connect, get_blob_raw
+from olo.blobs import get_blob_raw
+from olo.store import connect
 from tests.olo.test_projection_guard import Clock, _ops
 from tests.olo.test_s5_pipeline import (
     COMMIT_BODY,

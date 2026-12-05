@@ -20,11 +20,11 @@ from olo.signals import (
     MAX_BATCH_BLOB_BYTES,
     canonical_json,
 )
+from olo.blobs import get_blob_raw
 from olo.store import (
     AdapterContractError,
     _SCHEMA_VERSION,
     connect,
-    get_blob_raw,
     get_checkpoint,
     count_signals,
     ingest_batch,

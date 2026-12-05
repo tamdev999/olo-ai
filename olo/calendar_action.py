@@ -62,7 +62,7 @@ def _latest_revision(
 
 def _time_zone(conn: sqlite3.Connection, source: str, payload: dict[str, Any]) -> str:
     """The event's own time zone, from its stored full resource; "" when not recorded."""
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
 
     refs = payload.get("content_refs") or []
     raw = get_blob_raw(source, refs[0].get("sha256", ""), conn) if refs else None

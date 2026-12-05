@@ -1148,25 +1148,6 @@ def get_pending_identity_signals(
     ).fetchall()
 
 
-# ── Content blob reads (§2.2) ─────────────────────────────────────────────────
-
-def get_blob_raw(source: str, sha256: str, conn: sqlite3.Connection) -> Optional[bytes]:
-    """Return the uncompressed bytes of a stored blob, or None.
-
-    *source* is required; there is no cross-source read.
-    """
-    row = conn.execute(
-        "SELECT encoding, data FROM content_blobs WHERE source=? AND sha256=?",
-        (source, sha256),
-    ).fetchone()
-    if row is None:
-        return None
-    encoding, data = row[0], row[1]
-    if encoding == "zlib":
-        return zlib.decompress(data)
-    return bytes(data)
-
-
 # ── Projection ledger (M3.0 §C2) ─────────────────────────────────────────────
 
 def record_projection(

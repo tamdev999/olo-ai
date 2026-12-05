@@ -952,7 +952,8 @@ class TestV8ProvenanceMapping:
         """V8: every document_id in Hindsight items maps to a signal + blob in olo.db."""
         db = _populate_olo_db(tmp_path)
         items = _build_hindsight_items_from_olo_db(db)
-        from olo.store import connect, get_blob_raw
+        from olo.blobs import get_blob_raw
+        from olo.store import connect
         conn = connect(db)
 
         missing = []
@@ -1051,7 +1052,8 @@ class TestV8ProvenanceLive:
     def test_live_recall_provenance(self, hs_client, tmp_path: Path) -> None:
         """Every recall result traces back to olo.db with a matching sha256."""
         import uuid as _uuid
-        from olo.store import connect as _store_connect, get_blob_raw
+        from olo.blobs import get_blob_raw
+        from olo.store import connect as _store_connect
         from olo.m3.feeder import build_hindsight_items
 
         db = _populate_olo_db(tmp_path)

@@ -9,11 +9,17 @@ request's own email; the proposal adds a start time only when that email gives n
 
 from __future__ import annotations
 
+import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 from datetime import time
+from pathlib import Path
 
 import pytest
 
+import olo
 from olo.calendar_action import move_proposal
 from olo.draft_action import DraftRefused, ledger_basis
 from olo.extractor import stated_times
@@ -113,6 +119,36 @@ def test_the_time_the_customer_wrote_with_the_date_is_the_moves(biz) -> None:
     assert move_proposal(conn, biz.appointment, start_time="10:00")["to"] == want
     with pytest.raises(DraftRefused, match="asked for 10:00 in their email, not 15:00"):
         move_proposal(conn, biz.appointment, start_time="15:00")
+
+
+#: The executor's view: ``python -I -S`` with a copy of the ``olo`` package alone on its path,
+#: as olo.executor.install deploys it (no Hermes, no site-packages).
+_AS_DEPLOYED = """
+import json, sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+from olo.calendar_action import move_proposal
+import olo.executor.calendar_move, olo.executor.config, olo.executor.server
+conn = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True)
+print(json.dumps(move_proposal(conn, sys.argv[3])["to"]))
+"""
+
+
+def test_the_executor_builds_the_move_from_its_own_copy_of_olo(biz, tmp_path) -> None:
+    _requested(biz, f"Hi,\n{LIVE_18}\nThanks, Joe", LIVE_18, proposed="2026-12-18")
+    conn = _ledger(biz)
+    conn.commit()
+    conn.close()
+    code = tmp_path / "code"
+    shutil.copytree(Path(olo.__file__).parent, code / "olo",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    out = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _AS_DEPLOYED, str(code), str(biz.cal.db),
+         biz.appointment],
+        capture_output=True, text=True, cwd=tmp_path, env={"PATH": "/usr/bin:/bin"},
+        timeout=60, check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)["start"] == "2026-12-18T10:00:00-05:00"
 
 
 def test_the_same_time_restated_with_the_new_date_is_read(biz) -> None:

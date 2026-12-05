@@ -527,7 +527,7 @@ def load_prepared_signal(
     reads), so business isolation follows the store's.  *conn* is a store
     connection (``olo.store.connect``: ``sqlite3.Row`` rows).
     """
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
 
     row = conn.execute(
         "SELECT kind, occurred_at, subject, payload FROM signals"
@@ -557,7 +557,7 @@ def _fetched_calendar_parts(conn: sqlite3.Connection, source: str, kind: str,
     the email itself stays readable, it just links by no UID from that part.
     """
     from olo.adapters.gmail_calendar import CALENDAR_KIND
-    from olo.store import get_blob_raw
+    from olo.blobs import get_blob_raw
 
     mid = payload.get("message_id")
     if kind != "email.content" or not isinstance(mid, str) or not mid:
