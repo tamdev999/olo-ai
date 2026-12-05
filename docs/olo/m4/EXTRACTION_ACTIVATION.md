@@ -5,6 +5,7 @@
 - The US holiday calendar is no longer synced (§7.6).
 - The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7).
 - A delegated development operator, `dev-operator`, approved the corrected proposal `req_ab371b60…` (§7.8). Exactly one local draft exists. Nothing was sent, and nothing is in Gmail or Calendar.
+- The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. No grant exists yet, and the writer is still local.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -552,6 +553,38 @@ Nothing ran either time. The operator then switched Claude Code to bypass permis
 - Removing it: re-provision without `olo-dev-op`, then `gpasswd -d olo-dev-op olo-accept-ops` and `userdel olo-dev-op`. The executor has no revoke command; its enrolment row stays as history.
 - Its reach is the executor's: approvals make local outbox files only while `draft_writer` is local. The wrapper refuses otherwise, but the executor itself does not tell operators apart.
 - **Before any Gmail writer is configured here, remove `dev-operator`.**
+
+### 7.9 Operator reach and the Gmail token commands deployed, 2026-12-05
+
+**Code.** `ef964599bb` (ACTION_BOUNDARY §3, §9.3):
+- The executor records each operator's reach and enforces it. A local-only operator can neither approve nor execute a draft the Gmail writer would make.
+- `gmail-consent` and `gmail-refresh` give the executor its own `gmail.compose` grant.
+
+Full `tests/olo`: 2,405 passed, 0 failed, 2 skipped. On the base code, the new reach tests fail: a second operator approves and executes a Gmail draft.
+
+**Deployment** (root-only record in `/root/olo-m4-gmail/`):
+- The accept executor was re-provisioned from a verified clone (`/opt/olo/src-ef964599bb`). Its operators are `builder` and `olo-dev-op`, and its mailbox settings are unchanged. Release `r-tbrxnsa0`'s `olo/` is identical to the clone.
+- `executor.json`, the unit, the launchers and every file mode are unchanged. The service restarted with 0 restarts.
+- Re-enrolled, both with OS authentication:
+  - `builder` with `--external` (event 19, "may authorise external actions");
+  - `dev-operator` without it (event 20, "local drafts only").
+- As the live store reads, `builder` and uid 1000 have external reach, and `dev-operator` and uid 997 do not.
+- `olo-exec-accept-token.service` and `.timer` are installed but not enabled. The service runs as the executor, can write only `credentials/`, and runs `gmail-refresh`.
+- Unchanged: the ledger, the requests and the outbox (one file). `draft_writer` is still local, and `credentials/` is empty.
+- Dry runs as the executor:
+  - `gmail-refresh` refuses with no grant and refuses as root;
+  - `gmail-consent` starts and waits for Google, and leaves nothing when stopped.
+
+**The OAuth client.** Consent uses ingestion's existing OAuth client, with a separate grant. `/root/olo-m4-gmail/consent.sh` copies the client into the executor's private directory for the command and removes it afterwards.
+
+Two caveats (ACTION_BOUNDARY §9.3):
+- Revoking either grant may end both.
+- While the Google app is in Testing, each grant ends after 7 days.
+
+**Still to do:**
+- The mailbox owner's consent.
+- Then enable the timer and set `draft_writer: gmail`. From then on, `dev-operator` can review, reject and reconcile, but every Gmail draft needs `builder`.
+- The supervised live check (ACTION_BOUNDARY §9.10).
 
 ## 8. Open item: rotate the DeepSeek key
 
