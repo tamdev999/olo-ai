@@ -52,14 +52,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional, TextIO
 
-from olo.executor.gmail_drafts import (
-    API,
-    CALL_TIMEOUT,
-    SCOPE,
-    GmailDrafts,
-    credential_problems,
-    loopback_api,
-)
+from olo.executor.gmail_drafts import API, SCOPE, GmailDrafts
+from olo.executor.google_api import CALL_TIMEOUT, credential_problems, loopback_api
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"

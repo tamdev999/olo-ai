@@ -1,0 +1,301 @@
+"""The executor's Calendar writer: move one approved event to the slot its customer asked for.
+
+Design: docs/olo/m4/ACTION_BOUNDARY.md §10.  The executor is the only caller and runs it off
+its socket loop; the business agent has no route to it and no credential.
+
+Two Calendar API calls and nothing else (``_ROUTES``); none sends mail::
+
+    GET   /calendar/v3/calendars/{calendar}/events/{event}
+    PATCH /calendar/v3/calendars/{calendar}/events/{event}?sendUpdates=none   If-Match: <etag>
+
+The approved action names the event and two slots, each a start and an end as exact
+instants: ``from`` (where the operator saw it) and ``to``.  The move is made only while the
+event is still at ``from``, is a single timed event the business organises, and is not
+cancelled; the PATCH carries ``start`` and ``end`` only, under ``If-Match`` with the etag just
+read, and ``sendUpdates=none``, so Google mails no one.
+
+At most once without a correlation token (§10.3): a PATCH that applied changes the etag, so
+a repeat under the same ``If-Match`` is refused (412) and changes nothing.  So a create may be
+repeated when the event is seen still at ``from`` (``absence_is_final``), and a lost answer
+is settled by reading the event: at ``to``, the move is made; at ``from``, it is not; anywhere
+else, an operator decides.
+
+Standard library only: the executor runs from a root-owned copy with ``python -I``.
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from olo.executor import google_api
+from olo.executor.google_api import Budget, NoAnswer, Unclear, Unsent, error
+from olo.executor.outbox import Effect, NotWritten, OutcomeUnknown
+
+API = "https://www.googleapis.com"
+SCOPE = "https://www.googleapis.com/auth/calendar.events"
+#: The operation a request carries for this writer.
+OPERATION = "calendar.move_event"
+#: One move (read, PATCH, and a read after a 412) and one lookup: seconds and calls.
+CREATE_SECONDS, CREATE_CALLS = 12.0, 4
+LOOKUP_SECONDS, LOOKUP_CALLS = 10.0, 2
+#: PATCH answers that changed nothing: refused before or by Google, or no such event.
+DEFINITE_REFUSALS = frozenset({400, 401, 403, 404, 429})
+
+_ROUTES = {
+    ("GET", "event"): "calendars/{calendar}/events/{event}",
+    ("PATCH", "event"): "calendars/{calendar}/events/{event}",
+}
+#: A calendar id (an address, or Google's ``…@group.calendar.google.com``) and an event id.
+_CALENDAR_ID = re.compile(r"[A-Za-z0-9._%+@-]{1,255}")
+_EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
+_GRANT = google_api.Grant(
+    "Calendar", "calendar account", SCOPE, "calendar.events", "calendar-refresh"
+)
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    """An RFC 3339 date-time with an offset, as an aware datetime; else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _slot(event: dict[str, Any]) -> Optional[tuple[datetime, datetime]]:
+    start, end = event.get("start") or {}, event.get("end") or {}
+    if not isinstance(start, dict) or not isinstance(end, dict):
+        return None
+    begins, ends = _instant(start.get("dateTime")), _instant(end.get("dateTime"))
+    return (begins, ends) if begins and ends else None
+
+
+def _approved(slot: dict[str, str]) -> tuple[datetime, datetime]:
+    begins, ends = _instant(slot["start"]), _instant(slot["end"])
+    assert begins is not None and ends is not None  # checked by refusal()
+    return begins, ends
+
+
+def _problem(event: dict[str, Any]) -> str:
+    """Why the event is not one this writer may move, or ""."""
+    if event.get("status") == "cancelled":
+        return "the event is cancelled"
+    if event.get("recurrence") or event.get("recurringEventId"):
+        return "the event is recurring or part of a series"
+    organizer = event.get("organizer")
+    if not isinstance(organizer, dict) or organizer.get("self") is not True:
+        return "the business does not organise this event"
+    if _slot(event) is None:
+        return "the event is not a timed event"
+    return ""
+
+
+def _where(event: dict[str, Any]) -> str:
+    slot = _slot(event)
+    return (
+        f"{slot[0].isoformat()} to {slot[1].isoformat()}" if slot else "no timed slot"
+    )
+
+
+class CalendarMoves:
+    """The Calendar writer of one business's executor."""
+
+    name = "gcal"
+    absence_is_final = True
+    remote = True
+    grant = "calendar.move"
+
+    def __init__(self, credential: Path, account: str, *, api: str = API) -> None:
+        self.credential, self.account = credential, account
+        self._endpoint = google_api.Endpoint.of(api, API)
+
+    # ── the writer contract ──────────────────────────────────────────────
+    def refusal(self, action: dict[str, Any]) -> str:
+        if action.get("operation") != OPERATION:
+            return f"the Calendar writer only moves events ({OPERATION})"
+        if not _CALENDAR_ID.fullmatch(str(action.get("calendar_id", ""))):
+            return "the action names no valid calendar"
+        if not _EVENT_ID.fullmatch(str(action.get("event_id", ""))):
+            return "the action names no valid event"
+        for name in ("from", "to"):
+            slot = action.get(name)
+            if not isinstance(slot, dict) or set(slot) != {"start", "end"}:
+                return f"the action's {name} slot is not a start and an end"
+            begins, ends = _instant(slot["start"]), _instant(slot["end"])
+            if begins is None or ends is None or ends <= begins:
+                return f"the action's {name} slot is not two exact instants, in order"
+        if _approved(action["from"]) == _approved(action["to"]):
+            return "the action moves the event nowhere"
+        return ""
+
+    def sweep(self) -> int:
+        return 0
+
+    def create(self, key: str, action: dict[str, Any]) -> Effect:
+        """The move: read the event, PATCH it under ``If-Match`` while it is at ``from``."""
+        budget = Budget(CREATE_SECONDS, CREATE_CALLS)
+        try:
+            token = self._token()
+            event = self._read(action, budget, token)
+        except Unclear as exc:
+            raise NotWritten(str(exc)) from None
+        if event is None:
+            raise NotWritten("the event no longer exists")
+        judged = self._judged(event, action)
+        if judged.state == "valid":
+            return judged
+        if judged.state != "absent":
+            raise NotWritten(judged.why)
+        etag = event.get("etag")
+        if not isinstance(etag, str) or not etag:
+            raise NotWritten("Google gave the event no etag: it cannot be moved safely")
+        try:
+            status, data = self._call(
+                "PATCH",
+                action,
+                token=token,
+                budget=budget,
+                body=self._body(action),
+                headers={"If-Match": etag},
+            )
+        except Unsent as exc:
+            raise NotWritten(str(exc)) from None
+        except NoAnswer as exc:
+            raise OutcomeUnknown(f"events.patch: {exc}") from None
+        if status == 412:
+            return self._after_conflict(action, budget, token)
+        if status in DEFINITE_REFUSALS:
+            raise NotWritten(f"Google refused the move: {error(status, data)}")
+        if not 200 <= status < 300 or not isinstance(data, dict):
+            raise OutcomeUnknown(f"events.patch answered {error(status, data)}")
+        moved = self._judged(data, action)
+        if moved.state != "valid":
+            raise OutcomeUnknown(f"events.patch answered with the event {moved.why}")
+        return moved
+
+    def find(
+        self,
+        key: str,
+        action_hash: str,
+        action: Optional[dict[str, Any]] = None,
+        *,
+        draft_id: str = "",
+        taken: frozenset[str] = frozenset(),
+    ) -> Effect:
+        """Where the event is now: at ``to`` (moved), at ``from`` (not moved), or elsewhere."""
+        if action is None:
+            return Effect(
+                "unknown", why="no approved action to check the event against"
+            )
+        budget = Budget(LOOKUP_SECONDS, LOOKUP_CALLS)
+        try:
+            event = self._read(action, budget, self._token())
+        except Unclear as exc:
+            return Effect("unknown", why=str(exc))
+        if event is None:
+            return Effect("gone", self._result(action), "the event no longer exists")
+        return self._judged(event, action)
+
+    # ── the event ────────────────────────────────────────────────────────
+    def _judged(self, event: dict[str, Any], action: dict[str, Any]) -> Effect:
+        """``valid`` at ``to``; ``absent`` at ``from`` (nothing moved it); ``invalid`` else."""
+        slot = _slot(event)
+        if slot == _approved(action["to"]):
+            problem = _problem(event)
+            if problem:
+                return Effect("invalid", self._result(action), problem)
+            return Effect("valid", self._result(action))
+        problem = _problem(event)
+        if problem:
+            return Effect("invalid", why=problem)
+        if slot == _approved(action["from"]):
+            return Effect("absent", why="the event is still at the approved from slot")
+        return Effect(
+            "invalid",
+            why=f"the event is at {_where(event)}, neither the approved from nor to slot",
+        )
+
+    def _after_conflict(
+        self, action: dict[str, Any], budget: Budget, token: str
+    ) -> Effect:
+        """A 412: the event changed after it was read.  Moved as approved, or refused."""
+        try:
+            event = self._read(action, budget, token)
+        except Unclear as exc:
+            raise OutcomeUnknown(
+                f"412, then the event could not be read: {exc}"
+            ) from None
+        judged = self._judged(event, action) if event is not None else None
+        if judged is not None and judged.state == "valid":
+            return judged
+        where = _where(event) if event is not None else "deleted"
+        raise NotWritten(
+            f"the event changed after it was read (now {where}): not moved"
+        )
+
+    def _body(self, action: dict[str, Any]) -> dict[str, Any]:
+        zone = action.get("time_zone") or ""
+        return {
+            end: {"dateTime": action["to"][end], **({"timeZone": zone} if zone else {})}
+            for end in ("start", "end")
+        }
+
+    def _result(self, action: dict[str, Any]) -> str:
+        return f"gcal:{action['calendar_id']}:{action['event_id']}"
+
+    # ── the wire ─────────────────────────────────────────────────────────
+    def _read(
+        self, action: dict[str, Any], budget: Budget, token: str
+    ) -> Optional[dict[str, Any]]:
+        """The event as Google holds it, None when it is gone, or ``Unclear``."""
+        try:
+            status, data = self._call("GET", action, token=token, budget=budget)
+        except (Unsent, NoAnswer) as exc:
+            raise Unclear(f"Calendar could not be read: {exc}") from None
+        if status in (404, 410):
+            return None
+        if not 200 <= status < 300 or not isinstance(data, dict):
+            raise Unclear(f"Calendar could not be read: {error(status, data)}")
+        return data
+
+    def _token(self) -> str:
+        return google_api.access_token(self.credential, self.account, _GRANT)
+
+    def _call(
+        self,
+        method: str,
+        action: dict[str, Any],
+        *,
+        token: str,
+        budget: Budget,
+        body: Optional[dict[str, Any]] = None,
+        headers: Optional[dict[str, str]] = None,
+    ) -> tuple[int, Any]:
+        path = _ROUTES.get((method, "event"))
+        calendar, event = str(action["calendar_id"]), str(action["event_id"])
+        if (
+            path is None
+            or not _CALENDAR_ID.fullmatch(calendar)
+            or not _EVENT_ID.fullmatch(event)
+        ):
+            raise ValueError(f"not a Calendar call this writer makes: {method}")
+        target = "/calendar/v3/" + path.format(
+            calendar=urllib.parse.quote(calendar, safe=""), event=event
+        )
+        if method == "PATCH":
+            target += "?" + urllib.parse.urlencode([("sendUpdates", "none")])
+        return google_api.call(
+            self._endpoint,
+            method,
+            target,
+            token=token,
+            budget=budget,
+            body=body,
+            headers=headers,
+        )

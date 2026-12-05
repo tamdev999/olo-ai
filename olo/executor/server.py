@@ -163,7 +163,8 @@ class Config:
         if gmail.get("source"):
             source = protocol._text(gmail["source"], "gmail.source", protocol._SOURCE)
         if writer == "gmail":
-            from olo.executor.gmail_drafts import API, loopback_api
+            from olo.executor.gmail_drafts import API
+            from olo.executor.google_api import loopback_api
 
             # A fake Gmail for tests is named under its own key, and only on the loopback.
             api = raw.get("test_only_gmail_api", API)
@@ -280,7 +281,7 @@ def self_check(cfg: Config) -> list[str]:
             ("credential directory", cfg.credential.parent),
             ("credential", cfg.credential),
         ]
-        from olo.executor.gmail_drafts import credential_problems
+        from olo.executor.google_api import credential_problems
 
         found += credential_problems(cfg.credential, me)
     for what, path in private:

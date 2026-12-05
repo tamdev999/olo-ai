@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.executor import gmail_drafts, server, store
+from olo.executor import gmail_drafts, google_api, server, store
 from olo.executor.client import request
 from olo.executor.outbox import LocalOutbox, digest
 from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
@@ -134,7 +134,7 @@ class GmailWorld(World):
 CHILD = r"""
 import json, os, sys
 from pathlib import Path
-from olo.executor import gmail_drafts, server, store
+from olo.executor import gmail_drafts, google_api, server, store
 cfg_path, rid, at = sys.argv[1:4]
 cfg = server.Config.load(Path(cfg_path))
 ex = server.Executor(cfg)
@@ -263,7 +263,7 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
 
 def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
     w = gmail_drafts.GmailDrafts(tmp_path / "c.json", MAILBOX, api=gmail.api)
-    budget = gmail_drafts._Budget(5, 5)
+    budget = google_api.Budget(5, 5)
     for method, route in (
         ("POST", "drafts/send"),
         ("POST", "messages/send"),
@@ -283,7 +283,7 @@ def test_the_writer_cannot_address_a_sending_endpoint(tmp_path, gmail) -> None:
 def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
     for d in ("run", "op"):
         (world.tmp / d).mkdir(mode=0o700)
-    assert gmail_drafts.credential_problems(world.credential, os.geteuid()) == []
+    assert google_api.credential_problems(world.credential, os.geteuid()) == []
     real = world.credential.with_name("real.json")
     world.credential.rename(real)
     world.credential.symlink_to(real)
@@ -295,7 +295,7 @@ def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
     try:
         assert any(
             "writable by group or others" in p
-            for p in gmail_drafts.credential_problems(world.credential, os.geteuid())
+            for p in google_api.credential_problems(world.credential, os.geteuid())
         )
     finally:
         exposed.chmod(0o700)
@@ -428,7 +428,7 @@ def test_a_shared_sticky_directory_above_the_credential_is_trusted(
     """Audit B11, the positive control: a sticky world-writable ancestor (as /tmp is) lets no
     one else rename what is in it, so the executor writes."""
     path = _move_credential(world, gmail, "sticky_shared")
-    assert gmail_drafts.credential_problems(path, os.geteuid()) == []
+    assert google_api.credential_problems(path, os.geteuid()) == []
     rid, _ = world.approved()
     assert world.execute(rid)["ok"] and gmail.creates() == 1
 
@@ -1166,7 +1166,7 @@ def test_a_lookups_calls_are_paced(world, gmail) -> None:
     assert world.ex.writer.find(rid, action_hash, action).state == "absent"
     made = len(gmail.calls) - calls
     assert made >= 20
-    assert time.monotonic() - started >= (made - 1) * gmail_drafts.MIN_INTERVAL * 0.9
+    assert time.monotonic() - started >= (made - 1) * google_api.MIN_INTERVAL * 0.9
 
 
 def _drip(stop: threading.Event) -> tuple[socket.socket, threading.Thread]:

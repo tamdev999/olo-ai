@@ -592,7 +592,7 @@ Batch 7: Neon's `reverify_batch6.py` was run unchanged, on Linux (the executor's
 | NEW-B5-BUSY-LEAK-ON-JOB-EXCEPTION | not runnable: the probe calls the private `_defer` with batch 6's signature, which now takes the reply for a failed job. Covered through the real `Server` in `test_draft_conflicts.py`. |
 | NEW-B7-MISMATCH-HEADER-GAPS | not reproduced: the group stops where the script asserts a second From is accepted; it is a mismatch. The rest of its probes, B7D and G7-message-id-rewrite-check (not reached) are covered in `test_gmail_draft_writer.py`. |
 | NEW-B8-THIRD-PARTY-TO-OR-CC-ACCEPTED | not reproduced: the group stops where the script asserts a third-party To is accepted; it is refused (`ledger_refused`). B9, B10 and G4-schema1-compat (not reached) are covered in `test_reply_threading.py` and `test_gmail_draft_writer.py`. |
-| NEW-B11-CRED-ANCESTOR-SYMLINK-RESOLVE | not runnable: it mocks `Path.resolve` against `server._credential_problems`, which is gone. `gmail_drafts.credential_problems` resolves nothing, and is tested on real Linux paths. |
+| NEW-B11-CRED-ANCESTOR-SYMLINK-RESOLVE | not runnable: it mocks `Path.resolve` against `server._credential_problems`, which is gone. `google_api.credential_problems` resolves nothing, and is tested on real Linux paths. |
 
 The batch-7 closure review: Neon's `reverify_batch7.py` was run unchanged on Linux with `umask 077`, against a869e7d0 and with the correction (§9.4, rule 4), each of its five priority groups on its own.
 
