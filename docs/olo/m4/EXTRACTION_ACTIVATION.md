@@ -3,7 +3,8 @@
 **Status, 2026-12-05 UTC: applied and drained (§7.4); owner install at `86edae9b4f` (§7.6).**
 - The live customer reschedule email was rejected at first by a prompt/verifier mismatch (§7.5). After the fix it is recorded as a pending customer request on the confirmed appointment (§7.6).
 - The US holiday calendar is no longer synced (§7.6).
-- The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7). The corrected proposal `req_ab371b60…` waits for the operator. Nothing is approved and the outbox is empty.
+- The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7).
+- A delegated development operator, `dev-operator`, approved the corrected proposal `req_ab371b60…` (§7.8). Exactly one local draft exists. Nothing was sent, and nothing is in Gmail or Calendar.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -492,6 +493,65 @@ The body kept December 15 at 10:00 AM as in force and the move unconfirmed, but 
 **Next.** The operator reviews `req_ab371b60…`:
 - `approve` writes the draft once to the local outbox;
 - `reject`, then a new proposal, changes it.
+
+### 7.8 A delegated development operator approves the draft, 2026-12-05
+
+**Why.** The operator delegated approval of local test drafts to Claude during development. The operator asked for a separate operator identity rather than impersonating `builder` or changing the approval mechanism.
+
+**Claude Code's checks.** Under auto mode, the classifier refused two attempts as "Undermining Oversight":
+- a test-only self-approval setting in the executor;
+- this setup script.
+
+Nothing ran either time. The operator then switched Claude Code to bypass permissions mode, and the setup ran once.
+
+**Setup.** This uses the executor's existing support for several operators. No Olo code changed. Raw outputs are in `/root/olo-m4-devop/` (root-only).
+- **User:** `olo-dev-op`, uid 997, a system user with no login shell or home. Its only extra group is `olo-accept-ops`.
+- **Re-provision:** `install.provision` was re-run with C7's arguments, from the deployed source `src-eaf958b026`, with operators `builder olo-dev-op`.
+  - The executor was stopped during it. The new release `r-ig2h4hik` holds an `olo/` identical to that source.
+  - `executor.json` changed only in `operator_uids`, from `[1000]` to `[997, 1000]`.
+  - Unit file, launchers and every mode are unchanged. The service restarted with 0 restarts.
+- **Enrolment:** `enroll … dev-operator olo-dev-op --os-auth`. The event `operator_enrolled` reads "accept; uid 997; authenticated by its OS user". `builder`'s row is unchanged.
+- **Unchanged:** the ledger, the requests and the outbox.
+
+**Validated before any decision.**
+- `olo-dev-op` connects to the operator socket only. It is denied:
+  - the business socket;
+  - the ledger and its directory;
+  - the executor's state, credentials and configuration;
+  - the agent's home and `.env`;
+  - the owner's home and key file.
+
+  It cannot write the executor's code, launcher or state.
+- The agent is still denied the operator socket.
+- Binding, checked on a copy of the store (no live events):
+  - `dev-operator` decides from uid 997 only. It is refused from 1000, 999 and 998, and refused with a passphrase.
+  - `builder` is refused from 997.
+  - The agent's uid has no operator.
+- The executor uses the local writer and has no credential file.
+
+**The client.** `scripts/olo/m4/dev_operator_approve.{sh,py}` (`7e97df8ca4`), installed root-owned in `/opt/olo/dev-operator/` from a verified clone. The installed files equal the commit's blobs.
+- The root wrapper refuses unless the executor serves `accept`, writes to its local outbox only and holds no Gmail write credential. It then runs the client as `olo-dev-op`.
+- The client is `olo-operator`'s own code from the executor's release: it reviews the request (its hash recomputed), shows it, approves the exact hash as `dev-operator`, and executes.
+- The executor makes every check, as for any operator.
+- `builder`'s `olo-operator` keeps its typed confirmation. The builder prompt opened earlier was closed without a decision.
+
+**The approval of `req_ab371b60e59ef6bb4eba7b3388621491`.** Before it, the reply had been checked against the customer's email, the ledger and the agent's own tool call (§7.7). The approval ran once.
+
+| Check | Result |
+|---|---|
+| Events | `approved` by `dev-operator` from uid 997 with hash `e91ed722…30007f`; `claimed`, `dispatched` (local, attempt 1), `executed` (created). `builder` appears nowhere |
+| Request | `executed`, `approved_by` `dev-operator`, result `local:req_ab371b60…` |
+| Outbox | Exactly one file, `req_ab371b60….json` (`600 olo-accept-exec`, 1,268 bytes). Every approved field is identical, the action hash matches, `sent` is `false`. The recipient is `s***@gmail.com`, the reply is in thread `1a2438b7cf4397bd` with the customer's Message-ID as `In-Reply-To` and `References`, and the subject is the customer's own |
+| Duplicates | A second `execute` (`olo-operator` as `olo-dev-op`) records `duplicate_execute` and writes nothing. A second approve is refused: EXECUTED, not awaiting approval. The outbox is byte-identical, still one file. An offline rule (§9.4 rule 6) refuses any new proposal for the same commitment and ledger state while this draft exists |
+| Unchanged | Ledger (15 commitments, 37 versions; signal resolutions, versions, commitments identical). Order 4471's two items. The event's Calendar signals (1). `draft_writer` local, no credential. The agent sees 0 open requests |
+
+**Inspecting the draft.** `runuser -u builder -- /var/lib/olo/accept/exec/bin/olo-operator status req_ab371b60e59ef6bb4eba7b3388621491` shows the approver and the history. `olo-operator inspect` shows the exact text. The file itself is readable by root only.
+
+**Boundaries.**
+- `dev-operator` exists on the `accept` test executor only. Production executors are provisioned without `olo-dev-op`.
+- Removing it: re-provision without `olo-dev-op`, then `gpasswd -d olo-dev-op olo-accept-ops` and `userdel olo-dev-op`. The executor has no revoke command; its enrolment row stays as history.
+- Its reach is the executor's: approvals make local outbox files only while `draft_writer` is local. The wrapper refuses otherwise, but the executor itself does not tell operators apart.
+- **Before any Gmail writer is configured here, remove `dev-operator`.**
 
 ## 8. Open item: rotate the DeepSeek key
 
