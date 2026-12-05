@@ -7,6 +7,7 @@
 - A delegated development operator, `dev-operator`, approved the corrected proposal `req_ab371b60…` (§7.8). Exactly one local draft exists. Nothing was sent, and nothing is in Gmail or Calendar.
 - The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. The mailbox owner consented. The executor holds its own `gmail.compose` grant and writes Gmail drafts (§7.10). No Gmail draft has been made yet.
 - Reach is now granted per action (`gmail.draft`). On the owner's decision, `dev-operator` holds `gmail.draft` as a delegated operator, which counts on this test executor only (§7.11).
+- **First live Gmail draft (§7.12).** It answers a new customer request (Dec 15 → Dec 18): the agent proposed it, `dev-operator` approved it, and the executor created exactly one draft in the customer's thread, as approved and not sent. Gmail replaced Olo's Message-ID. An earlier test email was refused by the extractor's date check.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -649,6 +650,54 @@ The owner also set the approval model:
 **Removing it.** Enrol `dev-operator` again without `--may` (local only). Alternatively, remove `test_executor` from `executor.json` and restart: every delegated grant then stops counting at once. Production executors are provisioned without `olo-dev-op` and without `test_executor`.
 
 **Next: the supervised live check (ACTION_BOUNDARY §9.10).** It waits for one new email from the test customer. `dev-operator` approves the agent's proposal and executes it. Exactly one Gmail draft must exist and none sent.
+
+### 7.12 The first live Gmail draft, 2026-12-05 10:14–10:45 UTC
+
+Raw outputs are root-only, in `/root/olo-m4-gmail/live/`.
+
+**A first email, refused by the extractor (10:14 UTC).** The owner sent the test email Claude had drafted: "…Instead of December 17, could we move it to Friday, December 18, 2026 at 10:00 AM?"
+- It was ingested, and identity resolved to the customer. DeepSeek's answer was right: `request_change`, 2026-12-15 → 2026-12-18, confidence 0.9 (632 tokens).
+- The verifier refused it: "1 other date(s) in the same sentence compete with the extraction". For a reschedule, `_date_evidence_error` allows no date in the sentence beyond the extracted ones. December 17, the customer's own earlier unconfirmed request, is such a date.
+- Nothing was written. The email stays in the operator queue (`unresolved` / `rejected`) and was left untouched.
+- **Finding.** This fails closed, by design. But a customer who revises their own pending request ("instead of the 17th") is refused rather than recorded. Allowing a date that matches the commitment's open request would be an extraction change, and is not made here.
+
+**The request (10:37 UTC).** A second email named only the two dates: "I have an appointment with you on Tuesday, December 15, 2026 at 10:00 AM. Could we move it to Friday, December 18, 2026 at 10:00 AM instead?"
+- The 10:38 Gmail run ingested it, and identity resolved to the same contact. Extraction appended version 3 to commitment `3e5c533c…`: `request_change`, prior 2026-12-15, proposed 2026-12-18, not confirmed. The ledger now holds 15 commitments and 38 versions.
+- Dec 15 at 10:00 is still the only confirmed date.
+
+**The proposal (10:39:01–10:39:20 UTC, session `local-6c94da92…`).** The agent ran from `/opt/olo/src-2d990dcc1a` as in §7.7. The prompt named the customer, asked for a reply for approval, and said nothing was confirmed or changed in the calendar.
+- One context read, then one proposal: `req_0b68d981ba0db301a06309b64d08c2ae`.
+- Subject `Re: Move my December 15 appointment`, in the customer's thread.
+- The body names the requested move (Dec 15 → Dec 18 at 10:00 AM), says it is not confirmed and that Dec 15 stays booked meanwhile, and promises a follow-up. It claims no calendar change.
+- The agent saw the refused first email in its context as an item awaiting the business's review, and treated nothing in it as a request.
+- The ledger was unchanged by the run.
+
+**The review.** As `olo-dev-op`, `olo-operator inspect` showed:
+- `CREATE GMAIL DRAFT — DO NOT SEND`;
+- recipient `s***@gmail.com`;
+- the customer's Gmail thread, in reply to their message, mailbox source `gmail_livetest`;
+- ledger version 3, unchanged since the proposal;
+- action hash `42812361…641710`;
+- a warning naming the local draft `req_ab371b60…` for an earlier ledger state.
+
+Claude checked the body against the customer's email and the ledger, then approved.
+
+**The approval and the draft (10:39:47–10:39:48 UTC).** `dev_operator_approve.sh` ran once.
+
+| Check | Result |
+|---|---|
+| Events | `approved` by `dev-operator` from uid 997 with the hash; then `claimed`, `dispatched` (gmail, attempt 1), `draft_created` and `executed`, one second later. `builder` appears nowhere |
+| Request | `executed`, `approved_by` `dev-operator`, result `gmail:r-298885978431747998` |
+| Duplicates | A second approve: refused, EXECUTED (exit 1). A second execute: `duplicate_execute`, nothing written |
+| The draft (`drafts.get`, raw, through the executor's writer) | Labels `DRAFT` only, in the customer's thread. To the customer alone, no Cc or Bcc. Subject as approved. `In-Reply-To` and `References` name the customer's message. One `text/plain` part, UTF-8, base64 |
+| Its text | Equal to the approved body under the writer's rule. Gmail stores CRLF line ends (11 characters more than the approved LF text). The writer's own check (`find` by draft id) reads `valid` |
+| Gmail's additions | `Date`, and a display name on `From` |
+| Message-ID | **Gmail replaced Olo's.** `find` by Message-ID alone reports `absent`; by the draft id Gmail returned, `valid` |
+| Listing | One draft in the mailbox. `drafts.list` found it by Gmail's Message-ID within a minute |
+| Not sent | The draft is still `DRAFT` only. The 10:44 Gmail run fetched nothing new, and there is no `email.sent` signal since 10:39 |
+| Unchanged | Ledger (signal resolutions, versions, commitments). Calendar signals (285). The local outbox (1 file). Order 4471's two items |
+
+**What the replaced Message-ID means.** The executor records the draft id from Gmail's answer to the create, and it verifies, reconciles and closes by that id. Only a create whose answer is lost depends on the Message-ID. Such a draft can now not be found, so the request stays `reconciliation_required` and nothing is retried (ACTION_BOUNDARY §9.4 rule 6, §9.10).
 
 ## 8. Open item: rotate the DeepSeek key
 

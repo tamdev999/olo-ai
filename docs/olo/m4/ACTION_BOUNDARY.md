@@ -473,7 +473,7 @@ A draft reaches the customer only if a person sends it from Gmail.
 
 ### 9.10 Before the first live draft
 
-Each step below is a separate approval and none is done:
+Steps 1–3 are done on the `accept` test executor, in a test mailbox (EXTRACTION_ACTIVATION §7.10–§7.12). Nothing is done on a production host. Each step there is a separate approval:
 1. **The executor's own `gmail.compose` grant** (§8.3). The consent and the refresher are built and verified offline (§9.3, §9.11). Granting the scope is the business mailbox owner's consent.
 2. **Install §6 on the real host** (§8.1), with `draft_writer: gmail` and `gmail.source` in that executor's configuration only.
 3. **One supervised live check against a test mailbox.** This would establish what the fake can only assume:
@@ -487,6 +487,14 @@ Each step below is a separate approval and none is done:
    - what a lookup costs in quota alongside ingestion.
 
    Every mismatch fails safe (`invalid` or `unknown`, then `reconciliation_required`), but a systematic one would block every write.
+
+   **Result of the live check (2026-12-05, one draft):**
+   - **Message-ID:** Gmail **replaces** the client's Message-ID. A draft found by the id Gmail returned verifies `valid`. A create whose answer is lost cannot be found by Message-ID, so it stays `reconciliation_required` and is never retried.
+   - **Encoding:** the single `text/plain` part is kept, UTF-8, base64. The body is stored with CRLF line ends and is otherwise exact. Gmail adds `Date` and a `From` display name.
+   - **Listing:** `drafts.list` showed the new draft within a minute.
+   - **Threading:** the reply landed in the customer's thread, with `In-Reply-To`, `References` and the subject as approved.
+   - **Not sent:** the message carries `DRAFT` only, and ingestion recorded no sent message.
+   - **Not yet observed:** trailing blank lines, and lookup quota alongside ingestion.
 4. **Ingestion caps `References` at the first 50 tokens.** A longer chain loses its newest entries before the executor sees it. The reply still names the customer's message (`In-Reply-To`), so Gmail threads it, but its `References` would omit those entries. Keeping the newest would be a change to ingestion.
 5. **A Drafts folder over about 55 drafts** cannot be searched in one lookup (§9.6): a lost create's draft there stays `unknown`. If the business's Drafts folder is large, the operator must expect to settle such requests by hand.
 6. **No override for a lost draft (§9.4, rule 6).** The business must accept that a deleted or never-found draft is answered in the mailbox, not by a second Olo draft for the same ledger state.
