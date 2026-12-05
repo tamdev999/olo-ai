@@ -1,6 +1,8 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-04 22:51 UTC: applied and drained; the scheduler runs normally (§7.4).** The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
+**Status, 2026-12-05 00:52 UTC: applied and drained (§7.4).**
+- A live customer reschedule email was matched, but the extractor's date-evidence check rejected its request. It is waiting for an operator (§7.5).
+- The newly subscribed US holiday calendar is re-synced in full every other Calendar run (§7.5, result 5). The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
 How the drain went:
 - **Lifecycle faults:** the first two attempts stopped on them (§7.1). Hindsight now runs as its own systemd unit, and a Windows logon task keeps the distro up (§7.2).
@@ -324,6 +326,60 @@ Unchanged:
 - Approvals, executor isolation and the extraction cap.
 
 No Gmail or Calendar write was made, and no autonomous action was taken. Key rotation (§8) remains open.
+
+### 7.5 Live customer reschedule, 2026-12-04 23:43 – 2026-12-05 00:52 UTC: the request was rejected
+
+**Setup.** The operator created "Joe Apt" by hand on the business calendar (`o***@gmail.com`): Tue 2026-12-15, 10:00–11:00 America/New_York, with the verified customer `s***@gmail.com` (contact `cid_dc03e857…`) as the sole guest. The 23:51 Calendar run recorded it as commitment `3e5c533c-c997-4b73-a899-3b573f1692dc`: v1, a business `commit`, confirmed 2026-12-15, start `2026-12-15T10:00:00-05:00`, `is_confirmed=1`. That run also met a fifth calendar, US holidays, which the account had newly subscribed to (§ result 5).
+
+**The email.** At 00:12 UTC the customer sent "Reschedule my December 15 appointment" from that account. The body was *"I have an appointment with you on Tuesday, December 15, 2026 at 10:00 AM. Could we move it to Thursday, December 17, 2026 at the same time, 10:00 AM?"*
+
+| Check | Result |
+|---|---|
+| 1. Ingested and matched | **Yes.** Ingested 00:12:29 by the next Gmail run. Identity `resolved` to `cid_dc03e857…`, the same contact as the appointment. |
+| 2. 15 Dec still confirmed | **Yes.** The commitment still has only v1: confirmed 2026-12-15 10:00-05:00, `is_confirmed=1`. |
+| 3. 17 Dec pending request | **No: nothing was recorded.** The commitment stage rejected the email (one model call, 553 tokens). It is in the operator queue, which now holds 3 items: this email and the two order 4471 items. |
+| 4. `olo_customer_context` | **Partly.** It returns the appointment correctly: `scheduled`, 2026-12-15 10:00-05:00, in `schedule.in_force`, with `memory.authoritative: false`. But it has no pending request and an empty `uncertain_ledger`, so an agent asked "has he asked to move it?" would answer no. Results are the same as the owner and as the agent identity `olo-accept-agent`. |
+| 5. Holiday backlog | **No unrelated commitment** (still 15 commitments, 36 versions), but the **backlog never settles**: the holiday calendar is fully re-synced every other run (see result 5). |
+
+**Why the request was rejected (result 3).** The model's answer was correct in every field: `meeting`, `request_change`, `prior_confirmed_date` 2026-12-15, `proposed_date` 2026-12-17, confidence 0.95. But its `supporting_passage` quoted only the second sentence. `_date_evidence_error` (`olo/extractor.py`) requires every returned date to appear in the passage, so it refused: *prior_confirmed_date=2026-12-15 is not stated explicitly and unambiguously in the supporting passage*.
+
+The extraction prompt never states that requirement. It asks only for an "exact verbatim quote … that supports this", so the prompt and the verifier disagree. A request written naturally, with the old date in one sentence and the new date in the next, is lost this way. A replay of the verifier with no model call shows the difference: the model's quote is rejected for that reason, and the same answer quoting both sentences is accepted. The failure is fail-closed: nothing false was written to the ledger.
+
+**Why the context has no trace of it (result 4).**
+- `uncertain_ledger` lists only `unresolved_matches`, which are events extracted but not matched to a commitment. A rejected extraction is a `signal_resolution` row with `commitment_status='unresolved'`. `olo/health.py` counts those rows as operator items, but `olo_customer_context` never reads them. Yet the tool's description promises "events awaiting an operator".
+- Hindsight holds no email at all. By design, the activation projects only structured documents (`--projection-max-prose-docs 0`). For this customer the memory is:
+  - 1 `supporting` item: the raw Calendar event of the appointment.
+  - 11 `uncertain` items: cancelled M3 acceptance probe events from the same address, flagged "not linked to any commitment of this customer".
+  - Every item is labelled as derived (`authoritative: false`), and the ledger stays the authority.
+
+**Result 5, the holiday backlog.**
+- Commitments: the 147 holiday events have no customer (identity `unresolved`), so none reached the commitment stage. No commitment was created after 23:52.
+- Hindsight: they are retained as unlinked structured documents, 50 per run; all 147 were confirmed by 00:23.
+- Ingestion: the 23:51 and 00:06 runs ingested all 147 (91 + 56). After that, the calendar re-syncs in full every 30 minutes:
+
+| Run (UTC) | Status | Fetched / inserted / duplicates | Holiday cursor afterwards |
+|---|---|---|---|
+| 00:06 | succeeded | 56 / 56 / 0 | incremental (sync token) |
+| 00:21 | **partial**, exit 1 | 100 / 0 / 100 | **full**, `time_min` 00:21 − 7 d |
+| 00:36 | succeeded | 46 / 0 / 46 | incremental (sync token) |
+| 00:51 | **partial**, exit 1 | 100 / 0 / 100 | **full**, `time_min` 00:51 − 7 d |
+
+  Each cycle the incremental token is replaced by a fresh full sync, with `time_min` equal to that run's own time. That matches the adapter's per-calendar 410 self-heal (`olo/adapters/gcal.py`), which is silent and not logged. So Google most likely rejects the holiday calendar's sync token on every use.
+
+  Effect: every other Calendar run exits 1 with `degraded: ingest incomplete`. Each cycle makes about 30 extra page requests, all duplicates. The ledger, identity and commitments are unaffected.
+- Why it is synced at all: the adapter's rule meant to skip Google's system calendars ("Contacts, Birthdays, Holidays") matches only IDs that *start* with `#` (`4e386a0371`). Real IDs look like `en.usa#holiday@group.v.calendar.google.com`. The rule is also applied only on a full calendar-list scan, while this calendar arrived incrementally (`calendar.added` at 23:51). No test covers it.
+- Health: the Calendar `ingest` stage alternates between `ok` and `degraded` with this cycle. The `operator` stage is `degraded` because of the shared operator queue.
+
+**Unchanged:**
+- The two order 4471 items: still `unresolved`/`rejected`, 1 attempt each.
+- No Calendar, Gmail or configuration change.
+- No forced, seeded or re-extracted record.
+
+**Options for the operator (none applied):**
+- **Fix the extractor prompt.** State that the passage must contain every date returned, quoting consecutive sentences if needed. Bump `EXTRACTION_VERSION`. Add an invariant test that this two-sentence email yields a pending request.
+- **Show rejected items in the context.** List a verified customer's rejected or awaiting-operator emails in `olo_customer_context`, with the date, subject and reason but no unverified dates.
+- **Holiday calendar.** Either the operator unsubscribes the business account from "Holidays in United States" in Google Calendar (no Olo change), or the skip rule is fixed to match `…#holiday@group.v.calendar.google.com` and `…#contacts@…` on both the full and the incremental path, with a test.
+- **Reprocessing this email.** No existing command re-extracts a rejected email: `hermes olo hindsight retry --extractions` covers only exhausted ones. Whether this email is reprocessed after a fix is a separate operator decision.
 
 ## 8. Open item: rotate the DeepSeek key
 
