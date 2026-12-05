@@ -8,6 +8,7 @@
 - The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. The mailbox owner consented. The executor holds its own `gmail.compose` grant and writes Gmail drafts (§7.10). No Gmail draft has been made yet.
 - Reach is now granted per action (`gmail.draft`). On the owner's decision, `dev-operator` holds `gmail.draft` as a delegated operator, which counts on this test executor only (§7.11).
 - **First live Gmail draft (§7.12).** It answers a new customer request (Dec 15 → Dec 18): the agent proposed it, `dev-operator` approved it, and the executor created exactly one draft in the customer's thread, as approved and not sent. Gmail replaced Olo's Message-ID. An earlier test email was refused by the extractor's date check.
+- **Two follow-up fixes (§7.13).** A Gmail draft whose create answer is lost is now found by its approved content, since Gmail replaces the Message-ID. A customer who revises their own pending request ("instead of December 17…") is now recorded instead of refused.
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -659,7 +660,7 @@ Raw outputs are root-only, in `/root/olo-m4-gmail/live/`.
 - It was ingested, and identity resolved to the customer. DeepSeek's answer was right: `request_change`, 2026-12-15 → 2026-12-18, confidence 0.9 (632 tokens).
 - The verifier refused it: "1 other date(s) in the same sentence compete with the extraction". For a reschedule, `_date_evidence_error` allows no date in the sentence beyond the extracted ones. December 17, the customer's own earlier unconfirmed request, is such a date.
 - Nothing was written. The email stays in the operator queue (`unresolved` / `rejected`) and was left untouched.
-- **Finding.** This fails closed, by design. But a customer who revises their own pending request ("instead of the 17th") is refused rather than recorded. Allowing a date that matches the commitment's open request would be an extraction change, and is not made here.
+- **Finding.** This fails closed, by design. But a customer who revises their own pending request ("instead of the 17th") is refused rather than recorded. Fixed in §7.13.
 
 **The request (10:37 UTC).** A second email named only the two dates: "I have an appointment with you on Tuesday, December 15, 2026 at 10:00 AM. Could we move it to Friday, December 18, 2026 at 10:00 AM instead?"
 - The 10:38 Gmail run ingested it, and identity resolved to the same contact. Extraction appended version 3 to commitment `3e5c533c…`: `request_change`, prior 2026-12-15, proposed 2026-12-18, not confirmed. The ledger now holds 15 commitments and 38 versions.
@@ -697,7 +698,24 @@ Claude checked the body against the customer's email and the ledger, then approv
 | Not sent | The draft is still `DRAFT` only. The 10:44 Gmail run fetched nothing new, and there is no `email.sent` signal since 10:39 |
 | Unchanged | Ledger (signal resolutions, versions, commitments). Calendar signals (285). The local outbox (1 file). Order 4471's two items |
 
-**What the replaced Message-ID means.** The executor records the draft id from Gmail's answer to the create, and it verifies, reconciles and closes by that id. Only a create whose answer is lost depends on the Message-ID. Such a draft can now not be found, so the request stays `reconciliation_required` and nothing is retried (ACTION_BOUNDARY §9.4 rule 6, §9.10).
+**What the replaced Message-ID means.** The executor records the draft id from Gmail's answer to the create, and it verifies, reconciles and closes by that id. Only a create whose answer is lost depends on the Message-ID. Such a draft could not be found, so the request stayed `reconciliation_required` and nothing was retried (ACTION_BOUNDARY §9.4 rule 6, §9.10). Fixed in §7.13.
+
+### 7.13 Two follow-up fixes, 2026-12-05
+
+**A lost Gmail create is found by its content.** Gmail replaces the Message-ID Olo writes (§7.12), so the writer no longer relies on it after a lost answer:
+- It lists the drafts and reads each one in full (`format=raw`, the same one call per draft as the Message-ID read before).
+- The request's draft is the one draft that is exactly the approved action and is recorded for no other request. For a reply, it must also be in the customer's thread. A draft that still carries the request's Message-ID also counts.
+- Two such drafts are `invalid`, never a choice. None is `absent`, which is never final at Gmail. Nothing is retried.
+- A draft whose Message-ID a person stripped, but whose content is still exact, is now recorded, as one found by its Gmail id already was.
+
+**A customer may revise their own pending request.** For a `request_change` or `confirm_change`, a date the author sets aside ("instead of December 17", "rather than the 17th", "instead of Thursday, December 17") is the date being replaced, not a competing date. That date can never be the new one: an answer that takes it as the new date is refused ("…is the date the author sets aside"). Any other date in the sentence, an alternative ("X or Y") or a range is still refused. The extraction prompt, model, cache key and call cap are unchanged.
+
+Tests (red on the base, then green; `tests/olo` 2423 passed, 0 failed):
+- `test_gmail_draft_writer.py`: a lost create found with the Message-ID replaced, also when it lists late; two exact drafts are `invalid`; an edited copy is no second candidate; another request's identical draft is never adopted.
+- `test_reply_threading.py`: the same text outside the customer's thread is not the reply.
+- `test_revised_request_extraction.py`: the live revision email, and two other wordings, replace the pending request with December 15 still booked. The set-aside date taken as the new one, a third date, alternatives, and a date not set aside are each still refused.
+
+The first email of §7.12 stays as it was in the operator queue. It is not re-extracted.
 
 ## 8. Open item: rotate the DeepSeek key
 

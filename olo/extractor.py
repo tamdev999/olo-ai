@@ -740,6 +740,24 @@ _RANGE_GAP = re.compile(r"\band\b|\bto\b|-|–", re.IGNORECASE)
 #: date in the same sentence is tolerated as that superseded date).
 _SUPERSEDING_ACTIONS: frozenset[str] = frozenset({"request_change", "confirm_change", "cancel"})
 
+#: Actions that name a new date, and those date fields.  A date the author
+#: sets aside ("instead of December 17") does not compete with it, and is
+#: never it.
+_NEW_DATE_FIELDS: dict[str, tuple[str, ...]] = {
+    "request_change": ("proposed_date",),
+    "confirm_change": ("confirmed_date",),
+}
+_SET_ASIDE = re.compile(
+    r"\b(?:instead\s+of|rather\s+than)\s+"
+    r"(?:the\s+|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?$",
+    re.IGNORECASE,
+)
+
+
+def _set_aside(text: str, mention: _DateMention) -> bool:
+    """True when *text* introduces *mention* as the date it replaces."""
+    return bool(_SET_ASIDE.search(text[max(0, mention.start - 30):mention.start]))
+
 
 def _date_evidence_error(
     action: str,
@@ -756,7 +774,9 @@ def _date_evidence_error(
     * the passage's sentence offers no alternatives ("X or Y", "between X
       and Y") — an alternative is never resolved by picking one;
     * no unexplained date competes with the extraction: none for commit /
-      reaffirm, at most one (the superseded date) for superseding actions.
+      reaffirm, at most one (the superseded date) for superseding actions;
+      for a change, a date the author sets aside ("instead of X") does not
+      compete, and the new date is never one set aside.
     """
     extracted = {v for v in dates.values() if v is not None}
     passage_mentions = _date_mentions(passage)
@@ -773,7 +793,14 @@ def _date_evidence_error(
         if len(gap) <= 12 and "between" in before and _RANGE_GAP.search(gap):
             return "source gives a date range; no single date is definite"
 
-    unexplained = [m for m in ctx_mentions if not _explained_by(m, extracted)]
+    new_fields = _NEW_DATE_FIELDS.get(action, ())
+    set_aside = [m for m in ctx_mentions if new_fields and _set_aside(context, m)]
+    for field in new_fields:
+        value = dates.get(field)
+        if value is not None and any(_grounds(m, value, reference) for m in set_aside):
+            return f"{field}={value} is the date the author sets aside, not the new one"
+    unexplained = [m for m in ctx_mentions
+                   if not _explained_by(m, extracted) and m not in set_aside]
     allowed = 1 if (action in _SUPERSEDING_ACTIONS and dates.get("prior_confirmed_date") is None) else 0
     if len(unexplained) > allowed:
         return f"{len(unexplained)} other date(s) in the same sentence compete with the extraction"
