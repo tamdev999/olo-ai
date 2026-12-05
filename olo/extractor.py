@@ -431,8 +431,13 @@ Field rules:
   proposed_date        — YYYY-MM-DD new date being requested (request_change only)
   prior_confirmed_date — YYYY-MM-DD previously-confirmed date now being changed
   business_key         — order number, booking ID, or similar (string or null)
-  supporting_passage   — exact verbatim quote from the text above that supports this
-  confidence           — 0.0–1.0; leave at 0.0 when uncertain
+  supporting_passage   — exact verbatim quote from the text above that supports this.
+                         It must contain every date you return. When the dates are in
+                         consecutive sentences (e.g. the current date in one, the new date
+                         in the next), quote the whole span, unchanged, from the first of
+                         them to the last. Quote the author's own words, never a quoted
+                         earlier message.
+  confidence          — 0.0–1.0; leave at 0.0 when uncertain
 
 Reject: invoice notifications, payment receipts, shipping tracking, unrelated topics.
 If event_type is null, all other fields must also be null and confidence must be 0.0."""
@@ -444,8 +449,10 @@ If event_type is null, all other fields must also be null and confidence must be
 #: Part of every cache key: bump it whenever either changes so no cached
 #: answer is reinterpreted under different rules.
 #:   1 — S4 extractor;  2 — S1–S4 hardening + S5 part 1 (prepared signals);
-#:   3 — post-audit batch 2 (MIME/charset/HTML rendering, quote detection).
-EXTRACTION_VERSION: str = "3"
+#:   3 — post-audit batch 2 (MIME/charset/HTML rendering, quote detection);
+#:   4 — the prompt states the passage rule the verifier enforces (every
+#:       returned date in the passage; a span across consecutive sentences).
+EXTRACTION_VERSION: str = "4"
 
 #: Output tokens assumed for a model function that does not declare its cap.
 DEFAULT_MAX_OUTPUT_TOKENS: int = 400

@@ -38,6 +38,8 @@ ORD2 = "Your order ORD-2 is confirmed for delivery on 2024-04-15."
 ORD2_MOVE = "Could we move order ORD-2 from 2024-04-15 to 2024-04-20?"
 BOB_ORDER = "Your order ORD-9 is confirmed for delivery on 2024-04-10."
 VAGUE = "Please move my delivery to 2024-04-22."
+# The model's quote omits the date it returns: the extraction is rejected.
+BOB_MOVE = "Hi, about ORD-9. Could we push it to Friday, 2024-04-12?"
 TOOL_ROUTES = {
     **ROUTES,
     ORD2: answer("commit", ORD2.rstrip("."), key="ORD-2", confirmed="2024-04-15"),
@@ -45,6 +47,8 @@ TOOL_ROUTES = {
                       proposed="2024-04-20", prior="2024-04-15"),
     BOB_ORDER: answer("commit", BOB_ORDER.rstrip("."), key="ORD-9", confirmed="2024-04-10"),
     VAGUE: answer("request_change", VAGUE.rstrip("."), proposed="2024-04-22"),
+    BOB_MOVE: answer("request_change", "Hi, about ORD-9", key="ORD-9", proposed="2024-04-12",
+                     prior="2024-04-10"),
 }
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "tenant-key-for-biz"
@@ -83,6 +87,8 @@ def business(tmp_path, monkeypatch):
             content("m5", sent=False, body=ORD2_MOVE, day=5, thread="t2"),
             content("m6", sent=True, body=BOB_ORDER, day=6, thread="t9", to="Bob <bob@y.com>"),
             content("m7", sent=False, body=VAGUE, day=7, thread="t7"),
+            content("m8", sent=False, body=BOB_MOVE, day=8, thread="t9", to="Bob <bob@y.com>",
+                    subject="Moving ORD-9"),
         ])
         db = home / "olo" / "olo.db"
         r = run_source(adapter, db_path=db,
@@ -208,6 +214,29 @@ def test_the_tool_never_writes(business) -> None:
 def test_each_customer_sees_only_their_own_commitments(business) -> None:
     brief = call("bob@y.com")
     assert set(by_key(brief)) == {"ORD-9"} and brief["uncertain_ledger"] == []
+
+
+def test_a_rejected_message_is_listed_for_review_and_never_as_a_request(business) -> None:
+    bob = call("bob@y.com")
+    assert bob["awaiting_review"]["total"] == 1
+    [item] = bob["awaiting_review"]["items"]
+    assert (item["source"], item["kind"], item["subject"], item["outcome"], item["verified"]) == (
+        "gmail_biz", "email.content", "Moving ORD-9", "rejected", False)
+    assert item["occurred_at"].startswith("2024-03-08") and "not stated explicitly" in item["why"]
+    # Nothing the rejected answer extracted is presented as a field ...
+    assert set(item) == {"source", "kind", "subject", "occurred_at", "outcome", "why", "verified"}
+    # ... and the ledger is unchanged by it: no request, the date still in force.
+    order = by_key(bob)["ORD-9"]
+    assert order["date"] == "2024-04-10" and order.get("pending_request") is None
+    assert "awaiting_review" in bob["guidance"]
+    # Customer isolation: Alice sees none of Bob's messages.
+    assert call("alice@x.com")["awaiting_review"] == {"total": 0, "items": []}
+
+
+def test_awaiting_review_is_bounded(business, monkeypatch) -> None:
+    from olo import agent_context
+    monkeypatch.setattr(agent_context, "MAX_AWAITING_REVIEW", 0)
+    assert call("bob@y.com")["awaiting_review"] == {"total": 1, "items": []}
 
 
 def test_a_memory_pointing_at_another_customers_ledger_never_attaches(business) -> None:

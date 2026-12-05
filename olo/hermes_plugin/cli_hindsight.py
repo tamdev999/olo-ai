@@ -111,11 +111,19 @@ def _cmd_reconcile(args: argparse.Namespace) -> None:
 
 
 def _cmd_retry(args: argparse.Namespace) -> None:
-    from olo.requeue import requeue_extractions, requeue_projection
-    if not (args.extractions or args.projection):
-        raise SystemExit("olo: choose --extractions and/or --projection")
+    from olo.requeue import requeue_extractions, requeue_projection, requeue_rejected
+    if not (args.extractions or args.projection or args.rejected):
+        raise SystemExit("olo: choose --extractions, --projection and/or --rejected SIGNAL_ID")
     conn = _conn()
     now = _now()
+    if args.rejected:
+        import getpass
+        try:
+            prev = requeue_rejected(conn, args.rejected, now, actor=getpass.getuser())
+        except ValueError as exc:
+            raise SystemExit(f"olo: not re-queued: {exc}") from None
+        print(f"re-queued rejected signal {args.rejected} (was: {prev['commitment_reason']}); "
+              "the next run extracts it, which may make one paid model call")
     if args.extractions:
         print(f"re-queued {requeue_extractions(conn, now)} exhausted extraction(s)"
               " (they may make paid model calls on the next run)")
@@ -152,5 +160,7 @@ def register(subs) -> None:
     rt = subs.add_parser("retry", help="Re-queue work that stopped retrying")
     rt.add_argument("--extractions", action="store_true", help="exhausted commitment extractions")
     rt.add_argument("--projection", action="store_true", help="documents out of retain attempts")
+    rt.add_argument("--rejected", metavar="SIGNAL_ID",
+                    help="one rejected extraction, once per extraction version")
     rt.set_defaults(func=_cmd_retry)
 

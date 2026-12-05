@@ -61,7 +61,20 @@ _CURSOR_V2 = 2
 _ALIAS_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 
+#: Google's generated, read-only calendars (holidays, contacts' birthdays,
+#: week numbers) live under this domain, e.g.
+#: ``en.usa#holiday@group.v.calendar.google.com``.  They hold no customer
+#: meeting, and their sync tokens expire on use, so every sync of one would be
+#: a full re-sync (2026-12-04, EXTRACTION_ACTIVATION.md §7.5).
+_SYSTEM_CALENDAR_DOMAIN = "@group.v.calendar.google.com"
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _is_system_calendar(cal_id: str) -> bool:
+    """A Google-generated calendar, never synced: holidays, birthdays, week numbers."""
+    return cal_id.startswith("#") or cal_id.lower().endswith(_SYSTEM_CALENDAR_DOMAIN)
+
 
 def _rfc3339_to_dt(raw: str) -> datetime:
     """Parse an RFC3339 string to a timezone-aware UTC datetime."""
@@ -431,6 +444,13 @@ class GcalAdapter(MonitorAdapter):
         seen.  Full change history is not reconstructed.
         """
         comp = {k: v for k, v in comp.items() if k != "next_cal"}  # pre-cycle round-robin
+        # A system calendar registered before the rule covered it stops being
+        # synced; the signals it already produced stay in olo.db.
+        cals = comp.get("cals") or {}
+        if any(_is_system_calendar(c) for c in cals):
+            comp["cals"] = {c: v for c, v in cals.items() if not _is_system_calendar(c)}
+            if "cycle" in comp:
+                comp["cycle"] = [c for c in comp["cycle"] or [] if not _is_system_calendar(c)]
         for _ in range(_MAX_CYCLE_STEPS):
             batch = self._cycle_step(client, comp, limit, fetch_time)
             if batch.signals or not batch.has_more:
@@ -556,6 +576,8 @@ class GcalAdapter(MonitorAdapter):
                 if not cal_id:
                     continue
                 deleted = item.get("deleted", False)
+                if _is_system_calendar(cal_id) and cal_id not in old_cal_ids:
+                    continue                    # never announced, never registered
                 kind = ("calendar.calendar.removed" if deleted and cal_id in old_cal_ids
                         else "calendar.calendar.added"
                         if not deleted and cal_id not in old_cal_ids else None)
@@ -587,10 +609,8 @@ class GcalAdapter(MonitorAdapter):
                 # P0-B: skip deleted calendars on full scan
                 if item.get("deleted", False):
                     continue
-                # Fix 6: skip system/resource calendars (IDs starting with '#').
-                # These are Google-internal calendars (Contacts, Birthdays, Holidays)
-                # that should not be synced as user calendars.
-                if cal_id.startswith("#"):
+                # Fix 6: skip Google's generated calendars (holidays, birthdays).
+                if _is_system_calendar(cal_id):
                     continue
                 # P1-E: apply calendars= filter
                 if self._cal_filter is not None and cal_id not in self._cal_filter:
@@ -627,6 +647,8 @@ class GcalAdapter(MonitorAdapter):
                 deleted = item.get("deleted", False)
                 if deleted:
                     new_comp_cals.pop(cal_id, None)
+                elif _is_system_calendar(cal_id):
+                    continue
                 else:
                     # P1-E: apply calendars= filter
                     if self._cal_filter is not None and cal_id not in self._cal_filter:

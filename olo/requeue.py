@@ -11,13 +11,82 @@ earlier failures stay in olo.db, and every re-queue is recorded
 Invitation UIDs read late (``hermes olo replay-invitations``) make earlier
 outcomes linkable; ``link_replayed_invitations`` settles them without a
 model call where it can and re-queues only what needs the commitment stage.
+
+A rejected extraction never retries on its own.  When a newer extraction
+contract could answer it (``EXTRACTION_VERSION``), ``requeue_rejected``
+sends exactly one named signal back to the commitment stage, once per
+version: the next scheduled run extracts it under its usual budget.  The
+signal, its stored content and the earlier answer (cached under the old
+version) are untouched; the earlier outcome is kept in ``audit_events``
+(append-only).  A replay that applies is still one ledger version: the
+ledger is idempotent per message, and its write commits with the status.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
 
-__all__ = ["link_replayed_invitations", "requeue_extractions", "requeue_projection"]
+__all__ = ["link_replayed_invitations", "requeue_extractions", "requeue_projection",
+           "requeue_rejected"]
+
+#: ``audit_events.action`` of a re-queued rejected extraction.
+REQUEUED_REJECTED = "extraction.rejected_requeued"
+
+
+def requeue_rejected(conn: sqlite3.Connection, signal_id: str, now: str, *, actor: str) -> dict:
+    """Send the one rejected signal *signal_id* back to the commitment stage.
+
+    Refused (ValueError, nothing changed) unless the signal exists exactly
+    once, its customer is verified, its extraction was rejected and it has not
+    been re-queued under the current extraction version.  Returns the
+    previous outcome, as recorded in ``audit_events``.
+    """
+    from olo.extractor import EXTRACTION_VERSION
+    from olo.signal_content import PROSE_KINDS
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute(
+            "SELECT sr.source, s.kind, sr.identity_status, sr.contact_id, sr.commitment_status,"
+            "       sr.commitment_outcome, sr.commitment_reason, sr.commitment_attempts,"
+            "       sr.processed_at"
+            " FROM signal_resolution sr JOIN signals s"
+            "   ON s.external_id = sr.signal_id AND s.source = sr.source"
+            " WHERE sr.signal_id = ?", (signal_id,)).fetchall()
+        if len(rows) != 1:
+            raise ValueError(f"{signal_id!r} names {len(rows)} signals; exactly one is required")
+        source, kind, identity, contact, status, outcome, reason, attempts, processed = rows[0]
+        if kind not in PROSE_KINDS:
+            raise ValueError(f"{signal_id!r} is a {kind} signal, not a message")
+        if identity != "resolved":
+            raise ValueError(f"{signal_id!r} has no verified customer (identity {identity})")
+        if (status, outcome) != ("unresolved", "rejected"):
+            raise ValueError(f"{signal_id!r} is {status}/{outcome}, not a rejected extraction")
+        for (detail,) in conn.execute(
+                "SELECT detail FROM audit_events WHERE action=? AND subject_id=?",
+                (REQUEUED_REJECTED, signal_id)).fetchall():
+            if json.loads(detail).get("extraction_version") == EXTRACTION_VERSION:
+                raise ValueError(f"{signal_id!r} was already re-queued under extraction version "
+                                 f"{EXTRACTION_VERSION}")
+        previous = {"source": source, "contact_id": contact, "commitment_status": status,
+                    "commitment_outcome": outcome, "commitment_reason": reason,
+                    "commitment_attempts": attempts, "processed_at": processed}
+        conn.execute(
+            "INSERT INTO audit_events (at, actor, action, subject_type, subject_id, detail)"
+            " VALUES (?,?,?,?,?,?)",
+            (now, actor, REQUEUED_REJECTED, "signal", signal_id,
+             json.dumps({"previous": previous, "extraction_version": EXTRACTION_VERSION},
+                        sort_keys=True)))
+        conn.execute(
+            "UPDATE signal_resolution SET commitment_status='pending', commitment_outcome=NULL,"
+            " commitment_reason='re-queued at ' || ? || ' for extraction version ' || ? ||"
+            " ' after: ' || COALESCE(commitment_reason, ''), updated_at=?"
+            " WHERE signal_id=? AND source=?",
+            (now, EXTRACTION_VERSION, now, signal_id, source))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return previous
 
 
 def requeue_extractions(conn: sqlite3.Connection, now: str, *, max_attempts: int = 5) -> int:
