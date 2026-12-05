@@ -1161,9 +1161,10 @@ def get_blob_raw(source: str, sha256: str, conn: sqlite3.Connection) -> Optional
     ).fetchone()
     if row is None:
         return None
-    if row["encoding"] == "zlib":
-        return zlib.decompress(row["data"])
-    return bytes(row["data"])
+    encoding, data = row[0], row[1]
+    if encoding == "zlib":
+        return zlib.decompress(data)
+    return bytes(data)
 
 
 # ── Projection ledger (M3.0 §C2) ─────────────────────────────────────────────

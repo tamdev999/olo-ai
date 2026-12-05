@@ -31,7 +31,7 @@ from olo.projection import ProjectionConfig, ProjectionLimits
 from olo.runner import run_source
 from olo.store import connect
 from tests.olo.fake_s5_services import FakeHindsight
-from tests.olo.test_customer_context_tool import TOOL_ROUTES, call, contact
+from tests.olo.test_customer_context_tool import ORD2, ORD2_MOVE, TOOL_ROUTES, call, contact
 from tests.olo.test_s5_pipeline import (
     COMMIT_BODY,
     CONFIRM_BODY,
@@ -43,8 +43,6 @@ from tests.olo.test_s5_pipeline import (
     content,
 )
 
-ORD2 = "Your order ORD-2 is confirmed for delivery on 2024-04-15."
-ORD2_MOVE = "Could we move order ORD-2 from 2024-04-15 to 2024-04-20?"
 ORD3 = "Your order ORD-3 is confirmed for delivery on 2024-04-12."
 ORD3_CANCEL = "Order ORD-3 for 2024-04-12 is cancelled."
 ROUTES = {

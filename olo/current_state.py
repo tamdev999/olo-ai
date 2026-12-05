@@ -126,6 +126,7 @@ class CommitmentState:
     pending_start: Optional[str] = None      # the proposal's start time (calendar), if known
     pending_actor: Optional[str] = None
     pending_via: Optional[str] = None        # 'calendar' | 'message'
+    pending_source: Optional[str] = None     # the request's ledger source_doc_id
     #: The last confirmed slot when a calendar change withdrew it (not in force).
     withdrawn_date: Optional[str] = None
     withdrawn_start: Optional[str] = None
@@ -247,6 +248,7 @@ def customer_state(conn: sqlite3.Connection, contact_id: str, *,
             pending_actor=st.get("pending_actor_role"),
             pending_via=(None if not via else
                          "calendar" if via in PROVIDER_SOURCE_KINDS else "message"),
+            pending_source=st.get("pending_source_doc_id"),
             withdrawn_date=st.get("withdrawn_date"),
             withdrawn_start=st.get("withdrawn_start"),
             withdrawn_version=st.get("version") if st.get("withdrawn_date") else None,
