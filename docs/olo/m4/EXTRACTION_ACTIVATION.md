@@ -1,8 +1,10 @@
 # M4: enabling Gmail request extraction on the protected host
 
-**Status, 2026-12-05 00:52 UTC: applied and drained (§7.4).**
-- A live customer reschedule email was matched, but the extractor's date-evidence check rejected its request. It is waiting for an operator (§7.5).
-- The newly subscribed US holiday calendar is re-synced in full every other Calendar run (§7.5, result 5). The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
+**Status, 2026-12-05 UTC: applied and drained (§7.4); owner install at `86edae9b4f` (§7.6).**
+- The live customer reschedule email was rejected at first by a prompt/verifier mismatch (§7.5). After the fix it is recorded as a pending customer request on the confirmed appointment (§7.6).
+- The US holiday calendar is no longer synced (§7.6).
+
+The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
 How the drain went:
 - **Lifecycle faults:** the first two attempts stopped on them (§7.1). Hindsight now runs as its own systemd unit, and a Windows logon task keeps the distro up (§7.2).
@@ -379,7 +381,66 @@ The extraction prompt never states that requirement. It asks only for an "exact 
 - **Fix the extractor prompt.** State that the passage must contain every date returned, quoting consecutive sentences if needed. Bump `EXTRACTION_VERSION`. Add an invariant test that this two-sentence email yields a pending request.
 - **Show rejected items in the context.** List a verified customer's rejected or awaiting-operator emails in `olo_customer_context`, with the date, subject and reason but no unverified dates.
 - **Holiday calendar.** Either the operator unsubscribes the business account from "Holidays in United States" in Google Calendar (no Olo change), or the skip rule is fixed to match `…#holiday@group.v.calendar.google.com` and `…#contacts@…` on both the full and the incremental path, with a test.
-- **Reprocessing this email.** No existing command re-extracts a rejected email: `hermes olo hindsight retry --extractions` covers only exhausted ones. Whether this email is reprocessed after a fix is a separate operator decision.
+- **Reprocessing this email.** No existing command re-extracts a rejected email: `hermes olo retry --extractions` covers only exhausted ones. Whether this email is reprocessed after a fix is a separate operator decision.
+
+### 7.6 Fix and replay, 2026-12-05 01:10–02:41 UTC
+
+The operator approved the three fixes and a narrowly scoped replay of this one email. Commit `86edae9b4f`:
+
+| Fix | Change |
+|---|---|
+| Prompt/verifier mismatch | The `supporting_passage` rule now says the quote must contain every returned date. When the dates are in consecutive sentences, the model must quote the whole span from the first to the last, and never a quoted earlier message. `EXTRACTION_VERSION` 4, so no version-3 cached answer is reused. The verifier, the confidence threshold, source attribution and authority rules are unchanged |
+| Customer context | `olo_customer_context` adds `awaiting_review`: a verified customer's messages whose extraction was rejected or whose event failed ledger validation. Each item gives source, kind, subject, time, outcome and Olo's reason, with `verified: false`. It never includes the rejected answer's dates as fields. At most 10, newest first, plus a total; the customer's own only. The guidance tells the agent never to treat such a message, or a date in its reason, as a request or a fact. Ledger documents in Hindsight render confirmed versions only, so a request is never projected as confirmed |
+| Holiday calendar | Google's generated calendars (`…@group.v.calendar.google.com`: holidays, birthdays, week numbers) are skipped on initial discovery and on incremental additions. One already registered stops being synced. Only that calendar's sub-cursor is dropped: the other calendars' sync tokens and every signal it produced stay |
+| Replay of one email | `hermes olo retry --rejected SIGNAL_ID` sends one named rejected extraction back to the commitment stage, once per extraction version. It refuses anything that is not exactly one verified, rejected message. The earlier outcome is appended to `audit_events`. The signal, its content and the version-3 cached answer are untouched. The replay runs on the next scheduled run under its usual cap. A replay that applies is still one ledger version (per-message idempotency, write and status in one transaction) |
+
+**Tests.**
+
+| Run | Result |
+|---|---|
+| New tests on the code before the fix | 11 of 27 failed, every one on one of the four defects: the prompt rule, `awaiting_review` (2 + the live one-sentence case), the holiday calendar (3), the replay (4) |
+| The 16 that passed | They pin protections that already held. The live two-sentence answer becomes a pending request. A customer cannot confirm (`confirm_change` and `commit`). Invented, missing and ambiguous dates are rejected. A quote of an earlier message is no evidence |
+| New tests after the fix | 27 of 27 passed |
+| Full `tests/olo` (`scripts/run_tests.sh`) | 2,382 passed, 0 failed, 2 skipped |
+| From a clone of the root-owned source | 552 of 552 passed in 28 files: extraction, S5 pipeline, write safety, ledger, Calendar, Gmail calendar, signal content, identity, customer context, trusted runtime, shared ledger, installed schedule, Hindsight service |
+
+**Deployment** (runbook P3 and S3):
+- **Source.** `/opt/olo/src-86edae9b4f` cloned at the commit: HEAD matches, clean, everything root-owned, nothing group- or other-writable.
+- **Install.** With the timer stopped and no tick running, `install.install_app(/opt/olo/owner, source=…)` switched `app` to release `r-zlt2k03s`. The release is root-owned and nothing in it is writable by group or other. The plugin link resolves into it, and `hermes olo --help` passes the boot check. The installed code reports `EXTRACTION_VERSION` 4.
+- **Restart.** The Hindsight unit was restarted onto it and was healthy in about 15 s.
+- **Unchanged.** Signal resolutions, commitments and versions were identical before and after.
+- **Other identities.** The executor keeps its own install, and the agent keeps its home and plugin copy. The agent reads the ledger through the source on its `PYTHONPATH`, now `/opt/olo/src-86edae9b4f`.
+- **Code beyond the fix.** Since the owner's previous install (`40d9622c35`), the owner's copy also gains the `olo/executor/` changes the executor install already runs. The owner never runs them.
+
+**Replay.** The target was checked read-only first. `c:1a2438b7cf4397bd` is one signal: Gmail message `1a2438b7cf4397bd`, received from `s***@gmail.com`, contact `cid_dc03e857…`, rejected once. That contact's only commitment is `3e5c533c…`. The only other rejected signals are order 4471's two, under another contact.
+
+- 02:16:21: `OWNER hermes olo retry --rejected c:1a2438b7cf4397bd`. The audit row holds the previous outcome. A second call was refused (`pending/None, not a rejected extraction`).
+- 02:16:37: the next scheduled Gmail run, with the usual cap. Results:
+  - One DeepSeek call, 647 tokens. The answer quoted both sentences: `request_change`, prior 2026-12-15, proposed 2026-12-17, confidence 0.95.
+  - Outcome `applied` on `3e5c533c…` as version 2.
+
+| Check | Result |
+|---|---|
+| Customer and appointment | Contact `cid_dc03e857…`; commitment `3e5c533c…`. Source document `gmail:1a2438b7cf4397bd` |
+| 15 Dec confirmed | v1 unchanged: business `commit`, 2026-12-15 10:00-05:00, `is_confirmed=1`. `schedule.in_force` holds only that slot |
+| 17 Dec pending | v2: customer `request_change`, prior 2026-12-15, proposed 2026-12-17, `is_confirmed=0` |
+| `olo_customer_context` | Owner and agent identity: `scheduled` 2026-12-15 10:00-05:00, `pending_request` {2026-12-17, by customer, via message, confirmed false}. Both sources listed; `awaiting_review` now empty. Memory is `ok` and non-authoritative, and the ledger's own document for this commitment is `current_ledger` |
+| Ledger | 15 commitments, 37 versions (one added) |
+| Order 4471 | Both still `unresolved`/`rejected`, 1 attempt, `updated_at` unchanged. The operator queue is now those two |
+| Hindsight | `healthy`, 0 failures. Reconcile after the restart: 321 confirmed, 0 drifted, 0 missing, 0 unexpected |
+| Gmail | 5 of 5 runs since the install `succeeded` (to 02:40) |
+| Health | Only the `operator` stage is `degraded`, for order 4471's two items |
+
+**Calendar on the new release.** Before the install, the loop was still running: 01:52 `partial`, 100 duplicates; 02:09 `succeeded`, 46 duplicates.
+
+| Run (UTC) | Status | Fetched / duplicates | Calendars in the cursor |
+|---|---|---|---|
+| 02:24 | succeeded | 0 / 0 | 4: the business calendar and its 3 group calendars; the holiday calendar dropped |
+| 02:40 | succeeded | 0 / 0 | the same 4 |
+
+The 147 ingested holiday signals are kept. The other calendars kept their sync state: no re-sync. Commitments and versions were unchanged by both runs.
+
+No Gmail draft or send, Calendar write, OAuth change or approval was made. Key rotation (§8) remains open.
 
 ## 8. Open item: rotate the DeepSeek key
 
