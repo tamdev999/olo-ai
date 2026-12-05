@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.executor import server, store
+from olo.executor import config, server, store
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -78,7 +78,7 @@ class World:
                 }
             )
         )
-        self.cfg = server.Config.load(self.cfg_path)
+        self.cfg = config.Config.load(self.cfg_path)
         self.ex = server.Executor(self.cfg)
         # The business's own operator: it may also authorise the Gmail writer's drafts
         # (the worlds built on this one select it).
@@ -236,9 +236,9 @@ class World:
 CHILD = r"""
 import json, os, sys
 from pathlib import Path
-from olo.executor import server, store
+from olo.executor import config, server, store
 cfg_path, rid, at = sys.argv[1:4]
-cfg = server.Config.load(Path(cfg_path))
+cfg = config.Config.load(Path(cfg_path))
 ex = server.Executor(cfg)
 real = {n: getattr(os, n) for n in ("open", "write", "fsync", "link")}
 def mine(p):

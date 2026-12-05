@@ -496,7 +496,7 @@ def _consent_command(cfg: Any, client_file: Path, tell: Callable[[str], None]) -
 def main(args: list[str]) -> int:
     """``gmail-consent <config> <client.json>`` or ``gmail-refresh <config>``
     (``olo.executor.__main__``)."""
-    from olo.executor.server import Config
+    from olo.executor.config import Config
 
     command, cfg = args[0], Config.load(Path(args[1]))
     if os.geteuid() == 0:

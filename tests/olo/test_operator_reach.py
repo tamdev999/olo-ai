@@ -25,7 +25,7 @@ import pwd
 
 import pytest
 
-from olo.executor import server, store
+from olo.executor import config, server, store
 from tests.olo.test_executor_recovery import BIZ, OPERATOR, PASS, World
 from tests.olo.test_gmail_draft_writer import GmailWorld, strict_fake
 
@@ -46,7 +46,7 @@ def _reload(world: World, drop: tuple[str, ...] = (), **changes) -> None:
     for key in drop:
         cfg.pop(key)
     world.cfg_path.write_text(json.dumps(cfg))
-    world.cfg = server.Config.load(world.cfg_path)
+    world.cfg = config.Config.load(world.cfg_path)
     world.ex.db.close()
     world.ex = server.Executor(world.cfg)
 

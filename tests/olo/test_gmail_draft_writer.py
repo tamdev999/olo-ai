@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.executor import gmail_drafts, google_api, server, store
+from olo.executor import config, gmail_drafts, google_api, server, store
 from olo.executor.client import request
 from olo.executor.outbox import LocalOutbox, digest
 from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
@@ -91,7 +91,7 @@ class GmailWorld(World):
             credential=str(self.credential),
         )
         self.cfg_path.write_text(json.dumps(cfg))
-        self.cfg = server.Config.load(self.cfg_path)
+        self.cfg = config.Config.load(self.cfg_path)
         self.ex.db.close()
         self.ex = server.Executor(self.cfg)
 
@@ -134,9 +134,9 @@ class GmailWorld(World):
 CHILD = r"""
 import json, os, sys
 from pathlib import Path
-from olo.executor import gmail_drafts, google_api, server, store
+from olo.executor import config, gmail_drafts, google_api, server, store
 cfg_path, rid, at = sys.argv[1:4]
-cfg = server.Config.load(Path(cfg_path))
+cfg = config.Config.load(Path(cfg_path))
 ex = server.Executor(cfg)
 def die(*a, **k):
     os._exit(70)
@@ -245,7 +245,7 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
     ):
         local.cfg_path.write_text(json.dumps({**cfg, **bad}))
         with pytest.raises(ValueError):
-            server.Config.load(local.cfg_path)
+            config.Config.load(local.cfg_path)
     chosen = {
         **cfg,
         "draft_writer": "gmail",
@@ -253,11 +253,11 @@ def test_the_local_outbox_stays_the_default_and_gmail_must_be_chosen(
         "gmail": {"account": MAILBOX, "source": SOURCE},
     }
     local.cfg_path.write_text(json.dumps(chosen))
-    loaded = server.Config.load(local.cfg_path)
+    loaded = config.Config.load(local.cfg_path)
     assert loaded.gmail_api == gmail_drafts.API  # Google's endpoint, nothing else
     assert loaded.gmail_source == SOURCE
     assert any(
-        "needs the executor's credential" in p for p in server.self_check(loaded)
+        "needs the executor's credential" in p for p in config.self_check(loaded)
     )
 
 
@@ -287,7 +287,7 @@ def test_a_linked_or_exposed_credential_path_stops_the_executor(world) -> None:
     real = world.credential.with_name("real.json")
     world.credential.rename(real)
     world.credential.symlink_to(real)
-    assert any("symbolic link" in p for p in server.self_check(world.cfg))
+    assert any("symbolic link" in p for p in config.self_check(world.cfg))
     world.credential.unlink()
     real.rename(world.credential)
     exposed = world.tmp
@@ -405,7 +405,7 @@ def test_a_credential_anyone_else_could_swap_or_read_is_never_read(
     _move_credential(world, gmail, shape)
     for d in ("run", "op"):
         (world.tmp / d).mkdir(mode=0o700)
-    assert any(why in problem for problem in server.self_check(world.cfg)), why
+    assert any(why in problem for problem in config.self_check(world.cfg)), why
     rid, _ = world.approved()
     read: list[str] = []
     read_text = Path.read_text

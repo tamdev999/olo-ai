@@ -33,8 +33,8 @@ pytestmark = pytest.mark.platforms("linux")
 SERVE = r"""
 import dataclasses, os, sys
 from pathlib import Path
-from olo.executor import server
-cfg = server.Config.load(Path(sys.argv[1]))
+from olo.executor import config, server
+cfg = config.Config.load(Path(sys.argv[1]))
 me = frozenset({os.getuid()})
 run = Path(sys.argv[2])
 cfg = dataclasses.replace(cfg, allowed_uids=me, operator_uids=me,

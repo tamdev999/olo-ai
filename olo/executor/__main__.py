@@ -34,7 +34,7 @@ from typing import Optional
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    from olo.executor import server, store
+    from olo.executor import config, server, store
 
     args = list(argv if argv is not None else sys.argv[1:])
     if len(args) == 2 and args[0] == "serve":
@@ -53,7 +53,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         and grants <= store.GRANTS
     )
     if args[:1] == ["enroll"] and len(args) >= 4 and known:
-        cfg = server.Config.load(Path(args[1]))
+        cfg = config.Config.load(Path(args[1]))
         uid = pwd.getpwnam(args[3]).pw_uid
         if uid not in cfg.operator_uids:
             print(

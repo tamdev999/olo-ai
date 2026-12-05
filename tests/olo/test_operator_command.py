@@ -50,10 +50,10 @@ class Executor:
     """The executor in a thread: its business and operator sockets, approvals valid one second."""
 
     def __init__(self, root: Path, run: Path, ledger: Path) -> None:
-        from olo.executor import server, store
+        from olo.executor import config, server, store
 
         self.root, self.run = root, run
-        self.cfg = server.Config(
+        self.cfg = config.Config(
             business_id=turn.BIZ,
             allowed_uids=frozenset({os.getuid()}),
             operator_uids=frozenset({os.getuid()}),
