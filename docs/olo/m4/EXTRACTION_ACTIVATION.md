@@ -6,6 +6,7 @@
 - The business agent has its own DeepSeek provider and has proposed the reply to that request (§7.7).
 - A delegated development operator, `dev-operator`, approved the corrected proposal `req_ab371b60…` (§7.8). Exactly one local draft exists. Nothing was sent, and nothing is in Gmail or Calendar.
 - The executor now enforces each operator's reach, and has the commands for its own `gmail.compose` grant (§7.9). `dev-operator` is local-only and `builder` may authorise external actions. The mailbox owner consented. The executor holds its own `gmail.compose` grant and writes Gmail drafts (§7.10). No Gmail draft has been made yet.
+- Reach is now granted per action (`gmail.draft`). On the owner's decision, `dev-operator` holds `gmail.draft` as a delegated operator, which counts on this test executor only (§7.11).
 
 The operator approved the change and the 39-email backlog. The Gmail shim runs `--extract-max-calls 5` with the existing DeepSeek key file. Each run that reaches the cap exits 1 (`degraded: budget_exhausted`), which the operator accepted as expected.
 
@@ -611,6 +612,43 @@ Two caveats (ACTION_BOUNDARY §9.3):
 **Before the supervised live check (ACTION_BOUNDARY §9.10):**
 - **A new customer message.** The only open request (order `5vgjtscvm7tsh7ugru6dd2g0s5`'s Dec 17) already has its local draft, and a second draft for the same ledger state is refused by design.
 - **The approving operator.** `builder`, or `dev-operator` enrolled with `--external` on this test executor only. This is the owner's decision.
+
+### 7.11 Delegated Gmail draft approval on the test executor, 2026-12-05 10:11 UTC
+
+**The owner's decision.** Claude, as `dev-operator`, approves Gmail drafts on this test executor during development, so the owner does not approve each test draft. The limits:
+- draft creation only: no sending, no Calendar changes, no other external action;
+- this test executor only, never carried into production.
+
+The owner also set the approval model:
+- **Development, and the live local demo:** Claude is the delegated operator. For the demo it will run as a listener: a separate, auditable operator process with explicit permissions and action-specific checks.
+- **Production:** the business owner approves consequential actions.
+- **The Olo business agent** never approves, including its own proposals.
+
+**Why code changed first.** Before this, reach was one flag, `--external` ("may authorise external actions"). Today that covers only a Gmail draft. But a later send or Calendar writer would have inherited it, and nothing kept a delegated operator's reach off a production executor. `c412cd7cac` makes both limits the executor's (ACTION_BOUNDARY §3, an operator's reach):
+- **Grants by name.** Reach is a set of named grants. The only grant is `gmail.draft`, which creates a draft and never sends. A later action gets its own grant.
+- **Delegated operators.** A delegated operator (`--delegated`) holds its grants only where the executor's configuration sets `test_executor: true`. Elsewhere it is local only, the owner's operator cannot execute its earlier approval, and enrolment refuses to grant it anything.
+- **Tests.** 10 cases in `test_operator_reach.py`, as root and as `nobody`. `tests/olo`: 2,410 passed, 0 failed, 2 skipped.
+
+**Deployment** (raw outputs root-only in `/root/olo-m4-gmail/d2/`). Preconditions held: no open request, the Gmail writer selected.
+- **Source:** a verified, root-owned clone `/opt/olo/src-c412cd7cac`, re-provisioned with the same arguments as §7.9 while the executor was stopped. Release `r-m_bgex6h` holds an `olo/` identical to the clone.
+- **`executor.json`:** provisioning rewrote it. The script restored the earlier file's one extra key (`draft_writer: gmail`) and added `"test_executor": true`, nothing else. It is still `640 root:olo-accept-exec`.
+- **Store migration** on first open:
+  - `builder`'s `--external` became `gmail.draft` (event 21, `operator_reach`). `builder` was not enrolled again, and it is not delegated.
+- **Enrolment:** `enroll … dev-operator olo-dev-op --os-auth --delegated --may=gmail.draft` (event 22): "may authorise gmail.draft; delegated: its reach counts on a test executor only".
+- **The executor's own reading of its store and configuration:**
+
+| Operator | `gmail.draft` here | On an executor without `test_executor` | `gmail.send` |
+|---|---|---|---|
+| `builder` | yes | yes | no |
+| `dev-operator` | yes | **no** | no |
+
+- **The service:** restarted with 0 restarts. The token timer is active.
+- **Unchanged:** modes, credential files, the outbox (1 file), the ledger (signal resolutions, versions, commitments) and the requests.
+- **The wrapper:** `/opt/olo/dev-operator/dev_operator_approve.{sh,py}` was reinstalled from the clone and equals the commit's blobs. It now refuses unless the executor is a test executor. The executor itself enforces the grant.
+
+**Removing it.** Enrol `dev-operator` again without `--may` (local only). Alternatively, remove `test_executor` from `executor.json` and restart: every delegated grant then stops counting at once. Production executors are provisioned without `olo-dev-op` and without `test_executor`.
+
+**Next: the supervised live check (ACTION_BOUNDARY §9.10).** It waits for one new email from the test customer. `dev-operator` approves the agent's proposal and executes it. Exactly one Gmail draft must exist and none sent.
 
 ## 8. Open item: rotate the DeepSeek key
 
