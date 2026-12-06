@@ -606,7 +606,7 @@ The batch-7 closure review: Neon's `reverify_batch7.py` was run unchanged on Lin
 
 The second external action. When the business accepts a customer's pending reschedule, the executor moves the Calendar event that holds the commitment to the slot the customer asked for. Nothing is moved until an operator approves exactly that move.
 
-**Status, 2026-12-05:** steps 1–5 of §10.5 and the consent and refresher of step 6 are built and verified offline (§10.6). No executor is configured with the Calendar writer, no Calendar grant exists, and no operator holds `calendar.move`. A live move waits on the owner's consent and decision (step 6).
+**Status, 2026-12-06:** steps 1–6 of §10.5 are done. On the accept test executor, the owner consented to `calendar.events` and let `dev-operator` approve moves there (never in production). The first live move, from the agent's proposal to the ledger's new version, is recorded in EXTRACTION_ACTIVATION.md §7.14.
 
 ### 10.1 The action
 
@@ -664,7 +664,7 @@ No insert, delete, invitation send or attendee change.
 ### 10.6 What is built (offline)
 
 - **The writer**, `olo/executor/calendar_move.py` (`CalendarMoves`, name `gcal`, grant `calendar.move`, `absence_is_final`, remote). It moves events only on the calendars the configuration names. The Google wire it shares with the Gmail writer is `olo/executor/google_api.py`.
-- **The ledger side**, `olo/calendar_action.py` (`move_proposal`): the action's fields from the ledger alone, refused as §10.1 says. The time zone is the event's own, from its stored resource. A start time named for a request made by email is required and must be HH:MM; where the ledger holds the requested time, a named one must agree.
+- **The ledger side**, `olo/calendar_action.py` (`move_proposal`): the action's fields from the ledger alone, refused as §10.1 says. The time zone is the event's own, from its stored resource. For a request made by email, the start time is the one the customer wrote with the date (§10.1); only where the email gives none must it be named, as HH:MM. Where the ledger or the email holds the time, a named one must agree.
 - **The protocol**, `olo/executor/protocol.py`: `propose_move` (`commitment_id`, `start_time`, which is `""` or HH:MM), and the `calendar.move_event` action (`Move`, schema 1). The business socket accepts `propose_move`; approval, execution, reconciliation and closing are the same operator requests as for a draft.
 - **The executor** chooses the writer by the action's operation (`config.writers`). The per-commitment rules of §9.4 apply within one operation. A move and a reply for the same request never block or supersede each other, and a move never joins another move. A move's drift check is its ledger fingerprint alone: any new revision of the event changes it. `pending` names the operations the executor makes.
 - **The configuration** (`executor.json`):

@@ -730,6 +730,34 @@ The first email of §7.12 stays as it was in the operator queue. It is not re-ex
 
 The revision rule has not been exercised by a live email yet. That needs a new customer email.
 
+### 7.14 The first live Calendar move, 2026-12-06 01:19–01:28 UTC
+
+The customer's pending request (§7.12): move the Dec 15 appointment to "Friday, December 18, 2026 at 10:00 AM". Commitment `3e5c533c…`, Calendar event `5vgjtscvm7tsh7ugru6dd2g0s5` on the business account's own calendar. The build was `cc8ae32494` (ACTION_BOUNDARY §10), deployed with §7.13's procedure; the move takes its time from the customer's email (§10.1).
+
+**The owner's decisions.** `dev-operator` may approve Calendar moves on this test executor only (`calendar.move`, delegated); never in production. The owner gave `calendar.events` consent for the business account.
+
+**Consent.** `calendar-consent` waits 15 minutes for Google's answer. The first attempt ran out before the address reached the terminal and wrote nothing. The second kept the grant: scope `calendar.events` alone, the token holder owns the calendar. Both credential files are `olo-accept-exec`, mode 0600.
+
+**Executor.** `executor.json` names the Calendar writer (`calendar.account`, `calendar.credential`; no `calendars`, so the account's own calendar). After a restart with no open requests, the writers are `calendar.move_event` and `gmail.draft_reply`. `olo-exec-accept-calendar-token.service`/`.timer` were installed from `install.token_units(..., which="calendar")` and enabled; the first renewal succeeded. `dev-operator` was re-enrolled with reach `calendar.move gmail.draft`, delegated; `builder` is unchanged. The dev-operator wrapper was reinstalled root-owned from the release, equal to its commit blobs.
+
+**Two deployment gaps found on the way.**
+- The agent's home holds a *copy* of the Olo plugin (CUTOVER_CHECKLIST C7), last copied from `89d7adbfa7` (2026-12-03). It registered no move tool, so the agent was offered only `olo_customer_context` and `olo_propose_reply`. The copy was refreshed from the release (the old one kept root-only).
+- `hermes chat -q` runs through an idle-exit gateway owned by the agent. One started by the first attempt kept the old plugin for every later chat. It was stopped by PID; the next chat started a fresh one.
+A redeploy therefore also refreshes the agent's plugin copy from the release, stops any such gateway by PID, reconnects the agent (`hermes olo actions connect`), and restores `executor.json` with its `calendar` key. The deployment script used on this host now does all four.
+
+**The proposal (01:25:54–01:26:04).** One context read, then `olo_propose_calendar_move` with `start_time` `10:00`: `req_67b3879ad7d79d86c0e335239f3ee56d`, Tue 2026-12-15 10:00–11:00 → Fri 2026-12-18 10:00–11:00 America/New_York. No reply was proposed, as asked. The ledger was unchanged.
+
+**The approval (01:26:22).** `olo-operator inspect` as `olo-dev-op` showed `MOVE CALENDAR EVENT — NO EMAIL`, ledger version 3 unchanged since the proposal, and the slot above; `dev_operator_approve.sh` ran once.
+
+| Check | Result |
+|---|---|
+| Events | `approved` by `dev-operator` with the hash; then `claimed`, `dispatched` (gcal, attempt 1), `draft_created` (the executor's name for "the provider answered", here with the event's key) and `executed`, under a second |
+| Request | `executed`, `approved_by` `dev-operator`, result `gcal:<account>:5vgjtscvm7tsh7ugru6dd2g0s5` |
+| Calendar, through ingestion | A new revision of the event, updated 01:26:22.681Z, ingested at 01:28 |
+| Ledger | Commitment version 4, `scheduled` for 2026-12-18 10:00 America/New_York; the pending request is resolved |
+| Not sent | No email: the move sends no notifications, and the outbox still holds 1 file |
+| Unchanged | Order 4471's two items |
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
