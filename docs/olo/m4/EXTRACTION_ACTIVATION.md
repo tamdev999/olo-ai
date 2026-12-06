@@ -758,6 +758,16 @@ A redeploy therefore also refreshes the agent's plugin copy from the release, st
 | Not sent | No email: the move sends no notifications, and the outbox still holds 1 file |
 | Unchanged | Order 4471's two items |
 
+### 7.15 The confirming reply after the move is refused, 2026-12-06 03:29 UTC
+
+After the move (§7.14), the business agent was asked to propose a reply confirming it. The executor refused the proposal, and nothing was created.
+
+- **The ledger before the attempt.** Version 4 is the business's `confirm_change`, taken from the Calendar revision at 01:26:22.681Z. The commitment is `scheduled` for 2026-12-18 at 10:00-05:00, with 12-15 superseded and no pending request (`pending_reschedule` false).
+- **The executor's earlier requests for this commitment.** At basis `a248fcf1…` (the 12-17 email): two drafts superseded and one executed into the local outbox. At basis `951baab1…` (the 12-18 email): draft `req_0b68d981…`, executed at 10:39:48 UTC on 12-05 into the email's Gmail thread, and the move `req_67b3879a…`. That draft acknowledges the request ("this change is not confirmed yet"), so a confirmation would be a new message.
+- **The agent.** It read the customer's context and proposed a confirmation (`olo_propose_reply`). The executor answered `ledger_refused`: "commitment 3e5c533c-… has no pending customer reschedule (status scheduled)". The agent reported the refusal, created nothing, and offered its text for the business to send by hand.
+- **What blocks it.** `draft_proposal` requires a pending customer reschedule (ACTION_BOUNDARY §9.7). The move resolved that request, so no reply can be proposed once it is made. The duplicate rule (ACTION_BOUNDARY §9.4) would not have blocked it: the ledger moved, so the earlier draft at basis `951baab1…` is shown but does not block. At that earlier basis, before the move, the acknowledgement had already taken the request's one reply (`draft_exists`). Under the current rules, therefore, a reschedule that has been acknowledged and then moved can never be confirmed by a draft.
+- **Unchanged.** No request was opened (the queue held 0), the outbox still holds 1 file, the ledger's commitments, versions and resolutions are equal before and after, and nothing was sent.
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
