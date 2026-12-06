@@ -102,7 +102,7 @@ def test_the_prompt_states_the_passage_rule_the_verifier_enforces() -> None:
     passage_rule = rules.split("supporting_passage")[1].split("confidence")[0]
     assert "every date you return" in passage_rule
     assert "consecutive sentences" in passage_rule and "never a quoted" in passage_rule
-    assert extractor.EXTRACTION_VERSION == "4"        # no version-3 cached answer is reused
+    assert int(extractor.EXTRACTION_VERSION) >= 4     # no version-3 cached answer is reused
 
 
 def test_the_live_email_becomes_a_pending_request_on_the_confirmed_appointment(biz) -> None:
@@ -214,7 +214,7 @@ def test_the_rejected_live_email_is_re_evaluated_once_and_applied(biz, monkeypat
                         (sid,)).fetchone()[0] == payload_before
     conn.close()
     [audit] = _audit(biz)
-    assert audit["extraction_version"] == "4"
+    assert audit["extraction_version"] == extractor.EXTRACTION_VERSION
     assert "prior_confirmed_date=2026-12-15 is not stated" in audit["previous"]["commitment_reason"]
 
     # Twice is refused, and a later run writes nothing more.
@@ -235,7 +235,7 @@ def test_a_replay_rejected_again_cannot_be_re_queued_under_the_same_version(biz,
     biz.mail.run(projection=False)
     assert biz.mail.resolution()[sid]["commitment_outcome"] == "rejected"
     conn = connect(biz.cal.db)
-    with pytest.raises(ValueError, match="already re-queued under extraction version 4"):
+    with pytest.raises(ValueError, match=f"already re-queued under extraction version {extractor.EXTRACTION_VERSION}"):
         requeue.requeue_rejected(conn, sid, "2026-12-05T01:05:00Z", actor="olo_hs")
     conn.close()
     assert biz.versions() == [CONFIRMED_15]

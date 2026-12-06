@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+from olo import extractor, requeue
 from olo.ledger import get_current_state
 from olo.store import connect
 from tests.olo.test_calendar_commitments import calendar
@@ -26,6 +27,7 @@ from tests.olo.test_live_reschedule_extraction import (
     LIVE_BODY,
     PENDING_17,
     Business,
+    key,
     request,
 )
 
@@ -154,3 +156,65 @@ def test_anything_but_a_set_aside_date_is_still_refused(biz, body, reply, why) -
     ), row
     assert biz.versions() == [CONFIRMED_15, PENDING_17]
     assert _state(biz) == ("2026-12-15", "2026-12-17")
+
+
+# ── A sentence crossing a hard line wrap (live, 2026-12-06) ───────────────────
+#
+# Gmail's plain-text body is wrapped at about 76 characters: the customer's
+# "...from Friday, December 18 to Monday,\nDecember 21 at 10:00 AM?" was quoted by
+# the model with a space for the line break, and refused as not in the source.
+
+WRAPPED = (
+    f"Hi, {CURRENT} Could we move it from December 17 to Friday,\n"
+    "December 18, 2026 at 10:00 AM? Thanks, Joe"
+)
+QUOTED = (
+    f"{CURRENT} Could we move it from December 17 to Friday, December 18, 2026 at 10:00 AM?"
+)
+
+
+def test_a_request_quoted_across_a_line_wrap_is_applied(biz) -> None:
+    _pending_17(biz)
+    row = biz.receive("r2", WRAPPED, request(QUOTED, proposed="2026-12-18"))
+    assert (row["commitment_outcome"], row["commitment_id"]) == (
+        "applied",
+        biz.appointment,
+    )
+    assert biz.versions() == [CONFIRMED_15, PENDING_17, PENDING_18]
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        QUOTED.replace("10:00 AM", "11:00 AM"),  # a word that is not the customer's
+        QUOTED.replace("Friday, December", "Friday,December"),  # whitespace where none is
+    ],
+)
+def test_only_whitespace_may_differ_from_the_source(biz, quoted) -> None:
+    _pending_17(biz)
+    row = biz.receive("r2", WRAPPED, request(quoted, proposed="2026-12-18"))
+    assert row["commitment_outcome"] == "rejected", row
+    assert "not in source text" in row["commitment_reason"]
+    assert biz.versions() == [CONFIRMED_15, PENDING_17]
+
+
+def test_the_live_wrapped_request_is_re_queued_once_and_applied(biz, monkeypatch) -> None:
+    _pending_17(biz)
+    reply = request(QUOTED, proposed="2026-12-18")
+    with monkeypatch.context() as v4:  # the live rejection, under the earlier contract
+        v4.setattr(extractor, "EXTRACTION_VERSION", "4")
+        v4.setattr(extractor, "_find_passage", _verbatim_only)
+        row = biz.receive("r2", WRAPPED, reply)
+    assert "not in source text" in row["commitment_reason"]
+    conn = connect(biz.cal.db)
+    requeue.requeue_rejected(conn, "c:r2", "2026-12-06T12:00:00Z", actor="olo_hs")
+    conn.close()
+    biz.mail.model.routes[key(WRAPPED)] = reply
+    biz.mail.run(projection=False)
+    assert biz.mail.resolution()["c:r2"]["commitment_outcome"] == "applied"
+    assert biz.versions() == [CONFIRMED_15, PENDING_17, PENDING_18]
+
+
+def _verbatim_only(text: str, passage: str):
+    at = text.find(passage)
+    return (at, at + len(passage)) if at >= 0 else None

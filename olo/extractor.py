@@ -11,8 +11,9 @@ Budget-limited  — a Budget object caps total calls and tokens; extraction
 Cached          — an optional SQLite cache connection stores
                   prompt_hash → response so identical prompts are free.
 Verifiable      — supporting_passage must appear verbatim in the FULL original
-                  signal text (not the potentially-windowed prompt text); unverifiable
-                  extractions are rejected outright.
+                  signal text (not the potentially-windowed prompt text), a whitespace
+                  run matching any whitespace run (hard-wrapped plain text); it is then
+                  the source's own span.  Unverifiable extractions are rejected outright.
 Speaker from transcript — for call.transcript, actor_role is confirmed by finding
                   which Agent:/Customer: turn contains the supporting_passage
                   (_find_speaker_for_passage).  If the transcript labels its
@@ -121,7 +122,8 @@ class ExtractionResult:
       - signal clearly describes a delivery or meeting commitment
       - confidence >= _CONFIDENCE_THRESHOLD (0.7)
       - supporting_passage is verified as a verbatim substring of the original
-        signal text (never the prompt window)
+        signal text (never the prompt window), whitespace runs matching any
+        whitespace run, and is that substring
       - for call.transcript with Agent:/Customer: markers, the supporting_passage
         is attributable to a specific speaker
 
@@ -452,8 +454,9 @@ If event_type is null, all other fields must also be null and confidence must be
 #:   1 — S4 extractor;  2 — S1–S4 hardening + S5 part 1 (prepared signals);
 #:   3 — post-audit batch 2 (MIME/charset/HTML rendering, quote detection);
 #:   4 — the prompt states the passage rule the verifier enforces (every
-#:       returned date in the passage; a span across consecutive sentences).
-EXTRACTION_VERSION: str = "4"
+#:       returned date in the passage; a span across consecutive sentences);
+#:   5 — a passage crossing a hard line wrap verifies (whitespace runs match).
+EXTRACTION_VERSION: str = "5"
 
 #: Output tokens assumed for a model function that does not declare its cap.
 DEFAULT_MAX_OUTPUT_TOKENS: int = 400
@@ -771,6 +774,20 @@ def _explained_by(mention: _DateMention, extracted: set[str]) -> bool:
     return any((int(x[5:7]), int(x[8:10])) in mention.month_days for x in extracted)
 
 
+def _find_passage(text: str, passage: str) -> Optional[tuple[int, int]]:
+    """The first span of *text* that is *passage* verbatim, except that each run of whitespace
+    in the passage stands for any run of whitespace there; None when there is none.
+
+    A plain-text email body is hard-wrapped (Gmail at about 76 characters), so a sentence the
+    model quotes faithfully may cross a line break it writes as a space.  Every other character
+    must match exactly, and whitespace stays where the passage has it."""
+    words = passage.split()
+    if not words:
+        return None
+    m = re.search(r"\s+".join(map(re.escape, words)), text)
+    return (m.start(), m.end()) if m else None
+
+
 _SENTENCE_BREAK = re.compile(r"[.!?\n]")
 
 
@@ -962,21 +979,22 @@ def _parse_and_verify_outcome(
     passage = data.get("supporting_passage") or ""
     if not isinstance(passage, str) or not passage.strip():
         return ExtractionOutcome(S.REJECTED, reason="no supporting passage")
-    passage = passage.strip()
-    # Hard verification against the FULL original text (not the prompt window).
-    if passage not in prepared.full_text:
+    # Hard verification against the FULL original text (not the prompt window);
+    # from here on the passage is the source's own span.
+    found = _find_passage(prepared.full_text, passage)
+    if found is None:
         return ExtractionOutcome(S.REJECTED, reason="supporting passage not in source text")
+    passage = prepared.full_text[found[0]:found[1]]
 
     # The evidence must be the author's own words, not quoted correspondence.
     authored = prepared.authored_text
-    pos = authored.find(passage)
-    if pos < 0:
+    span = _find_passage(authored, passage)
+    if span is None:
         return ExtractionOutcome(
             S.REJECTED, reason="supporting passage is only in quoted/forwarded text")
 
     date_err = _date_evidence_error(
-        action, dates, passage, _context(authored, pos, pos + len(passage)),
-        _reference_date(prepared))
+        action, dates, passage, _context(authored, *span), _reference_date(prepared))
     if date_err:
         return ExtractionOutcome(S.REJECTED, reason=date_err)
 
