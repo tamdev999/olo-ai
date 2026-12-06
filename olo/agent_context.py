@@ -119,7 +119,10 @@ _GUIDANCE = (
     "until an operator approves it, and approving a reply changes neither the ledger nor the "
     "calendar. Where 'olo_propose_calendar_move' is offered, it submits moving the event to "
     "the slot the customer asked for, for the same approval: the event moves only once an "
-    "operator approves and it is made. Proposing changes nothing, so never say a change is "
+    "operator approves and it is made. Where 'olo_propose_reschedule' is offered, it submits "
+    "the move and the reply confirming it together, for one approval: that reply is sent to "
+    "the customer only after the event has moved and the ledger shows it, so write it as the "
+    "confirmation of the new slot. Proposing changes nothing, so never say a change is "
     "confirmed or the calendar is updated.")
 
 #: Most characters of a pending request's ``message`` (the extraction's window).

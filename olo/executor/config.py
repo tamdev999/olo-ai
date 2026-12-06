@@ -109,6 +109,9 @@ class Config:
     test_executor: bool = False
     #: The Calendar move writer, or None: no move is proposed, approved or made.
     calendar: Optional[CalendarWriter] = None
+    #: Whether this executor sends the reply confirming a move, approved with it
+    #: (ACTION_BOUNDARY §11).  Only with the Gmail writer and the Calendar writer.
+    send_confirmations: bool = False
 
     @property
     def mailbox(self) -> Optional[Mailbox]:
@@ -156,6 +159,14 @@ class Config:
         test_executor = raw.get("test_executor", False)
         if not isinstance(test_executor, bool):
             raise ValueError("test_executor must be true or false")
+        sends = raw.get("send_confirmations", False)
+        if not isinstance(sends, bool):
+            raise ValueError("send_confirmations must be true or false")
+        calendar = CalendarWriter.load(raw)
+        if sends and (writer != "gmail" or calendar is None or not source):
+            raise ValueError(
+                "send_confirmations needs the gmail draft writer, gmail.source and calendar"
+            )
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS
@@ -174,7 +185,8 @@ class Config:
             gmail_account=account,
             gmail_source=source,
             test_executor=test_executor,
-            calendar=CalendarWriter.load(raw),
+            calendar=calendar,
+            send_confirmations=sends,
         )
 
 
@@ -305,6 +317,15 @@ def writers(cfg: Config) -> dict[str, Any]:
         )
     elif cfg.outbox:
         found[protocol.OPERATION] = LocalOutbox(cfg.outbox)
+    if cfg.send_confirmations:
+        from olo.executor.gmail_send import GmailSends
+
+        found[protocol.SEND_OPERATION] = GmailSends(
+            cfg.credential,
+            cfg.gmail_account,
+            source=cfg.gmail_source,
+            api=cfg.gmail_api,
+        )
     if cfg.calendar is not None:
         from olo.executor.calendar_move import CalendarMoves
 

@@ -10,8 +10,12 @@ users.drafts) and no more capable:
   with metadata only).  Bearer tokens only; 401 for an unknown token, 403 for one without a
   Gmail draft scope.
 - No search: a ``q`` is refused (the writer must not depend on Gmail search, whose index
-  is not documented to cover headers and lags).  Nothing sends: any ``.../send`` call is
-  recorded in ``sends`` and refused, and any other route is a 404.
+  is not documented to cover headers and lags).  Nothing sends unless a test sets
+  ``allow_send``: any ``.../send`` call is recorded in ``sends`` and refused, and any other
+  route is a 404.  With ``allow_send``, ``POST users/me/messages/send`` (``{"raw",
+  "threadId"}``) sends, threading as a draft does; ``GET users/me/messages/{id}`` (``format``
+  raw or minimal) and ``GET users/me/threads/{id}`` (``format=minimal``: the sent messages of
+  the thread, with their labels) read what was sent.
 - Threads as Gmail documents them: a draft joins the ``threadId`` it names only when its
   ``In-Reply-To`` names a message of that thread, it carries ``References`` and its subject
   matches; otherwise it starts a new thread.
@@ -78,6 +82,14 @@ class Draft:
 
 
 @dataclass
+class Sent:
+    id: str
+    thread_id: str
+    raw: bytes
+    labels: list[str] = field(default_factory=lambda: ["SENT"])
+
+
+@dataclass
 class Thread:
     subject: str
     message_ids: set[str] = field(default_factory=set)  # RFC Message-IDs in the thread
@@ -99,6 +111,8 @@ class FakeGmail:
     tokens: dict[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
     sends: list[str] = field(default_factory=list)
+    allow_send: bool = False
+    sent: dict[str, Sent] = field(default_factory=dict)
     sent_by_person: list[bytes] = field(default_factory=list)
     #: drafts.create calls made with another mailbox's token (``users/me`` is that mailbox).
     foreign_creates: list[str] = field(default_factory=list)
@@ -212,6 +226,25 @@ class FakeGmail:
         return folded.encode("utf-8") + part.as_bytes()
 
     def _store(self, raw: bytes, thread_id: str) -> Draft:
+        stored, tid = self._threaded(raw, thread_id)
+        d = Draft(
+            "r-" + str(secrets.randbelow(10**19)).zfill(19),
+            _hex_id(),
+            tid,
+            stored,
+            self.hide_next,
+        )
+        self.drafts[d.id] = d
+        return d
+
+    def _sent(self, raw: bytes, thread_id: str) -> Sent:
+        stored, tid = self._threaded(raw, thread_id)
+        m = Sent(_hex_id(), tid, stored)
+        self.sent[m.id] = m
+        return m
+
+    def _threaded(self, raw: bytes, thread_id: str) -> tuple[bytes, str]:
+        """*raw* as stored, and the thread Gmail puts it in."""
         stored = self._serialised(raw)
         msg = BytesParser(policy=email.policy.default).parsebytes(stored)
         subject = str(msg["Subject"] or "")
@@ -229,15 +262,7 @@ class FakeGmail:
         self.threads.setdefault(tid, Thread(subject))
         if msg["Message-ID"]:
             self.threads[tid].message_ids.add(str(msg["Message-ID"]).strip())
-        d = Draft(
-            "r-" + str(secrets.randbelow(10**19)).zfill(19),
-            _hex_id(),
-            tid,
-            stored,
-            self.hide_next,
-        )
-        self.drafts[d.id] = d
-        return d
+        return stored, tid
 
 
 def _lower_domain(address: str) -> str:
@@ -281,7 +306,10 @@ class _Handler(BaseHTTPRequestHandler):
             fake.calls.append((method, url.path))
             if url.path.endswith("/send"):
                 fake.sends.append(url.path)
-                return self._error(400, "FAILED_PRECONDITION", "this fake never sends")
+                if not (fake.allow_send and route and route[0] == "send"):
+                    return self._error(
+                        400, "FAILED_PRECONDITION", "this fake never sends"
+                    )
             who = self._auth(fake)
             if who is None:
                 return None
@@ -348,6 +376,15 @@ class _Handler(BaseHTTPRequestHandler):
             return ("list" if method == "GET" else "create"), ""
         if method == "GET" and rest.startswith("drafts/") and "/" not in rest[7:]:
             return "get", rest[7:]
+        if (method, rest) == ("POST", "messages/send"):
+            return "send", ""
+        for prefix, op in (("messages/", "message"), ("threads/", "thread")):
+            if (
+                method == "GET"
+                and rest.startswith(prefix)
+                and "/" not in rest[len(prefix) :]
+            ):
+                return op, rest[len(prefix) :]
         return None
 
     def _other_mailbox(self, who: str, op: str) -> None:
@@ -374,6 +411,9 @@ class _Handler(BaseHTTPRequestHandler):
             "list": self._list,
             "get": self._get,
             "create": self._create,
+            "send": self._send_message,
+            "message": self._message,
+            "thread": self._thread,
         }[op](fake, draft_id, query, body)
 
     def _profile(self, fake, _id, query, _body):
@@ -477,6 +517,48 @@ class _Handler(BaseHTTPRequestHandler):
                 "threadId": d.thread_id,
                 "labelIds": ["DRAFT"],
             },
+        }
+
+    def _send_message(self, fake, _id, query, body):
+        if query or "json" not in (self.headers.get("Content-Type") or ""):
+            return self._bad("messages.send takes a JSON Message")
+        try:
+            message = json.loads(body)
+            unknown = set(message) - {"raw", "threadId"}
+            raw = base64.urlsafe_b64decode(message["raw"] + "==")
+        except (ValueError, KeyError, TypeError, binascii.Error):
+            return self._bad("Invalid JSON payload received.")
+        if unknown or not raw.strip() or b"\r\n\r\n" not in raw:
+            return self._bad("Invalid message")
+        m = fake._sent(raw, message.get("threadId", ""))
+        return {"id": m.id, "threadId": m.thread_id, "labelIds": list(m.labels)}
+
+    def _message(self, fake, message_id, query, _body):
+        fmt = query.get("format", ["full"])[0]
+        if set(query) - {"format"} or fmt not in ("minimal", "raw"):
+            return self._bad("this fake reads messages as raw or minimal")
+        m = fake.sent.get(message_id)
+        if m is None:
+            self._error(404, "NOT_FOUND", "Requested entity was not found.")
+            return None
+        out = {"id": m.id, "threadId": m.thread_id, "labelIds": list(m.labels)}
+        if fmt == "raw":
+            out["raw"] = base64.urlsafe_b64encode(m.raw).decode()
+        return out
+
+    def _thread(self, fake, thread_id, query, _body):
+        if query.get("format") != ["minimal"] or set(query) != {"format"}:
+            return self._bad("this fake reads threads as minimal only")
+        if thread_id not in fake.threads:
+            self._error(404, "NOT_FOUND", "Requested entity was not found.")
+            return None
+        ours = [m for m in fake.sent.values() if m.thread_id == thread_id]
+        return {
+            "id": thread_id,
+            "messages": [
+                {"id": m.id, "threadId": m.thread_id, "labelIds": list(m.labels)}
+                for m in ours
+            ],
         }
 
     # ── answers ──────────────────────────────────────────────────────────

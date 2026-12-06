@@ -235,7 +235,7 @@ def test_a_grant_names_one_known_action(tmp_path):
             "",
             uid=OPERATOR,
             os_auth=True,
-            reach=frozenset({"gmail.send"}),
+            reach=frozenset({"gmail.delete"}),
         )
     assert store.operator_reach(world.ex.db, BIZ, "x") is None
 
@@ -267,7 +267,7 @@ def test_the_enrol_command_records_only_the_grants_it_is_given(tmp_path):
     assert main(["enroll", cfg, "dev", name, "--os-auth"]) == 0
     assert main(["enroll", cfg, "biz", name, "--may=gmail.draft", "--os-auth"]) == 0
     for bad in (
-        ["--os-auth", "--may=gmail.send"],  # no such grant
+        ["--os-auth", "--may=gmail.delete"],  # no such grant
         ["--os-auth", "--external"],  # the earlier flag
         ["--os-auth", "--os-auth"],
         ["--os-auth", "--delegated", "--may=gmail.draft"],  # not a test executor

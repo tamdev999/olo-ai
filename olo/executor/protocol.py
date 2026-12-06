@@ -1,15 +1,16 @@
-"""The executor's wire protocol: nine closed request shapes, validated before anything else runs.
+"""The executor's wire protocol: ten closed request shapes, validated before anything else runs.
 
 One request per connection: a single JSON object of at most ``MAX_FRAME`` bytes,
 newline-terminated.  Each operation has an exact key set; unknown keys, wrong
 types, over-long strings, control characters and malformed identifiers are
 refused.  Nothing in a request names a file, a command, code, a Gmail API
-method or a scope: the only effects an executor can have are the two operations
+method or a scope: the only effects an executor can have are the three operations
 below, on the content the operator approved.
 
 A proposal names only the commitment and the text (``propose``), or the commitment
 and, for a move, the start time the customer asked for when neither the ledger nor their
-email states one with the date (``propose_move``).  Everything else in the
+email states one with the date (``propose_move``), or both a move and the reply confirming
+it, approved together (``propose_reschedule``).  Everything else in the
 action (business, customer, recipient, the ledger fingerprint and the
 ``reply``: which customer message the draft answers, in which Gmail thread,
 with which ``In-Reply-To``/``References``, or an explicit new conversation)
@@ -37,6 +38,10 @@ OPERATION = "gmail.draft_reply"
 MOVE_OPERATION = "calendar.move_event"
 #: The schema of a move action.
 MOVE_SCHEMA_VERSION = 1
+#: The third: send the reply confirming a move, once the ledger shows the move made
+#: (ACTION_BOUNDARY §11).  Only ever approved together with its move.
+SEND_OPERATION = "gmail.send_reply"
+SEND_SCHEMA_VERSION = 1
 #: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
 SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024
@@ -70,6 +75,7 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
 #: An IANA time zone name, or none.
 _TIME_ZONE = re.compile(r"(?:[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2})?")
 #: A start time the customer named: 24-hour HH:MM, or none.
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _START_TIME = re.compile(r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?")
 
 
@@ -216,9 +222,12 @@ class Move:
     time_zone: str
     source: Slot
     to: Slot
+    #: The request sending the reply that confirms this move, approved with it ("" for none).
+    confirmation: str = ""
 
     def action(self, request_id: str) -> dict[str, Any]:
-        return {
+        linked = {"confirmation": self.confirmation} if self.confirmation else {}
+        return linked | {
             "schema": MOVE_SCHEMA_VERSION,
             "operation": MOVE_OPERATION,
             "request_id": request_id,
@@ -237,6 +246,59 @@ class Move:
         return hashlib.sha256(
             canonical_json(self.action(request_id)).encode("utf-8")
         ).hexdigest()
+
+
+@dataclass(frozen=True)
+class Send:
+    """The reply confirming a move, sent once the ledger shows the move made: a draft reply's
+    fields, the move request it follows (``after``), the customer request it answers (its
+    source document and the date it asked for) and the slot the ledger must then hold."""
+
+    draft: Draft
+    after: str
+    answers: str
+    asked: str
+    slot: Slot
+
+    @property
+    def business_id(self) -> str:
+        return self.draft.business_id
+
+    @property
+    def basis(self) -> str:
+        return self.draft.basis
+
+    def action(self, request_id: str) -> dict[str, Any]:
+        return self.draft.action(request_id) | {
+            "schema": SEND_SCHEMA_VERSION,
+            "operation": SEND_OPERATION,
+            "after": self.after,
+            "answers": self.answers,
+            "asked": self.asked,
+            "slot": self.slot.as_dict(),
+        }
+
+    def action_hash(self, request_id: str) -> str:
+        return hashlib.sha256(
+            canonical_json(self.action(request_id)).encode("utf-8")
+        ).hexdigest()
+
+
+def pair_hash(move_hash: str, send_hash: str) -> str:
+    """What one approval of a reschedule binds: the move's action hash and its reply's."""
+    return hashlib.sha256(f"{move_hash}:{send_hash}".encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ProposeReschedule:
+    """A move and the reply confirming it, for one approval: the move's start time as for
+    ``propose_move``, the reply's subject and body as for ``propose``."""
+
+    business_id: str
+    commitment_id: str
+    start_time: str
+    subject: str
+    body: str
 
 
 @dataclass(frozen=True)
@@ -313,6 +375,7 @@ class Pending:
 Request = (
     Propose
     | ProposeMove
+    | ProposeReschedule
     | Approve
     | Reject
     | Execute
@@ -421,8 +484,9 @@ def _slot(value: Any, what: str) -> Slot:
     )
 
 
-def move(d: dict) -> Move:
-    """A move's fields (built by the executor from the ledger), validated."""
+def move(d: dict, *, confirmation: str = "") -> Move:
+    """A move's fields (built by the executor from the ledger), validated; *confirmation* is
+    the request sending the reply approved with it."""
     source, to = _slot(d["from"], "from"), _slot(d["to"], "to")
     if (instant(source.start), instant(source.end)) == (
         instant(to.start),
@@ -439,6 +503,30 @@ def move(d: dict) -> Move:
         time_zone=_text(d["time_zone"], "time_zone", _TIME_ZONE, max_len=64),
         source=source,
         to=to,
+        confirmation=_text(confirmation, "confirmation", _REQUEST)
+        if confirmation
+        else "",
+    )
+
+
+def send(d: dict, *, after: str) -> Send:
+    """The confirming reply's fields (built by the executor from the ledger), validated."""
+    return Send(
+        draft=draft(d),
+        after=_text(after, "after", _REQUEST),
+        answers=_text(d["answers"], "answers", max_len=200),
+        asked=_text(d["asked"], "asked", _DATE),
+        slot=_slot(d["slot"], "slot"),
+    )
+
+
+def _propose_reschedule(d: dict) -> ProposeReschedule:
+    return ProposeReschedule(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        start_time=_text(d["start_time"], "start_time", _START_TIME, max_len=5),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
     )
 
 
@@ -520,6 +608,10 @@ _SHAPES = {
     "propose_move": (
         frozenset({"business_id", "commitment_id", "start_time"}),
         _propose_move,
+    ),
+    "propose_reschedule": (
+        frozenset({"business_id", "commitment_id", "start_time", "subject", "body"}),
+        _propose_reschedule,
     ),
     "approve": (
         frozenset(

@@ -1,0 +1,335 @@
+"""A reschedule approved once: the Calendar move and the reply confirming it to the customer
+(docs/olo/m4/ACTION_BOUNDARY.md §11).
+
+``propose_reschedule`` records two requests from one ledger read: the move
+(``calendar.move_event``, naming its reply in ``confirmation``) and the reply
+(``gmail.send_reply``, naming its move in ``after``).  One operator decision approves both:
+the approval names ``protocol.pair_hash`` of the two action hashes, and each is checked as it
+would be alone (grant, ledger, conflicts).  The move is then made as any move.  The reply is
+sent by the executor itself (``advance``) only once:
+
+- its move is ``executed``, and
+- the ledger, read now, shows that change carried out as the customer asked
+  (``olo.calendar_action.move_confirmed``: the business's Calendar change answered exactly
+  the request the reply was approved for, and the event is at the approved slot).
+
+Until then it waits; a move that was not made, a ledger that shows anything else, or an
+approval older than ``CONFIRM_WINDOW`` refuses it for good.  A send whose outcome is lost is
+never repeated (``olo.executor.gmail_send``).  Neither half is ever approved alone.
+
+Every function takes the ``Executor`` and runs on its loop, inside its transaction.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sqlite3
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, Optional
+
+from olo.draft_action import DraftRefused, completed_request, ledger_basis
+from olo.executor import protocol, store
+from olo.ledger import get_current_state
+
+if TYPE_CHECKING:
+    from olo.executor.server import Deferred, Executor
+
+#: How long after its approval a confirming reply may still be sent.  The ledger records the
+#: move at the next Calendar ingestion, minutes later; one that takes longer is answered by a
+#: person.
+CONFIRM_WINDOW = timedelta(hours=2)
+#: States of a move that may still be made.
+_MOVING = ("proposed", "approved", "claimed", "reconciliation_required")
+#: States of a confirming reply that answers its request, or may have, or is about to.
+_ANSWERING = (
+    "approved",
+    "claimed",
+    "reconciliation_required",
+    "executed",
+    "closed_unresolved",
+)
+Reply = dict[str, Any]
+
+
+def propose(ex: Executor, req: protocol.ProposeReschedule, peer_uid: int) -> Reply:
+    """The move and its confirming reply, recorded together or not at all."""
+    missing = [
+        what
+        for op, what in (
+            (protocol.MOVE_OPERATION, "move Calendar events"),
+            (protocol.SEND_OPERATION, "send confirming replies"),
+        )
+        if op not in ex.writers
+    ]
+    if missing:
+        store.refusal_event(
+            ex.db, "request_refused", peer_uid=peer_uid, detail="no reschedule writer"
+        )
+        return {
+            "ok": False,
+            "code": "cannot_write",
+            "error": f"refused: this executor does not {' or '.join(missing)}",
+        }
+    move_id, send_id = ("req_" + secrets.token_hex(16) for _ in range(2))
+
+    def build(conn: sqlite3.Connection) -> list[Any]:
+        from olo.calendar_action import reschedule_proposal
+
+        moving, reply = reschedule_proposal(
+            conn,
+            req.commitment_id,
+            start_time=req.start_time,
+            subject=req.subject,
+            body=req.body,
+            mailbox=ex.cfg.mailbox,
+        )
+        return [
+            protocol.move(moving, confirmation=send_id),
+            protocol.send(reply, after=move_id),
+        ]
+
+    out = ex._record_proposals(
+        req.commitment_id,
+        [(protocol.MOVE_OPERATION, move_id), (protocol.SEND_OPERATION, send_id)],
+        build,
+        peer_uid,
+    )
+    if not out["ok"]:
+        return out
+    moving, reply = out["proposals"]
+    return {
+        "ok": True,
+        "request_id": move_id,
+        "approval_hash": protocol.pair_hash(
+            moving["action_hash"], reply["action_hash"]
+        ),
+        "move": moving,
+        "confirmation": reply,
+    }
+
+
+def approve(
+    ex: Executor, row: sqlite3.Row, req: protocol.Approve, peer_uid: int
+) -> Optional[Reply]:
+    """One decision for a move and its confirming reply, or None when *row* is neither."""
+    rid, action = row["request_id"], json.loads(row["action_json"])
+    if action.get("operation") == protocol.SEND_OPERATION:
+        return ex._refuse(
+            rid,
+            peer_uid,
+            "approve_with_move",
+            f"a confirming reply is approved only with its move: approve {action['after']}",
+        )
+    send_id = action.get("confirmation")
+    if not send_id:
+        return None
+    send_row = store.get(ex.db, send_id)
+    if send_row is None:
+        return ex._refuse(
+            rid, peer_uid, "no_such_request", f"its reply {send_id} is missing"
+        )
+    pair = (row, send_row)
+    reach = store.operator_reach(ex.db, ex.cfg.business_id, req.operator)
+    for r in pair:
+        writer = ex._writer_for(json.loads(r["action_json"]))
+        if writer is None:
+            return ex._refuse(
+                rid, peer_uid, "no_writer", "this executor no longer makes both halves"
+            )
+        beyond = ex._beyond(writer, req.operator, [reach] if reach else [])
+        if beyond:
+            return ex._beyond_reach(rid, peer_uid, beyond, req.operator)
+    if any(r["state"] != "proposed" for r in pair):
+        return ex._refuse(
+            rid,
+            peer_uid,
+            "not_awaiting_approval",
+            f"not awaiting approval ({ex._closed(row)}; its reply: {ex._closed(send_row)})",
+        )
+    if req.action_hash != protocol.pair_hash(
+        row["action_hash"], send_row["action_hash"]
+    ):
+        return ex._refuse(
+            rid, peer_uid, "different_action", "approval names a different action"
+        )
+    for r in pair:
+        a = json.loads(r["action_json"])
+        drift = ex._drift(a)
+        refusal = (
+            ("stale", f"ledger changed since the proposal{drift}")
+            if drift is not None
+            else ex._conflict(a, r["basis"], r["request_id"])
+        )
+        if refusal is not None:
+            ex._refuse(send_id, peer_uid, *refusal, final_from=("proposed",))
+            return ex._refuse(rid, peer_uid, *refusal, final_from=("proposed",))
+    at, until = store.approval_window(ex.cfg.approval_ttl)
+    _, sends_until = store.approval_window(CONFIRM_WINDOW)
+    for r, expires in ((row, until), (send_row, sends_until)):
+        store.set_state(
+            ex.db,
+            r["request_id"],
+            "approved",
+            expect=("proposed",),
+            approved_by=req.operator,
+            approved_at=at,
+            expires_at=expires,
+        )
+        store.event(
+            ex.db,
+            "approved",
+            request_id=r["request_id"],
+            actor=req.operator,
+            peer_uid=peer_uid,
+            detail=req.action_hash,
+        )
+    return {
+        "ok": True,
+        "request_id": rid,
+        "expires_at": until,
+        "confirmation": send_id,
+        "confirmation_expires_at": sends_until,
+    }
+
+
+def after_move(ex: Executor, action: dict[str, Any]) -> bool:
+    """Whether *action* is a confirming reply whose move has been made: the ledger must then
+    show that change, not stand as it did at the proposal."""
+    if action.get("operation") != protocol.SEND_OPERATION:
+        return False
+    move = store.get(ex.db, action["after"])
+    return move is not None and move["state"] == "executed"
+
+
+def _waits(ex: Executor, row: sqlite3.Row) -> str:
+    """Why the confirming reply *row* is not sent yet, though it may be later; "" when it is
+    ready, or can never be."""
+    action = json.loads(row["action_json"])
+    move = store.get(ex.db, action["after"])
+    if move is not None and move["state"] in _MOVING:
+        return f"its move {action['after']} is {move['state']}"
+    if move is not None and move["state"] == "executed":
+        unchanged = ex._read(
+            lambda conn: ledger_basis(conn, action["commitment_id"]) == action["basis"]
+        )
+        if unchanged:
+            return f"the ledger has not recorded the move ({action['after']}) yet"
+    return ""
+
+
+def held(ex: Executor, row: sqlite3.Row, peer_uid: int) -> Optional[Reply]:
+    """None when *row* may be written now (any request but a confirming reply, or one whose
+    move the ledger now shows); else why not: waiting, or refused for good."""
+    action = json.loads(row["action_json"])
+    if action.get("operation") != protocol.SEND_OPERATION:
+        return None
+    waits = _waits(ex, row)
+    if waits:
+        return {
+            "ok": False,
+            "code": "waiting",
+            "error": f"not yet: {waits}; it is sent once the ledger shows the move made",
+            "request_id": row["request_id"],
+        }
+    move = store.get(ex.db, action["after"])
+    if move is None or move["state"] != "executed":
+        return ex._refuse(
+            row["request_id"],
+            peer_uid,
+            "move_not_made",
+            f"its move {action['after']} was not made"
+            f" ({move['state'] if move is not None else 'missing'}); the reply is never sent",
+            final_from=("approved", "claimed"),
+        )
+    return None
+
+
+def advance(ex: Executor) -> Reply | Deferred | None:
+    """Send the first approved confirming reply that is ready (or refuse the first that can no
+    longer be sent), as the executor itself: the approver must still hold the grant."""
+    rows = ex.db.execute(
+        "SELECT * FROM requests WHERE state='approved'"
+        " AND json_extract(action_json, '$.operation')=? ORDER BY approved_at, request_id",
+        (protocol.SEND_OPERATION,),
+    ).fetchall()
+    for row in rows:
+        if not store.expired(row) and _waits(ex, row):
+            continue
+        writer = ex._writer_for(json.loads(row["action_json"]))
+        if writer is None:
+            continue
+        approver = row["approved_by"] or ""
+        reach = store.operator_reach(ex.db, ex.cfg.business_id, approver)
+        beyond = ex._beyond(
+            writer, f"{approver}, who approved it,", [reach] if reach else []
+        )
+        if beyond:
+            return ex._refuse(
+                row["request_id"],
+                os.getuid(),
+                "local_only",
+                beyond,
+                final_from=("approved",),
+            )
+        return ex._authorise_and_write(row, os.getuid())
+    return None
+
+
+def answered(ex: Executor, action: dict[str, Any]) -> str:
+    """Why a draft reply *action* would repeat a confirming reply already approved or sent for
+    the change the ledger shows now, or ""."""
+    if action.get("operation", protocol.OPERATION) != protocol.OPERATION:
+        return ""
+    sends = ex.db.execute(
+        "SELECT request_id, state, action_json FROM requests"
+        " WHERE json_extract(action_json, '$.operation')=?"
+        " AND json_extract(action_json, '$.commitment_id')=?"
+        f" AND state IN ({','.join('?' * len(_ANSWERING))})",
+        (protocol.SEND_OPERATION, action["commitment_id"], *_ANSWERING),
+    ).fetchall()
+    if not sends:
+        return ""
+
+    def done(conn: sqlite3.Connection) -> Optional[sqlite3.Row]:
+        state = get_current_state(conn, action["commitment_id"])
+        try:
+            return completed_request(conn, state) if state is not None else None
+        except DraftRefused:
+            return None
+
+    request = ex._read(done)
+    for s in sends:
+        if request is not None and json.loads(s["action_json"])["answers"] == (
+            request["source_doc_id"] or ""
+        ):
+            return (
+                f"{s['request_id']} confirms this change to the customer ({s['state']});"
+                " a second reply is never made for it"
+            )
+    return ""
+
+
+def status(ex: Executor, row: sqlite3.Row) -> dict[str, Any]:
+    """What ``status`` adds for either half: the other half, and what one approval binds."""
+    action = json.loads(row["action_json"])
+    other = action.get("confirmation") or action.get("after")
+    linked = store.get(ex.db, other) if other else None
+    if linked is None:
+        return {}
+    view = {
+        "request_id": other,
+        "state": linked["state"],
+        "action": json.loads(linked["action_json"]),
+        "action_hash": linked["action_hash"],
+    }
+    if action.get("confirmation"):
+        return {
+            "confirmation": view,
+            "approval_hash": protocol.pair_hash(
+                row["action_hash"], linked["action_hash"]
+            ),
+        }
+    waits = _waits(ex, row) if row["state"] == "approved" else ""
+    return {"move": view, "waiting": waits}

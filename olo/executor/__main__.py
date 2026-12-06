@@ -10,7 +10,9 @@
                                                 that one action outside this host
                                                 (``store.GRANTS``: gmail.draft creates a
                                                 Gmail draft, never sends; calendar.move
-                                                moves a Calendar event, emailing no one);
+                                                moves a Calendar event, emailing no one;
+                                                gmail.send sends the reply confirming a
+                                                move, approved with it);
                                                 without one, its decisions reach the
                                                 local outbox only
     enroll ... --delegated                      the operator decides for the owner (a

@@ -66,10 +66,16 @@ __all__ = [
 #: The business agent's whole tool surface.
 ALLOWED_TOOLSETS = ("olo",)
 ALLOWED_TOOLS = frozenset(
-    {"olo_customer_context", "olo_propose_reply", "olo_propose_calendar_move"}
+    {
+        "olo_customer_context",
+        "olo_propose_reply",
+        "olo_propose_calendar_move",
+        "olo_propose_reschedule",
+    }
 )
 #: Offered in every business profile; ``olo_propose_reply`` only once an executor is connected,
-#: and ``olo_propose_calendar_move`` only when that executor makes Calendar moves.
+#: ``olo_propose_calendar_move`` only when that executor makes Calendar moves, and
+#: ``olo_propose_reschedule`` only when it also sends confirming replies.
 REQUIRED_TOOLS = frozenset({"olo_customer_context"})
 
 #: Settings that keep earlier sessions' content out of later ones, and the tool one step away.
@@ -325,6 +331,7 @@ def business_agent_guard(
             f"{tool_name} is not available to the Olo business agent. This profile holds a "
             "business's data; its agent reads customers and commitments only through "
             "olo_customer_context and proposes replies only through olo_propose_reply"
-            " (and Calendar moves only through olo_propose_calendar_move)."
+            " (and Calendar moves only through olo_propose_calendar_move or"
+            " olo_propose_reschedule)."
         ),
     }

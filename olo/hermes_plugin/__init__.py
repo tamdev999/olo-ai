@@ -179,6 +179,36 @@ def customer_context_tool(args: dict, **_kw) -> str:
     return json.dumps(brief, default=str)
 
 
+RESCHEDULE_NAME = "olo_propose_reschedule"
+
+RESCHEDULE_SCHEMA = {
+    "name": RESCHEDULE_NAME,
+    "description": (
+        "Propose rescheduling a commitment as its customer asked: moving its Calendar event to "
+        "the slot they asked for, and the reply confirming the new slot to them, for the "
+        "business's operator to approve together in one decision. Nothing happens now. Once "
+        "approved, the event is moved; the reply is sent to the customer, in their own email "
+        "thread, only after the move is made and the ledger shows it, and never if the move "
+        "fails. Write the reply as the confirmation of the new slot. Only a Calendar "
+        "commitment the business organises, with a pending customer request (see "
+        "olo_customer_context), can be rescheduled."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "commitment_id": MOVE_SCHEMA["parameters"]["properties"]["commitment_id"],
+            "start_time": MOVE_SCHEMA["parameters"]["properties"]["start_time"],
+            "subject": {
+                "type": "string",
+                "description": "The reply's subject, the customer's thread's: one line.",
+            },
+            "body": PROPOSE_SCHEMA["parameters"]["properties"]["body"],
+        },
+        "required": ["commitment_id", "subject", "body"],
+    },
+}
+
+
 def _executor_connected() -> bool:
     """A business profile whose executor is connected (opt-in: `hermes olo actions connect`)."""
     from hermes_constants import get_hermes_home
@@ -248,6 +278,47 @@ def propose_move_tool(args: dict, **_kw) -> str:
     })
 
 
+def _executor_reschedules() -> bool:
+    """A connected executor that both moves events and sends the replies confirming them."""
+    from olo.actions import executor_operations
+    from olo.executor.protocol import MOVE_OPERATION, SEND_OPERATION
+
+    return _executor_connected() and {MOVE_OPERATION, SEND_OPERATION} <= executor_operations()
+
+
+def propose_reschedule_tool(args: dict, **_kw) -> str:
+    """Tool handler: propose a move and its confirming reply for one approval."""
+    from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose_reschedule
+
+    try:
+        conn = open_ledger()
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    try:
+        reply = propose_reschedule(
+            conn, str(args.get("commitment_id") or ""),
+            start_time=str(args.get("start_time") or ""),
+            subject=str(args.get("subject") or ""), body=str(args.get("body") or ""))
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    except ExecutorUnavailable:
+        return json.dumps({"error": "the business's executor is unavailable; nothing was proposed"})
+    finally:
+        conn.close()
+    move, confirmation = reply["move"]["action"], reply["confirmation"]["action"]
+    return json.dumps({
+        "status": "proposed",
+        "request_id": reply["request_id"],
+        "from": move["from"],
+        "to": move["to"],
+        "time_zone": move["time_zone"],
+        "recipient": confirmation["recipient"],
+        "replaces": reply["move"]["superseded"] + reply["confirmation"]["superseded"],
+        "note": "Waiting for the operator's approval. The event has not moved and nothing "
+                "has been sent.",
+    })
+
+
 def register(ctx) -> None:
     """Register the `hermes olo` CLI command group, the agent's tools and the business-agent guard."""
     from olo.agent_profile import business_agent_guard
@@ -271,6 +342,11 @@ def register(ctx) -> None:
     ctx.register_tool(
         name=MOVE_NAME, toolset="olo", schema=MOVE_SCHEMA, handler=propose_move_tool,
         check_fn=_executor_moves, description=MOVE_SCHEMA["description"],
+    )
+    ctx.register_tool(
+        name=RESCHEDULE_NAME, toolset="olo", schema=RESCHEDULE_SCHEMA,
+        handler=propose_reschedule_tool, check_fn=_executor_reschedules,
+        description=RESCHEDULE_SCHEMA["description"],
     )
     ctx.register_hook("pre_tool_call", business_agent_guard)
     # A toolset a Hermes update added is denied from the next process start on.

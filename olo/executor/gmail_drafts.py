@@ -236,6 +236,8 @@ class GmailDrafts:
     remote = True
     #: What an operator must be enrolled to authorise for this writer (``store.GRANTS``).
     grant = "gmail.draft"
+    #: The calls this writer can make (``_ROUTES``): nothing else is ever sent to Gmail.
+    routes = _ROUTES
 
     def __init__(
         self, credential: Path, account: str, *, source: str = "", api: str = API
@@ -508,8 +510,8 @@ class GmailDrafts:
         query: Optional[list[tuple[str, str]]] = None,
         body: Optional[dict[str, Any]] = None,
     ) -> tuple[int, Any]:
-        path = _ROUTES.get((method, route))
-        if path is None or (route == "draft" and not _DRAFT_ID.fullmatch(draft_id)):
+        path = self.routes.get((method, route))
+        if path is None or ("{id}" in path and not _DRAFT_ID.fullmatch(draft_id)):
             raise ValueError(f"not a Gmail call this writer makes: {method} {route}")
         target = "/gmail/v1/users/me/" + path.format(id=draft_id)
         if query:

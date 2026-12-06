@@ -15,6 +15,9 @@ Nothing here holds a credential, decides or writes a draft.
   email gives no time with the date, the start time they asked for.  The
   executor reads the event, where it is and the requested slot from the ledger.  Offered only
   where the executor makes moves (``executor_operations``).
+* ``propose_reschedule``: that move and the reply confirming it, for one approval; the
+  executor sends the reply only once the move is made and the ledger shows it.  Offered
+  only where the executor makes moves and sends confirmations.
 * ``pending``, ``status``: what the executor holds, for this business.
 
 Approval, rejection and execution are not available here: the executor
@@ -47,6 +50,7 @@ __all__ = [
     "pending",
     "propose",
     "propose_move",
+    "propose_reschedule",
     "status",
 ]
 
@@ -173,6 +177,28 @@ def propose_move(
             "op": "propose_move",
             "commitment_id": commitment_id,
             "start_time": start_time,
+        },
+    )
+
+
+def propose_reschedule(
+    conn: sqlite3.Connection,
+    commitment_id: str,
+    *,
+    start_time: str = "",
+    subject: str,
+    body: str,
+) -> dict[str, Any]:
+    """Submit a move of *commitment_id*'s event to its customer's pending request, and the
+    reply confirming it, for one approval."""
+    return _call(
+        conn,
+        {
+            "op": "propose_reschedule",
+            "commitment_id": commitment_id,
+            "start_time": start_time,
+            "subject": subject,
+            "body": body,
         },
     )
 

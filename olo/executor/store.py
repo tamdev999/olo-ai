@@ -66,8 +66,10 @@ LOCKOUT_WINDOW = timedelta(minutes=15)
 #: The actions outside this host an operator may be enrolled to authorise, each by name.  A
 #: grant covers its one action and nothing else: ``gmail.draft`` creates a draft in the
 #: business's mailbox, and never sends one; ``calendar.move`` moves one Calendar event the
-#: business organises to the slot its customer asked for, telling no one (``sendUpdates=none``).
-GRANTS = frozenset({"gmail.draft", "calendar.move"})
+#: business organises to the slot its customer asked for, telling no one (``sendUpdates=none``);
+#: ``gmail.send`` sends the reply confirming such a move, approved with it, once the ledger
+#: shows the move made (ACTION_BOUNDARY §11).
+GRANTS = frozenset({"gmail.draft", "calendar.move", "gmail.send"})
 
 _DDL = """\
 CREATE TABLE IF NOT EXISTS operators (

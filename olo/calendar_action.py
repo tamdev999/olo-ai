@@ -12,7 +12,9 @@ Only when the email states none may the proposal add the start time (then it is 
 where the ledger or the email states one, a proposal's time must agree with it.
 
 ``move_proposal`` returns the action's fields, or raises ``DraftRefused`` saying why no move
-can be proposed.
+can be proposed.  ``reschedule_proposal`` returns a move's fields and those of the reply that
+confirms it, for one approval; ``move_confirmed`` says whether the ledger now shows that move
+made, as the customer asked (ACTION_BOUNDARY §11).
 """
 
 from __future__ import annotations
@@ -25,7 +27,13 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from olo.calendar_commitments import CALENDAR_EVENT_KINDS
-from olo.draft_action import DraftRefused, business_id, ledger_basis
+from olo.draft_action import (
+    DraftRefused,
+    business_id,
+    completed_request,
+    draft_proposal,
+    ledger_basis,
+)
 from olo.executor.protocol import instant
 from olo.extractor import stated_times
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
@@ -210,3 +218,52 @@ def move_proposal(
             "end": (starts + (ends - begins)).isoformat(),
         },
     }
+
+
+def reschedule_proposal(
+    conn: sqlite3.Connection,
+    commitment_id: str,
+    *,
+    start_time: str,
+    subject: str,
+    body: str,
+    mailbox: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A move to the customer's pending request, and the reply confirming it: the reply goes
+    in the request's own email thread, and is sent only once the ledger shows the move made."""
+    moving = move_proposal(conn, commitment_id, start_time=start_time)
+    state = get_current_state(conn, commitment_id)
+    reply = draft_proposal(
+        conn, commitment_id, subject=subject, body=body, mailbox=mailbox
+    )
+    return moving, reply | {
+        "answers": state["pending_source_doc_id"] or "",
+        "asked": state["pending_proposed_date"],
+        "slot": moving["to"],
+    }
+
+
+def move_confirmed(conn: sqlite3.Connection, action: dict[str, Any]) -> str:
+    """ "" when the ledger shows the change the confirming reply *action* was approved for:
+    the business's Calendar change answered exactly the request it names, and the event is
+    at the approved slot.  Otherwise why not.  Read from the ledger alone."""
+    state = get_current_state(conn, action["commitment_id"])
+    if state is None:
+        return "the commitment is gone"
+    try:
+        done = completed_request(conn, state)
+    except DraftRefused as exc:
+        return str(exc)
+    if done is None:
+        return "the ledger does not show the customer's request carried out"
+    if (done["source_doc_id"] or "", done["proposed_date"]) != (
+        action["answers"],
+        action["asked"],
+    ):
+        return "the change the ledger shows answers another request of the customer's"
+    if instant(state.get("scheduled_start")) != instant(action["slot"]["start"]):
+        return (
+            f"the event starts at {state.get('scheduled_start')}, not the approved"
+            f" {action['slot']['start']}"
+        )
+    return ""

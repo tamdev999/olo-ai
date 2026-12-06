@@ -55,7 +55,7 @@ from olo.draft_action import (
     ledger_context,
     reply_drift,
 )
-from olo.executor import protocol, store
+from olo.executor import protocol, reschedule, store
 from olo.executor.config import (
     Config,
     LedgerUnavailable,
@@ -90,7 +90,13 @@ logger = logging.getLogger(__name__)
 #: What each socket accepts.
 _ROLE_OPS: dict[str, frozenset[type]] = {
     BUSINESS: frozenset(
-        {protocol.Propose, protocol.ProposeMove, protocol.Status, protocol.Pending}
+        {
+            protocol.Propose,
+            protocol.ProposeMove,
+            protocol.ProposeReschedule,
+            protocol.Status,
+            protocol.Pending,
+        }
     ),
     OPERATOR: frozenset(
         {
@@ -138,6 +144,7 @@ class Executor:
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
             protocol.ProposeMove: self._propose_move,
+            protocol.ProposeReschedule: functools.partial(reschedule.propose, self),
             protocol.Approve: self._approve,
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,
@@ -172,9 +179,17 @@ class Executor:
         still the customer's one verified address.  (A move's event and its slot are in the
         fingerprint: any new revision of the event changes it.)"""
 
+        after = reschedule.after_move(self, action)
+
         def check(conn: sqlite3.Connection) -> Optional[str]:
             try:
-                if ledger_basis(conn, action["commitment_id"]) != action["basis"]:
+                if after:
+                    from olo.calendar_action import move_confirmed
+
+                    why = move_confirmed(conn, action)
+                    if why:
+                        return f" ({why})"
+                elif ledger_basis(conn, action["commitment_id"]) != action["basis"]:
                     return ""
                 if action.get("operation") == protocol.MOVE_OPERATION:
                     return None
@@ -299,6 +314,17 @@ class Executor:
             }
         finally:
             self._busy = ""
+
+    def advance(self) -> Reply | Deferred | None:
+        """The executor's own step, between requests: send one approved reply confirming a move
+        once the ledger shows the move made, or refuse one that can no longer be sent
+        (``reschedule.advance``).  None when there is nothing to do."""
+        if self._busy:
+            return None
+        try:
+            return self._transaction(functools.partial(reschedule.advance, self))
+        except LedgerUnavailable:
+            return None
 
     def _transaction(self, fn: Callable[[], Any]) -> Any:
         busy = self._busy  # a handler that fails defers nothing
@@ -482,13 +508,34 @@ class Executor:
     ) -> dict[str, Any]:
         """Record a proposal *build* makes from the ledger, unless it is refused.  A proposal
         replaces only its own operation's unapproved one for the commitment."""
+        request_id = "req_" + secrets.token_hex(16)
+        out = self._record_proposals(
+            req.commitment_id,
+            [(operation, request_id)],
+            lambda conn: [build(conn)],
+            peer_uid,
+        )
+        return out if not out["ok"] else {"ok": True, **out["proposals"][0]}
+
+    def _record_proposals(
+        self,
+        commitment_id: str,
+        ids: list[tuple[str, str]],
+        build: Callable[[sqlite3.Connection], list[Any]],
+        peer_uid: int,
+    ) -> dict[str, Any]:
+        """Record the proposals *build* makes from the ledger, one per (operation, request id)
+        in *ids*, all or none: each replaces only its own operation's unapproved one for the
+        commitment (and a replaced move takes its confirming reply with it)."""
         same = (
-            "SELECT request_id FROM requests WHERE state='proposed'"
+            "SELECT request_id, action_json FROM requests WHERE state='proposed'"
             " AND json_extract(action_json, '$.commitment_id')=?"
             " AND coalesce(json_extract(action_json, '$.operation'), ?)=?"
         )
-        mine = (req.commitment_id, protocol.OPERATION, operation)
-        replaces = self.db.execute(same, mine).fetchone() is not None
+        replaces = any(
+            self.db.execute(same, (commitment_id, protocol.OPERATION, op)).fetchone()
+            for op, _ in ids
+        )
         limit = store.proposal_limit(self.db, replaces=replaces)
         if limit:
             store.refusal_event(
@@ -501,36 +548,63 @@ class Executor:
             }
         try:
             made = self._read(build)
-            if made.business_id != self.cfg.business_id:
+            if any(m.business_id != self.cfg.business_id for m in made):
                 raise DraftRefused("the ledger is bound to another business")
         except (DraftRefused, protocol.ProtocolError) as exc:
             store.refusal_event(
                 self.db, "request_refused", peer_uid=peer_uid, detail=f"ledger: {exc}"
             )
             return {"ok": False, "code": "ledger_refused", "error": f"refused: {exc}"}
-        request_id = "req_" + secrets.token_hex(16)
-        action = made.action(request_id)
-        action_hash = made.action_hash(request_id)
-        writer = self.writers.get(operation)
-        cannot = writer.refusal(action) if writer is not None else ""
-        if cannot:  # nothing an operator could approve here would be written (audit G8)
-            store.refusal_event(
-                self.db, "request_refused", peer_uid=peer_uid, detail=cannot
-            )
-            return {"ok": False, "code": "cannot_write", "error": f"refused: {cannot}"}
-        # An effect for this commitment that exists, may exist or is approved is never joined
-        # by a second of the same operation (audit G1, B1).
-        conflict = self._conflict(action, made.basis, request_id)
-        if conflict is not None:
-            code, why = conflict
-            store.refusal_event(
-                self.db, "request_refused", peer_uid=peer_uid, detail=why
-            )
-            return {"ok": False, "code": code, "error": f"refused: {why}"}
+        staged = []
+        for (operation, request_id), m in zip(ids, made):
+            action = m.action(request_id)
+            writer = self.writers.get(operation)
+            cannot = writer.refusal(action) if writer is not None else ""
+            if (
+                cannot
+            ):  # nothing an operator could approve here would be written (audit G8)
+                store.refusal_event(
+                    self.db, "request_refused", peer_uid=peer_uid, detail=cannot
+                )
+                return {
+                    "ok": False,
+                    "code": "cannot_write",
+                    "error": f"refused: {cannot}",
+                }
+            # An effect for this commitment that exists, may exist or is approved is never
+            # joined by a second of the same operation (audit G1, B1).
+            conflict = self._conflict(action, m.basis, request_id)
+            if conflict is not None:
+                code, why = conflict
+                store.refusal_event(
+                    self.db, "request_refused", peer_uid=peer_uid, detail=why
+                )
+                return {"ok": False, "code": code, "error": f"refused: {why}"}
+            staged.append((operation, request_id, m, action))
+        return {
+            "ok": True,
+            "proposals": [
+                self._insert(commitment_id, same, *one, peer_uid) for one in staged
+            ],
+        }
+
+    def _insert(
+        self,
+        commitment_id: str,
+        same: str,
+        operation: str,
+        request_id: str,
+        made: Any,
+        action: dict[str, Any],
+        peer_uid: int,
+    ) -> dict[str, Any]:
         now = store._iso(store.now_utc())
+        action_hash = made.action_hash(request_id)
         # A revision replaces what the operator has not approved yet: an approval is only ever
         # for the one revision it names.
-        earlier = [r["request_id"] for r in self.db.execute(same, mine)]
+        earlier = list(
+            self.db.execute(same, (commitment_id, protocol.OPERATION, operation))
+        )
         self.db.execute(
             "INSERT INTO requests (request_id, business_id, action_json, action_hash, basis, state,"
             " created_at, updated_at) VALUES (?,?,?,?,?,'proposed',?,?)",
@@ -545,27 +619,28 @@ class Executor:
             ),
         )
         store.event(self.db, "proposed", request_id=request_id, peer_uid=peer_uid)
-        for old in earlier:
-            store.set_state(
+        replaced = [r["request_id"] for r in earlier]
+        linked = [json.loads(r["action_json"]).get("confirmation") for r in earlier]
+        for old in replaced + [c for c in linked if c]:
+            if store.set_state(
                 self.db,
                 old,
                 "superseded",
                 expect=("proposed",),
                 result=f"superseded by {request_id}",
-            )
-            store.event(
-                self.db,
-                "superseded",
-                request_id=old,
-                peer_uid=peer_uid,
-                detail=request_id,
-            )
+            ):
+                store.event(
+                    self.db,
+                    "superseded",
+                    request_id=old,
+                    peer_uid=peer_uid,
+                    detail=request_id,
+                )
         return {
-            "ok": True,
             "request_id": request_id,
             "action_hash": action_hash,
             "action": action,
-            "superseded": earlier,
+            "superseded": replaced,
             **self._earlier_view(action, made.basis, request_id),
         }
 
@@ -578,6 +653,9 @@ class Executor:
         denied = self._operator(req.request_id, req.operator, req.passphrase, peer_uid)
         if denied:
             return denied
+        paired = reschedule.approve(self, row, req, peer_uid)
+        if paired is not None:
+            return paired
         writer = self._writer_for(json.loads(row["action_json"]))
         if writer is not None and writer.remote:
             reach = store.operator_reach(self.db, self.cfg.business_id, req.operator)
@@ -731,6 +809,9 @@ class Executor:
                 request_id, peer_uid, "expired", "approval expired", final_from=live
             )
         action = json.loads(row["action_json"])
+        held = reschedule.held(self, row, peer_uid)
+        if held is not None:
+            return held
         drift = self._drift(action)
         if drift is not None:
             return self._refuse(
@@ -1012,10 +1093,12 @@ class Executor:
         store.event(
             self.db, "executed", request_id=request_id, peer_uid=peer_uid, detail=how
         )
+        action = json.loads(store.get(self.db, request_id)["action_json"])
         return {
             "ok": True,
             "request_id": request_id,
             "draft_id": draft_id,
+            "operation": action.get("operation", protocol.OPERATION),
             "duplicate": False,
             "recovered": how == "recovered",
         }
@@ -1210,6 +1293,9 @@ class Executor:
         same ledger state.  Checked at proposal, approval and execution; nothing replaces a
         draft that exists or may exist (that is for a person, in the mailbox)."""
         move = action.get("operation") == protocol.MOVE_OPERATION
+        sent = reschedule.answered(self, action)
+        if sent:
+            return ("confirmation_exists", sent)
         for d in self._earlier(action, request_id):
             rid, state = d["request_id"], d["state"]
             if state in ("claimed", "reconciliation_required"):
@@ -1361,6 +1447,7 @@ class Executor:
             "remote": self._remote(row),
             **self._earlier_view(action, row["basis"], req.request_id),
             **self._evidence(row),
+            **reschedule.status(self, row),
             # How this peer's own operators decide, so olo-operator asks for the right thing.
             "operator_auth": store.operator_auth(
                 self.db, self.cfg.business_id, peer_uid
@@ -1612,6 +1699,8 @@ DEADLINE = {BUSINESS: 2.0, OPERATOR: 10.0}
 MAX_CONNECTIONS = {BUSINESS: 8, OPERATOR: 8}
 #: Seconds a reply may take to leave; a client that does not read it loses it, nothing else.
 SEND_TIMEOUT = 2.0
+#: Seconds between the executor's own steps (``Executor.advance``).
+ADVANCE_EVERY = 30.0
 
 
 _INTERNAL_ERROR: Reply = {
@@ -1652,7 +1741,8 @@ class Server:
         self.listeners = listeners
         self.conns: dict[socket.socket, _Conn] = {}
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="olo-writer")
-        self.jobs: list[tuple[Future[Any], Deferred, socket.socket]] = []
+        self.jobs: list[tuple[Future[Any], Deferred, Optional[socket.socket]]] = []
+        self.next_advance = 0.0
         for listener in listeners:
             listener.setblocking(False)
 
@@ -1666,6 +1756,10 @@ class Server:
 
     def step(self, wait: float) -> None:
         self._finish_jobs()
+        now = time.monotonic()
+        if not self.jobs and now >= self.next_advance:
+            self.next_advance = now + ADVANCE_EVERY
+            self._advance()
         if self.jobs:
             wait = min(wait, 0.05)
         now = time.monotonic()
@@ -1681,6 +1775,17 @@ class Server:
                 self._accept(sock)
             elif sock in self.conns:
                 self._receive(self.conns[sock])
+
+    def _advance(self) -> None:
+        """The executor's own step (``Executor.advance``): its provider I/O, if any, runs on the
+        worker like a request's, and nobody waits for its answer."""
+        try:
+            out = self.executor.advance()
+        except Exception:
+            logger.exception("olo executor: its own step failed; it goes on serving")
+            return
+        if isinstance(out, Deferred):
+            self.jobs.append((self.worker.submit(out.job), out, None))
 
     def _accept(self, listener: socket.socket) -> None:
         try:
@@ -1739,7 +1844,8 @@ class Server:
             except Exception:
                 logger.exception("olo executor: a request failed; it goes on serving")
                 reply = _INTERNAL_ERROR
-            self._reply(sock, reply)
+            if sock is not None:
+                self._reply(sock, reply)
 
     @staticmethod
     def _reply(sock: socket.socket, reply: Reply) -> None:

@@ -463,14 +463,14 @@ The limits are documented, not hidden:
 
 No other channel carries Olo's identifiers. Nothing sends.
 
-### 9.9 Sending is not possible through Olo
+### 9.9 The draft writer never sends
 
 `gmail.compose` lets its holder send (`drafts.send`, `messages.send`), so the scope alone does not enforce "never send"; the code does:
-- The writer's route table has no send path, and a call outside the table raises before any connection.
-- No Olo command, operator command or agent tool asks for a send.
+- The draft writer's route table has no send path, and a call outside the table raises before any connection.
+- No Olo command, operator command or agent tool asks it for a send.
 - The offline tests fail if the fake records any request to a `/send` path, any create in another mailbox, or any route outside the four.
 
-A draft reaches the customer only if a person sends it from Gmail.
+A draft reaches the customer only if a person sends it from Gmail. The one thing Olo itself sends is the reply confirming a move, approved together with that move (§11). A separate writer sends it, only on an executor configured with `send_confirmations`.
 
 ### 9.10 Before the first live draft
 
@@ -693,4 +693,82 @@ A change that does not match the request is refused (`ledger_refused`) and says 
 - **operator view:** `inspect` shows `Reschedule DONE: the customer asked for <date> …; the business moved it in Calendar, ledger version N`;
 - **stale and duplicate checks:** `reply_drift` runs at approval and execution, and the per-commitment rule of §9.4 still allows one draft per ledger state. The acknowledgement and the confirmation are made at different ledger states, so each is allowed once. A second confirmation is refused with `draft_exists`, and so is any confirmation proposed before Calendar ingestion has recorded the move, because the ledger state has not changed.
 
-**Toward a single approval.** In production the owner is to approve one reschedule proposal, holding both the Calendar change and the confirmation, with one decision. Olo then makes the move, verifies it and sends the confirmation. `completed_request` is the gate that such a combined action applies before its email step. The confirmation's text is fixed at approval. It is sent only once the ledger shows the change made, as asked, and never otherwise. A move that fails or does not match leaves the email unsent. A send whose outcome is lost is never repeated (§9.4). Today the two parts are separate requests, approved one after the other by `dev-operator` on the test executor. Nothing here adds a step to the eventual single decision.
+**Toward a single approval.** In production the owner is to approve one reschedule proposal, holding both the Calendar change and the confirmation, with one decision. Olo then makes the move, verifies it and sends the confirmation. `completed_request` is the gate that such a combined action applies before its email step. The confirmation's text is fixed at approval. It is sent only once the ledger shows the change made, as asked, and never otherwise. A move that fails or does not match leaves the email unsent. A send whose outcome is lost is never repeated (§9.4). The single decision is built: see §11. The two separate requests remain for an executor that does not send.
+
+
+## 11. A reschedule approved once: the move, then the confirmation sent
+
+The production workflow: the owner approves one reschedule proposal with one decision. It holds the Calendar change and the reply confirming it. Olo then makes the move, checks it, and sends the reply. **Status, 2026-12-06: built and tested offline (`olo/executor/reschedule.py`, `olo/executor/gmail_send.py`). Not yet configured on any executor and not run live: a live send needs its own authorised test.**
+
+### 11.1 The proposal
+
+The agent's `olo_propose_reschedule` (`commitment_id`, `start_time`, `subject`, `body`) sends `propose_reschedule`. From one ledger read (`olo.calendar_action.reschedule_proposal`), the executor records two requests, or neither:
+- **the move** (`calendar.move_event`), exactly as `propose_move` builds it (§10.1), naming its reply in `confirmation`;
+- **the reply** (`gmail.send_reply`), with a draft reply's fields and checks (§9.7: recipient, the request's own email thread, sender, mailbox, subject). It names its move in `after`, the request it answers (`answers`: the request's source document; `asked`: its date), and the slot the ledger must show afterwards (`slot`: the move's `to`). A reply that would start a new thread is refused: a confirmation goes only in the customer's thread.
+
+Each half gets the same conflict and supersede rules as a single request of its operation (§9.4 rule 6). A replaced move takes its unapproved reply with it.
+
+### 11.2 One decision
+
+`status` of the move shows both halves. `olo-operator inspect` shows `RESCHEDULE — MOVE THE CALENDAR EVENT, THEN SEND THE REPLY BELOW`: the move, then the reply verbatim, with a note that it is sent only once the move is made and the ledger shows it. The approval names `approval_hash` = SHA-256 of `<move hash>:<reply hash>`. `olo-operator` recomputes both action hashes and the pair hash before it asks for a decision.
+
+`approve` on the move, with the pair hash:
+- needs an operator whose reach holds **both** grants, `calendar.move` and the new `gmail.send`;
+- checks both halves against the ledger and the conflict rules;
+- approves both, or neither. The move's approval lasts `approval_ttl_seconds`. The reply's lasts `CONFIRM_WINDOW` (2 hours), long enough for Calendar ingestion to record the move.
+
+Approving the reply alone, or the move with its own hash, is refused. There is no other approval step.
+
+### 11.3 After the approval
+
+`olo-operator approve` executes the move at once (§10.3). The reply is never sent by a client request. The executor sends it itself (`Executor.advance`, every 30 seconds between requests), only when all of these hold:
+- its move is `executed`;
+- the ledger has changed since the proposal, and `olo.calendar_action.move_confirmed` shows the change made as asked:
+  - the business's Calendar change (`completed_request`, §10.7) answered exactly the request in `answers`;
+  - the event starts at the approved `slot`;
+- the customer's verified address and the reply's thread still hold (`reply_drift`);
+- no other reply for the commitment is in flight (§9.4 rule 6);
+- the approving operator still holds `gmail.send` here.
+
+Until then it waits (`execute` answers `waiting`, without refusing it). Some outcomes refuse it for good, and nothing is sent:
+- a move that was rejected, refused, superseded or closed;
+- a ledger that shows any other change (another slot, a newer request from the customer);
+- an approval older than `CONFIRM_WINDOW`.
+
+The ledger is the authority throughout. The writer's own read-back of the event is not enough to send the reply, and neither is the agent's word.
+
+### 11.4 The send, at most once
+
+`olo.executor.gmail_send.GmailSends` (name `gmail_send`, grant `gmail.send`) is the draft writer with three more calls:
+- `messages.send` with `threadId`;
+- `messages.get` (`format=raw`);
+- `threads.get` (`format=minimal`).
+
+It makes no other call.
+
+| Outcome of `messages.send` | What is recorded |
+|---|---|
+| A message id | Read back: `SENT` (not `DRAFT`), in the customer's thread, exactly the approved recipient, subject, threading and body. Then `executed`, result `gmail:<message id>` |
+| Not processed (no connection, the credential or mailbox check failing first, 400, 401, 403, 429) | `not_created`: nothing was sent. Retried only by an operator's `execute`, while the approval stands, at most 3 times in all (§9.4 rule 7) |
+| Anything else, or no answer | `outcome_unknown`. The customer's thread is read: the one sent message there that is exactly the approved reply, and recorded for no other request, is the request's (`executed`, recovered). Otherwise `reconciliation_required`: not found is never "not sent", and nothing sends it again. An operator looks in the mailbox's Sent folder |
+
+Per approval, at most one send whose outcome is uncertain is ever made. A sent reply cannot be recalled. Once it is sent (or approved, or in flight), a draft reply for the same completed change is refused (`confirmation_exists`), so the customer is not answered twice.
+
+### 11.5 Configuration and roles
+
+- `executor.json`: `send_confirmations: true` adds the sender. It needs `draft_writer: gmail`, `gmail.source` and `calendar`; otherwise the configuration is refused. Without it, `propose_reschedule` is refused (`cannot_write`) and the agent is not offered the tool.
+- The sender uses the executor's existing `gmail.compose` credential. No new Google consent is needed.
+- Operators: `gmail.send` is a new grant. In production only the owner, who is not delegated, holds it. On a test executor `dev-operator` may hold it only if enrolled with it (§3). That would be a separately authorised change, as `calendar.move` was.
+- The agent proposes and never approves. The executor acts only on an approval recorded with both hashes.
+
+### 11.6 Tests
+
+`tests/olo/test_reschedule_executor.py`, over a real ledger with the fake Calendar and a fake Gmail that is allowed to send:
+- one approval makes the move, sends nothing until Calendar ingestion records it, then sends exactly once in the customer's thread, and never again;
+- neither half is approved alone, and one decision needs both grants;
+- a rejected move, a ledger showing another slot, or an expired window: nothing is ever sent;
+- a send whose answer is lost after Gmail had it is recovered from the thread; one lost before is `reconciliation_required` and never repeated; a definite refusal is retried only by an operator;
+- a later draft reply for the same change is refused;
+- an executor without `send_confirmations` proposes no reschedule, and the configuration rules are enforced.
+
+`tests/olo/fake_gmail.py` sends only when a test sets `allow_send`. Every other Gmail test still fails on any `/send` call.
