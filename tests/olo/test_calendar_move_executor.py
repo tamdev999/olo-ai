@@ -340,6 +340,111 @@ def test_a_move_and_a_reply_for_the_same_request_are_separate_proposals(world) -
     assert again["ok"] and again["superseded"] == [reply["request_id"]], again
 
 
+# ── the reply confirming the move ────────────────────────────────────────────
+
+SUBJECT = "Re: Reschedule my December 15 appointment"
+
+
+def _reply(world: MoveWorld, body: str) -> dict:
+    return world.call(
+        {
+            "op": "propose",
+            "commitment_id": world.commitment,
+            "subject": SUBJECT,
+            "body": body,
+        },
+        AGENT,
+    )
+
+
+def _made(world: MoveWorld, p: dict, who: str) -> None:
+    assert world.approve(p, who)["ok"]
+    assert world.execute(p["request_id"])["ok"]
+
+
+def _ingested(world: MoveWorld, day: str = "2026-12-17", **slot) -> None:
+    """Calendar ingestion records the event where the business put it."""
+    world.cal.put(
+        event(
+            APPOINTMENT,
+            day,
+            updated="2026-12-06T01:26:22.681Z",
+            guests=((ALICE, "needsAction"),),
+            summary="Joe Apt",
+            **slot,
+        )
+    )
+    world.cal.run()
+
+
+def test_a_request_is_acknowledged_while_pending_and_confirmed_once_the_ledger_has_the_move(
+    world, capsys
+) -> None:
+    store.enroll(
+        world.ex.db, BIZ, "mail", PASS, uid=OPERATOR, reach=frozenset({"gmail.draft"})
+    )
+    ack = _reply(world, "We have your request; nothing is confirmed yet.")
+    assert ack["ok"], ack
+    _made(world, ack, "mail")
+    # The request's one acknowledgement is made: nothing more for the same ledger state.
+    assert _reply(world, "Confirmed: the 17th.")["code"] == "draft_exists"
+    move = world.propose()
+    _made(world, move, "ops")
+    # Calendar has moved, but the ledger has not recorded it: still the same ledger state.
+    assert _reply(world, "Confirmed: the 17th.")["code"] == "draft_exists"
+    _ingested(world)
+    confirm = _reply(world, "Confirmed: Thursday the 17th at 3pm.")
+    assert confirm["ok"], confirm
+    assert (
+        confirm["action"]["reply"] == ack["action"]["reply"]
+    )  # the request's own thread
+    assert confirm["action"]["recipient"] == ack["action"]["recipient"]
+    assert [d["request_id"] for d in confirm["earlier_drafts"]] == [ack["request_id"]]
+    operator.show(world.call({"op": "status", "request_id": confirm["request_id"]}))
+    assert (
+        "Reschedule  DONE: the customer asked for 2026-12-17" in capsys.readouterr().out
+    )
+    _made(world, confirm, "mail")
+    assert _reply(world, "Confirmed again.")["code"] == "draft_exists"
+
+
+@pytest.mark.parametrize(
+    "asked, day, slot, why",
+    [
+        (ASKED, "2026-12-16", {}, "not the 2026-12-17 the customer asked for"),
+        (
+            "I have an appointment with you on Tuesday, December 15, 2026 at 3:00 PM. Could "
+            "we move it to Thursday, December 17, 2026 at 4:30 PM instead?",
+            "2026-12-17",
+            {},
+            "not the 16:30 the customer asked for",
+        ),
+        (
+            ASKED,
+            "2026-12-17",
+            {
+                "start": {"dateTime": "2026-12-17T09:00:00-05:00", "timeZone": ZONE},
+                "end": {"dateTime": "2026-12-17T10:00:00-05:00", "timeZone": ZONE},
+            },
+            None,  # the email gave the date alone: the time is the business's to choose
+        ),
+    ],
+)
+def test_a_confirmation_needs_the_ledger_to_hold_the_slot_the_customer_asked_for(
+    tmp_path, asked, day, slot, why
+) -> None:
+    with calendar(tmp_path) as cal, FakeCalendarServer(OWNER) as gcal:
+        world = MoveWorld(cal, gcal, tmp_path, asked=asked)
+        _ingested(world, day, **slot)
+        confirm = _reply(world, "Confirmed.")
+        if why is None:
+            assert confirm["ok"], confirm
+        else:
+            assert confirm["code"] == "ledger_refused" and why in confirm["error"], (
+                confirm
+            )
+
+
 def test_an_executor_without_the_calendar_writer_refuses_moves(world) -> None:
     world.configure(writer=False)
     refused = world.propose()

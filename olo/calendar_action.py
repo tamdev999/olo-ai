@@ -85,21 +85,21 @@ def _problem(payload: dict[str, Any]) -> str:
     return ""
 
 
-def _emailed(
-    conn: sqlite3.Connection, commitment_id: str, state: dict[str, Any]
+def emailed_times(
+    conn: sqlite3.Connection, commitment_id: str, source_doc_id: str, day: str
 ) -> frozenset[Optional[time]]:
-    """The times the pending request's own email states with the requested date."""
+    """The times a request's own email (the version from *source_doc_id*) states with *day*."""
     row = conn.execute(
         "SELECT r.source, r.signal_id FROM signal_resolution r"
         "  JOIN commitment_versions v ON v.commitment_id = r.commitment_id"
         "   AND v.version = r.commitment_version"
         " WHERE v.commitment_id=? AND v.source_doc_id=? AND r.commitment_outcome='applied'",
-        (commitment_id, state["pending_source_doc_id"]),
+        (commitment_id, source_doc_id),
     ).fetchone()
     if row is None:
         return frozenset()
     prepared = load_prepared_signal(conn, row[0], row[1])
-    return stated_times(prepared, state["pending_proposed_date"])
+    return stated_times(prepared, day)
 
 
 def _asked(start_time: str, emailed: frozenset[Optional[time]]) -> Optional[time]:
@@ -186,7 +186,12 @@ def move_proposal(
     emailed = (
         frozenset()
         if state.get("pending_proposed_start")
-        else _emailed(conn, commitment_id, state)
+        else emailed_times(
+            conn,
+            commitment_id,
+            state["pending_source_doc_id"],
+            state["pending_proposed_date"],
+        )
     )
     starts = _new_start(state, _asked(start_time, emailed), begins, zone)
     if starts == begins:

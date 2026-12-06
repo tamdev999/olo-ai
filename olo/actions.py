@@ -6,8 +6,8 @@ executor (``olo.executor``) over its business socket; the socket's path is
 recorded in ``<olo home>/executor.json`` by ``hermes olo actions connect``.
 Nothing here holds a credential, decides or writes a draft.
 
-* ``propose``: a reply to a pending customer reschedule, naming only the
-  commitment and the text.  The executor reads the recipient, customer,
+* ``propose``: a reply to a pending customer reschedule, or confirming one the
+  ledger shows carried out, naming only the commitment and the text.  The executor reads the recipient, customer,
   thread and ledger fingerprint from the ledger itself; a newer proposal for
   the same commitment supersedes one not yet approved.
 * ``propose_move``: moving the commitment's Calendar event to the slot its

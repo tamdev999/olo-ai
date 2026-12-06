@@ -16,12 +16,21 @@ agent can write: no ledger fact an action depends on comes from a client.
   the commitment and the business has not answered (a calendar move awaiting
   re-acceptance, or a customer's ``request_change`` newer than the last
   confirmed version).
+* ``completed_request`` — the other thing a reply may answer: the customer's
+  request that the ledger's latest confirmed version carried out (the
+  business's change of the Calendar event, as Calendar ingestion recorded
+  it, to the date and time the customer asked for, with no other
+  confirmation between).  A request is answered at most twice: an
+  acknowledgement while it is pending, and a confirmation once the ledger
+  shows the change made.  Both go through the same recipient, threading
+  and provenance checks, and the executor's one-draft-per-ledger-state
+  rule; neither rests on a client's word.
 * ``draft_proposal`` — the action's fields: business, verified customer,
   commitment, basis, the customer's one verified email address, subject,
   body and ``reply`` (``reply_target``).
 * ``reply_target`` — what the draft answers (independent audit G4): the
-  customer message that made the *pending* request, never the confirmed
-  version's thread.  A request that came by Gmail is answered in its Gmail
+  customer message that made the *pending* request (or, for a
+  confirmation, the completed one), never the confirmed version's thread.  A request that came by Gmail is answered in its Gmail
   thread, with ``In-Reply-To``/``References`` from that message's own
   headers as ingestion stored them, or refused: it must have come from the
   executor's configured business ``Mailbox`` (its ingestion source), its
@@ -44,20 +53,29 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 from olo.executor.protocol import (
     GMAIL_ID,
     MAX_REFERENCES,
     canonical_json,
+    instant,
     is_msg_id,
 )
-from olo.ledger import STATUS_RESCHEDULE_PENDING, STATUS_SCHEDULED, get_current_state
+from olo.ledger import (
+    PROVIDER_SOURCE_KINDS,
+    STATUS_RESCHEDULE_PENDING,
+    STATUS_SCHEDULED,
+    get_current_state,
+    utc_instant,
+)
 
 __all__ = [
     "DraftRefused",
     "Mailbox",
     "business_id",
+    "completed_request",
     "customer_email",
     "draft_proposal",
     "ledger_basis",
@@ -68,6 +86,7 @@ __all__ = [
 ]
 
 _GMAIL_DOC = "gmail:"
+_EPOCH = datetime.min.replace(tzinfo=UTC)
 _REPLY_PREFIX = re.compile(r"^\s*((re|fwd?|aw|sv)\s*:\s*)+", re.IGNORECASE)
 
 
@@ -140,8 +159,27 @@ def ledger_context(conn: sqlite3.Connection, commitment_id: str) -> dict[str, An
         "confirmed_version": state["version"],
         "latest_version": _latest_version(conn, commitment_id),
         "pending_reschedule": pending_reschedule(state),
+        "completed": _completed_view(conn, state),
         "basis": ledger_basis(conn, commitment_id),
         "recipient": recipient,
+    }
+
+
+def _completed_view(
+    conn: sqlite3.Connection, state: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """The request the latest confirmed version carried out, as the operator is shown it."""
+    try:
+        done = completed_request(conn, state)
+    except DraftRefused:
+        return None
+    if done is None:
+        return None
+    return {
+        "requested": done["proposed_date"],
+        "asked_at": done["occurred_at"],
+        "version": state["version"],
+        "made_at": state["occurred_at"],
     }
 
 
@@ -206,6 +244,89 @@ def _pending_version(
     )
 
 
+def completed_request(
+    conn: sqlite3.Connection, state: dict[str, Any]
+) -> Optional[sqlite3.Row]:
+    """The customer's request that the ledger's latest confirmed version carried out, or None.
+
+    That is: the latest confirmed version is the business's change of the Calendar event, as
+    ingested from Calendar; the customer's latest request was made after the confirmed version
+    before it (so it was pending, and nothing else answered it); and the event is now on the
+    date it asked for, at the time it gave (the ledger's, or the one its email wrote with the
+    date).  A change that does not match the request raises DraftRefused: what the business
+    did is not what the customer asked for, and a confirmation would say otherwise."""
+    if not (
+        state.get("status") == STATUS_SCHEDULED
+        and state.get("pending_action") is None
+        and state.get("actor_role") == "business"
+        and state.get("action") == "confirm_change"
+        and state.get("source_kind") in PROVIDER_SOURCE_KINDS
+    ):
+        return None
+    rows = (
+        _rows(conn)
+        .execute(
+            "SELECT version, actor_role, action, proposed_date, proposed_start, is_confirmed,"
+            " thread_id, source_doc_id, source_kind, occurred_at FROM commitment_versions"
+            " WHERE commitment_id=?",
+            (state["id"],),
+        )
+        .fetchall()
+    )
+    rows.sort(key=lambda r: (utc_instant(r["occurred_at"]) or _EPOCH, r["version"]))
+    at = next(i for i, r in enumerate(rows) if r["version"] == state["version"])
+    asked = next(
+        (i for i in range(at - 1, -1, -1) if not rows[i]["is_confirmed"]), None
+    )
+    if asked is None:
+        return None
+    request = rows[asked]
+    if (request["actor_role"], request["action"]) != ("customer", "request_change"):
+        return None
+    if any(r["is_confirmed"] for r in rows[asked + 1 : at]):
+        return None  # another confirmed change came after the request: that one answered it
+    if request["proposed_date"] != state["scheduled_date"]:
+        raise DraftRefused(
+            f"the business moved the event to {state['scheduled_date']}, not the"
+            f" {request['proposed_date']} the customer asked for: answer them in Gmail yourself"
+        )
+    _same_time(conn, state, request)
+    return request
+
+
+def _same_time(
+    conn: sqlite3.Connection, state: dict[str, Any], request: sqlite3.Row
+) -> None:
+    """The event's new start is at the time the customer's request gave, if it gave one."""
+    from olo.calendar_action import emailed_times
+
+    now = instant(state.get("scheduled_start"))
+    asked = instant(request["proposed_start"])
+    if asked is not None:
+        if now != asked:
+            raise DraftRefused(
+                f"the business moved the event to {state.get('scheduled_start')}, not the"
+                f" {request['proposed_start']} the customer asked for"
+            )
+        return
+    said = emailed_times(
+        conn, state["id"], request["source_doc_id"], request["proposed_date"]
+    )
+    if not said:
+        return  # the request gave the date alone
+    if None in said or len(said) > 1:
+        raise DraftRefused(
+            "the customer's email gives no single definite time for that date, so the new"
+            " slot cannot be checked against it: answer them in Gmail yourself"
+        )
+    (want,) = said
+    if now is None or now.timetz().replace(tzinfo=None) != want:
+        raise DraftRefused(
+            f"the business moved the event to {state.get('scheduled_start')}, not the"
+            f" {want:%H:%M} the customer asked for in their email"
+        )
+
+
 def reply_target(
     conn: sqlite3.Connection,
     state: dict[str, Any],
@@ -214,8 +335,9 @@ def reply_target(
     subject: str,
     mailbox: Optional[Mailbox],
 ) -> dict[str, Any]:
-    """The ``reply`` of a draft to *state*'s pending reschedule (see the module docstring), or
-    DraftRefused, which says why no safe reply can be built."""
+    """The ``reply`` of a draft to *state*'s pending reschedule, or to the request the ledger's
+    latest version carried out (``completed_request``); see the module docstring.  DraftRefused
+    says why no safe reply can be built."""
     email_request = (
         state.get("pending_actor_role") == "customer"
         and state.get("pending_action") == "request_change"
@@ -225,26 +347,41 @@ def reply_target(
         version = _pending_version(conn, state)
         if version is None:
             raise DraftRefused("the customer's request has no ledger version")
-        doc, thread = version["source_doc_id"], version["thread_id"] or ""
-        if doc.startswith(_GMAIL_DOC):
-            return _gmail_reply(
-                conn, state, doc[len(_GMAIL_DOC) :], thread, recipient, subject, mailbox
-            )
-        if GMAIL_ID.fullmatch(thread):
-            raise DraftRefused(
-                f"the customer's request names Gmail thread {thread}, but the ledger holds no"
-                " Gmail message for it: a reply cannot be put in that thread"
-            )
-        return _new_thread(
-            f"the customer's request ({version['source_kind']}) did not come through the"
-            " business's Gmail: the reply starts a new conversation"
-        )
+        return _answer(conn, state, version, recipient, subject, mailbox)
     if state.get("revision_date"):
         return _new_thread(
             "the customer moved the calendar event; there is no email to answer, so the"
             " reply starts a new conversation"
         )
+    done = completed_request(conn, state)
+    if done is not None:
+        return _answer(conn, state, done, recipient, subject, mailbox)
     raise DraftRefused("there is no customer request to answer")
+
+
+def _answer(
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    version: sqlite3.Row,
+    recipient: str,
+    subject: str,
+    mailbox: Optional[Mailbox],
+) -> dict[str, Any]:
+    """The reply to the customer's request recorded as *version*."""
+    doc, thread = version["source_doc_id"], version["thread_id"] or ""
+    if doc.startswith(_GMAIL_DOC):
+        return _gmail_reply(
+            conn, state, doc[len(_GMAIL_DOC) :], thread, recipient, subject, mailbox
+        )
+    if GMAIL_ID.fullmatch(thread):
+        raise DraftRefused(
+            f"the customer's request names Gmail thread {thread}, but the ledger holds no"
+            " Gmail message for it: a reply cannot be put in that thread"
+        )
+    return _new_thread(
+        f"the customer's request ({version['source_kind']}) did not come through the"
+        " business's Gmail: the reply starts a new conversation"
+    )
 
 
 def _gmail_source(conn: sqlite3.Connection, message_id: str) -> sqlite3.Row:
@@ -424,10 +561,10 @@ def draft_proposal(
     state = get_current_state(conn, commitment_id)
     if state is None:
         raise DraftRefused(f"no commitment {commitment_id}")
-    if not pending_reschedule(state):
+    if not pending_reschedule(state) and completed_request(conn, state) is None:
         raise DraftRefused(
-            f"commitment {commitment_id} has no pending customer reschedule "
-            f"(status {state.get('status')})"
+            f"commitment {commitment_id} has no pending customer reschedule, and its latest"
+            f" change is not one a customer asked for (status {state.get('status')})"
         )
     recipient = customer_email(conn, state["contact_id"])
     reply = reply_target(

@@ -65,9 +65,11 @@ PROPOSE_SCHEMA = {
         "Propose a reply to a customer who asked to reschedule a commitment, for the business's "
         "operator to review. Nothing is sent and nothing is created now: only if the operator "
         "approves this exact text is an unsent draft created. The recipient is the customer's "
-        "verified address from the ledger. Only a commitment with a pending customer reschedule "
-        "(see olo_customer_context) can be answered; a newer proposal for the same commitment "
-        "replaces one the operator has not approved yet."
+        "verified address from the ledger. A commitment can be answered while the customer's "
+        "reschedule is pending (an acknowledgement: nothing is confirmed yet), and once more "
+        "after the business has moved the Calendar event to the slot they asked for and the "
+        "ledger shows it (a confirmation; see olo_customer_context). A newer proposal for the "
+        "same commitment replaces one the operator has not approved yet."
     ),
     "parameters": {
         "type": "object",

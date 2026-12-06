@@ -200,6 +200,13 @@ def _show_context(rv: dict[str, Any]) -> None:
             f"Reschedule  {ctx['requested_by']} asked to move {move}"
             f"  (asked {ctx['requested_at'] or '-'}; status {ctx['status']})"
         )
+    elif ctx.get("completed"):
+        done = ctx["completed"]
+        _say(
+            f"Reschedule  DONE: the customer asked for {done['requested']}"
+            f" (asked {done['asked_at']}); the business moved it in Calendar,"
+            f" ledger version {done['version']} ({done['made_at']}); status {ctx['status']}"
+        )
     else:
         _say(f"Reschedule  NONE PENDING NOW (status {ctx['status']})")
     current = (
