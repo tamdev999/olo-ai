@@ -3,12 +3,14 @@
 Development only, on the ``accept`` test executor (EXTRACTION_ACTIVATION.md §7.8, §7.11).
 ``dev_operator_approve.sh`` runs this as root-installed code under ``olo-dev-op``,
 the OS user ``dev-operator`` is enrolled for (``enroll ... --os-auth --delegated
---may=gmail.draft --may=calendar.move``), after checking that the executor is
-configured as a test executor.  With the Gmail writer a draft is created in the
-business's mailbox and never sent; with the Calendar writer an event is moved and
-no one is emailed.  The executor refuses either unless dev-operator holds its grant
-(``gmail.draft``, ``calendar.move``) there, which a delegated operator does on a
-test executor only.
+--may=gmail.draft --may=calendar.move --may=gmail.send``), after checking that the
+executor is configured as a test executor.  With the Gmail writer a draft is created
+in the business's mailbox and never sent; with the Calendar writer an event is moved
+and no one is emailed; a reschedule (ACTION_BOUNDARY.md §11) is approved in one
+decision over both halves, the move is made, and the executor itself sends the
+confirming reply once the ledger shows the move.  The executor refuses each unless
+dev-operator holds its grant (``gmail.draft``, ``calendar.move``, ``gmail.send``)
+there, which a delegated operator does on a test executor only.
 
 It is an operator client like ``olo-operator`` and uses its code, from the
 executor's root-owned release.  The executor decides as it does for any
@@ -59,11 +61,16 @@ def main(argv: list[str]) -> int:
         approved = session.call({
             "op": "approve",
             "request_id": request_id,
-            "action_hash": reviewed["action_hash"],
+            "action_hash": reviewed.get("approval_hash") or reviewed["action_hash"],
             "operator": OPERATOR,
             "passphrase": "",
         })
         print(f"\nApproved by {OPERATOR}; the approval expires {approved['expires_at']}.")
+        if approved.get("confirmation"):
+            print(
+                f"The reply {approved['confirmation']} is sent by the executor once the move"
+                f" is made and the ledger shows it, until {approved['confirmation_expires_at']}."
+            )
         done = session.call({"op": "execute", "request_id": request_id})
     except Refused as exc:
         print(f"dev-operator: {exc.code.upper().replace('_', ' ')}: {exc}", file=sys.stderr)
