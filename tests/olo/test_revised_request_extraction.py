@@ -7,8 +7,8 @@ Friday, December 18, 2026 at 10:00 AM?"*.  The model answered correctly (prior
 December 15, proposed December 18), but the verifier counted December 17 as a
 competing date and refused the request.
 
-A date the author sets aside ("instead of", "rather than") is the date being
-replaced, not a competitor; it is never the new date.  Any other date in the
+A date the author sets aside ("instead of", "rather than", "no longer works",
+"from X to" the new date) is the date being replaced, not a competitor; it is never the new date.  Any other date in the
 sentence, an alternative or a range is still refused.
 """
 
@@ -61,6 +61,9 @@ def _state(biz) -> tuple:
         REVISION,
         "Rather than the December 17 date, could we move it to Friday, December 18, 2026 at 10:00 AM?",
         "Instead of Thursday, December 17, could we move it to Friday, December 18, 2026?",
+        "Could we move it from December 17 to Friday, December 18, 2026 at 10:00 AM?",
+        "December 17 no longer works for me, could we do Friday, December 18, 2026 at 10:00 AM?",
+        "Thursday, December 17 doesn't work after all, could we do Friday, December 18, 2026?",
     ],
 )
 def test_a_customer_revising_their_pending_request_replaces_it(biz, revision) -> None:
@@ -118,6 +121,28 @@ def test_a_customer_revising_their_pending_request_replaces_it(biz, revision) ->
                 proposed="2026-12-18",
             ),
             "compete",
+        ),
+        # "From X to Y" sets X aside only when Y is the new date, not in a range.
+        (
+            f"Hi, {CURRENT} I am away from December 17 to December 19, could we move it to "
+            "Friday, December 18, 2026? Thanks, Joe",
+            request(
+                f"{CURRENT} I am away from December 17 to December 19, could we move it to "
+                "Friday, December 18, 2026?",
+                proposed="2026-12-18",
+            ),
+            "compete",
+        ),
+        # The model takes the date the customer says no longer works for the new one.
+        (
+            f"Hi, {CURRENT} Friday, December 18, 2026 no longer works, could we keep "
+            "December 17? Thanks, Joe",
+            request(
+                f"{CURRENT} Friday, December 18, 2026 no longer works, could we keep "
+                "December 17?",
+                proposed="2026-12-18",
+            ),
+            "sets aside",
         ),
     ],
 )

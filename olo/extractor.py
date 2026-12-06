@@ -749,8 +749,9 @@ def stated_times(prepared: PreparedSignal, iso: str) -> frozenset[Optional[time]
     """
     text = prepared.authored_text
     found: set[Optional[time]] = set()
-    for mention in _date_mentions(text):
-        if not _grounds(mention, iso, _reference_date(prepared)) or _set_aside(text, mention):
+    mentions = _date_mentions(text)
+    for i, mention in enumerate(mentions):
+        if not _grounds(mention, iso, _reference_date(prepared)) or _set_aside(text, mentions, i):
             continue
         after = _TIME_AFTER.match(text, mention.end)
         if after is not None:
@@ -798,16 +799,39 @@ _NEW_DATE_FIELDS: dict[str, tuple[str, ...]] = {
     "request_change": ("proposed_date",),
     "confirm_change": ("confirmed_date",),
 }
-_SET_ASIDE = re.compile(
-    r"\b(?:instead\s+of|rather\s+than)\s+"
-    r"(?:the\s+|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?$",
+_LEAD = r"(?:the\s+|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?"
+_SET_ASIDE = re.compile(r"\b(?:instead\s+of|rather\s+than)\s+" + _LEAD + "$", re.IGNORECASE)
+#: "December 17 no longer works", "December 17 doesn't work", "is no longer possible".
+_DECLINED = re.compile(
+    r",?\s+(?:is\s+)?(?:no\s+longer|won['’]t|can['’]t|cannot"
+    r"|(?:does|do|will|would|can|is)\s*(?:not|n['’]t))"
+    r"\s+(?:works?|suits?|be\s+possible|possible)\b",
     re.IGNORECASE,
 )
+#: "from December 17 to Friday, December 18", when the date after "to" is the new one.
+_FROM = re.compile(r"\bfrom\s+" + _LEAD + "$", re.IGNORECASE)
+_TO = re.compile(r",?\s+to\s+" + _LEAD, re.IGNORECASE)
 
 
-def _set_aside(text: str, mention: _DateMention) -> bool:
-    """True when *text* introduces *mention* as the date it replaces."""
-    return bool(_SET_ASIDE.search(text[max(0, mention.start - 30):mention.start]))
+def _set_aside(
+    text: str,
+    mentions: list[_DateMention],
+    i: int,
+    is_new: Callable[[_DateMention], bool] = lambda _: False,
+) -> bool:
+    """True when *text* gives ``mentions[i]`` as the date it replaces: "instead of X",
+    "rather than X", "X no longer works", or "from X to Y" where Y *is_new*."""
+    mention = mentions[i]
+    before = text[max(0, mention.start - 30):mention.start]
+    if _SET_ASIDE.search(before) or _DECLINED.match(text, mention.end):
+        return True
+    after = mentions[i + 1] if i + 1 < len(mentions) else None
+    return bool(
+        after is not None
+        and _FROM.search(before)
+        and _TO.fullmatch(text, mention.end, after.start)
+        and is_new(after)
+    )
 
 
 def _date_evidence_error(
@@ -826,8 +850,9 @@ def _date_evidence_error(
       and Y") — an alternative is never resolved by picking one;
     * no unexplained date competes with the extraction: none for commit /
       reaffirm, at most one (the superseded date) for superseding actions;
-      for a change, a date the author sets aside ("instead of X") does not
-      compete, and the new date is never one set aside.
+      for a change, a date the author sets aside ("instead of X", "X no
+      longer works", "from X to <the new date>") does not compete, and the
+      new date is never one set aside.
     """
     extracted = {v for v in dates.values() if v is not None}
     passage_mentions = _date_mentions(passage)
@@ -845,7 +870,13 @@ def _date_evidence_error(
             return "source gives a date range; no single date is definite"
 
     new_fields = _NEW_DATE_FIELDS.get(action, ())
-    set_aside = [m for m in ctx_mentions if new_fields and _set_aside(context, m)]
+    new_values = [v for f in new_fields if (v := dates.get(f)) is not None]
+
+    def is_new(mention: _DateMention) -> bool:
+        return any(_grounds(mention, v, reference) for v in new_values)
+
+    set_aside = [m for i, m in enumerate(ctx_mentions)
+                 if new_fields and _set_aside(context, ctx_mentions, i, is_new)]
     for field in new_fields:
         value = dates.get(field)
         if value is not None and any(_grounds(m, value, reference) for m in set_aside):
