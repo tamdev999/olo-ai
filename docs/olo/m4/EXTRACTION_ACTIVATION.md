@@ -768,6 +768,26 @@ After the move (§7.14), the business agent was asked to propose a reply confirm
 - **What blocks it.** `draft_proposal` requires a pending customer reschedule (ACTION_BOUNDARY §9.7). The move resolved that request, so no reply can be proposed once it is made. The duplicate rule (ACTION_BOUNDARY §9.4) would not have blocked it: the ledger moved, so the earlier draft at basis `951baab1…` is shown but does not block. At that earlier basis, before the move, the acknowledgement had already taken the request's one reply (`draft_exists`). Under the current rules, therefore, a reschedule that has been acknowledged and then moved can never be confirmed by a draft.
 - **Unchanged.** No request was opened (the queue held 0), the outbox still holds 1 file, the ledger's commitments, versions and resolutions are equal before and after, and nothing was sent.
 
+### 7.16 The confirming reply after the move, created as a draft, 2026-12-06 07:47 UTC
+
+Commit `30c9ea9e47` lets a reply confirm a customer's request once the ledger shows the business made it (`completed_request`, ACTION_BOUNDARY §10.7). It was deployed to accept at 07:44 UTC. The deploy left the configuration, credentials, modes, outbox, ledger and executor requests unchanged, with 0 requests open. The run used the same appointment, thread and ledger as §7.15.
+
+- **The agent.** It was asked to propose a reply confirming the move to Friday, December 18, 2026, 10:00-11:00 AM New York time. It read the customer's context and proposed the reply. The executor first refused its own subject ("a reply in the customer's thread keeps its subject"). The agent then proposed the thread's subject, "Re: Move my December 15 appointment", and the executor opened `req_fa9b044a…`. The agent's summary called it "a confirmation reply, not an acknowledgement", based on ledger version 4.
+- **The gate.** `olo-operator inspect` showed "Reschedule DONE". The customer asked for 2026-12-18 at 10:37:29Z on 12-05; the business moved it in Calendar, which is ledger version 4 (01:26:22.681Z on 12-06). The commitment is scheduled, and the ledger is unchanged since the proposal. Both earlier drafts (the local `req_ab371b60…` and Gmail `req_0b68d981…`, the acknowledgement) were listed as made for an earlier ledger state. Neither blocks, because the ledger has moved since. Recipient, thread and parent are the acknowledgement's, taken from the request's own email.
+- **The approval.** `dev-operator` reviewed and approved hash `70b0d9cb…`. The executor recorded these events: approved by dev-operator, claimed, dispatched, `draft_created gmail:r7358609078635615619`, executed. A second approval exited 1 and added no event (6 for the request, 44 in all).
+- **The draft, as Gmail returns it.**
+  - Raw `drafts.get` shows thread `1a245c7efbceebed`, labels `DRAFT` only, and To the customer alone (no Cc or Bcc).
+  - In-Reply-To and References are the customer's message, the same parent as the acknowledgement.
+  - The subject is "Re: Move my December 15 appointment", and the body is the approved text.
+  - The writer's own check by draft id gives `valid`.
+  - The mailbox listing went from 1 draft to 2, with exactly that one added and none removed.
+- **Unchanged.**
+  - Nothing was sent: there are still 9 `email.sent` signals, and the last is 11-27.
+  - The ledger's commitments, versions and resolutions are equal before and after.
+  - The event has the same 2 Calendar signals, the last at 01:26:22.681Z.
+  - Order 4471's two candidates are still `unresolved`/`rejected`.
+  - The outbox still holds 1 file.
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.

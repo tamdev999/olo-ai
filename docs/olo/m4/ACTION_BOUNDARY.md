@@ -606,7 +606,7 @@ The batch-7 closure review: Neon's `reverify_batch7.py` was run unchanged on Lin
 
 The second external action. When the business accepts a customer's pending reschedule, the executor moves the Calendar event that holds the commitment to the slot the customer asked for. Nothing is moved until an operator approves exactly that move.
 
-**Status, 2026-12-06:** steps 1–6 of §10.5 are done. On the accept test executor, the owner consented to `calendar.events` and let `dev-operator` approve moves there (never in production). The first live move, from the agent's proposal to the ledger's new version, is recorded in EXTRACTION_ACTIVATION.md §7.14.
+**Status, 2026-12-06:** steps 1–6 of §10.5 are done. On the accept test executor, the owner consented to `calendar.events` and let `dev-operator` approve moves there (never in production). The first live move, from the agent's proposal to the ledger's new version, is recorded in EXTRACTION_ACTIVATION.md §7.14. The reply confirming it (§10.7) became a Gmail draft in the customer's thread, approved by dev-operator and not sent (EXTRACTION_ACTIVATION.md §7.16).
 
 ### 10.1 The action
 
