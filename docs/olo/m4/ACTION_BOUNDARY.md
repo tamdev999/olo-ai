@@ -782,3 +782,75 @@ Per approval, at most one send whose outcome is uncertain is ever made. A sent r
 - an executor without `send_confirmations` proposes no reschedule, and the configuration rules are enforced.
 
 `tests/olo/fake_gmail.py` sends only when a test sets `allow_send`. Every other Gmail test still fails on any `/send` call.
+
+## 12. The business agent, started on a customer's new request
+
+Until now a person started each agent turn (`hermes chat -q` as the agent). `olo.agent_trigger` starts it when ingestion records a customer's new request. It adds no service: it is a no-agent Hermes cron job in the business agent's own profile, ticked by the same scheduler unit the ledger owner uses (`install.scheduler_units(<install>, <agent user>, <agent home>)`), and the turn is the real agent's, `hermes chat -q` in that profile, with its own restricted tools.
+
+### 12.1 What starts a turn
+
+Each run reads the ledger, read-only, for what customers asked since the trigger was enabled (`setup` records the moment; earlier requests are never started):
+
+| Found | Route |
+|---|---|
+| A customer's email the ledger recorded as a pending `request_change` or `cancel`, still the commitment's pending request, on a scheduled commitment, naming a date when it is a change, recorded on this one commitment, with no action on the commitment past the operator's approval | **agent**: one turn |
+| The same, but no longer the pending request (replaced by a later one, or settled) | **skipped** |
+| Any other such request: no date, several commitments, a commitment not scheduled, an approved or claimed action (or one awaiting reconciliation) on it | **review** |
+| A customer's email Olo recorded nothing from (extraction `rejected`, `ledger_unresolved`, `ledger_invalid`) | **review** |
+
+Model and content errors are not routed: the extraction stage retries them, and a request it then records is considered then. A request routed to review starts no turn; it waits for a person in `hermes olo agent-trigger status`, and the run that routes it exits 1, so Hermes records the job as failed (as ingestion does when items need an operator).
+
+### 12.2 One turn per request
+
+- The claim (a `triggers` row in state `running`) and its `started` event are committed in one transaction before the turn starts. A request with a row is never considered again, and a SQLite trigger refuses any change back to `running`, so no run, restart or concurrent run starts a second turn for it.
+- A run that finds a `running` row whose run is gone, or older than `turn_seconds` plus twice the grace, settles it `interrupted`, with any proposals the executor received for the commitment since it started. It is never started again.
+- The scheduler adds its own guards: the tick lock per home, and a oneshot unit that does not start while a tick is running.
+
+### 12.3 The turn
+
+- The prompt names ids only: the customer, the commitment and the message. The agent reads the request through `olo_customer_context`, where the customer's words are labelled as data, and can only propose, through the executor's business socket. The trigger holds no operator credential, writes nothing to the ledger, and never approves, executes, sends or touches Calendar.
+- Bounds, each with a fixed ceiling (`Settings`): `--max-turns` (default 6, at most 12) tool-calling iterations, `--run-budget` and a group kill at `turn_seconds` (default 300) plus a 60 s grace, `runs_per_tick` (1) turns per run and `runs_per_day` (12) in any 24 hours, counted from the `started` events. A request over a bound waits, unrecorded, for a later run.
+- Before any turn, the run refuses a profile that owns the ledger, has no linked ledger or no connected executor, or whose agent restriction is not in force (`olo.agent_profile.violations()`).
+
+### 12.4 What a turn leaves
+
+From the turn's `stream-json` events, checked against the executor's open requests:
+
+| State | When | Waits for a person |
+|---|---|---|
+| `proposed` | The agent proposed for this commitment. The proposals are already in the operator's queue (`olo-operator pending`) | No: the operator decides there |
+| `no_proposal` | It proposed nothing, or the executor refused its proposal | Yes |
+| `failed` | The turn ended with an error, was killed at its time limit, or could not start | Yes |
+| `review` | It proposed for another commitment, or named a request the executor does not hold open | Yes |
+| `interrupted` | §12.2 | Yes |
+
+Audit, all private to the agent's OS user:
+- `olo/agent_trigger.db`: `triggers` holds one row per request (outcome, session id, exit code, tokens, request ids); `trigger_events` is append-only, and a row there is never removed.
+- `olo/agent_turns/` keeps each turn's event stream and stderr.
+- The Hermes session id ties the turn to its transcript.
+
+### 12.5 Commands
+
+As the agent's OS user, through the install's `bin/hermes`, so the job pins the install's interpreter:
+
+| Command | Does |
+|---|---|
+| `hermes olo agent-trigger setup [--every 2m] [--max-turns N] [--runs-per-tick N] [--runs-per-day N] [--turn-seconds N]` | Enables the trigger from now (an earlier start is kept), writes the shim, and creates or updates the `olo-agent-trigger` no-agent job |
+| `hermes olo agent-trigger plan [--since ISO]` | How each request not yet considered would be routed. Records nothing, starts nothing |
+| `hermes olo agent-trigger run` | One run now, as the job runs it |
+| `hermes olo agent-trigger status` | The requests considered, newest first, and what came of them |
+
+Then, as root, install and enable the agent's scheduler units: `install.scheduler_units(<install>, "<agent user>", <agent home>)` (`olo-cron-<agent user>.timer`).
+
+### 12.6 Tests
+
+`tests/olo/test_agent_trigger.py` runs over a real ledger and a real executor in process. Only the agent's turn is replaced, by the real tools' effect, reported through Hermes's own `StreamJsonEmitter`. It checks:
+- one turn per new request, its proposal in the operator's queue, and a prompt that names ids only;
+- no second turn across runs, restarts, concurrent runs or a crash mid-turn;
+- requests from before enabling are never started; a replaced request is skipped;
+- an undated change, a rejected extraction and an approved action in flight each go to review;
+- every turn outcome is classified, and none starts again;
+- the daily bound, the settings' ceilings, and the append-only audit hold;
+- the argv parses with Hermes's own `chat` parser;
+- a turn past its time is killed with its process group;
+- `setup` installs one no-agent job, idempotently, and refuses the ledger owner's profile.

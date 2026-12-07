@@ -1278,6 +1278,9 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     # the operator-approved draft (M4 batch 3)
     from olo.hermes_plugin.cli_actions import register as _register_actions
     _register_actions(subs)
+    # the business agent started on a customer's new request (M4, ACTION_BOUNDARY §12)
+    from olo.hermes_plugin.cli_trigger import register as _register_trigger
+    _register_trigger(subs)
 
 
 def handler(args: argparse.Namespace) -> None:
@@ -1302,9 +1305,12 @@ def handler(args: argparse.Namespace) -> None:
         print("usage: hermes olo actions {connect,pending,status}",
               file=sys.stderr)
         sys.exit(1)
+    if func is None and getattr(args, "olo_cmd", None) == "agent-trigger":
+        print("usage: hermes olo agent-trigger {setup,run,plan,status}", file=sys.stderr)
+        sys.exit(1)
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
-              "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions}",
+              "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions,agent-trigger}",
               file=sys.stderr)
         sys.exit(1)
     func(args)
