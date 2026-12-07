@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from olo import agent_context
 from olo.calendar_commitments import event_key
 from olo import recurrence
 from olo.recurrence import read_series
@@ -56,13 +57,26 @@ def _two_series(cal, rule: str) -> tuple[str, str]:
     return bad, good
 
 
+DEC_1 = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+class _AtDec1(datetime):
+    """The clock the registered tool reads (``olo.agent_context``), held at DEC_1: the tool
+    takes no ``now``, and its schedule starts from the clock."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return DEC_1.astimezone(tz) if tz else DEC_1.replace(tzinfo=None)
+
+
 def test_a_malformed_count_is_reported_and_the_customers_context_still_answers(
-    tmp_path, tool_home
+    tmp_path, tool_home, monkeypatch
 ) -> None:
+    monkeypatch.setattr(agent_context, "datetime", _AtDec1)
     with calendar(tmp_path) as cal:
         cal.db = tool_home / "olo" / "olo.db"
         bad, good = _two_series(cal, "RRULE:FREQ=WEEKLY;COUNT=abc")
-        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
+        b = brief(cal, now=DEC_1, days=30)
         out = call_tool({"customer": contact_of(cal), "horizon_days": 30})
 
     rec = series_entry(b, bad)["recurrence"]
