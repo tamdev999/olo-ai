@@ -76,6 +76,7 @@ Each connection's peer uid comes from the kernel (`SO_PEERCRED`). A business-soc
 | `reject ID --operator NAME --reason TEXT` | Authenticated and final. |
 | `execute ID` | Retries an approved request whose draft was not created (executor down, or the write failed). No passphrase: the executor rechecks everything, and a draft already created is checked and recorded, never written twice. |
 | `reconcile ID --operator NAME` | For a request in `reconciliation_required` or `closed_unresolved`: shows the approved action, the reason and what the writer holds now, then, with the passphrase, records only what it verifies. The approved draft, complete: `executed`. Nothing under the request in the local outbox: `refused`, and the approval does not carry over (a new proposal is needed). Nothing found at Gmail proves nothing (§9.4), so the request stays as it is, as with anything else (`UNRESOLVED`). Nothing is ever written or retried. |
+| `reconcile-sent ID --operator NAME --message MSG --thread THREAD --reason TEXT` | For a confirming reply in `reconciliation_required` or `closed_unresolved`, which the executor cannot read back: records it `executed` from what the operator saw in the mailbox's Sent folder, only for the message Gmail answered the request's own send with, in the customer's thread (§11.4). Anything else is refused. Nothing is ever sent. |
 | `close ID --operator NAME --reason TEXT` | For a request in `reconciliation_required` that cannot be settled. Authenticated, it ends the workflow as `closed_unresolved`, and its result keeps what is known (audit B2): the draft Gmail made for it, by id, not verified as the approved draft now; that no create made a draft; or that whether a draft exists is not known. It keeps the earlier result ("it was: …") and the last lookup's evidence (`gone` included), and never records that no draft exists (§9.4). |
 | `status ID` | State, outcome, the writer's evidence for a request whose outcome is open, and the executor's append-only history. For Gmail it shows the remote outcome and the last recorded lookup with its time, and never calls Gmail. It lists every other request for the commitment that made, may have made or is approved to make a draft: its state, outcome, draft id, whether it verified, and whether it was for the same ledger state. It names each whose outcome was ever unknown, even after it settled (§9.4). |
 
@@ -739,18 +740,25 @@ The ledger is the authority throughout. The writer's own read-back of the event 
 
 ### 11.4 The send, at most once
 
-`olo.executor.gmail_send.GmailSends` (name `gmail_send`, grant `gmail.send`) is the draft writer with three more calls:
-- `messages.send` with `threadId`;
-- `messages.get` (`format=raw`);
-- `threads.get` (`format=minimal`).
+`olo.executor.gmail_send.GmailSends` (name `gmail_send`, grant `gmail.send`) is the draft writer with one more call, `messages.send` with `threadId`. It makes no other call.
 
-It makes no other call.
+Its credential is the executor's `gmail.compose` grant, which may send but never read a sent message: `messages.get` and `threads.get` need a read scope. (Live on 2026-12-06 the first version read the sent reply back, got 403 "insufficient authentication scopes", and left a correctly sent reply `reconciliation_required`.) Gmail's answer to the send is therefore the evidence. The message Gmail accepted is the approved bytes Olo built from the action.
 
 | Outcome of `messages.send` | What is recorded |
 |---|---|
-| A message id | Read back: `SENT` (not `DRAFT`), in the customer's thread, exactly the approved recipient, subject, threading and body. Then `executed`, result `gmail:<message id>` |
+| A message id, in the customer's thread, not labelled `DRAFT` (and `SENT` when labels are given) | `executed`, result `gmail:<message id>`; the `executed` event records the message and thread Gmail answered |
+| A message id in another thread, or labelled as not sent | `reconciliation_required` (`invalid`): sent, but not as approved. Never sent again; an operator can only close it |
+| A message id with no thread | `reconciliation_required` (`unknown`): sent, where not known. Never sent again |
 | Not processed (no connection, the credential or mailbox check failing first, 400, 401, 403, 429) | `not_created`: nothing was sent. Retried only by an operator's `execute`, while the approval stands, at most 3 times in all (§9.4 rule 7) |
-| Anything else, or no answer | `outcome_unknown`. The customer's thread is read: the one sent message there that is exactly the approved reply, and recorded for no other request, is the request's (`executed`, recovered). Otherwise `reconciliation_required`: not found is never "not sent", and nothing sends it again. An operator looks in the mailbox's Sent folder |
+| Anything else, or no answer | `outcome_unknown`, then `reconciliation_required`: the executor cannot look in the mailbox, not found is never "not sent", and nothing sends it again. An operator looks in the mailbox's Sent folder |
+
+An operator settles a reply left `reconciliation_required` from what they see in Sent, never by sending: `olo-operator reconcile-sent ID --operator NAME --message MSG --thread THREAD --reason TEXT` (op `reconcile_sent`). The executor records it `executed` only when:
+- Gmail answered this request's own send with that message id (its `draft_created` event);
+- the thread is the customer's;
+- the executor did not record that answer as not the approved reply (`invalid`);
+- the message is recorded for no other request.
+
+Anything else is refused and changes nothing. A reply whose answer was lost has no message id from Gmail, so it is never reconciled this way: it can only be closed. The earlier events stay; `looked_up` and `executed`, by the operator, record what they saw.
 
 Per approval, at most one send whose outcome is uncertain is ever made. A sent reply cannot be recalled. Once it is sent (or approved, or in flight), a draft reply for the same completed change is refused (`confirmation_exists`), so the customer is not answered twice.
 
@@ -767,7 +775,9 @@ Per approval, at most one send whose outcome is uncertain is ever made. A sent r
 - one approval makes the move, sends nothing until Calendar ingestion records it, then sends exactly once in the customer's thread, and never again;
 - neither half is approved alone, and one decision needs both grants;
 - a rejected move, a ledger showing another slot, or an expired window: nothing is ever sent;
-- a send whose answer is lost after Gmail had it is recovered from the thread; one lost before is `reconciliation_required` and never repeated; a definite refusal is retried only by an operator;
+- the fake refuses a `gmail.compose` token `messages.get` and `threads.get` (403), as Gmail does, and the sender never makes either call; Gmail's answer to the send is recorded as the evidence;
+- a send whose answer is lost (before or after Gmail had it), or that fails after Gmail sent it, is `reconciliation_required` and never repeated; a reply Gmail put in another thread is never recorded as approved; a definite refusal (400, 403, 429) is retried only by an operator;
+- the live reply of 2026-12-06 is reconciled from the Sent folder once, only with the message Gmail answered its send with, in the customer's thread, keeping the audit trail;
 - a later draft reply for the same change is refused;
 - an executor without `send_confirmations` proposes no reschedule, and the configuration rules are enforced.
 

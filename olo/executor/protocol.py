@@ -56,6 +56,7 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _OPERATOR = re.compile(r"[a-z0-9_.-]{1,64}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 _THREAD = re.compile(r"[0-9a-f]{0,32}")
+_GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")  # a Gmail message or thread id
 #: A Gmail message or thread id: lowercase hex.
 GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
 #: An RFC 5322 msg-id as Olo accepts one: angle brackets around printable ASCII with one "@",
@@ -347,6 +348,22 @@ class Reconcile:
 
 
 @dataclass(frozen=True)
+class ReconcileSent:
+    """An operator records a confirming reply as sent from what they saw in the business
+    mailbox's Sent folder, which the executor's ``gmail.compose`` grant cannot read: the message
+    Gmail answered this request's own send with (``message_id``), in the customer's thread
+    (``thread_id``), and how they verified it (``reason``).  Never a new send."""
+
+    business_id: str
+    request_id: str
+    operator: str
+    passphrase: str
+    message_id: str
+    thread_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Close:
     """An operator ends a request whose outcome could not be determined, without claiming what
     the provider holds: ``closed_unresolved`` (a draft may exist; a later ``reconcile`` that
@@ -380,6 +397,7 @@ Request = (
     | Reject
     | Execute
     | Reconcile
+    | ReconcileSent
     | Close
     | Status
     | Pending
@@ -592,6 +610,18 @@ def _reconcile(d: dict) -> Reconcile:
     )
 
 
+def _reconcile_sent(d: dict) -> ReconcileSent:
+    return ReconcileSent(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        request_id=_text(d["request_id"], "request_id", _REQUEST),
+        operator=_text(d["operator"], "operator", _OPERATOR),
+        passphrase=_text(d["passphrase"], "passphrase", max_len=1024),
+        message_id=_text(d["message_id"], "message_id", _GMAIL_ID),
+        thread_id=_text(d["thread_id"], "thread_id", _GMAIL_ID),
+        reason=_reason(d),
+    )
+
+
 def _status(d: dict) -> Status:
     return Status(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
@@ -627,6 +657,20 @@ _SHAPES = {
     "reconcile": (
         frozenset({"business_id", "request_id", "operator", "passphrase"}),
         _reconcile,
+    ),
+    "reconcile_sent": (
+        frozenset(
+            {
+                "business_id",
+                "request_id",
+                "operator",
+                "passphrase",
+                "message_id",
+                "thread_id",
+                "reason",
+            }
+        ),
+        _reconcile_sent,
     ),
     "close": (
         frozenset({"business_id", "request_id", "operator", "passphrase", "reason"}),

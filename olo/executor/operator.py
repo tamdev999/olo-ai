@@ -17,6 +17,12 @@ which runs this module from the executor's root-owned code copy with
                                                  verifies (the approved draft: executed; in the
                                                  local outbox, nothing: refused; in Gmail,
                                                  nothing found proves nothing)
+    olo-operator reconcile-sent ID --operator NAME --message MSG --thread THREAD --reason TEXT
+                                                 a confirming reply in reconciliation_required:
+                                                 record it sent from what you saw in the
+                                                 mailbox's Sent folder, which the executor
+                                                 cannot read (only the message Gmail answered
+                                                 its send with, in the customer's thread)
     olo-operator close ID --operator NAME --reason TEXT
                                                  end a request whose outcome cannot be settled
                                                  (closed_unresolved: a draft may exist)
@@ -648,6 +654,31 @@ def _reconcile(s: Session, args: argparse.Namespace) -> None:
         )
 
 
+def _reconcile_sent(s: Session, args: argparse.Namespace) -> None:
+    """Record a confirming reply as sent from the mailbox's Sent folder (never a send)."""
+    rv = s.review(args.request_id)
+    show(rv)
+    _say()
+    passphrase = _decide(
+        rv,
+        args.operator,
+        f"Record it sent as message {args.message} in thread {args.thread}, as seen in Sent?",
+        "reconcile",
+    )
+    reply = s.call(
+        {
+            "op": "reconcile_sent",
+            "request_id": rv["request_id"],
+            "operator": args.operator,
+            "passphrase": passphrase,
+            "message_id": args.message,
+            "thread_id": args.thread,
+            "reason": args.reason,
+        }
+    )
+    _say(f"Recorded executed: {reply['draft_id']} is the reply sent for this request.")
+
+
 def _close(s: Session, args: argparse.Namespace) -> None:
     """End a request whose outcome cannot be settled, recording that a draft may exist."""
     rv = s.review(args.request_id)
@@ -736,6 +767,16 @@ def _parser() -> argparse.ArgumentParser:
     rc.add_argument("request_id")
     rc.add_argument("--operator", required=True)
     rc.set_defaults(fn=_reconcile)
+    rs = sub.add_parser(
+        "reconcile-sent",
+        help="Record a confirming reply sent, as seen in the mailbox's Sent folder",
+    )
+    rs.add_argument("request_id")
+    rs.add_argument("--operator", required=True)
+    rs.add_argument("--message", required=True, help="the Gmail message id in Sent")
+    rs.add_argument("--thread", required=True, help="its Gmail thread id")
+    rs.add_argument("--reason", required=True, help="how it was verified")
+    rs.set_defaults(fn=_reconcile_sent)
     cl = sub.add_parser(
         "close",
         help="End an unsettled request without asserting its outcome (passphrase prompted)",

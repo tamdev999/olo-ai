@@ -8,7 +8,8 @@ users.drafts) and no more capable:
   ``pageToken``, ``includeSpamTrash``; ``drafts`` omitted when there are none);
   ``GET users/me/drafts/{id}`` (``format`` minimal, full, raw or metadata, ``metadataHeaders``
   with metadata only).  Bearer tokens only; 401 for an unknown token, 403 for one without a
-  Gmail draft scope.
+  Gmail draft scope.  ``messages.get`` and ``threads.get`` need a read scope, as Google's
+  reference says: a ``gmail.compose`` token is refused them with 403.
 - No search: a ``q`` is refused (the writer must not depend on Gmail search, whose index
   is not documented to cover headers and lags).  Nothing sends unless a test sets
   ``allow_send``: any ``.../send`` call is recorded in ``sends`` and refused, and any other
@@ -58,6 +59,14 @@ _DRAFT_SCOPES = {
     COMPOSE,
     "https://www.googleapis.com/auth/gmail.modify",
     "https://mail.google.com/",
+}
+READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+#: The scopes Google documents for the sender's calls: ``gmail.compose`` sends but never reads a
+#: message or thread (live, 2026-12-06: 403 "insufficient authentication scopes").
+_OP_SCOPES = {
+    "send": _DRAFT_SCOPES | {"https://www.googleapis.com/auth/gmail.send"},
+    "message": (_DRAFT_SCOPES - {COMPOSE}) | {READONLY},
+    "thread": (_DRAFT_SCOPES - {COMPOSE}) | {READONLY},
 }
 _BASE = "/gmail/v1/users/me/"
 _PREFIX = re.compile(r"^\s*((re|fwd?)\s*:\s*)+", re.IGNORECASE)
@@ -310,7 +319,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(
                         400, "FAILED_PRECONDITION", "this fake never sends"
                     )
-            who = self._auth(fake)
+            who = self._auth(fake, route[0] if route else "")
             if who is None:
                 return None
             if route is None:
@@ -342,7 +351,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(200, b"<html>not json</html>")
             return self._json(200, reply)
 
-    def _auth(self, fake: FakeGmail) -> Optional[str]:
+    def _auth(self, fake: FakeGmail, op: str) -> Optional[str]:
         header = self.headers.get("Authorization", "")
         entry = (
             fake.tokens.get(header.removeprefix("Bearer "))
@@ -356,7 +365,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "Request had invalid authentication credentials.",
             )
             return None
-        if not entry[1] & _DRAFT_SCOPES:
+        if not entry[1] & _OP_SCOPES.get(op, _DRAFT_SCOPES):
             self._error(
                 403,
                 "PERMISSION_DENIED",

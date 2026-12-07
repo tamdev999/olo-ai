@@ -106,6 +106,7 @@ _ROLE_OPS: dict[str, frozenset[type]] = {
             protocol.Reject,
             protocol.Execute,
             protocol.Reconcile,
+            protocol.ReconcileSent,
             protocol.Close,
         }
     ),
@@ -149,6 +150,7 @@ class Executor:
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,
             protocol.Reconcile: self._reconcile_request,
+            protocol.ReconcileSent: self._reconcile_sent,
             protocol.Close: self._close,
             protocol.Status: self._status,
             protocol.Pending: self._pending,
@@ -919,7 +921,9 @@ class Executor:
             if effect.state == "valid":
                 how = "recovered" if kind == "unknown" else "created"
                 how = "adopted" if effect.adopted else how
-                return self._executed(request_id, peer_uid, effect.draft_id, how)
+                return self._executed(
+                    request_id, peer_uid, effect.draft_id, how, effect.why
+                )
             return self._unreconciled(
                 request_id, peer_uid, self._why(request_id, effect)
             )
@@ -1071,7 +1075,12 @@ class Executor:
         return why
 
     def _executed(
-        self, request_id: str, peer_uid: Optional[int], draft_id: str, how: str
+        self,
+        request_id: str,
+        peer_uid: Optional[int],
+        draft_id: str,
+        how: str,
+        evidence: str = "",
     ) -> Reply:
         if not store.set_state(
             self.db, request_id, "executed", expect=("claimed",), result=draft_id
@@ -1091,7 +1100,11 @@ class Executor:
                 "recovered": False,
             }
         store.event(
-            self.db, "executed", request_id=request_id, peer_uid=peer_uid, detail=how
+            self.db,
+            "executed",
+            request_id=request_id,
+            peer_uid=peer_uid,
+            detail=f"{how}: {evidence}" if evidence else how,
         )
         action = json.loads(store.get(self.db, request_id)["action_json"])
         return {
@@ -1610,6 +1623,93 @@ class Executor:
             f" approved draft ({self._why(request_id, effect)}); nothing was recorded",
             "evidence": evidence,
         }
+
+    def _reconcile_sent(self, req: protocol.ReconcileSent, peer_uid: int) -> Reply:
+        """An operator records a confirming reply as sent from the business mailbox's Sent
+        folder, which the sender's ``gmail.compose`` grant cannot read (ACTION_BOUNDARY §11.4).
+        Only the message Gmail answered this request's own send with, in the customer's thread
+        and recorded for no other request, is recorded ``executed``; anything else is refused
+        and changes nothing.  Never a send."""
+        rid = req.request_id
+        row = store.get(self.db, rid)
+        if row is None:
+            return self._refuse(rid, peer_uid, "no_such_request", "no such request")
+        denied = self._operator(rid, req.operator, req.passphrase, peer_uid)
+        if denied:
+            return denied
+        action, was = json.loads(row["action_json"]), row["state"]
+        found, known = f"gmail:{req.message_id}", self._known_draft(rid)
+        thread = (action.get("reply") or {}).get("thread_id")
+        refusals = (
+            (
+                action.get("operation") != protocol.SEND_OPERATION,
+                "not_a_send",
+                "only a confirming reply is reconciled from the Sent folder",
+            ),
+            (
+                was not in ("reconciliation_required", "closed_unresolved"),
+                "not_unresolved",
+                f"nothing to reconcile ({self._closed(row)})",
+            ),
+            (
+                not known,
+                "no_send_answer",
+                "Gmail never answered this request's send with a message id, so which sent"
+                " message is its own is not known; it can only be closed",
+            ),
+            (
+                known != found,
+                "different_message",
+                f"Gmail answered this request's send with {known}, not {found}",
+            ),
+            (
+                self._unsettled_as(rid) == "invalid",
+                "not_as_approved",
+                "the executor recorded Gmail's answer to this send as not the approved"
+                " reply; it can only be closed",
+            ),
+            (
+                req.thread_id != thread,
+                "different_thread",
+                f"thread {req.thread_id} is not the customer's ({thread}): the reply"
+                " was not sent as approved",
+            ),
+            (
+                found in self._taken(rid),
+                "taken",
+                f"{found} is recorded for another request",
+            ),
+        )
+        refused = next(((code, why) for bad, code, why in refusals if bad), None)
+        if refused:
+            return self._refuse(rid, peer_uid, *refused)
+        seen = (
+            f"{found}, the message Gmail answered this request's send with, seen by"
+            f" {req.operator} in the mailbox's Sent folder in the customer's thread"
+            f" {req.thread_id}: {req.reason}"
+        )
+        self._looked_up(
+            rid, Effect("valid", found, f"Sent folder: {seen}"), peer_uid, req.operator
+        )
+        store.set_state(self.db, rid, "executed", expect=(was,), result=found)
+        store.event(
+            self.db,
+            "executed",
+            request_id=rid,
+            actor=req.operator,
+            peer_uid=peer_uid,
+            detail=f"reconciled by {req.operator} from the Sent folder: {seen}",
+        )
+        return {"ok": True, "request_id": rid, "state": "executed", "draft_id": found}
+
+    def _unsettled_as(self, request_id: str) -> str:
+        """The writer's verdict (``Effect.state``) when the request was last left unsettled."""
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE request_id=?"
+            " AND event='reconciliation_required' ORDER BY id DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        return row["detail"].split(":", 1)[0] if row else ""
 
     def _close(self, req: protocol.Close, peer_uid: int) -> Reply:
         """An operator ends an unresolved request: ``closed_unresolved``, which records that the

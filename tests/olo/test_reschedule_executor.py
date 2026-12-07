@@ -15,10 +15,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from olo.executor import config, operator, protocol, reschedule, store
+from olo.executor import config, gmail_send, operator, protocol, reschedule, store
 from olo.executor.gmail_drafts import mismatch
+from olo.executor.outbox import Effect
 from tests.olo.fake_calendar import FakeCalendarServer
-from tests.olo.fake_gmail import COMPOSE, FakeGmailServer
+from tests.olo.fake_gmail import COMPOSE, READONLY, FakeGmailServer
 from tests.olo.test_calendar_commitments import OWNER, calendar
 from tests.olo.test_calendar_move_executor import (
     AGENT,
@@ -99,6 +100,27 @@ class RescheduleWorld(MoveWorld):
             {"request_id": p["request_id"], "action_hash": p["approval_hash"]}, who
         )
 
+    def thread(self, rid: str) -> str:
+        action = json.loads(store.get(self.ex.db, rid)["action_json"])
+        return action["reply"]["thread_id"]
+
+    def reconcile_sent(
+        self, rid: str, message, *, thread: str = "", passphrase: str = PASS, uid=None
+    ) -> dict:
+        """The operator records *message*, as seen in the mailbox's Sent folder."""
+        return self.call(
+            {
+                "op": "reconcile_sent",
+                "request_id": rid,
+                "operator": "boss",
+                "passphrase": passphrase,
+                "message_id": message.id,
+                "thread_id": thread or message.thread_id,
+                "reason": "seen in Sent: recipient, subject and body as approved",
+            },
+            **({"uid": uid} if uid is not None else {}),
+        )
+
     def step(self) -> dict | None:
         """The executor's own step, its provider I/O run inline."""
         out = self.ex.advance()
@@ -114,13 +136,11 @@ def world(tmp_path):
         gmail.api, gmail.allow_send = srv.api, True
         yield RescheduleWorld(cal, gcal, gmail, tmp_path)
         assert gcal.foreign == [] and gmail.foreign_creates == []
-        # Nothing but the sender's calls, and never a draft.
+        # Nothing but the sender's two calls: never a draft, and never a read of what was
+        # sent, which its gmail.compose grant cannot make.
         for method, path in gmail.calls:
             rest = path.removeprefix("/gmail/v1/users/me/")
-            assert (method, rest) in {
-                ("GET", "profile"),
-                ("POST", "messages/send"),
-            } or (method == "GET" and rest.split("/")[0] in ("messages", "threads")), (
+            assert (method, rest) in {("GET", "profile"), ("POST", "messages/send")}, (
                 method,
                 path,
             )
@@ -164,6 +184,14 @@ def test_one_approval_moves_the_event_then_sends_the_reply_once_the_ledger_shows
     [message] = _sent(world)
     assert message.thread_id == reply["action"]["reply"]["thread_id"]
     assert mismatch(message.raw, reply["action"], OWNER) == ""
+    # Gmail's answer to the send is the evidence, recorded as it came.
+    row = store.get(world.ex.db, reply["request_id"])
+    assert (row["state"], row["result"]) == ("executed", f"gmail:{message.id}")
+    assert _events(world, reply["request_id"])[-1] == (
+        "executed",
+        f"created: Gmail accepted the send: message {message.id} in thread"
+        f" {message.thread_id}",
+    )
     assert world.gmail.drafts == {}
     # Once only: nothing more to do, and a repeated execute writes nothing.
     assert world.step() is None
@@ -206,15 +234,100 @@ def test_a_ledger_showing_another_slot_never_sends_the_reply(world) -> None:
     assert _sent(world) == [] and world.gmail.sends == []
 
 
-def test_a_send_whose_answer_is_lost_is_looked_for_and_never_repeated(world) -> None:
+def _events(world: RescheduleWorld, rid: str) -> list[tuple[str, str]]:
+    return [
+        (e["event"], e["detail"])
+        for e in world.ex.db.execute(
+            "SELECT event, detail FROM events WHERE request_id=? ORDER BY id", (rid,)
+        )
+    ]
+
+
+def _sending(world: RescheduleWorld) -> str:
+    """The reschedule approved, the move made and ingested: the reply is next."""
     p = world.reschedule()
     assert world.approve_both(p)["ok"]
     assert world.execute(p["request_id"])["ok"]
     _ingested(world)
+    return p["confirmation"]["request_id"]
+
+
+def _unsettled(world: RescheduleWorld, rid: str, sent: int) -> None:
+    """Left for an operator, and never sent again: on the executor's own step or on execute."""
+    assert store.get(world.ex.db, rid)["state"] == "reconciliation_required"
+    assert world.step() is None
+    assert not world.execute(rid)["ok"]
+    assert len(_sent(world)) == sent and len(world.gmail.sends) == 1
+
+
+def test_the_senders_grant_cannot_read_what_it_sent() -> None:
+    """The fake refuses a gmail.compose token what Gmail refused it live (2026-12-06)."""
+    import urllib.error
+    import urllib.request
+
+    srv = FakeGmailServer(OWNER)
+    with srv as gmail:
+        gmail.allow_send = True
+        for scopes, status in (((COMPOSE,), 403), ((READONLY,), 404)):
+            token = gmail.token(scopes=scopes)
+            for path in ("messages/0a1b?format=minimal", "threads/0a1b?format=minimal"):
+                req = urllib.request.Request(
+                    f"{srv.api}/gmail/v1/users/me/{path}",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                assert err.value.code == status, (scopes, path)
+
+
+def test_a_send_whose_answer_is_lost_after_gmail_had_it_is_never_repeated(
+    world,
+) -> None:
+    rid = _sending(world)
     world.gmail.fail("send", "drop", created=True)
-    found = world.step()
-    assert found["ok"] and found["recovered"], found
-    assert len(_sent(world)) == 1 and len(world.gmail.sends) == 1
+    unsettled = world.step()
+    assert unsettled["code"] == "reconciliation_required", unsettled
+    assert gmail_send.UNREADABLE in unsettled["error"]
+    _unsettled(world, rid, sent=1)
+    # Gmail gave no message id for it: no message in Sent can be recorded as its own.
+    seen = world.reconcile_sent(rid, _sent(world)[0])
+    assert seen["code"] == "no_send_answer", seen
+    assert store.get(world.ex.db, rid)["state"] == "reconciliation_required"
+
+
+def test_an_error_after_gmail_sent_it_is_never_repeated(world) -> None:
+    rid = _sending(world)
+    world.gmail.fail("send", "status", 500, created=True)
+    assert world.step()["code"] == "reconciliation_required"
+    _unsettled(world, rid, sent=1)
+
+
+def test_a_reply_gmail_put_in_another_thread_is_not_recorded_as_approved(world) -> None:
+    rid = _sending(world)
+    world.gmail.misthread = True
+    unsettled = world.step()
+    assert "not the customer's" in unsettled["error"], unsettled
+    _unsettled(world, rid, sent=1)
+    [message] = _sent(world)
+    for thread in (message.thread_id, world.thread(rid)):
+        refused = world.reconcile_sent(rid, message, thread=thread)
+        assert refused["code"] in ("different_thread", "not_as_approved"), refused
+    assert store.get(world.ex.db, rid)["state"] == "reconciliation_required"
+
+
+@pytest.mark.parametrize(
+    "answer, state",
+    [
+        ({"id": "1a", "threadId": "t1", "labelIds": ["SENT"]}, "valid"),
+        ({"id": "1a", "threadId": "t1"}, "valid"),  # labels are not always returned
+        ({"id": "1a", "threadId": "t2", "labelIds": ["SENT"]}, "invalid"),
+        ({"id": "1a", "threadId": "t1", "labelIds": ["DRAFT"]}, "invalid"),
+        ({"id": "1a", "labelIds": ["SENT"]}, "unknown"),
+    ],
+)
+def test_gmails_answer_to_the_send_is_the_evidence(answer, state) -> None:
+    effect = gmail_send.accepted("1a", answer, {"reply": {"thread_id": "t1"}})
+    assert (effect.state, effect.draft_id) == (state, "gmail:1a")
 
 
 def test_a_send_lost_before_gmail_had_it_waits_for_an_operator(world) -> None:
@@ -232,18 +345,93 @@ def test_a_send_lost_before_gmail_had_it_waits_for_an_operator(world) -> None:
     assert _sent(world) == [] and len(world.gmail.sends) == 1
 
 
+@pytest.mark.parametrize("status", [400, 403, 429])
 def test_a_definite_refusal_sends_nothing_and_is_retried_only_by_an_operator(
-    world,
+    world, status
 ) -> None:
-    p = world.reschedule()
-    assert world.approve_both(p)["ok"]
-    assert world.execute(p["request_id"])["ok"]
-    _ingested(world)
-    world.gmail.fail("send", "status", 429)
+    rid = _sending(world)
+    world.gmail.fail("send", "status", status)
     assert world.step()["code"] == "write_failed"
     assert world.step() is None and _sent(world) == []
-    retried = world.execute(p["confirmation"]["request_id"])
+    retried = world.execute(rid)
     assert retried["ok"] and len(_sent(world)) == 1
+    assert store.get(world.ex.db, rid)["state"] == "executed"
+
+
+# ── the reply sent live on 2026-12-06, before the send's answer was the evidence ──
+#
+# Gmail answered messages.send with the message id; the executor then read the message back,
+# which its gmail.compose grant may not, got 403 and left the request reconciliation_required.
+# The reply was sent once, in the customer's thread; an operator saw it in Sent.
+
+LIVE_403 = (
+    "sent; Gmail could not be read: 403 PERMISSION_DENIED Request had insufficient"
+    " authentication scopes."
+)
+
+
+def _live(world: RescheduleWorld, monkeypatch) -> tuple[str, object]:
+    rid = _sending(world)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(
+            gmail_send,
+            "accepted",
+            lambda message_id, _data, _action: Effect(
+                "unknown", f"gmail:{message_id}", LIVE_403
+            ),
+        )
+        assert world.step()["code"] == "reconciliation_required"
+    _unsettled(world, rid, sent=1)
+    return rid, _sent(world)[0]
+
+
+def test_the_live_reply_is_reconciled_from_the_sent_folder_once(
+    world, monkeypatch
+) -> None:
+    rid, message = _live(world, monkeypatch)
+    before = _events(world, rid)
+    # The executor itself still cannot tell.
+    looked = world.call(
+        {"op": "reconcile", "request_id": rid, "operator": "boss", "passphrase": PASS}
+    )
+    assert looked["code"] == "unresolved", looked
+    done = world.reconcile_sent(rid, message)
+    assert done == {
+        "ok": True,
+        "request_id": rid,
+        "state": "executed",
+        "draft_id": f"gmail:{message.id}",
+    }
+    row = store.get(world.ex.db, rid)
+    assert (row["state"], row["result"]) == ("executed", f"gmail:{message.id}")
+    after = _events(world, rid)
+    assert after[: len(before)] == before  # the audit trail is kept, and added to
+    assert after[-1][0] == "executed" and "reconciled by boss" in after[-1][1]
+    assert world.thread(rid) in after[-1][1] and "seen in Sent" in after[-1][1]
+    # Once: nothing to reconcile again, nothing sent again, no second reply for the change.
+    assert world.reconcile_sent(rid, message)["code"] == "not_unresolved"
+    assert world.step() is None and world.execute(rid)["duplicate"]
+    assert len(_sent(world)) == 1 and len(world.gmail.sends) == 1
+    assert _reply(world, "Confirmed again.")["code"] == "confirmation_exists"
+
+
+def test_only_the_message_gmail_answered_its_send_with_is_reconciled(
+    world, monkeypatch
+) -> None:
+    rid, message = _live(world, monkeypatch)
+    other = type(message)("0f0f0f0f0f0f0f0f", message.thread_id, message.raw)
+    refusals = {
+        "different_message": world.reconcile_sent(rid, other),
+        "different_thread": world.reconcile_sent(
+            rid, message, thread="0e0e0e0e0e0e0e0e"
+        ),
+        "denied": world.reconcile_sent(rid, message, passphrase="wrong"),
+    }
+    for code, reply in refusals.items():
+        assert reply["code"] == code, reply
+    assert world.reconcile_sent(rid, message, uid=AGENT)["code"] == "not_permitted"
+    assert store.get(world.ex.db, rid)["state"] == "reconciliation_required"
+    assert len(_sent(world)) == 1
 
 
 def test_a_reply_not_sent_within_its_window_never_is(world, monkeypatch) -> None:
