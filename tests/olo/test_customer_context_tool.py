@@ -281,6 +281,13 @@ def test_the_brief_says_how_a_reply_is_approved_not_that_actions_are_disabled(bu
     assert "never say a change is confirmed or the calendar is updated" in brief["guidance"]
 
 
+def test_the_brief_asks_for_neutral_references_to_the_customer(business) -> None:
+    # Nothing in the ledger records a customer's gender; the agent once wrote "her email".
+    guidance = call("alice@x.com")["guidance"]
+    assert "Olo records no customer's gender or pronouns" in guidance
+    assert "never as 'he' or 'she'" in guidance
+
+
 def test_awaiting_review_is_bounded(business, monkeypatch) -> None:
     from olo import agent_context
     monkeypatch.setattr(agent_context, "MAX_AWAITING_REVIEW", 0)

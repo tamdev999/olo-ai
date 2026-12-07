@@ -123,7 +123,9 @@ _GUIDANCE = (
     "the move and the reply confirming it together, for one approval: that reply is sent to "
     "the customer only after the event has moved and the ledger shows it, so write it as the "
     "confirmation of the new slot. Proposing changes nothing, so never say a change is "
-    "confirmed or the calendar is updated.")
+    "confirmed or the calendar is updated. Olo records no customer's gender or pronouns: "
+    "in replies and in what you report, refer to a customer by name, as 'the customer' or "
+    "as 'they', never as 'he' or 'she', and never infer it from a name or an address.")
 
 #: Most characters of a pending request's ``message`` (the extraction's window).
 MAX_REQUEST_MESSAGE_CHARS = 4000
