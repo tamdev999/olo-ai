@@ -432,8 +432,10 @@ def run_commitment_stage(
                     if label == OUTCOME_APPLIED and applied.commitment_id:
                         settle_unresolved(conn, event.source_doc_id, applied.commitment_id, now,
                                           "applied")
+                    # The years the send date gave, beside what the ledger did with them.
+                    years = "".join(f"; {note}" for note in res.resolved_years)
                     _record(conn, source, sid, status, label,
-                            f"{applied.outcome.value}: {applied.message}", now,
+                            f"{applied.outcome.value}: {applied.message}{years}", now,
                             commitment_id=applied.commitment_id, version=applied.version,
                             attempted=True)
             else:

@@ -142,6 +142,9 @@ class ExtractionResult:
     supporting_passage:   str            # verbatim quote (verified in full text)
     confidence:           float          # always >= _CONFIDENCE_THRESHOLD when set
     cache_hit:            bool = False   # True when served from cache
+    #: Dates whose year came from the message's send date, not the model's answer:
+    #: "proposed_date 2025-12-23 -> 2026-12-23" (``_resolve_years``).
+    resolved_years:       tuple[str, ...] = ()
 
 
 # ── Budget guard ─────────────────────────────────────────────────────────────
@@ -456,7 +459,9 @@ If event_type is null, all other fields must also be null and confidence must be
 #:   4 — the prompt states the passage rule the verifier enforces (every
 #:       returned date in the passage; a span across consecutive sentences);
 #:   5 — a passage crossing a hard line wrap verifies (whitespace runs match).
-EXTRACTION_VERSION: str = "5"
+#:   6 — a year-less date takes its year from the send date, not the model's
+#:       answer, and a weekday written with it must agree (``_resolve_years``).
+EXTRACTION_VERSION: str = "6"
 
 #: Output tokens assumed for a model function that does not declare its cap.
 DEFAULT_MAX_OUTPUT_TOKENS: int = 400
@@ -630,6 +635,18 @@ class _DateMention:
     end: int
     dates: frozenset[str]   # full ISO dates this mention can denote (may be empty)
     month_days: frozenset[tuple[int, int]]  # (month, day) it can denote
+    weekday: Optional[int] = None  # 0 = Monday: "Wednesday, December 23" written with it
+
+
+_WEEKDAYS: dict[str, int] = {
+    "mon": 0, "monday": 0, "tue": 1, "tues": 1, "tuesday": 1, "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3, "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5, "sun": 6, "sunday": 6,
+}
+#: A weekday written right before the date: "Wednesday, December 23", "Wed. Dec 23".
+_WEEKDAY_BEFORE = re.compile(
+    r"\b(?P<wd>" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r")\.?,?\s+$",
+    re.IGNORECASE)
 
 
 def _iso(y: int, m: int, d: int) -> Optional[str]:
@@ -681,7 +698,9 @@ def _date_mentions(text: str) -> list[_DateMention]:
             if not mds:
                 continue
             taken.append((s, e))
-            found.append(_DateMention(s, e, frozenset(dates), frozenset(mds)))
+            wd = _WEEKDAY_BEFORE.search(text, max(0, s - 12), s)
+            weekday = _WEEKDAYS[wd["wd"].lower()] if wd else None
+            found.append(_DateMention(s, e, frozenset(dates), frozenset(mds), weekday))
     found.sort(key=lambda x: x.start)
     return found
 
@@ -692,13 +711,22 @@ def _date_mentions(text: str) -> list[_DateMention]:
 _YEARLESS_WINDOW_DAYS: int = 183
 
 
-def _resolve_yearless(month: int, day: int, reference: _date) -> Optional[str]:
-    """The single plausible full date for a year-less mention, else None."""
+def _resolve_yearless(
+    month: int, day: int, reference: _date, weekday: Optional[int] = None
+) -> Optional[str]:
+    """The single plausible full date for a year-less mention, else None.
+
+    The nearest occurrence to the send date: the same calendar year unless the date is more
+    than half a year away (December's "January 5" is next year's).  A weekday written with
+    it must fall on that date; it also settles the half-year case, where two years are
+    equally near.
+    """
     candidates = []
     for year in (reference.year - 1, reference.year, reference.year + 1):
         iso = _iso(year, month, day)
         if iso and abs((_date.fromisoformat(iso) - reference).days) <= _YEARLESS_WINDOW_DAYS:
-            candidates.append(iso)
+            if weekday is None or _date.fromisoformat(iso).weekday() == weekday:
+                candidates.append(iso)
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -712,8 +740,38 @@ def _grounds(mention: _DateMention, iso: str, reference: Optional[_date] = None)
         return True
     if not mention.dates and reference is not None and len(mention.month_days) == 1:
         (month, day), = mention.month_days
-        return _resolve_yearless(month, day, reference) == iso
+        return _resolve_yearless(month, day, reference, mention.weekday) == iso
     return False
+
+
+def _resolve_years(
+    dates: dict[str, Optional[str]], passage: str, reference: Optional[_date]
+) -> tuple[dict[str, Optional[str]], tuple[str, ...]]:
+    """*dates* with each year the model guessed for a year-less date replaced by the one the
+    send date (*reference*) gives, and a note per replacement.
+
+    Only the year changes, and only when the passage writes that month and day without a year
+    everywhere it writes it and every such mention resolves to the same single date
+    (``_resolve_yearless``, weekday included).  A date the passage grounds as it is, one it
+    writes with a year, and one it does not write at all are left for verification to judge.
+    """
+    if reference is None:
+        return dates, ()
+    mentions = _date_mentions(passage)
+    resolved, notes = dict(dates), []
+    for field, value in dates.items():
+        if value is None or any(_grounds(m, value, reference) for m in mentions):
+            continue
+        md = (int(value[5:7]), int(value[8:10]))
+        same = [m for m in mentions if md in m.month_days]
+        if not same or any(m.dates or len(m.month_days) != 1 for m in same):
+            continue
+        found = {_resolve_yearless(*md, reference, m.weekday) for m in same}
+        if len(found) == 1 and None not in found:
+            (iso,) = found
+            resolved[field] = iso
+            notes.append(f"{field} {value} -> {iso} (year from the send date {reference})")
+    return resolved, tuple(notes)
 
 
 # ── Source evidence: the clock time stated with a date ──────────────────────
@@ -993,8 +1051,10 @@ def _parse_and_verify_outcome(
         return ExtractionOutcome(
             S.REJECTED, reason="supporting passage is only in quoted/forwarded text")
 
+    reference = _reference_date(prepared)
+    dates, resolved_years = _resolve_years(dates, passage, reference)
     date_err = _date_evidence_error(
-        action, dates, passage, _context(authored, *span), _reference_date(prepared))
+        action, dates, passage, _context(authored, *span), reference)
     if date_err:
         return ExtractionOutcome(S.REJECTED, reason=date_err)
 
@@ -1018,6 +1078,7 @@ def _parse_and_verify_outcome(
         supporting_passage=passage,
         confidence=confidence,
         cache_hit=cache_hit,
+        resolved_years=resolved_years,
     ))
 
 

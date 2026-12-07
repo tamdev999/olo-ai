@@ -245,9 +245,54 @@ class TestYearlessDates:
     def test_unresolved_without_timestamp(self) -> None:
         assert _yearless("Delivery booked for April 10.", "2024-04-10").status == S.REJECTED
 
-    def test_wrong_year_rejected(self) -> None:
+    def test_a_guessed_year_takes_the_send_dates_year(self) -> None:
+        # Contract 6: the year of a year-less date is the send date's, not the model's guess.
         out = _yearless("Delivery booked for April 10.", "2025-04-10", "2024-03-20T15:30:00Z")
+        assert out.status == S.EXTRACTED and out.result.confirmed_date == "2024-04-10"
+        assert out.result.resolved_years == (
+            "confirmed_date 2025-04-10 -> 2024-04-10 (year from the send date 2024-03-20)",)
+
+    def test_a_year_the_model_got_right_is_not_reported_resolved(self) -> None:
+        out = _yearless("Delivery booked for April 10.", "2024-04-10", "2024-03-20T15:30:00Z")
+        assert out.result.resolved_years == ()
+
+    def test_a_guessed_year_crosses_the_year_boundary_both_ways(self) -> None:
+        out = _yearless("Delivery booked for January 5.", "2024-01-05", "2024-12-20T09:00:00Z")
+        assert out.status == S.EXTRACTED and out.result.confirmed_date == "2025-01-05"
+        out = _yearless("Delivery booked for December 30.", "2025-12-30", "2025-01-03T09:00:00Z")
+        assert out.status == S.EXTRACTED and out.result.confirmed_date == "2024-12-30"
+
+    def test_no_year_is_given_without_a_trusted_send_date(self) -> None:
+        for occurred in (None, "2024-03-20T15:30:00"):  # absent, or naive
+            out = _yearless("Delivery booked for April 10.", "2025-04-10", occurred)
+            assert out.status == S.REJECTED
+
+    def test_a_year_the_author_wrote_is_never_replaced(self) -> None:
+        out = _yearless("Delivery booked for April 10, 2025.", "2024-04-10", "2024-03-20T15:30:00Z")
         assert out.status == S.REJECTED
+        out = _yearless("Delivery booked for April 10, 2025.", "2025-04-10", "2024-03-20T15:30:00Z")
+        assert out.status == S.EXTRACTED and out.result.resolved_years == ()
+
+    def test_a_month_and_day_the_author_did_not_write_is_not_invented(self) -> None:
+        out = _yearless("Delivery booked for April 10.", "2024-04-11", "2024-03-20T15:30:00Z")
+        assert out.status == S.REJECTED
+
+    def test_a_weekday_written_with_it_must_agree(self) -> None:
+        # 2024-04-10 is a Wednesday.
+        for text in ("Delivery booked for Wednesday, April 10.", "Delivery booked for Wed. April 10."):
+            for guess in ("2024-04-10", "2025-04-10"):
+                out = _yearless(text, guess, "2024-03-20T15:30:00Z")
+                assert out.status == S.EXTRACTED and out.result.confirmed_date == "2024-04-10"
+        for guess in ("2024-04-10", "2025-04-10"):
+            out = _yearless("Delivery booked for Thursday, April 10.", guess, "2024-03-20T15:30:00Z")
+            assert out.status == S.REJECTED
+
+    def test_a_weekday_settles_the_half_year_case(self) -> None:
+        # From 2024-06-28 both Decembers 28 are 183 days away; only 2024-12-28 is a Saturday.
+        for guess in ("2023-12-28", "2024-12-28"):
+            out = _yearless("Delivery booked for Saturday, December 28.", guess,
+                            "2024-06-28T12:00:00Z")
+            assert out.status == S.EXTRACTED and out.result.confirmed_date == "2024-12-28"
 
     def test_recent_past_date_resolves_to_same_year(self) -> None:
         out = _yearless("Delivery booked for March 15.", "2024-03-15", "2024-03-20T15:30:00Z")
