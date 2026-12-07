@@ -788,6 +788,19 @@ Commit `30c9ea9e47` lets a reply confirm a customer's request once the ledger sh
   - Order 4471's two candidates are still `unresolved`/`rejected`.
   - The outbox still holds 1 file.
 
+### 7.17 The Calendar slot restored after Olo's own confirmation overrode it, 2026-12-07 12:28 UTC
+
+The M4 review (Neon) found that the December 23 appointment's slot had been overwritten after the live reschedule. At 08:19:53 UTC Olo sent the approved reply confirming the move. At 08:20:33 the Gmail stage read that sent message as the business confirming the change and wrote ledger v9 (`email.content`, December 23, no start time). v9 replaced v8, the Calendar revision with 10:00, as the slot in force, so `scheduled_start` became NULL. The event itself was never wrong.
+
+- **Containment.** The agent's timer was stopped while the fix was built; read-only ingestion kept running. Nothing was sent, no Calendar event changed, and no ledger row was edited or deleted.
+- **The fix.** Commit `6078e5f2d4` (ACTION_BOUNDARY §13). A Calendar commitment takes its slot from the event's revisions only, and `hermes olo retry --calendar-slot` restores one that an earlier version overrode. It was deployed at 12:27 UTC through the verified process. The owner went to release `r-jciq_6jm`, the executor to `r-x23kcgwy`, and the agent plugin was copied, all identical to the clean clone. Configuration, credentials, modes, outbox, ledger and executor requests were unchanged, with 0 requests open.
+- **The restore**, as the owner (`olo_hs`), at 12:28:34 UTC.
+  - The event was read live with the ingestion grant (read-only): confirmed, December 23 10:00–11:00 New York, `updated` 08:07:31.944Z. That is exactly the revision v8 applied.
+  - The restore appended v10 (`reaffirm`, December 23 10:00, source `…@2026-12-07T08:07:31.944000Z#restored@…`). v9 stays in history.
+  - `audit_events` row 3687 (`ledger.calendar_slot_restored`) records the event revision, the live `updated` value and what v10 replaced (v9, `gmail:1a24f967e97d1f3f`, start NULL).
+  - The event was unchanged after the restore. A second restore was refused ("the event's own; nothing to restore").
+- **After.** The agent's timer was restarted at 12:29 UTC. Its ticks are clean, no turn started (2 turn streams, as before), the executor has dispatched 8 times and holds 0 open requests. Calendar ingestion ran at 12:42 UTC and succeeded with nothing new. The commitment is `scheduled`, December 23 at 10:00, v10.
+
 ## 8. Open item: rotate the DeepSeek key
 
 **Status: open, deferred by the operator until extraction is stable.** No key value is recorded here or anywhere else in the repository.
