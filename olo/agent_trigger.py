@@ -21,7 +21,9 @@ setup``) calls ``main`` every few minutes, as the agent's OS user.  Each run:
    the turn starts, and nothing ever starts a claimed request again (a SQLite trigger refuses
    it), whether the turn ends, fails, or the process dies.  Then one turn of the real business
    agent, ``hermes chat -q`` in this profile with its own tools and restriction, bounded by
-   ``--max-turns`` and ``--run-budget`` and killed past ``turn_seconds``.  The prompt names
+   ``--max-turns`` and by the profile's ``agent.run_budget_seconds`` (the gateway runs the
+   turn and refuses ``--run-budget``; ``setup`` pins it to ``turn_seconds`` and no turn
+   starts without it), and the client killed past ``turn_seconds``.  The prompt names
    ids only: the agent reads the request through ``olo_customer_context`` and can only
    propose, through the executor, for an operator's approval.
 4. Records what the turn did, from its event stream checked against the executor's open
@@ -60,12 +62,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 __all__ = [
+    "BUDGET_KEY",
     "PROMPT",
     "REVIEW",
     "Item",
     "Report",
     "Settings",
     "Turn",
+    "budget_refusal",
     "connect_store",
     "enable",
     "launch_turn",
@@ -665,8 +669,6 @@ def agent_argv(prompt: str, settings: Settings) -> list[str]:
         prompt,
         "--max-turns",
         str(settings.max_turns),
-        "--run-budget",
-        str(settings.turn_seconds),
         "--format",
         "stream-json",
     ]
@@ -689,6 +691,26 @@ def refusal() -> str:
     except ActionRefused as exc:
         return str(exc)
     return ""
+
+
+#: The gateway's wall-clock bound on a turn, read from this profile when it creates the
+#: session (the gateway refuses ``--run-budget``); killing the client does not end the turn.
+BUDGET_KEY = "agent.run_budget_seconds"
+
+
+def budget_refusal(settings: Settings) -> str:
+    """Why a turn would run longer than ``turn_seconds`` at the gateway, or ''."""
+    from hermes_cli.config import load_config_readonly
+
+    agent = load_config_readonly().get("agent")
+    value = agent.get("run_budget_seconds") if isinstance(agent, dict) else None
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if number and 0 < value <= settings.turn_seconds:
+        return ""
+    return (
+        f"{BUDGET_KEY} is {value!r}, not a budget within turn_seconds"
+        f" {settings.turn_seconds} (hermes olo agent-trigger setup sets it)"
+    )
 
 
 def _unrestricted() -> list[str]:
@@ -727,7 +749,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except ValueError as exc:
         print(f"olo agent-trigger: {exc}", file=sys.stderr)
         return 1
-    why = refusal() or "; ".join(_unrestricted())
+    why = refusal() or budget_refusal(settings) or "; ".join(_unrestricted())
     if why:
         print(f"olo agent-trigger: refused: {why}", file=sys.stderr)
         return 1

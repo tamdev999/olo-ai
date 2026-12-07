@@ -809,7 +809,7 @@ Model and content errors are not routed: the extraction stage retries them, and 
 ### 12.3 The turn
 
 - The prompt names ids only: the customer, the commitment and the message. The agent reads the request through `olo_customer_context`, where the customer's words are labelled as data, and can only propose, through the executor's business socket. The trigger holds no operator credential, writes nothing to the ledger, and never approves, executes, sends or touches Calendar.
-- Bounds, each with a fixed ceiling (`Settings`): `--max-turns` (default 6, at most 12) tool-calling iterations, `--run-budget` and a group kill at `turn_seconds` (default 300) plus a 60 s grace, `runs_per_tick` (1) turns per run and `runs_per_day` (12) in any 24 hours, counted from the `started` events. A request over a bound waits, unrecorded, for a later run.
+- Bounds, each with a fixed ceiling (`Settings`): `--max-turns` (default 6, at most 12) tool-calling iterations, the profile's `agent.run_budget_seconds`, which `setup` pins to `turn_seconds` (default 300) and without which no turn starts (the gateway runs the turn, refuses `--run-budget`, and keeps running a turn whose client is killed), and a group kill of the client at `turn_seconds` plus a 60 s grace, `runs_per_tick` (1) turns per run and `runs_per_day` (12) in any 24 hours, counted from the `started` events. A request over a bound waits, unrecorded, for a later run.
 - Before any turn, the run refuses a profile that owns the ledger, has no linked ledger or no connected executor, or whose agent restriction is not in force (`olo.agent_profile.violations()`).
 
 ### 12.4 What a turn leaves

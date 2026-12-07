@@ -437,8 +437,9 @@ def test_the_audit_trail_is_kept(rig) -> None:
 # ── the agent's turn: Hermes's own one-shot CLI ───────────────────────────────
 
 
-def test_the_turn_is_a_bounded_hermes_one_shot() -> None:
+def test_the_turn_is_a_bounded_hermes_one_shot_the_gateway_accepts() -> None:
     from hermes_cli._parser import build_top_level_parser
+    from hermes_cli.gateway_chat import validate_options
 
     argv = agent_trigger.agent_argv(
         "the prompt", Settings(max_turns=4, turn_seconds=240)
@@ -446,13 +447,34 @@ def test_the_turn_is_a_bounded_hermes_one_shot() -> None:
     assert argv[:3] == [sys.executable, "-m", "hermes_cli.main"]
     parser, _subs, _chat = build_top_level_parser()
     args = parser.parse_args(argv[3:])
-    assert (
-        args.command,
-        args.query,
-        args.max_turns,
-        args.run_budget,
-        args.output_format,
-    ) == ("chat", "the prompt", 4, 240.0, "stream-json")
+    assert (args.command, args.query, args.max_turns, args.output_format) == (
+        "chat",
+        "the prompt",
+        4,
+        "stream-json",
+    )
+    validate_options(args)  # the gateway runs the turn: no option it would refuse
+
+
+@pytest.mark.parametrize(
+    ("agent", "refused"),
+    [
+        ({"run_budget_seconds": 240}, False),
+        ({"run_budget_seconds": 120.5}, False),
+        ({}, True),
+        ({"run_budget_seconds": None}, True),
+        ({"run_budget_seconds": 241}, True),
+        ({"run_budget_seconds": 0}, True),
+        ({"run_budget_seconds": True}, True),
+    ],
+)
+def test_no_turn_starts_unless_the_gateway_bounds_it_within_turn_seconds(
+    tmp_path, monkeypatch, agent, refused
+) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(json.dumps({"agent": agent}))  # JSON is YAML
+    why = agent_trigger.budget_refusal(Settings(turn_seconds=240))
+    assert bool(why) is refused, why
 
 
 def test_a_turn_past_its_time_is_killed_with_what_it_reported(tmp_path) -> None:
@@ -498,7 +520,9 @@ def _setup(home: Path, *extra: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_setup_schedules_one_no_agent_job_in_the_agents_profile(tmp_path) -> None:
+def test_setup_schedules_one_no_agent_job_in_the_agents_profile(
+    tmp_path, monkeypatch
+) -> None:
     from tests.olo.test_installed_schedule import _jobs
 
     home = tmp_path / "agent"
@@ -521,6 +545,10 @@ def test_setup_schedules_one_no_agent_job_in_the_agents_profile(tmp_path) -> Non
     )
     shim = (home / "scripts" / "olo_agent_trigger.py").read_text()
     assert "_t.main(['--max-turns=4', '--runs-per-tick=1', '--runs-per-day=12'," in shim
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    assert (
+        agent_trigger.budget_refusal(Settings()) == ""
+    )  # the profile bounds its turns
     store = agent_trigger.connect_store(home / "olo" / "agent_trigger.db")
     assert agent_trigger.enabled_at(
         store

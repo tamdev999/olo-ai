@@ -47,8 +47,12 @@ def _cmd_setup(args: argparse.Namespace) -> None:
         write_shim,
     )
 
+    from hermes_cli.config import set_config_value
+
     _refuse_outside_agent_profile()
     settings = _settings(args)
+    # The gateway bounds the turn by the profile's budget, not the client's flag.
+    set_config_value(agent_trigger.BUDGET_KEY, str(settings.turn_seconds))
     store = agent_trigger.connect_store(agent_trigger.store_path())
     try:
         since = agent_trigger.enable(store, datetime.now(UTC))
