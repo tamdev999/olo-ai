@@ -141,11 +141,16 @@ def test_calendar_first_then_invitation_links_by_uid(tmp_path) -> None:
     cid = b.only()
     b.email("m1", INVITE, uid=UID, day=21)
     assert b.only() == cid
-    assert b.outcome("email") == ["applied"]
-    [(reason,)] = b.rows("SELECT commitment_reason FROM signal_resolution"
-                         " WHERE commitment_outcome='applied' AND signal_id LIKE 'c:%'")
-    assert "linked by calendar invitation UID" in reason
+    # Linked to the event's commitment, which takes its slot from the event's revisions only
+    # (M4 review F1): the business's invitation email is recorded, not a version.
+    assert b.outcome("email") == ["calendar_authoritative"]
+    [(reason, linked)] = b.rows(
+        "SELECT commitment_reason, commitment_id FROM signal_resolution"
+        " WHERE commitment_outcome='calendar_authoritative' AND signal_id LIKE 'c:%'")
+    assert "linked by calendar invitation UID" in reason and linked == cid
+    assert [v[0] for v in b.versions(cid)] == ["calendar"]
     assert b.state(cid)["status"] == STATUS_SCHEDULED
+    assert b.state(cid)["scheduled_start"] == "2027-01-15T15:00:00-05:00"
 
 
 def test_no_uid_on_the_same_day_is_unresolved_not_a_duplicate(tmp_path) -> None:
@@ -182,7 +187,8 @@ def test_a_late_invitation_never_revives_a_cancelled_meeting(tmp_path) -> None:
     b.calendar(cancelled("e1", updated="2026-11-22T10:00:00.000Z"))
     b.email("m1", INVITE, uid=UID, day=19)            # older, delivered last
     cid = b.only()
-    assert [v[1] for v in b.versions(cid)] == ["commit", "cancel", "commit"]
+    assert [v[1] for v in b.versions(cid)] == ["commit", "cancel"]      # the event's alone
+    assert b.outcome("email") == ["calendar_authoritative"]
     assert b.state(cid)["status"] == STATUS_CANCELLED
 
 

@@ -302,10 +302,23 @@ class TestYearlessDates:
         out = _yearless("Delivery booked for January 5.", "2025-01-05", "2024-12-20T09:00:00Z")
         assert out.status == S.EXTRACTED
 
-    def test_half_year_away_is_ambiguous(self) -> None:
-        # 2023-12-28 and 2024-12-28 are both 183 days from 2024-06-28.
+    def test_half_a_year_ahead_is_the_coming_date_not_the_past_one(self) -> None:
+        # M4 review F5: 2023-12-28 and 2024-12-28 are both 183 days from 2024-06-28; a
+        # year-less date is the coming one.
         for iso in ("2023-12-28", "2024-12-28"):
             out = _yearless("Delivery booked for December 28.", iso, "2024-06-28T12:00:00Z")
+            assert out.status == S.EXTRACTED and out.result.confirmed_date == "2024-12-28"
+
+    def test_seven_months_ahead_is_never_resolved_into_the_past(self) -> None:
+        # M4 review F5: on 2026-12-07, July 15 is 2027-07-15 (+220 days), not 2026-07-15.
+        for guess in ("2026-07-15", "2027-07-15"):
+            out = _yearless("Delivery booked for July 15.", guess, "2026-12-07T03:15:53Z")
+            assert out.status == S.EXTRACTED and out.result.confirmed_date == "2027-07-15"
+
+    def test_a_date_neither_recent_nor_coming_stays_unresolved(self) -> None:
+        # On 2026-12-07, September 1 is 97 days back or 268 ahead: neither is grounded.
+        for iso in ("2026-09-01", "2027-09-01"):
+            out = _yearless("Delivery booked for September 1.", iso, "2026-12-07T03:15:53Z")
             assert out.status == S.REJECTED
 
     def test_naive_timestamp_is_not_trusted(self) -> None:

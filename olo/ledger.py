@@ -411,6 +411,9 @@ class OutcomeKind(str, Enum):
     UNRESOLVED  = "unresolved" # multiple candidates or no match for a non-commit action
     INVALID     = "invalid"    # validation error; event NOT applied
     RESOLVED    = "resolved"   # unresolved match linked via authorized resolution
+    #: a confirmed state from any source but the calendar event itself, for a commitment
+    #: that is a calendar event: NOT applied (the event's own revisions record its slot)
+    CALENDAR_AUTHORITATIVE = "calendar_authoritative"
 
 
 @dataclass(frozen=True)
@@ -882,6 +885,32 @@ def _create_commitment(
     return cid
 
 
+def _binds(event: LedgerEvent) -> bool:
+    """The event writes a confirmed state (is_confirmed=1)."""
+    return event.action in CONFIRMED_ACTIONS and not (
+        event.actor_role == "customer" and event.action == "cancel"
+        and event.source_kind not in PROVIDER_SOURCE_KINDS
+    )
+
+
+def _calendar_held(conn: sqlite3.Connection, commitment_id: str,
+                   event: LedgerEvent) -> Optional[str]:
+    """Why *event* may not bind *commitment_id*, or None.
+
+    A commitment that is a calendar event takes its confirmed date and time
+    from the event's own revisions only.  A confirmed state from anywhere
+    else (an email's prose, the business's own confirmation of a move
+    included) carries no start time and may describe a slot the event never
+    held; appended, it would replace the slot in force (M4 review F1).
+    """
+    if (event.source_kind in PROVIDER_SOURCE_KINDS or not _binds(event)
+            or not calendar_identified(conn, commitment_id)):
+        return None
+    return (f"the commitment is a calendar event: its confirmed date and time come from "
+            f"the event's revisions, never from {event.source_kind} "
+            f"({event.actor_role} {event.action})")
+
+
 def _write_version(
     conn: sqlite3.Connection,
     commitment_id: str,
@@ -896,13 +925,7 @@ def _write_version(
     # pipeline.  The check below gates confirmation on actor_role.
     # A calendar event its customer organiser cancelled no longer exists:
     # that is a fact about the provider record, not a request.
-    if event.action in CONFIRMED_ACTIONS and not (
-        event.actor_role == "customer" and event.action == "cancel"
-        and event.source_kind not in PROVIDER_SOURCE_KINDS
-    ):
-        is_confirmed = 1
-    else:
-        is_confirmed = 0
+    is_confirmed = 1 if _binds(event) else 0
     conn.execute(
         "INSERT INTO commitment_versions"
         " (commitment_id, version, actor_role, action,"
@@ -1095,6 +1118,9 @@ def apply_event(
 def _append(conn: sqlite3.Connection, commitment_id: str, event: LedgerEvent,
             recorded_at: str) -> ApplyResult:
     """Append *event* as the next version; an unnamed commitment takes its key."""
+    held = _calendar_held(conn, commitment_id, event)
+    if held is not None:
+        return ApplyResult(OutcomeKind.CALENDAR_AUTHORITATIVE, commitment_id, None, held)
     matched_key_row = conn.execute(
         "SELECT business_key FROM commitments WHERE id=?", (commitment_id,)
     ).fetchone()

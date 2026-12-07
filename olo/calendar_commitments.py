@@ -141,6 +141,7 @@ from olo.ledger import (
     add_alias,
     alias_target,
     apply_event,
+    calendar_identified,
     get_all_versions,
     get_current_state,
     record_unresolved,
@@ -156,8 +157,10 @@ __all__ = [
     "Step",
     "decide",
     "event_key",
+    "last_revision",
     "process_calendar_signal",
     "read_revision",
+    "restore_calendar_slot",
 ]
 
 CALENDAR_EVENT_KINDS: frozenset[str] = PROVIDER_SOURCE_KINDS
@@ -808,3 +811,98 @@ def process_calendar_signal(
         conn.execute("ROLLBACK")
         raise
     return outcome
+
+
+#: ``audit_events.action`` of a confirmed slot re-applied from the event's own revision.
+SLOT_RESTORED = "ledger.calendar_slot_restored"
+
+
+def last_revision(conn: sqlite3.Connection, commitment_id: str) -> tuple[str, str, str, dict]:
+    """``(source, kind, signal_id, payload)`` of the latest calendar revision the ledger
+    applied to *commitment_id*; ValueError when it applied none."""
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    row = conn.execute(
+        "SELECT notes FROM commitment_versions WHERE commitment_id=?"
+        f" AND source_kind IN ({marks}) ORDER BY version DESC LIMIT 1",
+        (commitment_id, *sorted(CALENDAR_EVENT_KINDS))).fetchone()
+    if row is None or not str(row[0] or "").startswith("sig:"):
+        raise ValueError(f"commitment {commitment_id} has no calendar revision in the ledger")
+    signal_id = row[0][4:]
+    found = conn.execute("SELECT source, kind, payload FROM signals WHERE external_id=?"
+                         " ORDER BY id LIMIT 1", (signal_id,)).fetchone()
+    if found is None:
+        raise ValueError(f"the calendar revision {signal_id} is not stored")
+    payload = json.loads(found[2]) if isinstance(found[2], str) else (found[2] or {})
+    return found[0], found[1], signal_id, payload
+
+
+def restore_calendar_slot(conn: sqlite3.Connection, commitment_id: str, live: dict, now: str,
+                          *, actor: str) -> dict:
+    """Re-apply the latest calendar revision of a calendar commitment whose confirmed slot a
+    later version from another source replaced (M4 review F1: the business's own confirmation
+    email, before the ledger refused such versions).
+
+    Grounded in the real event: *live* is the event resource read from Calendar now, and it
+    must be the very revision the ledger last applied (same id, ``updated`` and slot); a newer
+    one is left to the next Calendar ingestion.  Nothing is rewritten: one new version restates
+    the revision's slot (``reaffirm`` on the same date), citing the revision's signal, and
+    ``audit_events`` records the version it supersedes.  Refused (ValueError, nothing written)
+    unless the commitment is a calendar event's and its slot in force came from elsewhere.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not calendar_identified(conn, commitment_id):
+            raise ValueError(f"commitment {commitment_id} is not a calendar event's")
+        source, kind, signal_id, payload = last_revision(conn, commitment_id)
+        calendar_id = str(payload.get("calendar_id") or "")
+        doc = _event_document(conn, source, payload) or _document_from_payload(payload)
+        rev = read_revision(doc, calendar_id)
+        if not rev.organiser:
+            rev = replace(rev, organiser=_earlier_organiser(conn, source, payload))
+        now_rev = read_revision(live, calendar_id)
+        if (live.get("id") != doc.get("id") or rev.updated is None or now_rev.updated is None
+                or utc_instant(now_rev.updated) != utc_instant(rev.updated)):
+            raise ValueError(
+                f"Calendar now holds revision {live.get('updated')!r} of event "
+                f"{live.get('id')!r}, not {rev.updated!r} that the ledger last applied; "
+                "the next Calendar ingestion applies it")
+        if (now_rev.status, now_rev.date, now_rev.start) != (rev.status, rev.date, rev.start):
+            raise ValueError("the live event's slot differs from its stored revision of the "
+                             "same time; nothing is restored")
+        state = get_current_state(conn, commitment_id) or {}
+        if state.get("source_kind") in CALENDAR_EVENT_KINDS:
+            raise ValueError(f"the confirmed state in force (v{state.get('version')}) is the "
+                             "event's own; nothing to restore")
+        step = decide(rev, _current(conn, commitment_id))
+        if step.action is None or step.actor != "business":
+            raise ValueError(f"nothing to restore: {step.reason}")
+        same_day = (step.action == "confirm_change"
+                    and step.confirmed_date == state.get("scheduled_date"))
+        action = "reaffirm" if same_day else step.action
+        event = LedgerEvent(
+            event_type="meeting", contact_id=state["contact_id"], business_key=rev.key,
+            source_doc_id=f"{rev.doc_id}#restored@{now}", source_kind=kind, occurred_at=now,
+            actor_role="business", action=action, confirmed_date=step.confirmed_date,
+            prior_confirmed_date=None if same_day else step.prior_confirmed_date,
+            thread_id=rev.key, notes=f"sig:{signal_id}", confirmed_start=step.confirmed_start)
+        applied = apply_event(conn, event, recorded_at=now)
+        if applied.outcome != OutcomeKind.UPDATED or applied.commitment_id != commitment_id:
+            raise ValueError(f"the ledger did not take the restored slot: "
+                             f"{applied.outcome.value}: {applied.message}")
+        detail = {
+            "commitment_id": commitment_id, "version": applied.version, "action": action,
+            "slot": {"date": step.confirmed_date, "start": step.confirmed_start},
+            "revision": rev.doc_id, "live_updated": live.get("updated"),
+            "replaced": {k: state.get(k) for k in ("version", "source_doc_id", "source_kind",
+                                                   "scheduled_date", "scheduled_start")},
+        }
+        conn.execute(
+            "INSERT INTO audit_events (at, actor, action, subject_type, subject_id, detail)"
+            " VALUES (?,?,?,?,?,?)",
+            (now, actor, SLOT_RESTORED, "commitment", commitment_id,
+             json.dumps(detail, sort_keys=True)))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return detail

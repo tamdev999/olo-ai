@@ -89,6 +89,8 @@ __all__ = [
     "make_deepseek_model_fn",
     "migrate_extraction_cache",
     "stated_times",
+    "times_stated",
+    "written_dates",
 ]
 
 _CONFIDENCE_THRESHOLD: float = 0.7
@@ -461,7 +463,9 @@ If event_type is null, all other fields must also be null and confidence must be
 #:   5 — a passage crossing a hard line wrap verifies (whitespace runs match).
 #:   6 — a year-less date takes its year from the send date, not the model's
 #:       answer, and a weekday written with it must agree (``_resolve_years``).
-EXTRACTION_VERSION: str = "6"
+#:   7 — that year is forward-biased: up to eight months ahead, three back
+#:       (``_resolve_yearless``; M4 review F5).
+EXTRACTION_VERSION: str = "7"
 
 #: Output tokens assumed for a model function that does not declare its cap.
 DEFAULT_MAX_OUTPUT_TOKENS: int = 400
@@ -706,9 +710,13 @@ def _date_mentions(text: str) -> list[_DateMention]:
 
 
 #: A year-less date ("April 10") is resolved against the signal's trusted
-#: timestamp only when exactly one candidate year lies within this many days
-#: of it; otherwise it stays unresolved.
-_YEARLESS_WINDOW_DAYS: int = 183
+#: timestamp only when exactly one candidate year lies in this window around it,
+#: biased forward (M4 review F5): people write year-less dates mostly about what
+#: is coming, so a date up to eight months ahead is the next one, one up to three
+#: months back the last one.  Between the two ("September 1" written in December)
+#: neither is plausible enough: it stays unresolved.
+_YEARLESS_PAST_DAYS: int = 92
+_YEARLESS_AHEAD_DAYS: int = 240
 
 
 def _resolve_yearless(
@@ -716,15 +724,16 @@ def _resolve_yearless(
 ) -> Optional[str]:
     """The single plausible full date for a year-less mention, else None.
 
-    The nearest occurrence to the send date: the same calendar year unless the date is more
-    than half a year away (December's "January 5" is next year's).  A weekday written with
-    it must fall on that date; it also settles the half-year case, where two years are
-    equally near.
+    The one occurrence from three months before the send date to eight months after it
+    (``_YEARLESS_PAST_DAYS``, ``_YEARLESS_AHEAD_DAYS``): December's "January 5" and "July
+    15" are next year's, its "November 20" this year's.  A weekday written with it must
+    fall on that date.
     """
     candidates = []
     for year in (reference.year - 1, reference.year, reference.year + 1):
         iso = _iso(year, month, day)
-        if iso and abs((_date.fromisoformat(iso) - reference).days) <= _YEARLESS_WINDOW_DAYS:
+        days = (_date.fromisoformat(iso) - reference).days if iso else None
+        if days is not None and -_YEARLESS_PAST_DAYS <= days <= _YEARLESS_AHEAD_DAYS:
             if weekday is None or _date.fromisoformat(iso).weekday() == weekday:
                 candidates.append(iso)
     return candidates[0] if len(candidates) == 1 else None
@@ -808,11 +817,15 @@ def stated_times(prepared: PreparedSignal, iso: str) -> frozenset[Optional[time]
     sets aside ("instead of December 17") is not *iso*'s.  None stands for a time attached
     but not definite ("at 10", "at 10 or 11am", "at 13pm").  Empty when no time is stated with it.
     """
-    text = prepared.authored_text
+    return times_stated(prepared.authored_text, iso, _reference_date(prepared))
+
+
+def times_stated(text: str, iso: str, reference: Optional[_date]) -> frozenset[Optional[time]]:
+    """``stated_times`` for any *text*, a year-less date resolved through *reference*."""
     found: set[Optional[time]] = set()
     mentions = _date_mentions(text)
     for i, mention in enumerate(mentions):
-        if not _grounds(mention, iso, _reference_date(prepared)) or _set_aside(text, mentions, i):
+        if not _grounds(mention, iso, reference) or _set_aside(text, mentions, i):
             continue
         after = _TIME_AFTER.match(text, mention.end)
         if after is not None:
@@ -823,6 +836,23 @@ def stated_times(prepared: PreparedSignal, iso: str) -> frozenset[Optional[time]
         if before is not None:
             found.add(None if _OTHER_BEFORE.search(text, 0, before.start()) else _clock(before))
     return frozenset(found)
+
+
+def written_dates(text: str, reference: Optional[_date]) -> list[frozenset[str]]:
+    """For each explicit date *text* writes, left to right, the dates it can denote: a
+    year-less one only its unique resolution through *reference*, else none.  A weekday
+    written with a date must be its weekday: "Wednesday, December 17, 2026" denotes none."""
+    out: list[frozenset[str]] = []
+    for m in _date_mentions(text):
+        if m.dates:
+            out.append(frozenset(d for d in m.dates if m.weekday is None
+                                 or _date.fromisoformat(d).weekday() == m.weekday))
+            continue
+        resolved = ({_resolve_yearless(md[0], md[1], reference, m.weekday)
+                     for md in m.month_days} if reference is not None else set())
+        out.append(frozenset(resolved) if None not in resolved and len(resolved) == 1
+                   else frozenset())
+    return out
 
 
 def _explained_by(mention: _DateMention, extracted: set[str]) -> bool:

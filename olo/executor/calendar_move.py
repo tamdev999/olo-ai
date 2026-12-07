@@ -3,10 +3,16 @@
 Design: docs/olo/m4/ACTION_BOUNDARY.md §10.  The executor is the only caller and runs it off
 its socket loop; the business agent has no route to it and no credential.
 
-Two Calendar API calls for a move and nothing else (``_ROUTES``); none sends mail::
+Three Calendar API calls for a move and nothing else (``_ROUTES``); none sends mail::
 
     GET   /calendar/v3/calendars/{calendar}/events/{event}
+    GET   /calendar/v3/calendars/{calendar}/events?timeMin=<to start>&timeMax=<to end>&...
     PATCH /calendar/v3/calendars/{calendar}/events/{event}?sendUpdates=none   If-Match: <etag>
+
+The list is the availability check (M4 review F2), made on every calendar this executor moves
+events on just before the PATCH: any other event there that is not cancelled and not marked
+free, overlapping the approved ``to`` slot, refuses the move (nothing written), and so does an
+answer that cannot be read.  A reply confirming the move is then never sent.
 
 and one read when a new grant is checked before it is kept (``owns``)::
 
@@ -41,8 +47,11 @@ from olo.executor.protocol import CALENDAR_ID, EVENT_ID, MOVE_OPERATION, instant
 
 API = "https://www.googleapis.com"
 SCOPE = "https://www.googleapis.com/auth/calendar.events"
-#: One move (read, PATCH, and a read after a 412) and one lookup: seconds and calls.
+#: One move (read, PATCH, and a read after a 412; plus one availability read per calendar)
+#: and one lookup: seconds and calls.
 CREATE_SECONDS, CREATE_CALLS = 12.0, 4
+#: Most overlapping events one availability read lists; a fuller page is read as busy.
+AVAILABILITY_PAGE = 50
 LOOKUP_SECONDS, LOOKUP_CALLS = 10.0, 2
 #: PATCH answers that changed nothing: refused before or by Google, or no such event.
 DEFINITE_REFUSALS = frozenset({400, 401, 403, 404, 429})
@@ -82,6 +91,18 @@ def _problem(event: dict[str, Any]) -> str:
     if _slot(event) is None:
         return "the event is not a timed event"
     return ""
+
+
+def _occupies(
+    event: dict[str, Any], action: dict[str, Any], begins: datetime, ends: datetime
+) -> bool:
+    """Another event that makes [begins, ends) busy."""
+    if event.get("id") == action["event_id"] or event.get("status") == "cancelled":
+        return False
+    if event.get("transparency") == "transparent":
+        return False
+    slot = _slot(event)
+    return slot is None or (slot[0] < ends and begins < slot[1])
 
 
 def _where(event: dict[str, Any]) -> str:
@@ -138,7 +159,7 @@ class CalendarMoves:
 
     def create(self, key: str, action: dict[str, Any]) -> Effect:
         """The move: read the event, PATCH it under ``If-Match`` while it is at ``from``."""
-        budget = Budget(CREATE_SECONDS, CREATE_CALLS)
+        budget = Budget(CREATE_SECONDS, CREATE_CALLS + len(self.calendars))
         try:
             token = self._token()
             event = self._read(action, budget, token)
@@ -154,6 +175,12 @@ class CalendarMoves:
         etag = event.get("etag")
         if not isinstance(etag, str) or not etag:
             raise NotWritten("Google gave the event no etag: it cannot be moved safely")
+        try:
+            busy = self._busy(action, budget, token)
+        except Unclear as exc:
+            raise NotWritten(str(exc)) from None
+        if busy:
+            raise NotWritten(busy)
         try:
             status, data = self._call(
                 "PATCH",
@@ -271,6 +298,39 @@ class CalendarMoves:
 
     def _result(self, action: dict[str, Any]) -> str:
         return f"gcal:{action['calendar_id']}:{action['event_id']}"
+
+    def _busy(self, action: dict[str, Any], budget: Budget, token: str) -> str:
+        """Why the approved ``to`` slot is not free, or "" (M4 review F2): another event on a
+        calendar this executor moves events on overlaps it, not cancelled and not marked
+        free.  An all-day event Google lists for the window counts.  ``Unclear`` when an
+        answer cannot be read."""
+        begins, ends = _approved(action["to"])
+        query = urllib.parse.urlencode([
+            ("timeMin", begins.isoformat()), ("timeMax", ends.isoformat()),
+            ("singleEvents", "true"), ("showDeleted", "false"),
+            ("maxResults", str(AVAILABILITY_PAGE)),
+        ])
+        for calendar in sorted(self.calendars):
+            target = (f"/calendar/v3/calendars/{urllib.parse.quote(calendar, safe='')}"
+                      f"/events?{query}")
+            try:
+                status, data = google_api.call(
+                    self._endpoint, "GET", target, token=token, budget=budget)
+            except (Unsent, NoAnswer) as exc:
+                raise Unclear(f"the approved slot's availability could not be read: {exc}"
+                              ) from None
+            items = data.get("items") if isinstance(data, dict) else None
+            if status != 200 or not isinstance(items, list):
+                raise Unclear("the approved slot's availability could not be read: "
+                              f"{error(status, data)}")
+            if data.get("nextPageToken"):
+                return f"the approved slot is not free: over {AVAILABILITY_PAGE} events on it"
+            clash = [e for e in items if isinstance(e, dict) and _occupies(e, action,
+                                                                          begins, ends)]
+            if clash:
+                return (f"the approved slot is not free: {len(clash)} other event(s) on "
+                        f"{calendar} overlap it ({', '.join(_where(e) for e in clash[:3])})")
+        return ""
 
     # ── the wire ─────────────────────────────────────────────────────────
     def _read(

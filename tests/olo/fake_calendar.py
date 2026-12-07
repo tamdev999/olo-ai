@@ -14,6 +14,9 @@ and no more capable:
 - ``GET calendars/{calendar}/events?maxResults=1``: the list's ``accessRole``, ``owner`` on
   the account's own calendar and ``owners`` (``writer`` on any other), and no events: how
   a new grant is checked.
+- ``GET calendars/{calendar}/events?timeMin=..&timeMax=..&singleEvents=true&...``: the
+  calendar's events overlapping the window, as Google lists them (end after timeMin, start
+  before timeMax; all-day events by their dates; cancelled ones only with showDeleted).
 - Bearer tokens only: 401 for an unknown token, 403 for one without ``calendar.events``.
   Any other call is recorded in ``foreign`` and answered 404; nothing sends mail.
 
@@ -180,7 +183,8 @@ class _Handler(BaseHTTPRequestHandler):
         parts = rest.split("/")
         if rest == path or len(parts) != 2 or parts[1] != "events":
             return False
-        if parse_qs(query) != {"maxResults": ["1"]}:
+        q = parse_qs(query)
+        if q != {"maxResults": ["1"]} and not {"timeMin", "timeMax"} <= set(q):
             return False
         why = self._auth()
         if why:
@@ -189,8 +193,31 @@ class _Handler(BaseHTTPRequestHandler):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
         mine = unquote(parts[0]) == self.fake.account and token not in self.fake.shared
         role = "owner" if mine else "writer"
-        self._json(200, {"kind": "calendar#events", "accessRole": role, "items": []})
+        fault = next((f for f in self.fake.faults if f.op == "LIST"), None)
+        if fault is not None:
+            self.fake.faults.remove(fault)
+            self._json(fault.status or 500, {"error": {"code": fault.status, "message": "x"}})
+            return True
+        items = [] if "timeMin" not in q else self._window(
+            unquote(parts[0]), q["timeMin"][0], q["timeMax"][0],
+            q.get("showDeleted") == ["true"])
+        self._json(200, {"kind": "calendar#events", "accessRole": role, "items": items})
         return True
+
+    def _window(self, calendar: str, lo: str, hi: str, deleted: bool) -> list[dict[str, Any]]:
+        begins, ends = datetime.fromisoformat(lo), datetime.fromisoformat(hi)
+
+        def bounds(ev: dict[str, Any]) -> tuple[datetime, datetime]:
+            s, e = ev["start"], ev["end"]
+            if "dateTime" in s:
+                return datetime.fromisoformat(s["dateTime"]), datetime.fromisoformat(e["dateTime"])
+            day = datetime.fromisoformat(s["date"]).replace(tzinfo=begins.tzinfo)
+            return day, datetime.fromisoformat(e["date"]).replace(tzinfo=begins.tzinfo)
+
+        with self.fake.lock:
+            return [json.loads(json.dumps(ev)) for (cal, _), ev in self.fake.events.items()
+                    if cal == calendar and (deleted or ev.get("status") != "cancelled")
+                    and bounds(ev)[0] < ends and begins < bounds(ev)[1]]
 
     def _event_key(self, path: str) -> Optional[tuple[str, str]]:
         if not path.startswith(_PREFIX):

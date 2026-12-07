@@ -758,11 +758,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     ledger, store = open_ledger(), connect_store(store_path())
 
     def launch(prompt: str, item: Item) -> Turn:
+        from olo import agent_scope
+
         name = f"{_iso(datetime.now(UTC))[:19].replace(':', '')}-"
         name += hashlib.sha256(item.key.encode()).hexdigest()[:12] + ".jsonl"
-        return launch_turn(
-            agent_argv(prompt, settings), turns / name, settings.turn_seconds + GRACE
-        )
+        seconds = settings.turn_seconds + GRACE
+        # The turn's tools answer this customer and this commitment only (M4 review F3).
+        until = datetime.now(UTC) + timedelta(seconds=seconds)
+        with agent_scope.held(item.contact_id, item.commitment_id, until):
+            return launch_turn(agent_argv(prompt, settings), turns / name, seconds)
 
     try:
         report = run(

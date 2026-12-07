@@ -329,6 +329,17 @@ def operator_reach(
     return _reach(row) if row else None
 
 
+def undelegated(conn: sqlite3.Connection, cfg: Any, actor: str) -> str:
+    """Why operator *actor* may not decide on this executor at all, or "": a delegated
+    operator decides nothing (approve, reject, reconcile, close) outside a test executor
+    (M4 review F4)."""
+    reach = operator_reach(conn, cfg.business_id, actor)
+    if reach is None or not reach.delegated or cfg.test_executor:
+        return ""
+    return (f"{actor} is a delegated operator: it decides on a test executor only,"
+            " and this executor is not one")
+
+
 def peer_reach(
     conn: sqlite3.Connection, business_id: str, peer_uid: int
 ) -> list[Reach]:
@@ -484,3 +495,13 @@ def expired(row: sqlite3.Row) -> bool:
 def approval_window(ttl: timedelta) -> tuple[str, str]:
     t = now_utc()
     return _iso(t), _iso(t + ttl)
+
+
+def unsettled_as(conn: sqlite3.Connection, request_id: str) -> str:
+    """The writer's verdict (``Effect.state``) when the request was last left unsettled."""
+    row = conn.execute(
+        "SELECT detail FROM events WHERE request_id=?"
+        " AND event='reconciliation_required' ORDER BY id DESC LIMIT 1",
+        (request_id,),
+    ).fetchone()
+    return row["detail"].split(":", 1)[0] if row else ""

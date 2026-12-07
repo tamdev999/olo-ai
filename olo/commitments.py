@@ -122,6 +122,7 @@ _LEDGER_MAP: dict[OutcomeKind, tuple[str, str]] = {
     OutcomeKind.UNCHANGED:  ("resolved", OUTCOME_APPLIED),
     OutcomeKind.UNRESOLVED: ("unresolved", OUTCOME_LEDGER_UNRESOLVED),
     OutcomeKind.INVALID:    ("unresolved", OUTCOME_LEDGER_INVALID),
+    OutcomeKind.CALENDAR_AUTHORITATIVE: ("resolved", OUTCOME_CALENDAR_AUTHORITATIVE),
 }
 
 
@@ -429,9 +430,10 @@ def run_commitment_stage(
                 else:
                     applied = apply_invitation_aware(conn, event, prepared.ical_uids, now)
                     status, label = _LEDGER_MAP[applied.outcome]
-                    if label == OUTCOME_APPLIED and applied.commitment_id:
+                    if (label in (OUTCOME_APPLIED, OUTCOME_CALENDAR_AUTHORITATIVE)
+                            and applied.commitment_id):
                         settle_unresolved(conn, event.source_doc_id, applied.commitment_id, now,
-                                          "applied")
+                                          label)
                     # The years the send date gave, beside what the ledger did with them.
                     years = "".join(f"; {note}" for note in res.resolved_years)
                     _record(conn, source, sid, status, label,

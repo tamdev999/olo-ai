@@ -613,7 +613,7 @@ The second external action. When the business accepts a customer's pending resch
 
 `calendar.move_event` is a proposal of its own, separate from the reply draft. Each action has one effect, one grant and one recovery rule. A reschedule the business accepts is therefore two proposals, two approvals and two effects: the reply draft and the move.
 
-The agent names the commitment, and nothing else, except in one case. When the request came by email and the email gives no time with the new date, the agent also names the start time the customer asked for. The executor reads everything else from the ledger and records it in the action, which the operator approves:
+The agent names the commitment, and nothing else. When the request came by email and the email gives no time with the new date, the event keeps its own time: a start time from the agent that differs is refused ("ask them before proposing …"), so a time no one wrote never reaches the customer (M4 review F3). The executor reads everything else from the ledger and records it in the action, which the operator approves:
 - the event: `calendar_id`, `event_id` (from the commitment's provider key, `gcal:<calendar>:<event>`), and its `time_zone`;
 - `from`: the event's current start and end, exact instants with offsets, which must be the ledger's confirmed slot;
 - `to`: the new start and end. The start is the pending request's date at its start time: the ledger's for a request made in Calendar; for one made by email, the time the customer wrote with that date in the request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's own clock. The email's time is read deterministically from the customer's own unquoted words, only when written right at the date; two times, or "10 or 11am", give no time and the proposal is refused. An agent's time must agree with the ledger's or the email's. The end keeps the event's duration;
@@ -631,6 +631,7 @@ It is refused at proposal when:
 | Call | Use |
 |---|---|
 | `GET calendars/{calendar_id}/events/{event_id}` | Before the move: the event must still be at `from`, organised by the business, not recurring, not cancelled. Its `etag` is kept. Afterwards: the read-back, and the lookup after a lost answer |
+| `GET calendars/{calendar}/events?timeMin=<to.start>&timeMax=<to.end>&singleEvents=true&showDeleted=false&maxResults=50`, on each calendar the writer moves events on | Just before the PATCH: the approved slot must be free. Any other event that overlaps it (all-day included; cancelled and `transparent` ones not) refuses the move, `not_created`; so does an unreadable answer or a second page (M4 review F2) |
 | `PATCH calendars/{calendar_id}/events/{event_id}?sendUpdates=none`, `If-Match: <etag>` | Body `{"start", "end"}` only, each `{"dateTime", "timeZone"}` |
 
 No insert, delete, invitation send or attendee change.
@@ -650,7 +651,7 @@ No insert, delete, invitation send or attendee change.
 
 ### 10.4 Who may approve it
 
-- A new grant, `calendar.move`. No operator holds it today, `dev-operator` included. A delegated operator holds it only if enrolled with it, and only on a test executor (§3).
+- A new grant, `calendar.move`. A delegated operator holds it only if enrolled with it, and only on a test executor (§3). Outside a test executor a delegated operator decides nothing at all: no approval, rejection, `reconcile`, `reconcile_sent` or `close` (M4 review F4).
 - The executor's own Calendar credential is a separate file and a separate consent from the compose grant: `https://www.googleapis.com/auth/calendar.events`, for the business's calendar. That is the mailbox owner's consent. The ingestion grant stays read-only.
 
 ### 10.5 Build order
@@ -699,13 +700,13 @@ A change that does not match the request is refused (`ledger_refused`) and says 
 
 ## 11. A reschedule approved once: the move, then the confirmation sent
 
-The production workflow: the owner approves one reschedule proposal with one decision. It holds the Calendar change and the reply confirming it. Olo then makes the move, checks it, and sends the reply. **Status, 2026-12-06: built and tested offline (`olo/executor/reschedule.py`, `olo/executor/gmail_send.py`). Not yet configured on any executor and not run live: a live send needs its own authorised test.**
+The production workflow: the owner approves one reschedule proposal with one decision. It holds the Calendar change and the reply confirming it. Olo then makes the move, checks it, and sends the reply. **Status, 2026-12-07: built, configured on the accept test executor (`send_confirmations`), and run live once, as the user authorised: the December 21 → 23 pair, approved by `dev-operator` under one hash, the move made at 08:07 UTC and the reply sent exactly once at 08:19 UTC, after Calendar ingestion recorded the move. Not configured on any production executor. The M4 review's fixes to this workflow are in §13.**
 
 ### 11.1 The proposal
 
 The agent's `olo_propose_reschedule` (`commitment_id`, `start_time`, `subject`, `body`) sends `propose_reschedule`. From one ledger read (`olo.calendar_action.reschedule_proposal`), the executor records two requests, or neither:
 - **the move** (`calendar.move_event`), exactly as `propose_move` builds it (§10.1), naming its reply in `confirmation`;
-- **the reply** (`gmail.send_reply`), with a draft reply's fields and checks (§9.7: recipient, the request's own email thread, sender, mailbox, subject). It names its move in `after`, the request it answers (`answers`: the request's source document; `asked`: its date), and the slot the ledger must show afterwards (`slot`: the move's `to`). A reply that would start a new thread is refused: a confirmation goes only in the customer's thread.
+- **the reply** (`gmail.send_reply`), with a draft reply's fields and checks (§9.7: recipient, the request's own email thread, sender, mailbox, subject). It names its move in `after`, the request it answers (`answers`: the request's source document; `asked`: its date), and the slot the ledger must show afterwards (`slot`: the move's `to`). A reply that would start a new thread is refused: a confirmation goes only in the customer's thread. Its text must confirm the move it is approved with (M4 review F3): it writes the new date; every date it writes is the new slot's or the old one's, with the right weekday; and a definite time it writes with the new date is the new start ("3:00-4:00 PM" reads as 15:00).
 
 Each half gets the same conflict and supersede rules as a single request of its operation (§9.4 rule 6). A replaced move takes its unapproved reply with it.
 
@@ -718,13 +719,13 @@ Each half gets the same conflict and supersede rules as a single request of its 
 - checks both halves against the ledger and the conflict rules;
 - approves both, or neither. The move's approval lasts `approval_ttl_seconds`. The reply's lasts `CONFIRM_WINDOW` (2 hours), long enough for Calendar ingestion to record the move.
 
-Approving the reply alone, or the move with its own hash, is refused. There is no other approval step.
+Approving the reply alone, or the move with its own hash, is refused. There is no other approval step. Rejecting either half rejects the other too while it is still `proposed` or `approved` (`also_rejected`); a half already made stays as it is (M4 review F7).
 
 ### 11.3 After the approval
 
 `olo-operator approve` executes the move at once (§10.3). The reply is never sent by a client request. The executor sends it itself (`Executor.advance`, every 30 seconds between requests), only when all of these hold:
 - its move is `executed`;
-- the ledger has changed since the proposal, and `olo.calendar_action.move_confirmed` shows the change made as asked:
+- Calendar ingestion has recorded a revision of the event since the move was made (whatever else the ledger records meanwhile: M4 review F6), and `olo.calendar_action.move_confirmed` shows the change made as asked:
   - the business's Calendar change (`completed_request`, §10.7) answered exactly the request in `answers`;
   - the event starts at the approved `slot`;
 - the customer's verified address and the reply's thread still hold (`reply_drift`);
@@ -766,7 +767,7 @@ Per approval, at most one send whose outcome is uncertain is ever made. A sent r
 
 - `executor.json`: `send_confirmations: true` adds the sender. It needs `draft_writer: gmail`, `gmail.source` and `calendar`; otherwise the configuration is refused. Without it, `propose_reschedule` is refused (`cannot_write`) and the agent is not offered the tool.
 - The sender uses the executor's existing `gmail.compose` credential. No new Google consent is needed.
-- Operators: `gmail.send` is a new grant. In production only the owner, who is not delegated, holds it. On a test executor `dev-operator` may hold it only if enrolled with it (§3). That would be a separately authorised change, as `calendar.move` was.
+- Operators: `gmail.send` is a new grant. In production only the owner, who is not delegated, holds it. On the accept test executor `dev-operator` holds it since 2026-12-07, a separately authorised change as `calendar.move` was, used only for a pair the user authorises (§3). No production executor has a delegated operator.
 - The agent proposes and never approves. The executor acts only on an approval recorded with both hashes.
 
 ### 11.6 Tests
@@ -808,6 +809,7 @@ Model and content errors are not routed: the extraction stage retries them, and 
 
 ### 12.3 The turn
 
+- The turn is scoped to its request (M4 review F3): before it the trigger writes `turn_scope.json` (0600) in the profile's Olo home, and removes it after. Until the scope's bound passes, `olo_customer_context` answers only that customer (`out_of_scope` for any other, nothing read) and the three proposal tools propose only for that commitment. A scope file that cannot be read refuses every call.
 - The prompt names ids only: the customer, the commitment and the message. The agent reads the request through `olo_customer_context`, where the customer's words are labelled as data, and can only propose, through the executor's business socket. The trigger holds no operator credential, writes nothing to the ledger, and never approves, executes, sends or touches Calendar.
 - Bounds, each with a fixed ceiling (`Settings`): `--max-turns` (default 6, at most 12) tool-calling iterations, the profile's `agent.run_budget_seconds`, which `setup` pins to `turn_seconds` (default 300) and without which no turn starts (the gateway runs the turn, refuses `--run-budget`, and keeps running a turn whose client is killed), and a group kill of the client at `turn_seconds` plus a 60 s grace, `runs_per_tick` (1) turns per run and `runs_per_day` (12) in any 24 hours, counted from the `started` events. A request over a bound waits, unrecorded, for a later run.
 - Before any turn, the run refuses a profile that owns the ledger, has no linked ledger or no connected executor, or whose agent restriction is not in force (`olo.agent_profile.violations()`).
@@ -854,3 +856,23 @@ Then, as root, install and enable the agent's scheduler units: `install.schedule
 - the argv parses with Hermes's own `chat` parser;
 - a turn past its time is killed with its process group;
 - `setup` installs one no-agent job, idempotently, and refuses the ledger owner's profile.
+
+
+## 13. The M4 review's fixes, 2026-12-07
+
+An independent review of the live Dec 21 → 23 reschedule (Neon) found these, fixed as follows. The live repair is in EXTRACTION_ACTIVATION.md §7.17.
+
+| Finding | Fix |
+|---|---|
+| **F1** Olo's own sent confirmation was read back from Sent mail as the business confirming the change: ledger v9 (`email.content`, no start time) replaced the Calendar's v8, and `scheduled_start` became NULL | A commitment that is a Calendar event (`calendar_identified`) takes its confirmed date and time from the event's revisions only. A confirmed state from any other source is not applied: `calendar_authoritative`, recorded and settled, no version (`olo.ledger._calendar_held`). A customer's unconfirmed request still applies. `hermes olo retry --calendar-slot COMMITMENT` restores a commitment such a version already overrode: it reads the event live (read-only), requires it to be exactly the revision the ledger last applied, appends that revision as a new version, keeps the overriding one in history, and records `ledger.calendar_slot_restored` in `audit_events` |
+| **F2** no availability check | The Calendar writer reads the approved slot on every calendar it moves events on just before the PATCH and refuses an occupied one (§10.2) |
+| **F3** a triggered turn could read and propose for any customer; reply text and start time unchecked | The turn's scope (§12.3); the reply's text (§11.1); the start time an email leaves out (§10.1) |
+| **F4** a delegated operator's restriction held for approvals only | No decision of any kind outside a test executor (§10.4) |
+| **F5** a year-less date over 183 days ahead resolved into the past | The window is 92 days back to 240 ahead, weekday-checked, unique or unresolved; `EXTRACTION_VERSION` 7 |
+| **F6** any ledger change before Calendar ingestion refused an approved reply for good | The reply waits for Calendar ingestion to record a revision since the move (§11.3). A customer who writes again in that gap still stops it: the reply answers a message that is no longer their latest, and the new one gets its own turn |
+| **F7** rejecting one half split or orphaned the pair | One rejection ends both while open (§11.2) |
+| **F9** stale status line in §11 | Updated |
+
+Not changed: availability is checked when the move is made, not shown at proposal or review (F2's other half); Calendar ingestion still runs every 15 minutes, so a reply can wait up to about that long; F8 (a cancel starts a turn that proposes nothing; a turn's late proposal after its runner died is not noticed).
+
+Tests: `tests/olo/test_calendar_authority.py` (the exact v8 → v9 failure, and the restore), `tests/olo/test_m4_review_fixes.py` (F3, F4, F6, F7), the availability cases in `tests/olo/test_calendar_move_writer.py`, the year-less cases in `tests/olo/test_write_safety.py`.

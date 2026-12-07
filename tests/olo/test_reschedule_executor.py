@@ -213,12 +213,11 @@ def test_a_move_that_is_not_made_never_sends_the_reply(world) -> None:
             "reason": "the customer phoned",
         }
     )
-    assert rejected["ok"]
-    _ingested(world)  # even were the ledger to show the change
-    refused = world.step()
-    assert refused["code"] == "move_not_made", refused
+    # The one decision is withdrawn whole: the reply is rejected with its move (M4 review F7).
     rid = p["confirmation"]["request_id"]
-    assert store.get(world.ex.db, rid)["state"] == "refused"
+    assert rejected["ok"] and rejected["also_rejected"] == [rid], rejected
+    assert store.get(world.ex.db, rid)["state"] == "rejected"
+    _ingested(world)  # even were the ledger to show the change
     assert world.step() is None and _sent(world) == [] and world.gmail.sends == []
 
 

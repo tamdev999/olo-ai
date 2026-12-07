@@ -3,7 +3,9 @@
 ``hindsight configure|start|stop|status|supervise|reconcile`` drive
 olo.hindsight_service and olo.hindsight_reconcile for this profile's
 business.  ``supervise`` runs one pass (for cron, every minute) or
-``--loop``.  ``retry`` re-queues work that stopped retrying (olo.requeue).
+``--loop``.  ``retry`` re-queues work that stopped retrying (olo.requeue); its
+``--calendar-slot`` re-applies a calendar commitment's latest revision, read live first
+(olo.calendar_commitments.restore_calendar_slot).
 """
 from __future__ import annotations
 
@@ -110,12 +112,46 @@ def _cmd_reconcile(args: argparse.Namespace) -> None:
         print("Unconfirmed documents are resubmitted by the next projection run.")
 
 
+def _restore_calendar_slot(conn, commitment_id: str, now: str) -> None:
+    """Read the event from Calendar now (the source's read-only grant), then re-apply the
+    ledger's latest revision of it if that is still the live one."""
+    import getpass
+    import urllib.parse
+    from olo.calendar_commitments import last_revision, restore_calendar_slot
+    from olo.google.credentials import load_credentials
+    from olo.google.http import GoogleClient
+    try:
+        source, _kind, _signal, payload = last_revision(conn, commitment_id)
+    except ValueError as exc:
+        raise SystemExit(f"olo: not restored: {exc}") from None
+    if not source.startswith("gcal_"):
+        raise SystemExit(f"olo: not restored: {source} is not a Google Calendar source")
+    path = "/calendars/{}/events/{}".format(
+        *(urllib.parse.quote(str(payload.get(k) or ""), safe="")
+          for k in ("calendar_id", "event_id")))
+    live = GoogleClient(load_credentials(source[len("gcal_"):])).get_json("calendar", path, [])
+    try:
+        done = restore_calendar_slot(conn, commitment_id, dict(live), now,
+                                     actor=getpass.getuser())
+    except ValueError as exc:
+        raise SystemExit(f"olo: not restored: {exc}") from None
+    old, slot = done["replaced"], done["slot"]
+    print(f"restored commitment {commitment_id} as v{done['version']} ({done['action']}):"
+          f" {slot['date']} {slot['start'] or '(all day)'}, from Calendar revision"
+          f" {done['revision']} (live: {done['live_updated']}); it supersedes"
+          f" v{old['version']} from {old['source_kind']} {old['source_doc_id']}, kept in"
+          " history; recorded in audit_events")
+
+
 def _cmd_retry(args: argparse.Namespace) -> None:
     from olo.requeue import requeue_extractions, requeue_projection, requeue_rejected
-    if not (args.extractions or args.projection or args.rejected):
-        raise SystemExit("olo: choose --extractions, --projection and/or --rejected SIGNAL_ID")
+    if not (args.extractions or args.projection or args.rejected or args.calendar_slot):
+        raise SystemExit("olo: choose --extractions, --projection, --rejected SIGNAL_ID"
+                         " and/or --calendar-slot COMMITMENT_ID")
     conn = _conn()
     now = _now()
+    if args.calendar_slot:
+        _restore_calendar_slot(conn, args.calendar_slot, now)
     if args.rejected:
         import getpass
         try:
@@ -162,5 +198,8 @@ def register(subs) -> None:
     rt.add_argument("--projection", action="store_true", help="documents out of retain attempts")
     rt.add_argument("--rejected", metavar="SIGNAL_ID",
                     help="one rejected extraction, once per extraction version")
+    rt.add_argument("--calendar-slot", metavar="COMMITMENT_ID",
+                    help="re-apply a calendar commitment's latest Calendar revision when a"
+                    " version from elsewhere replaced its slot (read from Calendar first)")
     rt.set_defaults(func=_cmd_retry)
 

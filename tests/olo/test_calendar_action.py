@@ -97,16 +97,19 @@ def test_a_move_to_the_customers_request_is_built_from_the_ledger(biz) -> None:
     assert fields["contact_id"]
 
 
-def test_the_time_a_request_by_email_does_not_carry_must_be_named(biz) -> None:
+def test_a_request_by_email_that_gives_no_time_keeps_the_events_time(biz) -> None:
+    """M4 review F3: with no time in the customer's email, no time but the event's own is
+    grounded; the agent may not choose one."""
     _requested(biz, f"Hi, {DATE_ONLY} Thanks, Joe", DATE_ONLY)
     conn = _ledger(biz)
-    with pytest.raises(DraftRefused, match="name the start time"):
-        move_proposal(conn, biz.appointment)
+    kept = {"start": "2026-12-17T15:00:00-05:00", "end": "2026-12-17T16:00:00-05:00"}
+    assert move_proposal(conn, biz.appointment)["to"] == kept
+    assert move_proposal(conn, biz.appointment, start_time="15:00")["to"] == kept
+    with pytest.raises(DraftRefused, match="the event keeps its time 15:00; ask them"):
+        move_proposal(conn, biz.appointment, start_time="09:30")
     for bad in ("3pm", "25:00", "15:00:00", "9:00"):
         with pytest.raises(DraftRefused, match="HH:MM"):
             move_proposal(conn, biz.appointment, start_time=bad)
-    later = move_proposal(conn, biz.appointment, start_time="09:30")["to"]
-    assert later == {"start": "2026-12-17T09:30:00-05:00", "end": "2026-12-17T10:30:00-05:00"}
 
 
 def test_the_time_the_customer_wrote_with_the_date_is_the_moves(biz) -> None:

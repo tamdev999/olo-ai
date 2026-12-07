@@ -26,11 +26,12 @@ import json
 import os
 import secrets
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
-from olo.draft_action import DraftRefused, completed_request, ledger_basis
+from olo.draft_action import DraftRefused, completed_request
 from olo.executor import protocol, store
+from olo.executor.protocol import instant
 from olo.ledger import get_current_state
 
 if TYPE_CHECKING:
@@ -211,12 +212,58 @@ def _waits(ex: Executor, row: sqlite3.Row) -> str:
     if move is not None and move["state"] in _MOVING:
         return f"its move {action['after']} is {move['state']}"
     if move is not None and move["state"] == "executed":
-        unchanged = ex._read(
-            lambda conn: ledger_basis(conn, action["commitment_id"]) == action["basis"]
-        )
-        if unchanged:
+        since = instant(move["updated_at"])
+        seen = ex._read(lambda conn: _calendar_recorded_since(conn, action, since))
+        if not seen:
             return f"the ledger has not recorded the move ({action['after']}) yet"
     return ""
+
+
+def _calendar_recorded_since(
+    conn: sqlite3.Connection, action: dict[str, Any], since: Optional[datetime]
+) -> bool:
+    """Whether the ledger has recorded a Calendar revision of the commitment since *since*
+    (the move's execution).  Until it has, the reply waits whatever else the ledger records
+    meanwhile (M4 review F6: a customer's email before the Calendar ingestion must not
+    refuse a reply whose move was made); then ``move_confirmed`` judges it."""
+    from olo.calendar_commitments import CALENDAR_EVENT_KINDS
+
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    rows = conn.execute(
+        "SELECT recorded_at FROM commitment_versions WHERE commitment_id=?"
+        f" AND source_kind IN ({marks})",
+        (action["commitment_id"], *sorted(CALENDAR_EVENT_KINDS)),
+    ).fetchall()
+    recorded = [instant(r[0]) for r in rows]
+    return since is not None and any(t is not None and t >= since for t in recorded)
+
+
+def reject_pair(
+    ex: Executor, row: sqlite3.Row, req: protocol.Reject, peer_uid: int
+) -> dict[str, list[str]]:
+    """``also_rejected``: the other half of the reschedule *row* belongs to, rejected with it
+    while still open (M4 review F7).  One decision approved the pair, so one rejection ends
+    both: a move never goes ahead without its approved reply, and a reply is never left
+    waiting for a move no one can approve.  A half already made stays as it is."""
+    action = json.loads(row["action_json"])
+    pair = action.get("confirmation") or action.get("after") or ""
+    if not pair or not store.set_state(
+        ex.db,
+        pair,
+        "rejected",
+        expect=("proposed", "approved"),
+        result=f"rejected with {req.request_id} by {req.operator}: {req.reason}",
+    ):
+        return {"also_rejected": []}
+    store.event(
+        ex.db,
+        "rejected",
+        request_id=pair,
+        actor=req.operator,
+        peer_uid=peer_uid,
+        detail=f"with {req.request_id}: {req.reason}",
+    )
+    return {"also_rejected": [pair]}
 
 
 def held(ex: Executor, row: sqlite3.Row, peer_uid: int) -> Optional[Reply]:

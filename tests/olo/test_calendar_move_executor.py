@@ -294,11 +294,11 @@ def test_the_time_the_customers_email_gives_is_the_moves_without_naming_it(
         assert "asked for 16:30 in their email" in refused["error"]
 
 
-def test_a_move_is_built_from_the_ledger_and_needs_the_time_an_email_leaves_out(
+def test_a_move_is_built_from_the_ledger_and_keeps_the_time_an_email_leaves_out(
     world,
 ) -> None:
-    refused = world.propose(start_time="")
-    assert refused["code"] == "ledger_refused" and "start time" in refused["error"]
+    refused = world.propose(start_time="09:30")
+    assert refused["code"] == "ledger_refused" and "keeps its time" in refused["error"]
     assert (
         world.call(
             {

@@ -281,3 +281,48 @@ def test_a_credential_that_is_not_the_calendar_grant_moves_nothing(
         w.create(KEY, ACTION)
     assert w.find(KEY, "h", ACTION).state == "unknown"
     assert cal.calls == []
+
+
+# ── availability (M4 review F2) ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("start, end, fields", [
+    (TO["start"], TO["end"], {}),                                          # the same slot
+    ("2026-12-18T10:30:00-05:00", "2026-12-18T12:00:00-05:00", {}),        # overlapping
+    ("2026-12-18T09:00:00-05:00", "2026-12-18T10:30:00-05:00",
+     {"time_zone": "Europe/London"}),                                      # another zone
+])
+def test_a_move_onto_another_event_is_refused_and_nothing_patched(
+        writer, cal, start, end, fields) -> None:
+    cal.put(CAL, "dentist", start, end, **fields)
+    with pytest.raises(NotWritten, match="the approved slot is not free: 1 other event"):
+        writer.create(KEY, ACTION)
+    assert cal.count("PATCH") == 0 and _at(cal, FROM)
+
+
+@pytest.mark.parametrize("start, end, fields", [
+    ("2026-12-18T11:00:00-05:00", "2026-12-18T12:00:00-05:00", {}),        # touches the end
+    (TO["start"], TO["end"], {"transparency": "transparent"}),             # marked free
+    (TO["start"], TO["end"], {"status": "cancelled"}),                     # cancelled
+])
+def test_a_free_or_cancelled_or_adjacent_event_does_not_block_the_move(
+        writer, cal, start, end, fields) -> None:
+    cal.put(CAL, "other", start, end, **fields)
+    assert writer.create(KEY, ACTION).state == "valid" and _at(cal, TO)
+
+
+def test_an_unreadable_availability_answer_refuses_the_move(writer, cal) -> None:
+    cal.fail("LIST", "status", 503)
+    with pytest.raises(NotWritten, match="availability could not be read"):
+        writer.create(KEY, ACTION)
+    assert cal.count("PATCH") == 0 and _at(cal, FROM)
+
+
+def test_availability_is_read_on_every_calendar_moves_are_made_on(tmp_path, cal) -> None:
+    other = "team@example.com"
+    cal.put(other, "standup", TO["start"], TO["end"])
+    writer = CalendarMoves(_credential(tmp_path, cal.token()), CAL, api=cal.api,
+                           calendars=frozenset({CAL, other}))
+    with pytest.raises(NotWritten, match=f"on {other} overlap it"):
+        writer.create(KEY, ACTION)
+    assert cal.count("PATCH") == 0

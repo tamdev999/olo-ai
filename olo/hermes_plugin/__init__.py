@@ -158,6 +158,23 @@ def _horizon(raw: object) -> int | None:
         return None
 
 
+def _customer_out_of_scope(conn, customer: str) -> str:
+    """Why *customer* is not the one the triggered turn in progress answers, or ""."""
+    from olo import agent_scope
+    from olo.agent_context import resolve_customer
+
+    if not agent_scope.active():
+        return ""                                   # no triggered turn in progress
+    who = resolve_customer(conn, customer)
+    return agent_scope.refusal(contact_id=str(who.get("contact_id") or ""))
+
+
+def _commitment_out_of_scope(args: dict) -> str:
+    from olo import agent_scope
+
+    return agent_scope.refusal(commitment_id=str(args.get("commitment_id") or ""))
+
+
 def customer_context_tool(args: dict, **_kw) -> str:
     """Tool handler: the customer brief as JSON (read-only connection)."""
     import sqlite3
@@ -170,6 +187,9 @@ def customer_context_tool(args: dict, **_kw) -> str:
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        out_of_scope = _customer_out_of_scope(conn, str(args.get("customer") or ""))
+        if out_of_scope:
+            return json.dumps({"error": out_of_scope, "code": "out_of_scope"})
         brief = customer_brief(conn, str(args.get("customer") or ""),
                                str(args.get("question") or ""),
                                client_factory=_hindsight_factory(),
@@ -219,6 +239,9 @@ def propose_reply_tool(args: dict, **_kw) -> str:
     """Tool handler: propose a draft reply for the operator's approval (read-only ledger access)."""
     from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose
 
+    out_of_scope = _commitment_out_of_scope(args)
+    if out_of_scope:
+        return json.dumps({"error": out_of_scope, "code": "out_of_scope"})
     try:
         conn = open_ledger()
     except ActionRefused as exc:
@@ -253,6 +276,9 @@ def propose_move_tool(args: dict, **_kw) -> str:
     """Tool handler: propose a Calendar move for the operator's approval."""
     from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose_move
 
+    out_of_scope = _commitment_out_of_scope(args)
+    if out_of_scope:
+        return json.dumps({"error": out_of_scope, "code": "out_of_scope"})
     try:
         conn = open_ledger()
     except ActionRefused as exc:
@@ -290,6 +316,9 @@ def propose_reschedule_tool(args: dict, **_kw) -> str:
     """Tool handler: propose a move and its confirming reply for one approval."""
     from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, propose_reschedule
 
+    out_of_scope = _commitment_out_of_scope(args)
+    if out_of_scope:
+        return json.dumps({"error": out_of_scope, "code": "out_of_scope"})
     try:
         conn = open_ledger()
     except ActionRefused as exc:

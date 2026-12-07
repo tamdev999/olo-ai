@@ -393,7 +393,8 @@ class Executor:
         if store.verify_operator(
             self.db, self.cfg.business_id, operator, passphrase, peer_uid=peer_uid
         ):
-            return None
+            why = store.undelegated(self.db, self.cfg, operator)
+            return self._beyond_reach(request_id, peer_uid, why, operator) if why else None
         store.event(
             self.db,
             "approval_denied",
@@ -745,7 +746,8 @@ class Executor:
             peer_uid=peer_uid,
             detail=req.reason,
         )
-        return {"ok": True, "request_id": req.request_id, "state": "rejected"}
+        also = reschedule.reject_pair(self, row, req, peer_uid)
+        return {"ok": True, "request_id": req.request_id, "state": "rejected", **also}
 
     def _execute(self, req: protocol.Execute, peer_uid: int) -> Reply:
         row = store.get(self.db, req.request_id)
@@ -1663,7 +1665,7 @@ class Executor:
                 f"Gmail answered this request's send with {known}, not {found}",
             ),
             (
-                self._unsettled_as(rid) == "invalid",
+                store.unsettled_as(self.db, rid) == "invalid",
                 "not_as_approved",
                 "the executor recorded Gmail's answer to this send as not the approved"
                 " reply; it can only be closed",
@@ -1701,15 +1703,6 @@ class Executor:
             detail=f"reconciled by {req.operator} from the Sent folder: {seen}",
         )
         return {"ok": True, "request_id": rid, "state": "executed", "draft_id": found}
-
-    def _unsettled_as(self, request_id: str) -> str:
-        """The writer's verdict (``Effect.state``) when the request was last left unsettled."""
-        row = self.db.execute(
-            "SELECT detail FROM events WHERE request_id=?"
-            " AND event='reconciliation_required' ORDER BY id DESC LIMIT 1",
-            (request_id,),
-        ).fetchone()
-        return row["detail"].split(":", 1)[0] if row else ""
 
     def _close(self, req: protocol.Close, peer_uid: int) -> Reply:
         """An operator ends an unresolved request: ``closed_unresolved``, which records that the

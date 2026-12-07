@@ -426,14 +426,16 @@ def _replay_blocked(conn: sqlite3.Connection, decided: str, decision_id: int,
         for row_id, source_doc_id, raw in rows:
             event = event_from_json(raw)
             result = apply_event(conn, event, recorded_at=now)
-            if result.outcome not in _SETTLED:
+            held = result.outcome == OutcomeKind.CALENDAR_AUTHORITATIVE
+            if result.outcome not in _SETTLED and not held:
                 continue                  # still ambiguous: its row was refreshed
             conn.execute(
                 "UPDATE unresolved_matches SET resolved_at=?, resolved_by=?, resolved_to=?,"
                 " decision_id=? WHERE id=?",
                 (now, f"replay:{decision_id}", result.commitment_id, decision_id, row_id))
-            _settle_signal(conn, event.notes, "applied",
-                           f"applied after operator decision {decision_id}: {result.message}",
+            _settle_signal(conn, event.notes, result.outcome.value if held else "applied",
+                           f"{'settled' if held else 'applied'} after operator decision"
+                           f" {decision_id}: {result.message}",
                            result.commitment_id, result.version, now)
             replayed.append(source_doc_id)
             frontier.append(source_doc_id)

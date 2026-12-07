@@ -8,8 +8,9 @@ its latest revision as ingested (where it is, who organises it, its time zone), 
 customer's pending request.  A request made in Calendar carries its new start; one made by
 email carries the date, and the time is the one the customer wrote with that date in the
 request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's own clock.
-Only when the email states none may the proposal add the start time (then it is required);
-where the ledger or the email states one, a proposal's time must agree with it.
+When the email states none, the event keeps its own time (a proposal may name no other: M4
+review F3); where the ledger or the email states one, a proposal's time must agree with it.
+The reply confirming a move must write the new date, and no date but the new and the old one.
 
 ``move_proposal`` returns the action's fields, or raises ``DraftRefused`` saying why no move
 can be proposed.  ``reschedule_proposal`` returns a move's fields and those of the reply that
@@ -35,7 +36,7 @@ from olo.draft_action import (
     ledger_basis,
 )
 from olo.executor.protocol import instant
-from olo.extractor import stated_times
+from olo.extractor import stated_times, times_stated, written_dates
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
 from olo.signal_content import load_prepared_signal
 
@@ -201,7 +202,17 @@ def move_proposal(
             state["pending_proposed_date"],
         )
     )
-    starts = _new_start(state, _asked(start_time, emailed), begins, zone)
+    asked = _asked(start_time, emailed)
+    if not emailed and not state.get("pending_proposed_start"):
+        # The customer wrote no time: only the event's own is grounded (M4 review F3).
+        kept = begins.timetz().replace(tzinfo=None)
+        if asked is not None and asked != kept:
+            raise DraftRefused(
+                f"the customer's request gives only the date: the event keeps its time"
+                f" {kept:%H:%M}; ask them before proposing {asked:%H:%M}"
+            )
+        asked = kept
+    starts = _new_start(state, asked, begins, zone)
     if starts == begins:
         raise DraftRefused("the requested slot is where the event already is")
     return {
@@ -233,6 +244,9 @@ def reschedule_proposal(
     in the request's own email thread, and is sent only once the ledger shows the move made."""
     moving = move_proposal(conn, commitment_id, start_time=start_time)
     state = get_current_state(conn, commitment_id)
+    why = _reply_disagrees(body, moving, state.get("pending_occurred_at"))
+    if why:
+        raise DraftRefused(why)
     reply = draft_proposal(
         conn, commitment_id, subject=subject, body=body, mailbox=mailbox
     )
@@ -241,6 +255,34 @@ def reschedule_proposal(
         "asked": state["pending_proposed_date"],
         "slot": moving["to"],
     }
+
+
+def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str]) -> str:
+    """Why a confirming reply's text does not confirm the move it is approved with, or ""
+    (M4 review F3): it must write the new date, every date it writes must be the new slot's
+    or the old one's, and a definite time it writes with the new date must be the new
+    start's."""
+    to, was = instant(moving["to"]["start"]), instant(moving["from"]["start"])
+    assert to is not None and was is not None  # move_proposal built them
+    new, old = to.date().isoformat(), was.date().isoformat()
+    try:
+        reference = date.fromisoformat(str(asked_at or "")[:10])
+    except ValueError:
+        reference = to.date()
+    dates = written_dates(body, reference)
+    if frozenset({new}) not in dates:
+        return f"the reply must write the new date, {to:%A, %B} {to.day}"
+    if any(not d or not d <= {new, old} for d in dates):
+        return ("the reply writes a date that is neither the new slot's nor the old one's;"
+                " it confirms the move only")
+    # A clock written without am/pm ("3:00-4:00 PM") reads as 24-hour: its 12-hour twin agrees.
+    starts = {(to.hour % 12, to.minute)}
+    wrong = sorted(f"{t:%H:%M}" for t in times_stated(body, new, reference)
+                   if t is not None and (t.hour % 12, t.minute) not in starts)
+    if wrong:
+        return (f"the reply gives {', '.join(wrong)} with the new date; the event moves to"
+                f" {to:%H:%M}")
+    return ""
 
 
 def move_confirmed(conn: sqlite3.Connection, action: dict[str, Any]) -> str:
