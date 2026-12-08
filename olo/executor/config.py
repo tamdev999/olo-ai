@@ -24,6 +24,7 @@ from typing import Any, Optional
 from olo.draft_action import Mailbox
 from olo.executor import protocol
 from olo.executor.outbox import LocalOutbox
+from olo.executor.scheduling import SchedulingRules
 
 
 def _uids(raw: Any, what: str) -> frozenset[int]:
@@ -112,6 +113,9 @@ class Config:
     #: Whether this executor sends the reply confirming a move, approved with it
     #: (ACTION_BOUNDARY §11).  Only with the Gmail writer and the Calendar writer.
     send_confirmations: bool = False
+    #: The business's scheduling rules (``olo.executor.scheduling``), or None: Olo then chooses
+    #: no slot for a customer who asked for a period, and an operator answers them.
+    scheduling: Optional[SchedulingRules] = None
 
     @property
     def mailbox(self) -> Optional[Mailbox]:
@@ -187,7 +191,19 @@ class Config:
             test_executor=test_executor,
             calendar=calendar,
             send_confirmations=sends,
+            scheduling=_scheduling(raw, calendar),
         )
+
+
+def _scheduling(
+    raw: dict[str, Any], calendar: Optional[CalendarWriter]
+) -> Optional[SchedulingRules]:
+    """The ``scheduling`` rules, which only a Calendar writer applies; None when absent."""
+    if "scheduling" not in raw:
+        return None
+    if calendar is None:
+        raise ValueError("scheduling needs the calendar writer")
+    return SchedulingRules.load(raw["scheduling"])
 
 
 class LedgerUnavailable(RuntimeError):
