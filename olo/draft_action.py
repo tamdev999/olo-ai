@@ -253,8 +253,9 @@ def completed_request(
     ingested from Calendar; the customer's latest request was made after the confirmed version
     before it (so it was pending, and nothing else answered it); and the event is now on the
     date it asked for, at the time it gave (the ledger's, or the one its email wrote with the
-    date).  A change that does not match the request raises DraftRefused: what the business
-    did is not what the customer asked for, and a confirmation would say otherwise."""
+    date) or, for a request naming a period instead of a date, within that period.  A change
+    that does not match the request raises DraftRefused: what the business did is not what the
+    customer asked for, and a confirmation would say otherwise."""
     if not (
         state.get("status") == STATUS_SCHEDULED
         and state.get("pending_action") is None
@@ -267,7 +268,8 @@ def completed_request(
         _rows(conn)
         .execute(
             "SELECT version, actor_role, action, proposed_date, proposed_start, is_confirmed,"
-            " thread_id, source_doc_id, source_kind, occurred_at FROM commitment_versions"
+            " thread_id, source_doc_id, source_kind, occurred_at, confirmed_start"
+            " FROM commitment_versions"
             " WHERE commitment_id=?",
             (state["id"],),
         )
@@ -285,6 +287,12 @@ def completed_request(
         return None
     if any(r["is_confirmed"] for r in rows[asked + 1 : at]):
         return None  # another confirmed change came after the request: that one answered it
+    if request["proposed_date"] is None:  # a period, not a date: the change must fall in it
+        from olo.calendar_action import period_kept
+
+        earlier = [r for r in rows[:asked] if r["is_confirmed"]]
+        period_kept(conn, state, request, earlier[-1]["confirmed_start"] if earlier else None)
+        return request
     if request["proposed_date"] != state["scheduled_date"]:
         raise DraftRefused(
             f"the business moved the event to {state['scheduled_date']}, not the"

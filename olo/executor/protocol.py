@@ -28,7 +28,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 #: The only action this executor performs: a Gmail draft (never sent) replying to a
 #: customer's pending reschedule request.
@@ -233,9 +233,14 @@ class Move:
     to: Slot
     #: The request sending the reply that confirms this move, approved with it ("" for none).
     confirmation: str = ""
+    #: For a slot Olo chose within the period a customer asked for: the slot with the
+    #: business's buffers around it, which must still be free when the move is made.
+    clear: Optional[Slot] = None
 
     def action(self, request_id: str) -> dict[str, Any]:
         linked = {"confirmation": self.confirmation} if self.confirmation else {}
+        if self.clear is not None:
+            linked["clear"] = self.clear.as_dict()
         return linked | {
             "schema": MOVE_SCHEMA_VERSION,
             "operation": MOVE_OPERATION,
@@ -308,6 +313,15 @@ class ProposeReschedule:
     start_time: str
     subject: str
     body: str
+
+
+@dataclass(frozen=True)
+class RescheduleSlot:
+    """The business agent asks which slot Olo would move an appointment to, for a customer who
+    asked for a period ("next week") rather than a date: read-only, nothing is proposed."""
+
+    business_id: str
+    commitment_id: str
 
 
 @dataclass(frozen=True)
@@ -401,6 +415,7 @@ Request = (
     Propose
     | ProposeMove
     | ProposeReschedule
+    | RescheduleSlot
     | Approve
     | Reject
     | Execute
@@ -519,7 +534,13 @@ def move(d: dict, *, confirmation: str = "") -> Move:
         instant(to.end),
     ):
         raise ProtocolError("the move goes nowhere")
+    clear = _slot(d["clear"], "clear") if d.get("clear") is not None else None
+    if clear is not None:
+        held = [instant(v) for v in (clear.start, to.start, to.end, clear.end)]
+        if held != sorted(held):  # type: ignore[type-var]  # _slot checked each instant
+            raise ProtocolError("clear: must hold the slot it keeps clear")
     return Move(
+        clear=clear,
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
         contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
         commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
@@ -646,6 +667,13 @@ _SHAPES = {
     "propose_move": (
         frozenset({"business_id", "commitment_id", "start_time"}),
         _propose_move,
+    ),
+    "reschedule_slot": (
+        frozenset({"business_id", "commitment_id"}),
+        lambda d: RescheduleSlot(
+            _text(d["business_id"], "business_id", _BUSINESS),
+            _text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        ),
     ),
     "propose_reschedule": (
         frozenset({"business_id", "commitment_id", "start_time", "subject", "body"}),

@@ -796,9 +796,9 @@ Each run reads the ledger, read-only, for what customers asked since the trigger
 
 | Found | Route |
 |---|---|
-| A customer's email the ledger recorded as a pending `request_change` or `cancel`, still the commitment's pending request, on a scheduled commitment, naming a date when it is a change, recorded on this one commitment, with no action on the commitment past the operator's approval | **agent**: one turn |
+| A customer's email the ledger recorded as a pending `request_change` or `cancel`, still the commitment's pending request, on a scheduled commitment, naming a date when it is a change (or a period Olo schedules by itself, §14), recorded on this one commitment, with no action on the commitment past the operator's approval | **agent**: one turn |
 | The same, but no longer the pending request (replaced by a later one, or settled) | **skipped** |
-| Any other such request: no date, several commitments, a commitment not scheduled, an approved or claimed action (or one awaiting reconciliation) on it | **review** |
+| Any other such request: no date and no period (or a period Olo cannot schedule by itself, with why), several commitments, a commitment not scheduled, an approved or claimed action (or one awaiting reconciliation) on it | **review** |
 | A customer's email Olo recorded nothing from (extraction `rejected`, `ledger_unresolved`, `ledger_invalid`) | **review** |
 
 Model and content errors are not routed: the extraction stage retries them, and a request it then records is considered then. A request routed to review starts no turn; it waits for a person in `hermes olo agent-trigger status`, and the run that routes it exits 1, so Hermes records the job as failed (as ingestion does when items need an operator).
@@ -894,3 +894,73 @@ Neon's read-only recheck confirmed F1, F4, F5 and F7, and found F2, F3 and F6 pa
 Tests: `tests/olo/test_m4_recheck_fixes.py`, each case as Neon reproduced it.
 
 Remaining: the availability shown is as Calendar answered at the proposal, not at the moment of review; a reply that writes a time in words ("ten thirty") is not read as a time; the move tool's schema still invites a start time the email does not give (`move_proposal` refuses any other than the event's own).
+
+## 14. A customer who asks for a period, not a date (M4 Resolution Hardening)
+
+The live request of 2026-12-08, "Hey, can I reschedule my appointment? Any day any time next week is good.", named no appointment and no date. Olo now handles it, under rules decided by the user that day. **Status: built and tested offline; not deployed, and no executor has scheduling rules configured, so every executor still refuses it (below).**
+
+### 14.1 Which appointment (the ledger)
+
+A customer's `request_change` for an appointment (a `meeting`) that names no appointment, no key and no date (`olo.ledger._find_matches` step 4, `_sole_appointment`) matches their only eligible upcoming appointment, as the user authorised on 2026-12-08. Eligible means: any type (an upcoming delivery too, so it makes the request ambiguous), `scheduled`, not a recurring series or one of its occurrences, starting after the email was sent. It matches only when exactly one is eligible, it is of the request's type, and no commitment of the customer awaits an operator. Otherwise the request is unresolved, with the count, and goes to review. The version records "matched as the customer's only upcoming appointment". The sender must be verified: an email whose sender is ambiguous records nothing, as before. A `cancel`, or a change to a delivery, naming nothing still matches nothing (S1–S4 hardening, L3).
+
+### 14.2 Which period (the customer's own words)
+
+The request records no date. The period is read from the request's own email, at the trigger and again at every proposal, by a closed grammar in Olo code (`olo.request_window.read_period`), never by a model. The extraction contract is unchanged.
+- **Read:** `next week` (Monday to Sunday of the following week), `this week` (the rest of it), `tomorrow`, optionally with `morning`, `afternoon` or `evening`. The days are counted in the business's time zone from the instant the email was sent (`olo.executor.scheduling.window_days`), across week and year boundaries.
+- **Allowed:** the customer may name their current appointment (its date, weekday or time). A greeting ("Good morning") is not a part of the day, and "any day", "any time" constrain nothing.
+- **Not read, so it goes to review with why, never ignored:**
+  - a narrowed period ("early next week");
+  - a period set aside ("next week doesn't work");
+  - several periods, or several parts of the day;
+  - any other date, day of the month, weekday or clock time;
+  - a bound ("after 3pm");
+  - "noon", "lunch", "weekend", "today" or "in two weeks".
+
+### 14.3 Which slot (the executor's rules)
+
+The executor's `executor.json` holds the business's scheduling rules (`scheduling`, which needs the `calendar` writer). Every field is required, with no default:
+- `time_zone` (IANA);
+- `hours` per weekday (`{"mon": [["09:00", "17:00"]], …}`; a day not listed is closed; spans never run overnight or overlap);
+- `min_notice_minutes`;
+- `buffer_before_minutes` and `buffer_after_minutes`;
+- `slot_step_minutes` (dividing the day).
+
+`day_parts` is optional and redefines `morning`, `afternoon` or `evening` (by default 00:00–12:00, 12:00–17:00, 17:00–24:00), always cut to the working hours. Invalid rules refuse the executor's configuration. With no `scheduling` block, Olo chooses no slot: `reschedule_slot` and a period's `propose_reschedule` are refused (`no_scheduling_rules`) and the request is left to a person.
+
+The slot is the earliest start on the grid (`olo.executor.scheduling.earliest_slot`) that:
+- lies inside the period's days, the working hours and the part of the day asked for;
+- is at least the notice after now;
+- keeps the appointment's length;
+- is clear of every other event on the executor's calendars by the buffers. An all-day event fills its day. A time a DST change skips is never chosen.
+
+Calendar is read over the whole period for this: a read that cannot be complete refuses. The choice is deterministic and says why.
+
+### 14.4 One approval for exactly that slot
+
+- **The slot:** `olo_reschedule_slot` (business socket `reschedule_slot`, read-only, logged as `slot_chosen`) tells the agent the slot Olo would choose, the period and the rules applied.
+- **The pair:** the agent then calls `olo_propose_reschedule` with no start time and a reply confirming exactly that slot. A start time is refused. The executor chooses the slot again from Calendar at that moment and records the §11 pair:
+  - the move's `to` is that slot;
+  - its `clear` is the slot widened by the buffers, part of the action and its hash;
+  - the reply's `asked` is the slot's date;
+  - availability is recorded as `free`;
+  - the reply passes every §11.1 check against that slot.
+- **No slot:** nothing is proposed, and the agent proposes with `olo_propose_reply` a reply asking the customer for other days.
+- **Approval:** the operator sees the move, "Kept clear …", the reply, and approves once (§11.2).
+- **The Calendar check:** before the PATCH, the Calendar writer checks that `clear` is still free, so an event added since, even inside a buffer, stops the move.
+- **The reply:** it is sent as in §11.3, only after Calendar ingestion records the move. `completed_request` accepts a change for a request that named no date only when the event now starts within the period the email asked for. The same check refuses a confirming draft for a slot the business chose outside the period. The confirmation is sent at most once.
+
+### 14.5 Tests
+
+Each was proven red on `93002646df` (the base) and passes now:
+- `tests/olo/test_m4_scheduling_rules.py`: rules refused when missing or unsafe; periods across weeks, a Sunday, the year and the time zone; notice, buffers, conflicts, parts of the day (default and business-defined), no slot, DST.
+- `tests/olo/test_m4_request_period.py`: the grammar, the live phrase and 20 constraints it must not ignore.
+- `tests/olo/test_m4_sole_appointment.py`: one, zero and several eligible; date only; past, cancelled and recurring; another type; one awaiting an operator; a delivery never matched; a replay. The S1–S4 guard `test_ledger_hardening` L3 (a delivery change naming nothing is unresolved) passes unchanged.
+- `tests/olo/test_m4_period_reschedule.py`, end to end over the real ledger, executor and the Calendar and Gmail fakes:
+  - the live email recorded and routed to the agent; three unreadable periods routed to review;
+  - the earliest slot; conflicts moving it later; no slot; missing rules;
+  - a start time refused, and replies that confirm another time, date or an invitation refused;
+  - one approval moving the event and confirming it once;
+  - a conflict inside the buffer stopping the PATCH;
+  - an acknowledgement while pending;
+  - a business change confirmed only inside the period;
+  - an ambiguous sender recording nothing.

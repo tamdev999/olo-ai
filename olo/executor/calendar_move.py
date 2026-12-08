@@ -36,9 +36,10 @@ Standard library only: the executor runs from a root-owned copy with ``python -I
 from __future__ import annotations
 
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from olo.executor import google_api
 from olo.executor.google_api import Budget, NoAnswer, Unclear, Unsent, error
@@ -52,6 +53,8 @@ SCOPE = "https://www.googleapis.com/auth/calendar.events"
 CREATE_SECONDS, CREATE_CALLS = 12.0, 4
 #: Most overlapping events one availability read lists; a fuller page is read as busy.
 AVAILABILITY_PAGE = 50
+#: Most events one read for choosing a slot within a period lists; a fuller page is unclear.
+WINDOW_PAGE = 250
 LOOKUP_SECONDS, LOOKUP_CALLS = 10.0, 2
 #: PATCH answers that changed nothing: refused before or by Google, or no such event.
 DEFINITE_REFUSALS = frozenset({400, 401, 403, 404, 429})
@@ -103,6 +106,17 @@ def _occupies(
         return False
     slot = _slot(event)
     return slot is None or (slot[0] < ends and begins < slot[1])
+
+
+def _all_day(event: dict[str, Any], zone: ZoneInfo) -> Optional[tuple[datetime, datetime]]:
+    """An all-day event's days, midnight to midnight on the business's clock."""
+    start, end = event.get("start") or {}, event.get("end") or {}
+    try:
+        first = date.fromisoformat(start.get("date", ""))
+        last = date.fromisoformat(end.get("date", ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return (datetime.combine(first, time(), zone), datetime.combine(last, time(), zone))
 
 
 def _where(event: dict[str, Any]) -> str:
@@ -312,14 +326,53 @@ class CalendarMoves:
     def _busy(self, action: dict[str, Any], budget: Budget, token: str) -> str:
         """Why the approved ``to`` slot is not free, or "" (M4 review F2): another event on a
         calendar this executor moves events on overlaps it, not cancelled and not marked
-        free.  An all-day event Google lists for the window counts.  ``Unclear`` when an
-        answer cannot be read."""
-        begins, ends = _approved(action["to"])
+        free.  An all-day event Google lists for the window counts.  A move whose slot was
+        chosen within a period also keeps its ``clear`` span free: the slot with the business's
+        buffers around it.  ``Unclear`` when an answer cannot be read."""
+        begins, ends = _approved(action.get("clear") or action["to"])
+        for calendar, items, full in self._listed(begins, ends, budget, token):
+            if full:
+                return f"the approved slot is not free: over {AVAILABILITY_PAGE} events on it"
+            clash = [e for e in items if _occupies(e, action, begins, ends)]
+            if clash:
+                return (f"the approved slot is not free: {len(clash)} other event(s) on "
+                        f"{calendar} overlap it ({', '.join(_where(e) for e in clash[:3])})")
+        return ""
+
+    def busy_between(
+        self, begins: datetime, ends: datetime, event_id: str, zone: ZoneInfo
+    ) -> list[tuple[datetime, datetime]]:
+        """What other events make busy in [begins, ends) on this executor's calendars, read
+        from Calendar now (an all-day one from midnight to midnight in *zone*), for choosing a
+        slot within a period.  ``Unclear`` when it cannot be read whole."""
+        budget = Budget(CREATE_SECONDS, len(self.calendars))
+        out = []
+        for calendar, items, full in self._listed(begins, ends, budget, self._token(),
+                                                  page=WINDOW_PAGE):
+            if full:
+                raise Unclear(f"over {WINDOW_PAGE} events on {calendar} in that time:"
+                              " its availability cannot be read whole")
+            for e in items:
+                if not _occupies(e, {"event_id": event_id}, begins, ends):
+                    continue
+                slot = _slot(e) or _all_day(e, zone)
+                if slot is None:
+                    raise Unclear(f"an event on the calendar has no readable slot ({e.get('id')})")
+                out.append(slot)
+        return sorted(out)
+
+    def _listed(
+        self, begins: datetime, ends: datetime, budget: Budget, token: str,
+        *, page: int = AVAILABILITY_PAGE,
+    ) -> list[tuple[str, list[Any], bool]]:
+        """Each calendar's events overlapping [begins, ends), as Google lists them, and whether
+        the list is longer than one page; ``Unclear`` when a list cannot be read."""
         query = urllib.parse.urlencode([
             ("timeMin", begins.isoformat()), ("timeMax", ends.isoformat()),
             ("singleEvents", "true"), ("showDeleted", "false"),
-            ("maxResults", str(AVAILABILITY_PAGE)),
+            ("maxResults", str(page)),
         ])
+        out = []
         for calendar in sorted(self.calendars):
             target = (f"/calendar/v3/calendars/{urllib.parse.quote(calendar, safe='')}"
                       f"/events?{query}")
@@ -333,14 +386,9 @@ class CalendarMoves:
             if status != 200 or not isinstance(items, list):
                 raise Unclear("the approved slot's availability could not be read: "
                               f"{error(status, data)}")
-            if data.get("nextPageToken"):
-                return f"the approved slot is not free: over {AVAILABILITY_PAGE} events on it"
-            clash = [e for e in items if isinstance(e, dict) and _occupies(e, action,
-                                                                          begins, ends)]
-            if clash:
-                return (f"the approved slot is not free: {len(clash)} other event(s) on "
-                        f"{calendar} overlap it ({', '.join(_where(e) for e in clash[:3])})")
-        return ""
+            out.append((calendar, [e for e in items if isinstance(e, dict)],
+                        bool(data.get("nextPageToken"))))
+        return out
 
     # ── the wire ─────────────────────────────────────────────────────────
     def _read(

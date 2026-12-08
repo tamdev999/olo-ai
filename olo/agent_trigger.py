@@ -10,10 +10,10 @@ setup``) calls ``main`` every few minutes, as the agent's OS user.  Each run:
 2. Routes each one:
 
      agent     still the commitment's pending request; the commitment is scheduled; a change
-               names a date; the message is recorded on this commitment only; no action on
+               names a date or a period Olo schedules by itself; the message is recorded on this commitment only; no action on
                the commitment is past the operator's approval
      review    anything else that is still open: an extraction that recorded nothing, a change
-               with no date, one message on several commitments, a commitment not scheduled,
+               with neither, one message on several commitments, a commitment not scheduled,
                an approved action in progress
      skipped   no longer the commitment's pending request (replaced or settled)
 
@@ -348,6 +348,24 @@ def _on(request: dict[str, Any]) -> str:
     return str((request.get("action") or {}).get("commitment_id") or "")
 
 
+def _dateless(
+    ledger: sqlite3.Connection, commitment: str, source: str, state: dict[str, Any]
+) -> str:
+    """Why a change naming no date waits for a person, or "" when it names a period Olo
+    schedules by itself (``olo.request_window``): the agent asks Olo for the slot."""
+    from olo.calendar_action import requested_period
+
+    period, why = requested_period(
+        ledger, commitment, source,
+        sent_at=state.get("pending_occurred_at"), current=state.get("scheduled_start"),
+    )
+    if period is not None:
+        return ""
+    if why:
+        return f"the customer asked for a change in a period Olo cannot schedule by itself: {why}"
+    return "the customer asked for a change but named no date"
+
+
 def _request_items(
     ledger: sqlite3.Connection,
     since: datetime,
@@ -382,6 +400,11 @@ def _request_items(
                 if _on(r) == commitment and r["state"] != "proposed"
             }
         )
+        dateless = (
+            _dateless(ledger, commitment, source, state)
+            if action == "request_change" and not proposed
+            else ""
+        )
         refusals = (
             (
                 state.get("pending_source_doc_id") != source,
@@ -393,11 +416,7 @@ def _request_items(
                 "review",
                 f"the commitment is {state.get('status') or 'not confirmed'}, not scheduled",
             ),
-            (
-                action == "request_change" and not proposed,
-                "review",
-                "the customer asked for a change but named no date",
-            ),
+            (bool(dateless), "review", dateless),
             (spread > 1, "review", f"the message is recorded on {spread} commitments"),
             (
                 bool(busy),

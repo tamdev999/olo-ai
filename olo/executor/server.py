@@ -93,7 +93,7 @@ _ROLE_OPS: dict[str, frozenset[type]] = {
         {
             protocol.Propose,
             protocol.ProposeMove,
-            protocol.ProposeReschedule,
+            *reschedule.REQUESTS,
             protocol.Status,
             protocol.Pending,
         }
@@ -145,7 +145,7 @@ class Executor:
         self._handlers: dict[type, Callable[[Any, int], dict[str, Any]]] = {
             protocol.Propose: self._propose,
             protocol.ProposeMove: self._propose_move,
-            protocol.ProposeReschedule: functools.partial(reschedule.propose, self),
+            **reschedule.handlers(self),
             protocol.Approve: self._approve,
             protocol.Reject: self._reject,
             protocol.Execute: self._execute,

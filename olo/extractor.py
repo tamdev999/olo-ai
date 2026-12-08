@@ -842,16 +842,22 @@ def written_dates(text: str, reference: Optional[_date]) -> list[frozenset[str]]
     """For each explicit date *text* writes, left to right, the dates it can denote: a
     year-less one only its unique resolution through *reference*, else none.  A weekday
     written with a date must be its weekday: "Wednesday, December 17, 2026" denotes none."""
-    out: list[frozenset[str]] = []
+    return [dates for _, _, dates in dated_spans(text, reference)]
+
+
+def dated_spans(text: str, reference: Optional[_date]) -> list[tuple[int, int, frozenset[str]]]:
+    """``written_dates``, each with the span of *text* that writes it."""
+    out: list[tuple[int, int, frozenset[str]]] = []
     for m in _date_mentions(text):
         if m.dates:
-            out.append(frozenset(d for d in m.dates if m.weekday is None
-                                 or _date.fromisoformat(d).weekday() == m.weekday))
+            out.append((m.start, m.end, frozenset(
+                d for d in m.dates
+                if m.weekday is None or _date.fromisoformat(d).weekday() == m.weekday)))
             continue
         resolved = ({_resolve_yearless(md[0], md[1], reference, m.weekday)
                      for md in m.month_days} if reference is not None else set())
-        out.append(frozenset(resolved) if None not in resolved and len(resolved) == 1
-                   else frozenset())
+        out.append((m.start, m.end, frozenset(resolved)
+                    if None not in resolved and len(resolved) == 1 else frozenset()))
     return out
 
 

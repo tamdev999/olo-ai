@@ -40,9 +40,9 @@ BODY = "Confirmed: your appointment is now Thursday, December 17, 2026, 3:00-4:0
 class RescheduleWorld(MoveWorld):
     """``MoveWorld`` whose executor also writes to Gmail and sends confirming replies."""
 
-    def __init__(self, cal, gcal, gmail, tmp) -> None:
+    def __init__(self, cal, gcal, gmail, tmp, **world) -> None:
         self.gmail = gmail
-        super().__init__(cal, gcal, tmp)
+        super().__init__(cal, gcal, tmp, **world)
         credential = tmp / "credentials" / "gmail_compose.json"
         expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         credential.write_text(

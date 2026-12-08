@@ -123,7 +123,11 @@ _GUIDANCE = (
     "operator approves and it is made. Where 'olo_propose_reschedule' is offered, it submits "
     "the move and the reply confirming it together, for one approval. " + RESCHEDULE_EFFECTS
     + " That reply is sent only after the event has moved and the ledger shows it, so write "
-    "it as the confirmation of the new slot. Proposing changes nothing, so never say a change is "
+    "it as the confirmation of the new slot. When the pending request names a period instead "
+    "of a date and 'olo_reschedule_slot' is offered, Olo chooses the slot, not you: ask it, then "
+    "propose with 'olo_propose_reschedule' and no start_time a reply confirming exactly that "
+    "slot; if it finds none, propose with 'olo_propose_reply' a reply asking the customer for "
+    "other days; if it refuses, propose nothing. Proposing changes nothing, so never say a change is "
     "confirmed or the calendar is updated. Olo records no customer's gender or pronouns: "
     "in replies and in what you report, refer to a customer by name, as 'the customer' or "
     "as 'they', never as 'he' or 'she', and never infer it from a name or an address.")

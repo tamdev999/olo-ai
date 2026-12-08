@@ -341,6 +341,9 @@ def _show_move(rv: dict[str, Any]) -> None:
     _say(f"Time zone   {zone}")
     _say(f"From        {_slot(action, 'from')}  (where the event must still be)")
     _say(f"To          {_slot(action, 'to')}")
+    if action.get("clear"):
+        _say(f"Kept clear  {_slot(action, 'clear')}  (Olo chose the slot in the period the"
+             " customer asked for; this span must still be free when the move is made)")
     _show_availability(rv)
     if rv.get("confirmation"):
         _show_confirmation(rv)

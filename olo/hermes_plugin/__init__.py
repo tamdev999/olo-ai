@@ -8,6 +8,8 @@ sends nothing, and the recipient comes from the ledger.  Available once an
 executor is connected (``hermes olo actions connect``).  ``olo_propose_calendar_move``
 proposes moving the commitment's Calendar event to the slot the customer asked
 for (olo.actions.propose_move); nothing moves until an operator approves it.
+``olo_reschedule_slot`` reads which slot Olo would choose for a customer who asked
+for a period instead of a date (read-only).
 Available only when the connected executor makes moves.  In a business profile
 these are the agent's only tools (olo.agent_profile): setup restricts the
 profile's toolsets, and a ``pre_tool_call`` hook blocks any other tool at
@@ -232,6 +234,32 @@ RESCHEDULE_SCHEMA = {
 }
 
 
+SLOT_NAME = "olo_reschedule_slot"
+
+SLOT_SCHEMA = {
+    "name": SLOT_NAME,
+    "description": (
+        "For a customer whose pending reschedule request names a period instead of a date "
+        "('any time next week', 'next week, mornings', 'tomorrow afternoon'): the slot Olo would "
+        "move their appointment to, and why. Olo chooses it, not you: the earliest slot in that "
+        "period that the business's working hours, notice and buffers allow and Calendar shows "
+        "free, the appointment keeping its length. Read-only: nothing is proposed or changed. "
+        "To propose it, call olo_propose_reschedule with no start_time and a reply confirming "
+        "exactly this slot's date and start time; Olo chooses again then, so if that is refused "
+        "because the slot changed, ask again. If there is no slot, propose with "
+        "olo_propose_reply a reply asking the customer for other days. If this is refused, "
+        "propose nothing: the business answers the customer itself."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "commitment_id": MOVE_SCHEMA["parameters"]["properties"]["commitment_id"],
+        },
+        "required": ["commitment_id"],
+    },
+}
+
+
 def _executor_connected() -> bool:
     """A business profile whose executor is connected (opt-in: `hermes olo actions connect`)."""
     from hermes_constants import get_hermes_home
@@ -353,6 +381,30 @@ def propose_reschedule_tool(args: dict, **_kw) -> str:
     })
 
 
+def reschedule_slot_tool(args: dict, **_kw) -> str:
+    """Tool handler: the slot Olo would choose for a request naming a period (read-only)."""
+    from olo.actions import ActionRefused, ExecutorUnavailable, open_ledger, reschedule_slot
+
+    out_of_scope = _commitment_out_of_scope(args)
+    if out_of_scope:
+        return json.dumps({"error": out_of_scope, "code": "out_of_scope"})
+    try:
+        conn = open_ledger()
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    try:
+        found = reschedule_slot(conn, str(args.get("commitment_id") or ""))
+    except ActionRefused as exc:
+        return json.dumps({"error": str(exc), "code": exc.code})
+    except ExecutorUnavailable:
+        return json.dumps({"error": "the business's executor is unavailable"})
+    finally:
+        conn.close()
+    shown = ("slot", "why", "period", "first_day", "last_day", "rules")
+    return json.dumps({k: found[k] for k in shown}
+                      | {"note": "Nothing has been proposed or changed."})
+
+
 def register(ctx) -> None:
     """Register the `hermes olo` CLI command group, the agent's tools and the business-agent guard."""
     from olo.agent_profile import business_agent_guard
@@ -381,6 +433,10 @@ def register(ctx) -> None:
         name=RESCHEDULE_NAME, toolset="olo", schema=RESCHEDULE_SCHEMA,
         handler=propose_reschedule_tool, check_fn=_executor_reschedules,
         description=RESCHEDULE_SCHEMA["description"],
+    )
+    ctx.register_tool(
+        name=SLOT_NAME, toolset="olo", schema=SLOT_SCHEMA, handler=reschedule_slot_tool,
+        check_fn=_executor_reschedules, description=SLOT_SCHEMA["description"],
     )
     ctx.register_hook("pre_tool_call", business_agent_guard)
     # A toolset a Hermes update added is denied from the next process start on.

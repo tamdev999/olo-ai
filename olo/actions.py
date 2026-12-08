@@ -181,6 +181,12 @@ def propose_move(
     )
 
 
+def reschedule_slot(conn: sqlite3.Connection, commitment_id: str) -> dict[str, Any]:
+    """The slot Olo would move *commitment_id*'s event to, for a customer who asked for a
+    period rather than a date, and why: read-only."""
+    return _call(conn, {"op": "reschedule_slot", "commitment_id": commitment_id})
+
+
 def propose_reschedule(
     conn: sqlite3.Connection,
     commitment_id: str,

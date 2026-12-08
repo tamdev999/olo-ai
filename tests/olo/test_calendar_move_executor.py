@@ -50,11 +50,14 @@ class MoveWorld:
     """One business whose customer asked to move the appointment from Dec 15 to Dec 17."""
 
     def __init__(
-        self, cal, gcal, tmp: Path, *, writer: bool = True, asked: str = ASKED
+        self, cal, gcal, tmp: Path, *, writer: bool = True, asked: str = ASKED,
+        extraction: str = "",
     ) -> None:
         self.cal, self.gcal, self.tmp = cal, gcal, tmp
         self.biz = Business(cal, tmp)
-        row = self.biz.receive(GMAIL_ID, f"Hi, {asked} Thanks, Joe", request(asked))
+        row = self.biz.receive(
+            GMAIL_ID, f"Hi, {asked} Thanks, Joe", extraction or request(asked)
+        )
         assert row["commitment_outcome"] == "applied"
         self.commitment = self.biz.appointment
         conn = sqlite3.connect(cal.db, isolation_level=None)

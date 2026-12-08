@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -39,8 +39,10 @@ from olo.draft_action import (
     ledger_basis,
 )
 from olo.executor.protocol import RESCHEDULE_EFFECTS, instant
+from olo.executor.scheduling import Choice, SchedulingRules, earliest_slot, window_days
 from olo.extractor import stated_times, written_dates
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
+from olo.request_window import Period, read_period
 from olo.signal_content import load_prepared_signal
 
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
@@ -97,10 +99,8 @@ def _problem(payload: dict[str, Any]) -> str:
     return ""
 
 
-def emailed_times(
-    conn: sqlite3.Connection, commitment_id: str, source_doc_id: str, day: str
-) -> frozenset[Optional[time]]:
-    """The times a request's own email (the version from *source_doc_id*) states with *day*."""
+def _request_email(conn: sqlite3.Connection, commitment_id: str, source_doc_id: str) -> Any:
+    """The request's own email (the version from *source_doc_id*), prepared; None if none."""
     row = conn.execute(
         "SELECT r.source, r.signal_id FROM signal_resolution r"
         "  JOIN commitment_versions v ON v.commitment_id = r.commitment_id"
@@ -108,10 +108,32 @@ def emailed_times(
         " WHERE v.commitment_id=? AND v.source_doc_id=? AND r.commitment_outcome='applied'",
         (commitment_id, source_doc_id),
     ).fetchone()
-    if row is None:
-        return frozenset()
-    prepared = load_prepared_signal(conn, row[0], row[1])
-    return stated_times(prepared, day)
+    return None if row is None else load_prepared_signal(conn, row[0], row[1])
+
+
+def emailed_times(
+    conn: sqlite3.Connection, commitment_id: str, source_doc_id: str, day: str
+) -> frozenset[Optional[time]]:
+    """The times a request's own email (the version from *source_doc_id*) states with *day*."""
+    prepared = _request_email(conn, commitment_id, source_doc_id)
+    return frozenset() if prepared is None else stated_times(prepared, day)
+
+
+def requested_period(
+    conn: sqlite3.Connection, commitment_id: str, source_doc_id: str, *,
+    sent_at: Optional[str], current: Optional[str],
+) -> tuple[Optional[Period], str]:
+    """The period a request that names no date asks for, read from its own email
+    (``olo.request_window``), or None and why not ("" when it names none at all).  *current*
+    is the appointment's start, which the customer may name."""
+    prepared = _request_email(conn, commitment_id, source_doc_id)
+    if prepared is None:
+        return None, ""
+    try:
+        reference: Optional[date] = date.fromisoformat(str(sent_at or "")[:10])
+    except ValueError:
+        reference = None
+    return read_period(prepared.authored_text, reference=reference, current=instant(current))
 
 
 def _asked(start_time: str, emailed: frozenset[Optional[time]]) -> Optional[time]:
@@ -163,10 +185,11 @@ def _new_start(
     return datetime.combine(day, asked, tzinfo=begins.tzinfo)
 
 
-def move_proposal(
-    conn: sqlite3.Connection, commitment_id: str, *, start_time: str = ""
-) -> dict[str, Any]:
-    """The fields of a move of the commitment's event to its customer's pending request."""
+def _movable(conn: sqlite3.Connection, commitment_id: str) -> tuple[
+        dict[str, Any], str, str, str, dict[str, Any], datetime, datetime]:
+    """The commitment's state, its event (calendar, event id, ingestion source and latest
+    revision) and its slot, once it is a scheduled event the business may move, with its
+    customer's change request pending; else DraftRefused."""
     state = get_current_state(conn, commitment_id)
     if state is None:
         raise DraftRefused(f"no commitment {commitment_id}")
@@ -177,8 +200,7 @@ def move_proposal(
             " (an event already moved in Calendar is answered there)"
         )
     if not (
-        state.get("pending_proposed_date")
-        and state.get("pending_action") == "request_change"
+        state.get("pending_action") == "request_change"
         and state.get("pending_actor_role") == "customer"
     ):
         raise DraftRefused("the customer has no pending request to move it to")
@@ -193,6 +215,19 @@ def move_proposal(
     if confirmed is None or confirmed != begins:
         raise DraftRefused(
             "the event's latest revision is not the ledger's confirmed slot"
+        )
+    return state, calendar_id, event_id, source, payload, begins, ends
+
+
+def move_proposal(
+    conn: sqlite3.Connection, commitment_id: str, *, start_time: str = ""
+) -> dict[str, Any]:
+    """The fields of a move of the commitment's event to its customer's pending request."""
+    state, calendar_id, event_id, source, payload, begins, ends = _movable(conn, commitment_id)
+    if not state.get("pending_proposed_date"):
+        raise DraftRefused(
+            "the customer's request names no date: for a period they asked for, Olo chooses"
+            " the slot (olo_reschedule_slot), and the reschedule names no start time"
         )
     zone = _time_zone(conn, source, payload)
     emailed = (
@@ -300,6 +335,120 @@ def _promises(body: str) -> list[str]:
         if not _DENIED.search(body, starts, m.start()):
             out.append(m.group(0))
     return out
+
+
+# ── a period, not a date: Olo chooses the slot (M4 Resolution Hardening) ───────
+
+
+def window_search(
+    conn: sqlite3.Connection, commitment_id: str, rules: SchedulingRules, now: datetime
+) -> dict[str, Any]:
+    """What choosing a slot for a request naming a period needs, read from the ledger: the
+    move's fields but its target, the period's first and last day in the business's time
+    zone (from the instant the customer's email was sent), the part of the day, and the span
+    of time Calendar must be read over.  DraftRefused when the request names a date, no period
+    Olo can read, or one already past."""
+    state, calendar_id, event_id, source, payload, begins, ends = _movable(conn, commitment_id)
+    if state.get("pending_proposed_date"):
+        raise DraftRefused("the customer asked for a date, not a period: propose that date")
+    sent = instant(state.get("pending_occurred_at"))
+    if sent is None:
+        raise DraftRefused("the customer's request has no send time to count its period from")
+    period, why = requested_period(conn, commitment_id, state["pending_source_doc_id"],
+                                   sent_at=state.get("pending_occurred_at"),
+                                   current=state.get("scheduled_start"))
+    if period is None:
+        raise DraftRefused("the customer's request names no date, and no period Olo can"
+                           f" schedule by itself{': ' + why if why else ''}; ask them")
+    first, last = window_days(period.window, sent, rules.zone)
+    if last < now.astimezone(rules.zone).date():
+        raise DraftRefused(f"the period the customer asked for ({period.words}) is over")
+    return {
+        "business_id": business_id(conn),
+        "contact_id": state["contact_id"],
+        "commitment_id": commitment_id,
+        "basis": ledger_basis(conn, commitment_id),
+        "calendar_id": calendar_id,
+        "event_id": event_id,
+        "time_zone": _time_zone(conn, source, payload),
+        "from": {"start": begins.isoformat(), "end": ends.isoformat()},
+        "period": {"window": period.window, "words": period.words, "part": period.part,
+                   "part_words": period.part_words},
+        "first": first.isoformat(),
+        "last": last.isoformat(),
+        "read_from": datetime.combine(first, time(), rules.zone) - rules.buffer_after,
+        "read_to": datetime.combine(last + timedelta(days=1), time(), rules.zone)
+        + rules.buffer_before,
+        "answers": state["pending_source_doc_id"] or "",
+        "asked_at": state.get("pending_occurred_at"),
+    }
+
+
+def choose_slot(
+    search: dict[str, Any], rules: SchedulingRules, busy: list[tuple[datetime, datetime]],
+    now: datetime,
+) -> Choice:
+    """The earliest slot ``window_search``'s period allows, the event keeping its length."""
+    begins, ends = instant(search["from"]["start"]), instant(search["from"]["end"])
+    assert begins is not None and ends is not None  # window_search wrote them
+    return earliest_slot(rules, first=date.fromisoformat(search["first"]),
+                         last=date.fromisoformat(search["last"]), part=search["period"]["part"],
+                         length=ends - begins, busy=busy, now=now)
+
+
+def window_reschedule_proposal(
+    conn: sqlite3.Connection,
+    commitment_id: str,
+    *,
+    rules: SchedulingRules,
+    busy: list[tuple[datetime, datetime]],
+    now: datetime,
+    subject: str,
+    body: str,
+    mailbox: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``reschedule_proposal`` for a request naming a period: the move goes to the earliest
+    slot the business's rules allow in it, given what Calendar showed busy (*busy*), kept
+    clear by the buffers; the reply must confirm exactly that slot."""
+    search = window_search(conn, commitment_id, rules, now)
+    choice = choose_slot(search, rules, busy, now)
+    if choice.start is None or choice.end is None or choice.clear is None:
+        raise DraftRefused(f"{choice.why}: answer the customer to ask for other days")
+    moving = {k: search[k] for k in ("business_id", "contact_id", "commitment_id", "basis",
+                                     "calendar_id", "event_id", "time_zone", "from")}
+    moving["to"] = {"start": choice.start.isoformat(), "end": choice.end.isoformat()}
+    moving["clear"] = {"start": choice.clear[0].astimezone(rules.zone).isoformat(),
+                       "end": choice.clear[1].astimezone(rules.zone).isoformat()}
+    why = _reply_disagrees(body, moving, search["asked_at"])
+    if why:
+        raise DraftRefused(why)
+    reply = draft_proposal(conn, commitment_id, subject=subject, body=body, mailbox=mailbox)
+    return moving, reply | {
+        "answers": search["answers"],
+        "asked": choice.start.date().isoformat(),
+        "slot": moving["to"],
+    }
+
+
+def period_kept(
+    conn: sqlite3.Connection, state: dict[str, Any], request: Any, before: Optional[str]
+) -> None:
+    """DraftRefused unless the event now starts within the period the customer's request
+    (which names no date) asked for, counted on the event's own clock.  *before* is where the
+    appointment was when they asked, which their email may name."""
+    starts = instant(state.get("scheduled_start"))
+    period, why = requested_period(conn, state["id"], request["source_doc_id"],
+                                   sent_at=request["occurred_at"], current=before)
+    sent = instant(request["occurred_at"])
+    if period is None or starts is None or sent is None:
+        raise DraftRefused(
+            "the customer's request named no date, and no period Olo can check the change"
+            f" against{': ' + why if why else ''}: answer them in Gmail yourself")
+    first, last = window_days(period.window, sent, starts.tzinfo)  # type: ignore[arg-type]
+    if not first <= starts.date() <= last:
+        raise DraftRefused(
+            f"the business moved the event to {starts.date()}, outside the period the customer"
+            f" asked for ({period.words}, {first} to {last}): answer them in Gmail yourself")
 
 
 def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str]) -> str:
@@ -424,10 +573,10 @@ def move_confirmed(conn: sqlite3.Connection, action: dict[str, Any]) -> str:
         return str(exc)
     if done is None:
         return "the ledger does not show the customer's request carried out"
-    if (done["source_doc_id"] or "", done["proposed_date"]) != (
+    if (done["source_doc_id"] or "", done["proposed_date"] or action["asked"]) != (
         action["answers"],
         action["asked"],
-    ):
+    ):  # a request naming a period has no date of its own: the slot below decides
         return "the change the ledger shows answers another request of the customer's"
     if instant(state.get("scheduled_start")) != instant(action["slot"]["start"]):
         return (

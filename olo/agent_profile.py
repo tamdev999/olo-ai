@@ -71,11 +71,13 @@ ALLOWED_TOOLS = frozenset(
         "olo_propose_reply",
         "olo_propose_calendar_move",
         "olo_propose_reschedule",
+        "olo_reschedule_slot",
     }
 )
 #: Offered in every business profile; ``olo_propose_reply`` only once an executor is connected,
 #: ``olo_propose_calendar_move`` only when that executor makes Calendar moves, and
-#: ``olo_propose_reschedule`` only when it also sends confirming replies.
+#: ``olo_propose_reschedule`` and ``olo_reschedule_slot`` only when it also sends confirming
+#: replies.
 REQUIRED_TOOLS = frozenset({"olo_customer_context"})
 
 #: Settings that keep earlier sessions' content out of later ones, and the tool one step away.
