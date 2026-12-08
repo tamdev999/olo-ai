@@ -58,6 +58,7 @@ import json
 import re
 import sqlite3
 import uuid
+import dataclasses
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -595,6 +596,8 @@ def _commitment_has_date_in_columns(
 #: What linked an event to its candidates (_find_matches); key and thread
 #: anchors are decisive, date evidence only suggests.
 EVIDENCE_KEY, EVIDENCE_THREAD, EVIDENCE_DATE, EVIDENCE_NONE = "key", "thread", "date", "none"
+#: The customer's only eligible upcoming appointment (``_sole_appointment``).
+EVIDENCE_SOLE = "sole"
 
 
 def _find_matches(
@@ -606,7 +609,8 @@ def _find_matches(
     exact key or nothing: dates and threads never link a provider record.
 
     Fail-safe matching (S1–S4 hardening).  A candidate needs independent
-    evidence; absence of evidence never selects a commitment:
+    evidence; absence of evidence never selects a commitment, with one
+    authorised exception (step 4):
 
       1. Exact named key (business_key != '') — unique per customer and type.
       2. Thread anchor among the eligible pool.
@@ -617,6 +621,9 @@ def _find_matches(
              for 'commit', only a superseded (prior) date links it; a commit
              whose date merely equals an existing commitment's date is
              ambiguous (same commitment restated vs. a second commitment).
+      4. A customer's change request for an appointment (a meeting) with none of
+         these: their only eligible upcoming appointment (``_sole_appointment``), or
+         nothing.  A delivery is never matched this way.
 
     The eligible pool for a keyed event whose key is unknown is the
     *unnamed* commitments only; a different named commitment never matches.
@@ -717,9 +724,48 @@ def _find_matches(
     # 4. No key, thread or date evidence: never select by default.
     if event.action == "commit":
         return [], None, EVIDENCE_NONE
+    if event.action == "request_change" and not event.business_key and event.event_type == (
+            "meeting"):
+        return _sole_appointment(conn, event)
     return [], (
         f"action={event.action!r} has no business_key, thread or historical date "
         "evidence identifying a commitment"
+    ), EVIDENCE_NONE
+
+
+def _sole_appointment(
+    conn: sqlite3.Connection, event: LedgerEvent,
+) -> tuple[list[str], Optional[str], str]:
+    """A change request naming no appointment matches the customer's only eligible upcoming
+    one (authorised 2026-12-08, M4 Resolution Hardening).  Eligible: of every type (so an
+    upcoming delivery makes an appointment request ambiguous), scheduled, not a
+    recurring series nor one of its occurrences, starting after the request was sent, with no
+    commitment of theirs awaiting an operator.  None, or more than one: unresolved, never a
+    guess.  The customer is the verified sender: an ambiguous identity never reaches here."""
+    sent = utc_instant(event.occurred_at)
+    eligible = []
+    for (cid,) in conn.execute("SELECT id FROM commitments WHERE contact_id=?",
+                               (event.contact_id,)).fetchall():
+        state = get_current_state(conn, cid)
+        if state is None or state["status"] != STATUS_SCHEDULED or conn.execute(
+                "SELECT 1 FROM commitment_aliases WHERE commitment_id=?"
+                " AND (alias LIKE 'recurring:%' OR alias LIKE 'series:%')", (cid,)).fetchone():
+            continue
+        starts = utc_instant(state["scheduled_start"]) if state["scheduled_start"] else None
+        upcoming = (starts > sent if starts is not None and sent is not None
+                    else bool(sent) and str(state["scheduled_date"]) > sent.date().isoformat())
+        if upcoming:
+            eligible.append((cid, state["event_type"]))
+    waiting = conn.execute(
+        "SELECT COUNT(*) FROM unresolved_matches WHERE contact_id=? AND resolved_at IS NULL"
+        " AND json_extract(event_json, '$.action')='commit'", (event.contact_id,)).fetchone()[0]
+    if len(eligible) == 1 and not waiting and eligible[0][1] == event.event_type:
+        return [eligible[0][0]], None, EVIDENCE_SOLE
+    return [], (
+        f"the request names no appointment, and the customer has {len(eligible)} eligible "
+        f"upcoming appointment(s){f' and {waiting} awaiting an operator' if waiting else ''}"
+        f"{'' if len(eligible) != 1 or waiting else f' of another type than {event.event_type}'}:"
+        " only one, of its type, is matched without naming it"
     ), EVIDENCE_NONE
 
 
@@ -1091,6 +1137,10 @@ def apply_event(
 
     # Exactly one match
     commitment_id = matches[0]
+    if evidence == EVIDENCE_SOLE:
+        applied = _append(conn, commitment_id, event, recorded_at)
+        return dataclasses.replace(applied, message=f"{applied.message}; matched as the "
+                                   "customer's only upcoming appointment")
     existing = _applied_version(conn, commitment_id, event.source_doc_id)
     if existing is not None:
         return ApplyResult(
