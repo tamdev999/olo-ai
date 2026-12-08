@@ -42,6 +42,14 @@ MOVE_SCHEMA_VERSION = 1
 #: (ACTION_BOUNDARY §11).  Only ever approved together with its move.
 SEND_OPERATION = "gmail.send_reply"
 SEND_SCHEMA_VERSION = 1
+#: Everything an approved reschedule (a move with its confirming reply) does, as the business
+#: agent is told it and as a reply promising more is refused (ACTION_BOUNDARY §11.1).
+RESCHEDULE_EFFECTS = (
+    "Approving it does exactly two things: Olo moves the event in the business's Calendar, and"
+    " Google notifies no one of it (sendUpdates=none); then Olo sends the customer this one"
+    " reply. Nothing else is sent or done: no invitation, calendar update, reminder, call, text"
+    " or other message, so the reply must promise none."
+)
 #: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
 SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024

@@ -84,6 +84,7 @@ from olo.current_state import (
     customer_context,
     customer_state,
 )
+from olo.executor.protocol import RESCHEDULE_EFFECTS
 from olo.recurrence import occurrence_instant, window
 from olo.series_state import DEFAULT_HORIZON_DAYS, IN_FORCE, MAX_HORIZON_DAYS
 
@@ -120,9 +121,9 @@ _GUIDANCE = (
     "calendar. Where 'olo_propose_calendar_move' is offered, it submits moving the event to "
     "the slot the customer asked for, for the same approval: the event moves only once an "
     "operator approves and it is made. Where 'olo_propose_reschedule' is offered, it submits "
-    "the move and the reply confirming it together, for one approval: that reply is sent to "
-    "the customer only after the event has moved and the ledger shows it, so write it as the "
-    "confirmation of the new slot. Proposing changes nothing, so never say a change is "
+    "the move and the reply confirming it together, for one approval. " + RESCHEDULE_EFFECTS
+    + " That reply is sent only after the event has moved and the ledger shows it, so write "
+    "it as the confirmation of the new slot. Proposing changes nothing, so never say a change is "
     "confirmed or the calendar is updated. Olo records no customer's gender or pronouns: "
     "in replies and in what you report, refer to a customer by name, as 'the customer' or "
     "as 'they', never as 'he' or 'she', and never infer it from a name or an address.")

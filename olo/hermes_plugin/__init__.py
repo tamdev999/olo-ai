@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import logging
 
+from olo.executor.protocol import RESCHEDULE_EFFECTS
+
 TOOL_NAME = "olo_customer_context"
 
 TOOL_SCHEMA = {
@@ -113,10 +115,12 @@ MOVE_SCHEMA = {
             },
             "start_time": {
                 "type": "string",
-                "description": "Only when the customer asked by email and gave no time "
-                               "with the new date: the start time they asked for, 24-hour "
-                               "HH:MM in the event's own time zone. A time their email gives "
-                               "with the date is read from it; otherwise omit this.",
+                "description": "Omit this: the new start time is never chosen here. It is "
+                               "the one the customer's request states (as the ledger records "
+                               "it, or written with the new date in their email), or else the "
+                               "event keeps its "
+                               "current start time. If given (24-hour HH:MM, the event's own "
+                               "time zone), it must be that same time, or nothing is proposed.",
             },
         },
         "required": ["commitment_id"],
@@ -206,12 +210,11 @@ RESCHEDULE_SCHEMA = {
     "description": (
         "Propose rescheduling a commitment as its customer asked: moving its Calendar event to "
         "the slot they asked for, and the reply confirming the new slot to them, for the "
-        "business's operator to approve together in one decision. Nothing happens now. Once "
-        "approved, the event is moved; the reply is sent to the customer, in their own email "
-        "thread, only after the move is made and the ledger shows it, and never if the move "
-        "fails. Write the reply as the confirmation of the new slot. Only a Calendar "
-        "commitment the business organises, with a pending customer request (see "
-        "olo_customer_context), can be rescheduled."
+        "business's operator to approve together in one decision. Nothing happens now. "
+        + RESCHEDULE_EFFECTS + " The reply goes in the customer's own email thread, only after "
+        "the move is made and the ledger shows it, and never if the move fails. Write it as "
+        "the confirmation of the new slot. Only a Calendar commitment the business organises, "
+        "with a pending customer request (see olo_customer_context), can be rescheduled."
     ),
     "parameters": {
         "type": "object",

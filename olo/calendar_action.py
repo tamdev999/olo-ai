@@ -11,7 +11,9 @@ request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's ow
 When the email states none, the event keeps its own time (a proposal may name no other: M4
 review F3); where the ledger or the email states one, a proposal's time must agree with it.
 The reply confirming a move must write the new date, and no date but the new and the old one,
-and the new start time, and no clock time but the new slot's start and end.
+and the new start time, and no clock time but the new slot's start and end; and it may promise
+nothing the approval does not do (``RESCHEDULE_EFFECTS``: no invitation, notification, reminder
+or other message).
 
 ``move_proposal`` returns the action's fields, or raises ``DraftRefused`` saying why no move
 can be proposed.  ``reschedule_proposal`` returns a move's fields and those of the reply that
@@ -36,7 +38,7 @@ from olo.draft_action import (
     draft_proposal,
     ledger_basis,
 )
-from olo.executor.protocol import instant
+from olo.executor.protocol import RESCHEDULE_EFFECTS, instant
 from olo.extractor import stated_times, written_dates
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
 from olo.signal_content import load_prepared_signal
@@ -258,12 +260,60 @@ def reschedule_proposal(
     }
 
 
+_ADVERB = r"(?:(?:also|soon|then|now|just|\w+ly)\s+)?"
+_SENT = (r"(?:re)?sent|e-?mailed|texted|messaged|forwarded|delivered|issued|notified|reminded"
+         r"|contacted|called|invited")
+_NOTICE = (r"(?:invit(?:e|ation)|notification|notice|reminder|alert|text|sms|message|e-?mail"
+           r"|call|confirmation|update|follow-up)s?")
+#: What a confirming reply may not promise: a message or an action beyond the move and the
+#: reply itself (``RESCHEDULE_EFFECTS``).  A lexical backstop for the commonest false promises,
+#: not a reading of the reply's meaning: the operator still reviews every reply.
+_PROMISE = re.compile(
+    # "we'll send you a reminder", "Google will notify you", "I'll follow up"
+    r"(?:\b(?:will|shall)|['’]ll|\bgoing\s+to)\s+" + _ADVERB
+    + r"(?:(?:re)?send|e-?mail|text|sms|message|call|phone|notify|remind|alert|forward|invite"
+    r"|confirm|contact|reach\s+out|get\s+back|follow[\s-]+up|update\s+you|let\s+you\s+know"
+    r"|keep\s+you\s+posted|be\s+in\s+touch)\b"
+    # "will be sent", "you'll be notified", "has been sent", "is being sent"
+    r"|(?:\b(?:will|shall)|['’]ll)\s+" + _ADVERB + r"be\s+(?:" + _SENT + r")\b"
+    r"|\b(?:has|have)\s+" + _ADVERB + r"been\s+(?:" + _SENT + r")\b"
+    r"|\b(?:is|are)\s+" + _ADVERB + r"being\s+(?:" + _SENT + r")\b"
+    # "you'll receive an updated invite", "you should get a reminder"
+    r"|\byou(?:['’]ll|\s+will|\s+should|\s+shall|['’]re\s+going\s+to|\s+are\s+going\s+to)\s+"
+    + _ADVERB + r"(?:receive|get|expect)\s+(?:(?:a|an|the|your|another|one|our|new|updated"
+    r"|separate|fresh|calendar|google|e-?mail|text|sms|confirmation|automatic|automated)\s+)"
+    r"{0,4}" + _NOTICE + r"\b"
+    # "is on its way", "headed your way", "details will follow"
+    r"|\bon\s+(?:its|their)\s+way\b|\b(?:headed|heading)\s+your\s+way\b|\bwill\s+follow\b",
+    re.IGNORECASE,
+)
+#: A clause that denies it ("No separate invitation will be sent") promises nothing.
+_DENIED = re.compile(r"\b(?:no|not|never|nothing|none|neither|nor)\b|n['’]t\b", re.IGNORECASE)
+_CLAUSE = re.compile(r"[.!?;:,\n]")
+
+
+def _promises(body: str) -> list[str]:
+    """What *body* promises beyond the move and itself, as written."""
+    out = []
+    for m in _PROMISE.finditer(body):
+        starts = max((c.end() for c in _CLAUSE.finditer(body, 0, m.start())), default=0)
+        if not _DENIED.search(body, starts, m.start()):
+            out.append(m.group(0))
+    return out
+
+
 def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str]) -> str:
-    """Why a confirming reply's text does not confirm the move it is approved with, or ""
-    (M4 review F3): it must write the new date, every date it writes must be the new slot's
-    or the old one's, it must write the new start time, and every clock time it writes,
-    anywhere, must be the new slot's start or end, read exactly (24-hour, am/pm included).
-    A time it writes ambiguously ("at 10", "10 or 11am", "noon") refuses it."""
+    """Why a confirming reply's text does not confirm the move it is approved with, or "".
+    It may promise nothing beyond the move and itself (``RESCHEDULE_EFFECTS``: no invitation,
+    notification, reminder or other message).  It must write the new date, every date it
+    writes must be the new slot's or the old one's, it must write the new start time, and
+    every clock time it writes, anywhere, must be the new slot's start or end, read exactly
+    (24-hour, am/pm included: M4 review F3).  A time it writes ambiguously ("at 10",
+    "10 or 11am", "noon") refuses it."""
+    promised = _promises(body)
+    if promised:
+        return (f"the reply promises what approving it does not do"
+                f" ({', '.join(repr(p) for p in promised)}). {RESCHEDULE_EFFECTS}")
     to, was = instant(moving["to"]["start"]), instant(moving["from"]["start"])
     ends = instant(moving["to"]["end"])
     assert to is not None and was is not None and ends is not None  # move_proposal built them
