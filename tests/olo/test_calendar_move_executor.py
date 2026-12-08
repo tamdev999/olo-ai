@@ -182,7 +182,10 @@ def test_an_approved_move_is_made_once_and_emails_no_one(world) -> None:
     assert action["operation"] == protocol.MOVE_OPERATION
     assert action["from"] == {"start": FROM[0], "end": FROM[1]} and action["to"] == TO
     assert action["time_zone"] == ZONE and action["event_id"] == APPOINTMENT
-    assert world.gcal.calls == []  # proposing reads the ledger only
+    # Proposing reads the ledger, and Calendar only to show the slot's availability (F2).
+    assert [(m, path.rsplit("/", 1)[-1]) for m, path, _ in world.gcal.calls] == [
+        ("GET", "events")
+    ]
     assert world.approve(p)["ok"]
     done = world.execute(p["request_id"])
     assert done["ok"] and done["draft_id"] == f"gcal:{world.calendar_id}:{APPOINTMENT}"
@@ -235,9 +238,10 @@ def test_an_event_moved_and_ingested_after_approval_is_stale_before_any_call(
         )
     )
     world.cal.run()
+    proposed = list(world.gcal.calls)            # the proposal's availability read (F2)
     stale = world.execute(p["request_id"])
     assert stale.get("code") == "stale", stale
-    assert world.gcal.calls == []
+    assert world.gcal.calls == proposed
 
 
 # ── who may approve it ───────────────────────────────────────────────────────

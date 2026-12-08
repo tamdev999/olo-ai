@@ -300,6 +300,7 @@ def propose_move_tool(args: dict, **_kw) -> str:
         "to": action["to"],
         "time_zone": action["time_zone"],
         "replaces": reply["superseded"],
+        "availability": reply.get("availability", "not reported"),
         "note": "Waiting for the operator's approval. The event has not moved.",
     })
 
@@ -343,6 +344,7 @@ def propose_reschedule_tool(args: dict, **_kw) -> str:
         "time_zone": move["time_zone"],
         "recipient": confirmation["recipient"],
         "replaces": reply["move"]["superseded"] + reply["confirmation"]["superseded"],
+        "availability": reply.get("availability", "not reported"),
         "note": "Waiting for the operator's approval. The event has not moved and nothing "
                 "has been sent.",
     })

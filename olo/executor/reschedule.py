@@ -22,6 +22,7 @@ Every function takes the ``Executor`` and runs on its loop, inside its transacti
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import secrets
@@ -52,6 +53,8 @@ _ANSWERING = (
     "closed_unresolved",
 )
 Reply = dict[str, Any]
+#: The event recording what Calendar showed of a move's slot when it was proposed.
+AVAILABILITY = "availability_checked"
 
 
 def propose(ex: Executor, req: protocol.ProposeReschedule, peer_uid: int) -> Reply:
@@ -100,7 +103,7 @@ def propose(ex: Executor, req: protocol.ProposeReschedule, peer_uid: int) -> Rep
     if not out["ok"]:
         return out
     moving, reply = out["proposals"]
-    return {
+    return with_availability(ex, move_id, {
         "ok": True,
         "request_id": move_id,
         "approval_hash": protocol.pair_hash(
@@ -108,7 +111,48 @@ def propose(ex: Executor, req: protocol.ProposeReschedule, peer_uid: int) -> Rep
         ),
         "move": moving,
         "confirmation": reply,
-    }
+    })
+
+
+def with_availability(ex: Executor, move_id: str, out: Reply) -> Reply | Deferred:
+    """*out*, a move's proposal reply, with its slot's availability read from Calendar now
+    and recorded on the move (M4 review F2): the agent is told, and the operator shown it
+    when reviewing.  It does not decide: the move's own check before its PATCH does."""
+    if not out["ok"]:
+        return out
+    if ex._busy:  # one provider call at a time: the operator sees it was not checked
+        return _availability(ex, move_id, out, "not checked: the executor was busy")
+    action = json.loads(store.get(ex.db, move_id)["action_json"])
+    check = ex.writers[protocol.MOVE_OPERATION].availability
+    return ex._defer(
+        move_id,
+        functools.partial(check, action),
+        functools.partial(_availability, ex, move_id, out),
+        "unknown: the check failed",
+    )
+
+
+def _availability(ex: Executor, move_id: str, out: Reply, found: str) -> Reply:
+    store.event(ex.db, AVAILABILITY, request_id=move_id, detail=found)
+    return {**out, "availability": found}
+
+
+def availability(ex: Executor, row: sqlite3.Row) -> dict[str, Any]:
+    """What the operator is shown of a move's slot (for the move or its reply): what Calendar
+    showed when it was proposed, and when."""
+    action = json.loads(row["action_json"])
+    if action.get("operation") == protocol.MOVE_OPERATION:
+        move_id = row["request_id"]
+    elif action.get("operation") == protocol.SEND_OPERATION and action.get("after"):
+        move_id = action["after"]
+    else:
+        return {}
+    seen = ex.db.execute(
+        "SELECT at, detail FROM events WHERE request_id=? AND event=? ORDER BY id DESC LIMIT 1",
+        (move_id, AVAILABILITY),
+    ).fetchone()
+    return {"availability": {"found": seen["detail"] if seen else "not checked",
+                             "checked_at": seen["at"] if seen else None}}
 
 
 def approve(
@@ -212,30 +256,37 @@ def _waits(ex: Executor, row: sqlite3.Row) -> str:
     if move is not None and move["state"] in _MOVING:
         return f"its move {action['after']} is {move['state']}"
     if move is not None and move["state"] == "executed":
-        since = instant(move["updated_at"])
-        seen = ex._read(lambda conn: _calendar_recorded_since(conn, action, since))
+        made = json.loads(move["action_json"])
+        approved = instant(move["approved_at"])
+        seen = ex._read(lambda conn: _calendar_moved(conn, made, approved))
         if not seen:
             return f"the ledger has not recorded the move ({action['after']}) yet"
     return ""
 
 
-def _calendar_recorded_since(
-    conn: sqlite3.Connection, action: dict[str, Any], since: Optional[datetime]
+def _calendar_moved(
+    conn: sqlite3.Connection, move: dict[str, Any], approved: Optional[datetime]
 ) -> bool:
-    """Whether the ledger has recorded a Calendar revision of the commitment since *since*
-    (the move's execution).  Until it has, the reply waits whatever else the ledger records
-    meanwhile (M4 review F6: a customer's email before the Calendar ingestion must not
-    refuse a reply whose move was made); then ``move_confirmed`` judges it."""
+    """Whether the ledger has recorded, since the *move* was *approved*, a Calendar revision of
+    the commitment that no longer has it at its ``from`` slot: the move as Calendar ingestion
+    read it, or another change made since.  Until it has, the reply waits whatever else the
+    ledger records meanwhile (M4 review F6); then ``move_confirmed`` judges it, and refuses it
+    for good unless the event is at the approved slot.  The approval's time is fixed: a
+    reconciliation that records the move executed after that ingestion does not hide it (the
+    M4 recheck)."""
     from olo.calendar_commitments import CALENDAR_EVENT_KINDS
 
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     rows = conn.execute(
-        "SELECT recorded_at FROM commitment_versions WHERE commitment_id=?"
+        "SELECT recorded_at, confirmed_start FROM commitment_versions WHERE commitment_id=?"
         f" AND source_kind IN ({marks})",
-        (action["commitment_id"], *sorted(CALENDAR_EVENT_KINDS)),
+        (move["commitment_id"], *sorted(CALENDAR_EVENT_KINDS)),
     ).fetchall()
-    recorded = [instant(r[0]) for r in rows]
-    return since is not None and any(t is not None and t >= since for t in recorded)
+    was = instant(move["from"]["start"])
+    return approved is not None and any(
+        (at := instant(r[0])) is not None and at >= approved and instant(r[1]) != was
+        for r in rows
+    )
 
 
 def reject_pair(

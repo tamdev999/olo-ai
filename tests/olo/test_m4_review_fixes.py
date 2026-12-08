@@ -49,7 +49,7 @@ def home(tmp_path, monkeypatch):
 
 def test_a_turns_scope_admits_its_customer_and_commitment_only_while_it_lasts(home) -> None:
     assert agent_scope.refusal(contact_id="cid_b", now=NOW) == ""      # no turn: no scope
-    with agent_scope.held("cid_a", "c1", NOW + timedelta(minutes=5)):
+    with agent_scope.held("cid_a", "c1", timedelta(minutes=5), clock=lambda: NOW) as turn:
         assert agent_scope.active(NOW)
         assert agent_scope.refusal(contact_id="cid_a", commitment_id="c1", now=NOW) == ""
         assert "customer cid_a only" in agent_scope.refusal(contact_id="cid_b", now=NOW)
@@ -57,6 +57,7 @@ def test_a_turns_scope_admits_its_customer_and_commitment_only_while_it_lasts(ho
         later = NOW + timedelta(minutes=6)                             # past its bound
         assert not agent_scope.active(later)
         assert agent_scope.refusal(contact_id="cid_b", now=later) == ""
+        turn.ended()
     assert not agent_scope.scope_path().exists()
 
 
@@ -72,8 +73,7 @@ def test_a_scope_that_cannot_be_read_refuses_everything(home) -> None:
 def test_a_triggered_turns_tools_never_reach_another_customer(business) -> None:
     home, _ = business
     alice, bob = context_tool.contact(home, "alice@x.com"), context_tool.contact(home, "bob@y.com")
-    until = datetime.now(UTC) + timedelta(minutes=5)
-    with agent_scope.held(alice, "c-alice", until):
+    with agent_scope.held(alice, "c-alice", timedelta(minutes=5)) as turn:
         assert set(context_tool.by_key(context_tool.call("alice@x.com"))) == {"ORD-1", "ORD-2"}
         for other in ("bob@y.com", bob):
             refused = context_tool.call(other)
@@ -84,6 +84,7 @@ def test_a_triggered_turns_tools_never_reach_another_customer(business) -> None:
             refused = json.loads(tool({"commitment_id": "c-bob", "start_time": "10:00",
                                        "subject": "s", "body": "b"}))
             assert refused["code"] == "out_of_scope", (tool, refused)
+        turn.ended()
     assert set(context_tool.by_key(context_tool.call("bob@y.com"))) == {"ORD-9"}
 
 
@@ -98,7 +99,7 @@ def test_a_triggered_turns_tools_never_reach_another_customer(business) -> None:
     ("Confirmed: your appointment is now Wednesday, December 17, 2026, 3:00-4:00 PM.",
      "must write the new date"),
     ("Confirmed: your appointment is now Thursday, December 17, 2026, at 9:30 AM.",
-     "gives 09:30 with the new date"),
+     "gives 09:30"),
 ])
 def test_a_reply_that_does_not_confirm_the_approved_slot_is_never_proposed(
         world, body, why) -> None:

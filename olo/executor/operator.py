@@ -341,9 +341,18 @@ def _show_move(rv: dict[str, Any]) -> None:
     _say(f"Time zone   {zone}")
     _say(f"From        {_slot(action, 'from')}  (where the event must still be)")
     _say(f"To          {_slot(action, 'to')}")
+    _show_availability(rv)
     if rv.get("confirmation"):
         _show_confirmation(rv)
     _show_hash(rv)
+
+
+def _show_availability(rv: dict[str, Any]) -> None:
+    seen = rv.get("availability") or {"found": "not checked", "checked_at": None}
+    when = f" (Calendar, {seen['checked_at']})" if seen["checked_at"] else ""
+    flag = "" if seen["found"] == "free" else "  CHECK BEFORE APPROVING"
+    _say(f"Slot        {seen['found']}{when}{flag}")
+    _say("            the move is refused at execution if the slot is not free then")
 
 
 def show(rv: dict[str, Any]) -> None:
@@ -503,7 +512,7 @@ def _pending(s: Session, args: argparse.Namespace) -> None:
             _say(
                 f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  MOVE event"
                 f" {a['event_id']}  commitment {a['commitment_id']}"
-                f"  to {_slot(a, 'to')}{ledger}"
+                f"  to {_slot(a, 'to')}{ledger}{_slot_flag(r)}"
                 + (f"  THEN SEND {a['confirmation']}" if a.get("confirmation") else "")
             )
             continue
@@ -517,6 +526,14 @@ def _pending(s: Session, args: argparse.Namespace) -> None:
         )
     if rows:
         _say("Inspect one with: olo-operator inspect <request id>")
+
+
+def _slot_flag(r: dict[str, Any]) -> str:
+    found = (r.get("availability") or {}).get("found", "not checked")
+    if found == "free":
+        return ""
+    unread = ("unknown", "not checked")
+    return f"  SLOT {next((w for w in unread if found.startswith(w)), 'busy').upper()}"
 
 
 def _inspect(s: Session, args: argparse.Namespace) -> None:

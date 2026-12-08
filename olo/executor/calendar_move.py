@@ -299,6 +299,16 @@ class CalendarMoves:
     def _result(self, action: dict[str, Any]) -> str:
         return f"gcal:{action['calendar_id']}:{action['event_id']}"
 
+    def availability(self, action: dict[str, Any]) -> str:
+        """``free``, or why the ``to`` slot is not, or ``unknown: ...``, read from Calendar now:
+        what the agent and the operator are shown with a proposal (M4 review F2).  The check
+        ``create`` makes before its PATCH still decides."""
+        try:
+            budget = Budget(CREATE_SECONDS, len(self.calendars))
+            return self._busy(action, budget, self._token()) or "free"
+        except Unclear as exc:
+            return f"unknown: {exc}"
+
     def _busy(self, action: dict[str, Any], budget: Budget, token: str) -> str:
         """Why the approved ``to`` slot is not free, or "" (M4 review F2): another event on a
         calendar this executor moves events on overlaps it, not cancelled and not marked

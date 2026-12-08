@@ -477,7 +477,7 @@ class Executor:
 
         return self._proposed(protocol.OPERATION, req, proposal, peer_uid)
 
-    def _propose_move(self, req: protocol.ProposeMove, peer_uid: int) -> dict[str, Any]:
+    def _propose_move(self, req: protocol.ProposeMove, peer_uid: int) -> Reply | Deferred:
         """A Calendar move: everything from the ledger, but the start time a request made by
         email does not carry (ACTION_BOUNDARY §10.1)."""
         if protocol.MOVE_OPERATION not in self.writers:
@@ -500,7 +500,8 @@ class Executor:
                 move_proposal(conn, req.commitment_id, start_time=req.start_time)
             )
 
-        return self._proposed(protocol.MOVE_OPERATION, req, proposal, peer_uid)
+        out = self._proposed(protocol.MOVE_OPERATION, req, proposal, peer_uid)
+        return reschedule.with_availability(self, out.get("request_id", ""), out)
 
     def _proposed(
         self,
@@ -1463,6 +1464,7 @@ class Executor:
             **self._earlier_view(action, row["basis"], req.request_id),
             **self._evidence(row),
             **reschedule.status(self, row),
+            **reschedule.availability(self, row),
             # How this peer's own operators decide, so olo-operator asks for the right thing.
             "operator_auth": store.operator_auth(
                 self.db, self.cfg.business_id, peer_uid
@@ -1773,7 +1775,8 @@ class Executor:
         out = []
         for r in rows:
             action = json.loads(r["action_json"])
-            out.append({**store.public(r), "action": action, **self._context(action)})
+            out.append({**store.public(r), "action": action, **self._context(action),
+                        **reschedule.availability(self, r)})
         # The operations this executor makes: the business agent is offered a tool for each.
         return {"ok": True, "requests": out, "operations": sorted(self.writers)}
 

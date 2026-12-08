@@ -10,7 +10,8 @@ email carries the date, and the time is the one the customer wrote with that dat
 request's own email ("Friday, December 18, 2026 at 10:00 AM"), on the event's own clock.
 When the email states none, the event keeps its own time (a proposal may name no other: M4
 review F3); where the ledger or the email states one, a proposal's time must agree with it.
-The reply confirming a move must write the new date, and no date but the new and the old one.
+The reply confirming a move must write the new date, and no date but the new and the old one,
+and the new start time, and no clock time but the new slot's start and end.
 
 ``move_proposal`` returns the action's fields, or raises ``DraftRefused`` saying why no move
 can be proposed.  ``reschedule_proposal`` returns a move's fields and those of the reply that
@@ -36,7 +37,7 @@ from olo.draft_action import (
     ledger_basis,
 )
 from olo.executor.protocol import instant
-from olo.extractor import stated_times, times_stated, written_dates
+from olo.extractor import stated_times, written_dates
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
 from olo.signal_content import load_prepared_signal
 
@@ -260,10 +261,12 @@ def reschedule_proposal(
 def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str]) -> str:
     """Why a confirming reply's text does not confirm the move it is approved with, or ""
     (M4 review F3): it must write the new date, every date it writes must be the new slot's
-    or the old one's, and a definite time it writes with the new date must be the new
-    start's."""
+    or the old one's, it must write the new start time, and every clock time it writes,
+    anywhere, must be the new slot's start or end, read exactly (24-hour, am/pm included).
+    A time it writes ambiguously ("at 10", "10 or 11am", "noon") refuses it."""
     to, was = instant(moving["to"]["start"]), instant(moving["from"]["start"])
-    assert to is not None and was is not None  # move_proposal built them
+    ends = instant(moving["to"]["end"])
+    assert to is not None and was is not None and ends is not None  # move_proposal built them
     new, old = to.date().isoformat(), was.date().isoformat()
     try:
         reference = date.fromisoformat(str(asked_at or "")[:10])
@@ -275,13 +278,86 @@ def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str])
     if any(not d or not d <= {new, old} for d in dates):
         return ("the reply writes a date that is neither the new slot's nor the old one's;"
                 " it confirms the move only")
-    # A clock written without am/pm ("3:00-4:00 PM") reads as 24-hour: its 12-hour twin agrees.
-    starts = {(to.hour % 12, to.minute)}
-    wrong = sorted(f"{t:%H:%M}" for t in times_stated(body, new, reference)
-                   if t is not None and (t.hour % 12, t.minute) not in starts)
+    return _times_disagree(body, _local(to), _local(ends.astimezone(to.tzinfo)))
+
+
+def _local(at: datetime) -> time:
+    return at.timetz().replace(tzinfo=None)
+
+
+def _twelve(t: time) -> str:
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'PM' if t.hour >= 12 else 'AM'}"
+
+
+_MERIDIEM = r"(?:\s*(?P<{0}>[ap])\.?\s?m\b\.?)?"
+#: A clock time, or a range of two ("3:00-4:00 PM", "10 to 11am"), or two offered as
+#: alternatives ("10 or 11am"); a number that is neither ("December 23", "2026") matches with
+#: no minutes and no am/pm and is not a time.
+_REPLY_CLOCK = re.compile(
+    r"(?<![\d:.])(?P<h1>\d{1,2})(?!\d)(?::(?P<m1>[0-5]\d))?" + _MERIDIEM.format("ap1")
+    + r"(?:\s*(?P<sep>-|–|—|\bto\b|\buntil\b|\btill\b|\bor\b|/)\s*"
+    + r"(?P<h2>\d{1,2})(?!\d)(?::(?P<m2>[0-5]\d))?" + _MERIDIEM.format("ap2") + r")?",
+    re.IGNORECASE,
+)
+_AT = re.compile(r"(?:\bat|@)\s*$", re.IGNORECASE)
+_SPELLED = re.compile(r"\b(?:noon|midday|midnight|o['’]?clock)\b", re.IGNORECASE)
+
+
+def _clock(hour: str, minute: Optional[str], meridiem: Optional[str]) -> Optional[time]:
+    """The exact time: 12-hour with am/pm, else 24-hour HH:MM; None when it is neither."""
+    h, m = int(hour), int(minute or 0)
+    if meridiem:
+        return time(h % 12 + (12 if meridiem.lower() == "p" else 0), m) if 1 <= h <= 12 else None
+    return time(h, m) if minute is not None and h <= 23 else None
+
+
+def _reply_clocks(body: str) -> tuple[list[tuple[time, Optional[time]]], list[str]]:
+    """Each clock time *body* writes, as (start, end of its range or None), and what it writes
+    that is a time but not one exact one."""
+    clocks: list[tuple[time, Optional[time]]] = []
+    unclear: list[str] = [m.group(0) for m in _SPELLED.finditer(body)]
+    for m in _REPLY_CLOCK.finditer(body):
+        text = m.group(0).strip()
+        if not (m["m1"] or m["ap1"] or m["m2"] or m["ap2"]):
+            if _AT.search(body, 0, m.start()):  # "at 10": a time, but which?
+                unclear.append(text)
+            continue
+        if m["h2"] is None:
+            one = _clock(m["h1"], m["m1"], m["ap1"])
+            if one is None:
+                unclear.append(text)
+            else:
+                clocks.append((one, None))
+            continue
+        if m["sep"].lower() in ("or", "/"):
+            unclear.append(text)
+            continue
+        # A range's start takes its end's am/pm when it writes none ("3:00-4:00 PM").
+        start = _clock(m["h1"], m["m1"], m["ap1"] or m["ap2"])
+        end = _clock(m["h2"], m["m2"], m["ap2"])
+        if start is None or end is None:
+            unclear.append(text)
+        else:
+            clocks.append((start, end))
+    return clocks, unclear
+
+
+def _times_disagree(body: str, start: time, end: time) -> str:
+    """Why the clock times *body* writes do not confirm the slot [start, end), or ""."""
+    clocks, unclear = _reply_clocks(body)
+    say = f"{_twelve(start)} to {_twelve(end)}"
+    if unclear:
+        return (f"the reply writes a time that is not one exact clock time ({', '.join(unclear)});"
+                f" write the new slot as {say}")
+    wrong = sorted({f"{t:%H:%M}" for s, e in clocks for t in (s, e)
+                    if t is not None and t not in (start, end)}
+                   | {f"{s:%H:%M}-{e:%H:%M}" for s, e in clocks
+                      if e is not None and (s, e) != (start, end)})
     if wrong:
-        return (f"the reply gives {', '.join(wrong)} with the new date; the event moves to"
-                f" {to:%H:%M}")
+        return (f"the reply gives {', '.join(wrong)}; the event moves to {start:%H:%M}-"
+                f"{end:%H:%M} ({say}), the only times it may write")
+    if not any(s == start for s, _ in clocks):
+        return f"the reply must write the new start time, {_twelve(start)}"
     return ""
 
 

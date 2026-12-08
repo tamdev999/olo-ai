@@ -141,6 +141,7 @@ class Turn:
     request_ids: tuple[str, ...] = ()
     tokens: int = 0
     error: str = ""
+    ended: bool = False  # the stream carries the gateway's result: the turn is over
 
 
 @dataclass
@@ -591,7 +592,7 @@ def parse_stream(lines: Iterable[str], exit_code: int) -> Turn:
     """A turn from ``hermes chat --format stream-json`` output (hermes_cli.stream_json)."""
     tools: list[str] = []
     ids: list[str] = []
-    session, tokens, error = "", 0, ""
+    session, tokens, error, ended = "", 0, "", False
     for line in lines:
         try:
             event = json.loads(line)
@@ -609,7 +610,8 @@ def parse_stream(lines: Iterable[str], exit_code: int) -> Turn:
             tokens = int((event.get("tokens") or {}).get("total") or 0)
             error = str(event.get("error") or "")
             exit_code = exit_code or int(event.get("exit_code") or 0)
-    return Turn(exit_code, session, tuple(tools), tuple(ids), tokens, error)
+            ended = True
+    return Turn(exit_code, session, tuple(tools), tuple(ids), tokens, error, ended)
 
 
 def _proposed(output: object) -> list[str]:
@@ -763,10 +765,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         name = f"{_iso(datetime.now(UTC))[:19].replace(':', '')}-"
         name += hashlib.sha256(item.key.encode()).hexdigest()[:12] + ".jsonl"
         seconds = settings.turn_seconds + GRACE
-        # The turn's tools answer this customer and this commitment only (M4 review F3).
-        until = datetime.now(UTC) + timedelta(seconds=seconds)
-        with agent_scope.held(item.contact_id, item.commitment_id, until):
-            return launch_turn(agent_argv(prompt, settings), turns / name, seconds)
+        # The turn's tools answer this customer and this commitment only (M4 review F3), for
+        # as long as the gateway may run it: past turn_seconds unless the client saw it end.
+        lasts = timedelta(seconds=seconds)
+        with agent_scope.held(item.contact_id, item.commitment_id, lasts) as scope:
+            turn = launch_turn(agent_argv(prompt, settings), turns / name, seconds)
+            if turn.ended:
+                scope.ended()
+            return turn
 
     try:
         report = run(
