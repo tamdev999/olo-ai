@@ -231,6 +231,26 @@ def stage_source(dest: Path) -> Path:
     return dest
 
 
+def stage_fixtures(dest: Path, *modules: str) -> Path:
+    """A root-owned copy at *dest* of the test *modules* (dotted, e.g. ``tests.olo.x``) and their
+    packages, for a script the trusted interpreter runs: ``olo-boot`` refuses code from a tree
+    others can write, as it must, and a checkout may be one (a Windows-mounted one always is)."""
+    if dest.is_dir():
+        return dest
+    for name in modules:
+        parts = name.split(".")
+        for depth in range(1, len(parts)):
+            package = Path(*parts[:depth], "__init__.py")
+            (dest / package).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / package, dest / package)
+        module = Path(*parts).with_suffix(".py")
+        shutil.copy2(REPO / module, dest / module)
+    for p in [dest, *dest.rglob("*")]:
+        os.lchown(p, 0, 0)
+        p.chmod(p.stat().st_mode & 0o755)
+    return dest
+
+
 def roles(key: str) -> tuple[list[str], dict[str, list[str]]]:
     """The users and the ledger group of business *key* (for ``identities``)."""
     users = [f"{key}own", f"{key}agt", f"{key}exe", f"{key}op"]

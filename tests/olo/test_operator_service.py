@@ -22,7 +22,6 @@ import pytest
 from tests.olo.identities import (
     LEDGER,
     PROBE,
-    REPO,
     TAMPER,
     Business,
     as_user,
@@ -30,6 +29,7 @@ from tests.olo.identities import (
     py,
     run,
     setpriv,
+    stage_fixtures,
     stage_source,
 )
 from tests.olo.operator_rig import (
@@ -509,7 +509,8 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
             "-c",
             INGEST,
             str(biz.ledger),
-            str(REPO),
+            # The fixture as a root-owned copy: olo-boot runs no code from the checkout.
+            str(stage_fixtures(rig.base / "fixtures", "tests.olo.test_s5_pipeline")),
         ],
         env=owner_env,
     )

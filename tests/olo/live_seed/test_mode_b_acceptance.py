@@ -13,10 +13,12 @@ import json
 import os
 import stat
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from tests.olo import fake_google
 from tests.olo.fake_google import FakeGoogleServer
 from tests.olo.fake_s5_services import FakeDeepSeek, FakeHindsight
 from tests.olo.live_seed import acceptance_fixtures as af
@@ -28,6 +30,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "olo" /
 from google_acceptance import guard, mode_b, run, scenarios
 
 TENANT = "tenant-key-for-tests-only"
+
+
+class _SteppedClock(datetime):
+    """The fake Gmail's clock, ``back`` behind the host's: the WSL test host's time sync stepped
+    its clock while B1 ran (2026-12-03, 2026-12-08), and a one-second step failed B1."""
+    back = timedelta(0)
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) - cls.back
 
 
 def _routes(s: af.Session) -> dict[str, dict]:
@@ -91,16 +103,32 @@ def _phase(pf, s, deepseek, key, n: int, caps: mode_b.Caps) -> None:
     run.snapshot(pf, "B1", run=RUN, mode="B")
 
 
-def test_b1_request_confirmation_change_and_cancellation(mode_b_home) -> None:
+@pytest.mark.parametrize("step_back", [0, 1], ids=["steady_clock", "clock_stepped_back"])
+def test_b1_request_confirmation_change_and_cancellation(mode_b_home, monkeypatch, step_back) -> None:
+    """Each email after the one before it, whatever the host clock does: Gmail dates what it
+    receives by its own clock, so the business's confirmation never predates the request."""
     pf, s, evidence, deepseek, key, _ = mode_b_home
     caps = mode_b.caps(8, 0.05)
+    monkeypatch.setattr(fake_google, "datetime", _SteppedClock)
     for n in range(1, len(af.PHASES["B1"]) + 1):
+        if n == 3:                                    # just before the business confirms the change
+            monkeypatch.setattr(_SteppedClock, "back", timedelta(seconds=step_back))
         _phase(pf, s, deepseek, key, n, caps)
     run.record_action(pf, "B1", f"seeded, run {RUN}", by="seeder", run=RUN)
     run.check(pf, {"B1"}, "B", run=RUN)
     report = json.loads(run.results_path(evidence, RUN).read_text(encoding="utf-8"))
     [b1] = [o for o in report["outcomes"] if o["id"] == "B1"]
-    assert b1["status"] == "passed", b1["details"]["problems"]
+    # On failure, everything that tells a message seen late from one ordered wrongly: what each
+    # phase's sync fetched and recorded, and the versions as the ledger holds them.
+    syncs = (evidence / "syncs.jsonl").read_text(encoding="utf-8").splitlines()
+    ledger = run._conn(pf).execute(
+        "SELECT version, actor_role, action, is_confirmed, occurred_at, recorded_at"
+        " FROM commitment_versions ORDER BY id").fetchall()
+    assert b1["status"] == "passed", json.dumps(
+        {"problems": b1["details"]["problems"], "messages": b1["details"]["messages"],
+         "versions": [tuple(r) for r in ledger],
+         "syncs": [{k: v for k, v in json.loads(line).items() if k in ("at", "mode", "runs")}
+                   for line in syncs]}, default=str, indent=1)
     d = b1["details"]
     assert [(v["action"], v["actor"], v["confirmed"]) for v in d["versions"]] == \
         [tuple(x) for x in scenarios.B1_SEQUENCE]

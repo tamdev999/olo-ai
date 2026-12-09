@@ -66,6 +66,9 @@ class FakeGmailState:
     # Gmail issues new attachmentIds on every fetch (the old ones keep
     # working); True serves each full fetch's ids with a fresh ``~n`` suffix.
     rotate_attachment_ids: bool = False
+    # The last internalDate this fake chose (ms): Gmail dates mail by its own clock, so a
+    # message added later is never dated earlier, whatever the test host's clock does.
+    last_auto_date_ms: int = 0
 
     def add_message(
         self,
@@ -83,7 +86,10 @@ class FakeGmailState:
         *payload*: a Gmail API-shaped MIME payload (tests/olo/gmail_fixtures).
         """
         labels = labels or ["INBOX", "UNREAD"]
-        ts_ms = internal_date_ms or str(int(datetime.now(UTC).timestamp() * 1000))
+        if internal_date_ms is None:
+            self.last_auto_date_ms = max(int(datetime.now(UTC).timestamp() * 1000),
+                                         self.last_auto_date_ms + 1)
+        ts_ms = internal_date_ms or str(self.last_auto_date_ms)
         msg = FakeMessage(
             id=msg_id,
             thread_id=thread_id or msg_id,

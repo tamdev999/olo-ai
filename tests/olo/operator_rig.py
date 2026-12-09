@@ -14,7 +14,11 @@ home and proposes the reply; the operator works through the installed, root-owne
 at its prompt.  Drafts go to the executor's local outbox; no Gmail write exists.
 
 Needs root, Linux and a running systemd (the WSL test host); skipped elsewhere, and none of
-this is evidence there.
+this is evidence there.  The checkout may be anywhere, a world-writable Windows mount
+included: everything a root-owned interpreter (``olo-boot``) runs comes from root-owned
+copies (``identities.stage_source`` for the runtime, ``identities.stage_fixtures`` for a test
+fixture), because ``olo-boot`` refuses code from a tree others can write.  That refusal is a
+production boundary and is never relaxed for tests.
 """
 
 from __future__ import annotations
