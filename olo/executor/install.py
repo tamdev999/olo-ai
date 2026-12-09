@@ -280,6 +280,28 @@ def trusted_python(dest: Path) -> Path:
     return dest / "bin" / "python3"
 
 
+ACTIVITY_USAGE = "usage: olo activity [--follow] [--since 6h]"
+
+
+def install_activity_command(path: Path, owner: Path, root: Path) -> Path:
+    """``olo activity`` at *path* (e.g. /usr/local/bin/olo): the read-only feed of one business's
+    records under *root* (olo.activity), run by the owner install's trusted interpreter.  It
+    reads databases only their owners and root can read, so it is run as WSL's default user,
+    root; the command takes no other subcommand."""
+    if os.geteuid() != 0:
+        raise PermissionError("installing needs root")
+    _write_root(
+        path,
+        "#!/bin/sh\n# Installed by olo.executor.install; root-owned, do not edit.\n"
+        f'[ "$1" = activity ] || {{ echo {shlex.quote(ACTIVITY_USAGE)} >&2; exit 2; }}\n'
+        "shift\n"
+        f"exec {shlex.quote(str(trusted_python(owner)))} -m olo.activity"
+        f' --root {shlex.quote(str(root))} "$@"\n',
+        0o755,
+    )
+    return path
+
+
 def _user(name: str) -> pwd.struct_passwd:
     return pwd.getpwnam(name)
 

@@ -44,10 +44,9 @@ after a restart (olo.hindsight_reconcile).
 """
 from __future__ import annotations
 
+import http.client
 import sqlite3
 import subprocess
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -155,29 +154,37 @@ def load_spec(conn: sqlite3.Connection, hermes_home: Path) -> ServiceSpec:
 
 # ── Probe ─────────────────────────────────────────────────────────────────────
 
-def _get(url: str, headers: dict, timeout: float) -> int:
-    from hermes_cli.urllib_security import open_credentialed_url
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with open_credentialed_url(req, timeout=timeout) as resp:      # loopback only
-            return resp.status
-    except urllib.error.HTTPError as exc:
-        return exc.code
+def _get(conn: http.client.HTTPConnection, path: str, headers: dict) -> int:
+    conn.request("GET", path, headers=headers)
+    with conn.getresponse() as resp:
+        resp.read()
+        return resp.status
 
 
 def probe(spec: ServiceSpec, timeout: float = 3.0) -> Probe:
-    """Healthy, and enforcing this business's tenant key (C4)?"""
-    base = f"http://127.0.0.1:{spec.port}"
-    config = f"{base}/v1/default/banks/{spec.bank_id}/config"
+    """Healthy, and enforcing this business's tenant key (C4)?
+
+    The three requests share one HTTP/1.1 connection that the probe closes
+    itself.  On WSL's virtioproxy networking a loopback connection is relayed
+    through a Windows process, and every relayed connection the server closes
+    first strands one Windows port for good; a request per connection, closed
+    by the server, used up Windows's ports in about four days and then broke
+    every outbound connection.  Nothing follows redirects (loopback only, the
+    tenant key never leaves this host).
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", spec.port, timeout=timeout)
+    config = f"/v1/default/banks/{spec.bank_id}/config"
     try:
-        if _get(f"{base}/health", {}, timeout) != 200:
+        if _get(conn, "/health", {}) != 200:
             return Probe("down", "health check did not return 200")
-        anonymous = _get(config, {}, timeout)
+        anonymous = _get(conn, config, {})
         if anonymous != 401:
             return Probe("tenant_auth_off", f"unauthenticated request answered HTTP {anonymous}")
-        authed = _get(config, {"Authorization": f"Bearer {spec.api_key}"}, timeout)
-    except (urllib.error.URLError, OSError) as exc:
+        authed = _get(conn, config, {"Authorization": f"Bearer {spec.api_key}"})
+    except (http.client.HTTPException, OSError) as exc:
         return Probe("down", f"{type(exc).__name__}")
+    finally:
+        conn.close()
     if authed == 401:
         return Probe("wrong_key", "the server on this port rejects this business's tenant key")
     if authed not in (200, 404):

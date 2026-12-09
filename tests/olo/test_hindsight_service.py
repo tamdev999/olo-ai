@@ -11,7 +11,9 @@ import json
 import socket
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import psutil
@@ -188,6 +190,102 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# ── The probe's connections (WSL virtioproxy strands a port per server-closed one) ──
+
+class _KeepAliveHindsight(ThreadingHTTPServer):
+    """An HTTP/1.1 keep-alive stand-in (like uvicorn) that records each connection's
+    requests and whether the client closed it (EOF) or the server did."""
+
+    daemon_threads = True
+
+    def __init__(self, health: int = 200, anonymous: int = 401, authed: int = 404,
+                 key: str = "k") -> None:
+        self.answers = {"health": health, "anonymous": anonymous, "authed": authed}
+        self.key = key
+        self.connections: list[dict] = []
+        self.lock = threading.Lock()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def setup(self) -> None:
+                super().setup()
+                self.record = {"requests": [], "closed_by": "server"}
+                with server.lock:
+                    server.connections.append(self.record)
+
+            def handle_one_request(self) -> None:
+                super().handle_one_request()
+                if not self.raw_requestline:
+                    self.record["closed_by"] = "client"
+
+            def do_GET(self) -> None:
+                if self.path == "/health":
+                    status = server.answers["health"]
+                elif self.headers.get("Authorization") == f"Bearer {server.key}":
+                    status = server.answers["authed"]
+                else:
+                    status = server.answers["anonymous"]
+                self.record["requests"].append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+@pytest.fixture()
+def keepalive():
+    servers: list[_KeepAliveHindsight] = []
+
+    def make(**answers) -> _KeepAliveHindsight:
+        servers.append(_KeepAliveHindsight(**answers))
+        return servers[-1]
+    yield make
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def test_a_probe_pass_is_one_connection_the_probe_closes(tmp_path, keepalive) -> None:
+    server = keepalive()
+    s = spec(tmp_path, port=server.server_address[1], key="k")
+    for _ in range(3):
+        assert probe(s).status == "healthy"
+    wait_until(lambda: len(server.connections) == 3
+               and all(c["closed_by"] == "client" for c in server.connections),
+               timeout=10, what="three client-closed connections")
+    assert [c["requests"] for c in server.connections] == [
+        ["/health", "/v1/default/banks/olo-biz/config", "/v1/default/banks/olo-biz/config"]] * 3
+
+
+@pytest.mark.parametrize("answers, expected", [
+    ({"health": 503}, "down"),
+    ({"anonymous": 200}, "tenant_auth_off"),
+    ({"authed": 401}, "wrong_key"),
+    ({"authed": 500}, "error"),
+])
+def test_one_connection_still_tells_every_failure_apart(tmp_path, keepalive, answers, expected) -> None:
+    server = keepalive(**answers)
+    assert probe(spec(tmp_path, port=server.server_address[1], key="k")).status == expected
+    wait_until(lambda: server.connections and server.connections[0]["closed_by"] == "client",
+               timeout=10, what="the probe closed its connection")
+    assert len(server.connections) == 1
+
+
+def test_nothing_listening_is_down(tmp_path) -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    assert probe(spec(tmp_path, port=port)).status == "down"
 
 
 def _install(tmp_path: Path, *, auth: str = "on", key: str = "tenant-key",
