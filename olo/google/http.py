@@ -1,6 +1,7 @@
 """Olo AI — Google API HTTP client.
 
 §4.1–4.4: authorised GET JSON, error mapping, redaction, credential refresh.
+Every request goes through ``olo.google.transport.fetch`` (one connection, closed by Olo).
 Only the §4.4 HTTP calls may be made.
 
 No side effects at import time.
@@ -17,6 +18,7 @@ from typing import Optional
 from olo import __version__
 from olo.adapters import SourceError
 from olo.google.credentials import GoogleAccountCredentials
+from olo.google.transport import fetch
 
 # ── Error types ───────────────────────────────────────────────────────────────
 
@@ -200,28 +202,22 @@ class GoogleClient:
             },
         )
         try:
-            from hermes_cli.urllib_security import open_credentialed_url
-            with open_credentialed_url(req, timeout=self._timeout) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-                try:
-                    return json.loads(body), resp.status
-                except json.JSONDecodeError:
-                    return body, resp.status
-        except urllib.error.HTTPError as exc:
-            raw = b""
-            try:
-                raw = exc.read()
-            except Exception:
-                pass
-            try:
-                parsed = json.loads(raw.decode("utf-8", errors="replace"))
-            except Exception:
-                parsed = {}
-            return parsed, exc.code
+            answer = fetch(req, timeout=self._timeout)
         except (TimeoutError, OSError) as exc:
             raise SourceError(
                 f"google network: {_redact(type(exc).__name__)}"
             ) from None
+        body = answer.body.decode("utf-8", errors="replace")
+        if answer.ok:
+            try:
+                return json.loads(body), answer.status
+            except json.JSONDecodeError:
+                return body, answer.status
+        try:
+            parsed = json.loads(body)
+        except Exception:
+            parsed = {}
+        return parsed, answer.status
 
     def _check_status(self, result: Mapping | str, status: int, url: str) -> Mapping:
         """Map HTTP errors to SourceError subclasses per §4.2."""

@@ -1,6 +1,8 @@
 """Olo AI — Google OAuth 2.0 with PKCE (desktop/loopback flow).
 
-§3.4, §3.6, §4.1 (C2 fix): ALL HTTP through open_credentialed_url.
+§3.4, §3.6, §4.1 (C2 fix): ALL HTTP through ``olo.google.transport.fetch``: one
+connection per request, closed by Olo, and credentials never follow a redirect to
+another origin.
 No side effects at import time.
 """
 from __future__ import annotations
@@ -30,6 +32,7 @@ from olo.google.credentials import (
     save_credentials,
     email_hash as _email_hash,
 )
+from olo.google.transport import fetch
 
 # ── Google endpoints ───────────────────────────────────────────────────────────
 _AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -38,17 +41,6 @@ _REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 _PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 
 _LOOPBACK_TIMEOUT = 300.0   # seconds
-
-
-# ── C2 fix: safe HTTP helper ──────────────────────────────────────────────────
-
-def _safe_open(req: urllib.request.Request, *, timeout: float) -> "http.client.HTTPResponse":
-    """C2 fix: all Olo HTTP goes through open_credentialed_url (§4.1).
-
-    This prevents Authorization headers from leaking on redirects.
-    """
-    from hermes_cli.urllib_security import open_credentialed_url
-    return open_credentialed_url(req, timeout=timeout)
 
 
 # ── PKCE helpers ──────────────────────────────────────────────────────────────
@@ -157,7 +149,7 @@ def _post_token(
     *,
     api_base_override: Optional[str] = None,
 ) -> dict:
-    """POST to the token endpoint via open_credentialed_url (C2 fix)."""
+    """POST to the token endpoint through ``fetch`` (C2 fix)."""
     if api_base_override:
         url = api_base_override.rstrip("/") + "/token"
     else:
@@ -169,20 +161,14 @@ def _post_token(
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
+    answer = fetch(req, timeout=30)
+    if answer.ok:
+        return json.loads(answer.body.decode())
     try:
-        with _safe_open(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as exc:
-        raw = b""
-        try:
-            raw = exc.read()
-        except Exception:
-            pass
-        try:
-            err = json.loads(raw.decode())
-        except Exception:
-            err = {}
-        return {"error": err.get("error", "unknown"), "status": exc.code, "_raw": err}
+        err = json.loads(answer.body.decode())
+    except Exception:
+        err = {}
+    return {"error": err.get("error", "unknown"), "status": answer.status, "_raw": err}
 
 
 def _get_profile(
@@ -192,7 +178,7 @@ def _get_profile(
 ) -> str:
     """Return the account email address from Gmail profile.
 
-    C2 fix: uses open_credentialed_url so Authorization is NOT forwarded on redirect.
+    C2 fix: uses ``fetch``, so Authorization is NOT forwarded on a cross-origin redirect.
     C2 fix: maps errors per §4.2 instead of swallowing all exceptions.
     Raises SourceError on any failure so exchange_code() aborts + revokes cleanly.
     """
@@ -207,20 +193,18 @@ def _get_profile(
         headers={"Authorization": f"Bearer {access_token}"},
     )
     try:
-        with _safe_open(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode())
-            email = data.get("emailAddress", "")
-            if not email:
-                raise SourceError("gmail profile returned no emailAddress")
-            return email
-    except urllib.error.HTTPError as exc:
-        raise SourceError(
-            f"gmail profile fetch failed with HTTP {exc.code}"
-        ) from exc
+        answer = fetch(req, timeout=30)
     except (TimeoutError, OSError) as exc:
         raise SourceError(
             f"gmail profile fetch network error: {type(exc).__name__}"
         ) from exc
+    if not answer.ok:
+        raise SourceError(f"gmail profile fetch failed with HTTP {answer.status}")
+    data = json.loads(answer.body.decode())
+    email = data.get("emailAddress", "")
+    if not email:
+        raise SourceError("gmail profile returned no emailAddress")
+    return email
 
 
 def _validate_scopes(granted_raw: str, requested: frozenset[str]) -> frozenset[str]:
@@ -420,7 +404,7 @@ def revoke_token(
     *,
     api_base_override: Optional[str] = None,
 ) -> None:
-    """POST revoke via open_credentialed_url (C2 fix; best effort)."""
+    """POST revoke through ``fetch`` (C2 fix; best effort)."""
     if api_base_override:
         url = api_base_override.rstrip("/") + "/revoke"
     else:
@@ -433,8 +417,7 @@ def revoke_token(
         method="POST",
     )
     try:
-        with _safe_open(req, timeout=10):
-            pass
+        fetch(req, timeout=10)
     except Exception:
         pass
 

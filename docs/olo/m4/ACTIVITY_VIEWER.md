@@ -115,6 +115,20 @@ requests each:
 The resets come from the relay reusing ports under rapid churn, with either client. A
 retried SYN succeeds 10 ms later.
 
+**The Google HTTP client, in `olo.google.transport`.** Gmail and Calendar ingestion reads,
+the owner's token refresh, and the connect flow's profile and revoke calls went through urllib,
+so Google closed each connection: about 8 stranded ports per ingestion run. They now share
+`olo.google.transport.fetch`: one HTTP/1.1 connection per request, closed by Olo. TLS
+verification, redirects (followed by urllib's rules, never carrying credentials to another
+origin), error mapping and timeouts are unchanged. The executor's Gmail/Calendar writers and
+its token renewal already used `http.client` and closed their connections themselves.
+Measured against Google with the same 30 read-only calls and one token refresh:
+
+| Client | Connections | Closed first by | Windows Bound ports |
+|---|---|---|---|
+| urllib (before) | 31 | Google, all 31 | +31 |
+| `fetch` (after) | 31 | Olo, all 31 | +0 |
+
 **Watching it.** Count held ports from Windows with:
 
 ```powershell
