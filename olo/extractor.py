@@ -445,7 +445,15 @@ Field rules:
                          in the next), quote the whole span, unchanged, from the first of
                          them to the last. Quote the author's own words, never a quoted
                          earlier message.
-  confidence          — 0.0–1.0; leave at 0.0 when uncertain
+  confidence          — 0.0–1.0: how clearly the text states the event_type and action you
+                         return; leave at 0.0 when uncertain
+
+A request to move or reschedule an existing appointment or delivery may give no new date,
+no current date and no booking reference (e.g. "I need to move my appointment, I'm free
+most days"). That is still request_change: return null for every date and key the text
+does not state, never one you infer. A missing date or reference is not uncertainty about
+whether a change was asked for; score how clearly it was asked. Wording that only might
+mean a change (e.g. "not sure that time still suits me") is uncertain.
 
 Reject: invoice notifications, payment receipts, shipping tracking, unrelated topics.
 If event_type is null, all other fields must also be null and confidence must be 0.0."""
@@ -465,7 +473,10 @@ If event_type is null, all other fields must also be null and confidence must be
 #:       answer, and a weekday written with it must agree (``_resolve_years``).
 #:   7 — that year is forward-biased: up to eight months ahead, three back
 #:       (``_resolve_yearless``; M4 review F5).
-EXTRACTION_VERSION: str = "7"
+#:   8 — the prompt says a request to move an appointment may name no new
+#:       date or booking, and that a missing date is not doubt about the
+#:       request (M4 Resolution Hardening, live acceptance 2026-12-09).
+EXTRACTION_VERSION: str = "8"
 
 #: Output tokens assumed for a model function that does not declare its cap.
 DEFAULT_MAX_OUTPUT_TOKENS: int = 400

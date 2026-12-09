@@ -985,3 +985,30 @@ Each was proven red on `93002646df` (the base) and passes now:
   - an acknowledgement while pending;
   - a business change confirmed only inside the period;
   - an ambiguous sender recording nothing.
+
+### 14.7 A request that names no date (extraction version 8)
+
+The first live acceptance (2026-12-09 01:02 UTC, `78618840af`) stopped at extraction. The
+verified customer wrote "can I reschedule my appointment? Any day any time next week is
+good." The live model answered correctly (a meeting `request_change`, the sentence quoted,
+every date null) but scored it 0.60, and the 0.7 threshold rejected it; Olo recorded nothing
+and the trigger sent the email to review. The prompt defined a commitment by its date and never
+said a change request may name none. Version 8 says it: such a request is `request_change`
+with null for every date and key the text does not state, a missing date is not doubt about
+the request, and wording that only might mean a change is uncertain. The threshold, the
+passage rule, source attribution and reject-not-guess are unchanged.
+
+`tests/olo/test_dateless_request_extraction.py` runs the production extraction on the real
+model (`-m live`, the S4 key file): four clear date-less requests (the live email among them),
+two ambiguous and two unrelated emails. On version 7, three of the four clear requests are
+rejected at 0.60; on version 8 all nine cases pass (two runs). The ambiguous and unrelated
+emails are not extracted under either.
+
+**Re-processing a rejected email.** A rejection is final for the worker; the operator's
+controlled path is `hermes olo retry --rejected <signal>` (`olo.requeue`): one named signal,
+once per extraction version, audited, nothing deleted. A re-queued email that then applies
+is recorded as a new request, which the trigger would route to the agent (`request:` key); this
+has not been exercised live. The 2026-12-09 01:02 email was left rejected (an open review
+item): re-queuing it alongside the second live test would have made two requests for one
+appointment. Future reliability work: exercise this path live, and let the operator see,
+from the review item itself, that a newer extraction version could answer it.
