@@ -99,13 +99,27 @@ unchanged: health, unauthenticated 401, authenticated 200/404, misconfigured and
 | One kept-alive connection closed by the client | 90 | +0 |
 | The new `probe()` against the live server | 30 passes, all `healthy` | +0 |
 
-**Still leaking.** Other loopback HTTP calls to Hindsight (agent recall, projection) still open
-one server-closed connection per request. They follow customer activity (a few per email),
-not the clock. Count held ports from Windows with:
+**The Hindsight client, in `olo.m3.hindsight.client`.** Agent recall, projection and the
+memory list/stats calls opened one connection per request with urllib, which sends
+`Connection: close`, so Hindsight closed each one. That was about seven held ports per Gmail
+ingestion run, in bursts. Each request is now one HTTP/1.1 connection that the client closes
+once it has read the answer. Retries, deadlines, error classification and the tenant key are
+unchanged, and no redirect is followed (C2). Measured against the live server, 90 read-only
+requests each:
+
+| Client | Windows Bound ports | Connection resets | Failed calls |
+|---|---|---|---|
+| Old (urllib) | +81 | 9 | 1 |
+| New, three runs | +9, -4, -3 | 6, 4, 3 | 0 |
+
+The resets come from the relay reusing ports under rapid churn, with either client. A
+retried SYN succeeds 10 ms later.
+
+**Watching it.** Count held ports from Windows with:
 
 ```powershell
 Get-NetTCPConnection -State Bound | Group-Object OwningProcess | Sort-Object Count -Descending | Select-Object -First 3 Count, Name
 ```
 
-A restart of WSL or Windows releases them. Changing the WSL networking mode, the Hindsight
-client's connection handling or reporting the bug upstream are separate decisions.
+A restart of WSL or Windows releases them. Changing the WSL networking mode or reporting the
+relay's behaviour upstream are separate decisions.

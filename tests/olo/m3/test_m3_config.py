@@ -8,14 +8,14 @@ an error — only a silent misconfiguration.
 Also tests:
   - HindsightConfig rejects external hosts (security guard, C2 §4.1)
   - No embedding provider setting points off-host
-  - client._request uses open_credentialed_url (not urlopen directly)
+  (that the client never forwards the tenant key on a redirect is tested
+   against a real server in test_hindsight_client.py)
 
 Opus audit correction P1-2: validate all HINDSIGHT_API_* keys are real.
 Opus audit correction P1-6: host validation at construction time.
 """
 from __future__ import annotations
 
-import ast
 import json
 import re
 import subprocess
@@ -263,32 +263,6 @@ class TestSecurityGuard:
         assert cfg1.host == "127.0.0.1"
         cfg2 = HindsightConfig(host="localhost")
         assert cfg2.host == "localhost"
-
-    def test_client_uses_open_credentialed_url_not_urlopen(self) -> None:
-        """client.py must use open_credentialed_url, not urllib.request.urlopen."""
-        client_path = _REPO_ROOT / "olo" / "m3" / "hindsight" / "client.py"
-        if not client_path.exists():
-            pytest.skip("client.py not found")
-        source = client_path.read_text(encoding="utf-8")
-        try:
-            tree = ast.parse(source, filename=str(client_path))
-        except SyntaxError:
-            pytest.skip("client.py has syntax error")
-
-        # Must NOT have direct urlopen calls
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Attribute) and func.attr == "urlopen":
-                    pytest.fail(
-                        f"client.py:{node.lineno} uses urllib.request.urlopen directly. "
-                        "Must use open_credentialed_url (C2 §4.1)."
-                    )
-
-        # Must reference open_credentialed_url
-        assert "open_credentialed_url" in source, (
-            "client.py must import and use open_credentialed_url (C2 §4.1)"
-        )
 
     def test_no_external_host_negative_control(self) -> None:
         """Negative control: HindsightConfig('example.com') must not succeed.

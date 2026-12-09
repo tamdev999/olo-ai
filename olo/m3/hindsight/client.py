@@ -3,12 +3,13 @@ Wraps the Hindsight v1.2.1 REST API for retain, recall, health and admin.
 Configured per business environment (host, port, API key from Hermes secret scope).
 All methods are synchronous wrappers around the HTTP API.
 The Hindsight server runs in its own venv; this client lives in the Olo venv.
-Security: all HTTP goes through open_credentialed_url (C2 fix, §4.1).
-HindsightConfig enforces that the host is 127.0.0.1 or localhost so that
-the C2 redirect-stripping guarantee covers any accidental redirect.
+Security: requests go only to the configured loopback host and port, and no
+redirect is followed, so the tenant key never leaves that origin (C2, §4.1).
+HindsightConfig enforces that the host is 127.0.0.1 or localhost.
 Opus architecture: §B.2 (API surface used).
 """
 from __future__ import annotations
+import http.client
 import json
 import logging
 import os
@@ -16,7 +17,6 @@ import random
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
@@ -161,6 +161,21 @@ def _jittered_delay(attempt: int) -> float:
     base = _BASE_DELAY_S * (2 ** attempt)
     return max(0.0, base + base * random.uniform(-_JITTER_FRACTION, _JITTER_FRACTION))
 
+def _exchange(cfg: HindsightConfig, method: str, target: str, data: Optional[bytes],
+              headers: dict[str, str], *, timeout: float) -> tuple[int, bytes]:
+    """One request on its own connection, closed here once the answer is read."""
+    conn = http.client.HTTPConnection(cfg.host, cfg.port, timeout=timeout)
+    try:
+        try:
+            conn.request(method, target, body=data, headers=headers)
+        except OSError as exc:
+            raise urllib.error.URLError(exc) from exc
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 def _request(
     cfg: HindsightConfig,
     method: str,
@@ -170,8 +185,15 @@ def _request(
 ) -> dict:
     """Make one HTTP request to Hindsight and return the parsed JSON response.
 
-    Uses open_credentialed_url (C2 fix, §4.1) so Authorization headers are
-    never forwarded on a cross-origin redirect.
+    Each attempt is one HTTP/1.1 connection that this client closes after
+    reading the whole response.  On WSL's virtioproxy networking a loopback
+    connection is relayed through a Windows process, and every relayed
+    connection the server closes first (urllib's ``Connection: close``) strands
+    a Windows port for good; those ran the host out of ports.  Errors are
+    classified as urllib reported them: a failure while connecting or sending
+    is a ``URLError``, one while reading the answer is raised as it is.  No
+    redirect is followed (a 3xx is an error): the Authorization header goes
+    to the configured loopback origin only (C2 fix, §4.1).
 
     Retry policy
     ~~~~~~~~~~~~
@@ -194,11 +216,7 @@ def _request(
     HindsightUnavailable  On network errors after any allowed retries.
     HindsightAPIError     On 4xx/5xx responses.
     """
-    from hermes_cli.urllib_security import open_credentialed_url
-
-    url = cfg.base_url + path
-    if params:
-        url += "?" + urllib.parse.urlencode(params)
+    target = path + ("?" + urllib.parse.urlencode(params) if params else "")
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
@@ -221,24 +239,17 @@ def _request(
     retry_count = 0
 
     for attempt in range(_MAX_ATTEMPTS):
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        _remaining = max(0.5, _overall_deadline - time.monotonic())
         try:
-            _remaining = max(0.5, _overall_deadline - time.monotonic())
-            with open_credentialed_url(req, timeout=min(cfg.timeout_s, _remaining)) as resp:
-                raw = resp.read()
-                return json.loads(raw) if raw else {}
-
-        except urllib.error.HTTPError as exc:
-            raw = b""
-            try:
-                raw = exc.read()
-            except Exception:
-                pass
-            raise HindsightAPIError(
-                f"Hindsight {method} {path} -> HTTP {exc.code}",
-                status_code=exc.code,
-                response_body=raw,
-            ) from exc
+            status, raw = _exchange(cfg, method, target, data, headers,
+                                    timeout=min(cfg.timeout_s, _remaining))
+            if status >= 300:
+                raise HindsightAPIError(
+                    f"Hindsight {method} {path} -> HTTP {status}",
+                    status_code=status,
+                    response_body=raw,
+                )
+            return json.loads(raw) if raw else {}
 
         except TimeoutError as exc:
             if first_exc is None:

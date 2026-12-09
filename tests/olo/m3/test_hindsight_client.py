@@ -1,14 +1,19 @@
 """Unit tests for olo.m3.hindsight.client retry and resilience behaviour."""
 from __future__ import annotations
 import errno
+import json
+import socket
+import threading
+import time
 import urllib.error
-import urllib.request
-from unittest.mock import MagicMock, patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 import pytest
 
 from olo.m3.hindsight.client import (
     HindsightAPIError,
+    HindsightClient,
     HindsightConfig,
     HindsightUnavailable,
     _MAX_ATTEMPTS,
@@ -32,12 +37,9 @@ def _conn_refused():
 
 
 def _ok_response(body=None):
+    """What ``_exchange`` returns for a 200 answer: ``(status, body)``."""
     import json
-    m = MagicMock()
-    m.__enter__ = MagicMock(return_value=m)
-    m.__exit__ = MagicMock(return_value=False)
-    m.read.return_value = json.dumps(body or {"ok": True}).encode()
-    return m
+    return (200, json.dumps(body or {"ok": True}).encode())
 
 
 class TestJitteredDelay:
@@ -59,7 +61,7 @@ class TestJitteredDelay:
 class TestRetryOnEconnreset:
     def test_get_retries_and_succeeds(self):
         ok = _ok_response({"status": "healthy"})
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             result = _request(_cfg(), "GET", "/health")
@@ -70,7 +72,7 @@ class TestRetryOnEconnreset:
 
     def test_post_recall_retries(self):
         ok = _ok_response({"results": []})
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "POST", "/v1/default/banks/b/memories/recall",
@@ -80,14 +82,14 @@ class TestRetryOnEconnreset:
     def test_post_with_operation_id_retries(self):
         ok = _ok_response({"operation_id": "abc"})
         body = {"items": [{}], "operation_id": "abc-123", "async": True}
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "POST", "/v1/default/banks/b/memories", body=body)
         assert "operation_id" in result
 
     def test_post_without_operation_id_never_retries(self):
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset()]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -98,7 +100,7 @@ class TestRetryOnEconnreset:
         assert exc_info.value.retry_count == 0
 
     def test_delete_never_retries(self):
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset()]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable):
@@ -107,7 +109,7 @@ class TestRetryOnEconnreset:
         assert mock_sleep.call_count == 0
 
     def test_exhausted_retries_raises_with_count(self):
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset()] * _MAX_ATTEMPTS), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -118,7 +120,7 @@ class TestRetryOnEconnreset:
 
     def test_original_error_preserved(self):
         first = _conn_reset()
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[first, _conn_refused(), _conn_reset()]), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -128,15 +130,11 @@ class TestRetryOnEconnreset:
 
 class TestNoRetryOnAuthErrors:
     def _http_error(self, code):
-        return urllib.error.HTTPError(
-            url="http://127.0.0.1:19999/health", code=code,
-            msg=f"HTTP {code}", hdrs=MagicMock(),
-            fp=MagicMock(read=MagicMock(return_value=b"")),
-        )
+        return (code, b"")
 
     @pytest.mark.parametrize("code", [401, 403, 400, 422, 404, 409])
     def test_http_error_never_retried(self, code):
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[self._http_error(code)]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightAPIError) as exc_info:
@@ -149,7 +147,7 @@ class TestNoRetryOnAuthErrors:
 class TestConnRefused:
     def test_get_retries_conn_refused(self):
         ok = _ok_response()
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_refused(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "GET", "/health")
@@ -159,7 +157,7 @@ class TestConnRefused:
 class TestTimeoutRetry:
     def test_timeout_retried_for_get(self):
         ok = _ok_response()
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[TimeoutError("timed out"), ok]), \
              patch("time.sleep") as mock_sleep:
             result = _request(_cfg(), "GET", "/health")
@@ -168,7 +166,7 @@ class TestTimeoutRetry:
 
     def test_timeout_not_retried_for_non_idempotent_post(self):
         body = {"bank_id": "new"}
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[TimeoutError("timed out")]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable):
@@ -180,7 +178,7 @@ class TestTimeoutRetry:
 class TestBackoffBounded:
     def test_total_sleep_bounded(self):
         sleep_times = []
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=[_conn_reset()] * _MAX_ATTEMPTS), \
              patch("time.sleep", side_effect=lambda s: sleep_times.append(s)):
             with pytest.raises(HindsightUnavailable):
@@ -215,14 +213,14 @@ class TestDeadlinePreservation:
         observed_timeouts: list[float] = []
         call_count = [0]
 
-        def fake_open(req, timeout=None):
+        def fake_open(cfg, method, target, data, headers, *, timeout=None):
             call_count[0] += 1
             observed_timeouts.append(timeout or 0.0)
             raise urllib.error.URLError(reason=OSError(104, "ECONNRESET"))
 
         cfg = _cfg()
         cfg = type(cfg)(host=cfg.host, port=cfg.port, timeout_s=10.0)
-        with patch("hermes_cli.urllib_security.open_credentialed_url",
+        with patch("olo.m3.hindsight.client._exchange",
                    side_effect=fake_open), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable):
@@ -263,3 +261,137 @@ class TestDeadlinePreservation:
         assert "retries + 1" in src or "retries=2" in src or "range(retries" in src, (
             "Runner retry count must be explicitly bounded"
         )
+
+
+# ── Connections: each request is one connection this client closes ───────────
+# On WSL's virtioproxy networking, a loopback connection that the server
+# closes first strands one Windows port for good.  These run against a real
+# HTTP/1.1 keep-alive server (like uvicorn), which closes a connection only
+# when the client asks it to with ``Connection: close``.
+
+class _KeepAliveServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, status: int = 200, body: bytes = b'{"total": 7}',
+                 extra_headers: tuple = ()) -> None:
+        self.status, self.body, self.extra_headers = status, body, extra_headers
+        self.connections: list[dict] = []
+        self.lock = threading.Lock()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def setup(self) -> None:
+                super().setup()
+                self.record = {"requests": [], "closed_by": "server"}
+                with server.lock:
+                    server.connections.append(self.record)
+
+            def handle_one_request(self) -> None:
+                super().handle_one_request()
+                if not self.raw_requestline:
+                    self.record["closed_by"] = "client"
+
+            def _answer(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                self.record["requests"].append({
+                    "method": self.command, "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "body": self.rfile.read(length) if length else b"",
+                })
+                self.send_response(server.status)
+                for name, value in server.extra_headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(server.body)))
+                self.end_headers()
+                self.wfile.write(server.body)
+
+            do_GET = do_POST = do_DELETE = do_PATCH = _answer
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def settled(self, count: int) -> list[dict]:
+        """The connections, once *count* have ended."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with self.lock:
+                done = [c for c in self.connections if c["closed_by"] == "client"]
+                if len(self.connections) >= count and len(done) == len(self.connections):
+                    return list(self.connections)
+            time.sleep(0.02)
+        with self.lock:
+            return list(self.connections)
+
+
+@pytest.fixture()
+def keepalive():
+    servers: list[_KeepAliveServer] = []
+
+    def make(**kw) -> _KeepAliveServer:
+        servers.append(_KeepAliveServer(**kw))
+        return servers[-1]
+    yield make
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def _client(server: _KeepAliveServer) -> HindsightClient:
+    return HindsightClient(HindsightConfig(port=server.server_address[1], api_key="k",
+                                           bank_id="olo-biz", timeout_s=5.0))
+
+
+def test_every_request_is_one_connection_the_client_closes(keepalive) -> None:
+    server = keepalive()
+    client = _client(server)
+    client.health_check()
+    client.get_bank_config()
+    assert client.count_memories(consolidation_state="done", tags=["ent:x"]) == 7
+    client.recall("moved appointment", tags=["ent:x"])
+    connections = server.settled(4)
+    assert [c["closed_by"] for c in connections] == ["client"] * 4
+    assert [[(r["method"], r["path"].split("?")[0]) for r in c["requests"]] for c in connections] == [
+        [("GET", "/health")],
+        [("GET", "/v1/default/banks/olo-biz/config")],
+        [("GET", "/v1/default/banks/olo-biz/memories/list")],
+        [("POST", "/v1/default/banks/olo-biz/memories/recall")],
+    ]
+    recall = connections[3]["requests"][0]
+    assert recall["auth"] == "Bearer k"
+    assert json.loads(recall["body"])["query"] == "moved appointment"
+
+
+def test_an_error_answer_raises_and_still_closes(keepalive) -> None:
+    server = keepalive(status=401, body=b'{"detail": "bad key"}')
+    with pytest.raises(HindsightAPIError) as exc_info:
+        _client(server).get_bank_config()
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.response_body == b'{"detail": "bad key"}'
+    assert [c["closed_by"] for c in server.settled(1)] == ["client"]
+
+
+def test_a_redirect_is_never_followed(keepalive) -> None:
+    """C2 (§4.1): the tenant key goes to the configured loopback origin only."""
+    elsewhere = keepalive()
+    server = keepalive(status=307, body=b"", extra_headers=(
+        ("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/steal"),))
+    with pytest.raises(HindsightAPIError) as exc_info:
+        _client(server).get_bank_config()
+    assert exc_info.value.status_code == 307
+    assert [c["closed_by"] for c in server.settled(1)] == ["client"]
+    assert elsewhere.connections == []
+
+
+def test_nothing_listening_is_unavailable_after_retries() -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with patch("time.sleep"):
+        with pytest.raises(HindsightUnavailable) as exc_info:
+            HindsightClient(HindsightConfig(port=port, timeout_s=5.0)).health_check()
+    assert exc_info.value.retry_count == _MAX_ATTEMPTS - 1

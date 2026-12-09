@@ -26,7 +26,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
@@ -293,7 +293,10 @@ class Business:
         with turn.business(self.owner_home) as hindsight:
             plugins._reset_plugin_managers_for_tests()
             if self.business_id != turn.BIZ:
-                with sqlite3.connect(self.owner_home / "olo" / "olo.db") as db:
+                # Closed here, before the ledger is shared: a root connection left to the
+                # garbage collector would checkpoint on close and delete the -wal and -shm
+                # files the group's read-only readers need.
+                with closing(sqlite3.connect(self.owner_home / "olo" / "olo.db")) as db, db:
                     db.execute(
                         "UPDATE olo_bindings SET value=? WHERE name='business_id'",
                         (self.business_id,),
@@ -343,7 +346,10 @@ class Business:
         assert asked == "updated", asked
 
     def ord2(self) -> str:
-        with sqlite3.connect(self.ledger) as db:
+        # Read-only and closed at once, as the business's readers do: a read-write root
+        # connection that the garbage collector closes later would checkpoint and delete the
+        # shared ledger's -wal and -shm files, and the executor could no longer read it.
+        with closing(sqlite3.connect(self.ledger.as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute(
                 "SELECT id FROM commitments WHERE business_key='ORD-2'"
             ).fetchone()[0]
