@@ -200,3 +200,12 @@ def test_a_time_daylight_saving_skips_is_never_chosen() -> None:
     assert choice.start == datetime(2027, 3, 14, 3, tzinfo=NY)
     assert choice.start.utcoffset() == timedelta(hours=-4)
     assert choice.end - choice.start == HOUR
+
+
+def test_a_chosen_slot_is_checked_against_the_rules_as_they_stand() -> None:
+    rules = _rules()
+    assert rules.refuses(_ny(7, 9), _ny(7, 10), SENT) == ""
+    assert "notice" in rules.refuses(_ny(7, 9), _ny(7, 10), _ny(6, 10).astimezone(UTC))
+    assert "grid" in rules.refuses(_ny(7, 9, 15), _ny(7, 10, 15), SENT)
+    assert "working hours" in rules.refuses(_ny(7, 16, 30), _ny(7, 17, 30), SENT)
+    assert "working hours" in rules.refuses(_ny(12, 9), _ny(12, 10), SENT)  # a Saturday

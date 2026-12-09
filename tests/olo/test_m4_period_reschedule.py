@@ -62,13 +62,20 @@ def _world(cal, gcal, gmail, tmp, *, asked: str = LIVE, rules=RULES) -> Reschedu
     world = RescheduleWorld(cal, gcal, gmail, tmp, asked=asked,
                             extraction=request(asked, proposed=None, prior=None))
     if rules is not None:
-        cfg = json.loads(world.cfg_path.read_text())
-        cfg["scheduling"] = rules
-        world.cfg_path.write_text(json.dumps(cfg))
-        world.ex.db.close()
-        world.cfg = config.Config.load(world.cfg_path)
-        world.ex = type(world.ex)(world.cfg)
+        _configure(world, rules)
     return world
+
+
+def _configure(world: RescheduleWorld, rules) -> None:
+    """The executor restarted with *rules* as its ``scheduling`` (None: no block)."""
+    cfg = json.loads(world.cfg_path.read_text())
+    cfg.pop("scheduling", None)
+    if rules is not None:
+        cfg["scheduling"] = rules
+    world.cfg_path.write_text(json.dumps(cfg))
+    world.ex.db.close()
+    world.cfg = config.Config.load(world.cfg_path)
+    world.ex = type(world.ex)(world.cfg)
 
 
 @pytest.fixture()
@@ -278,6 +285,33 @@ def test_a_conflict_in_the_buffer_before_the_move_is_made_stops_it(worlds) -> No
     _busy(world, "late", "07T10:05:00", "07T10:30:00")  # inside the 15 minutes after
     made = world.execute(p["request_id"])
     assert not made["ok"] and world.gcal.count("PATCH") == 0, made
+    _ingested(world, "2026-12-07", **_monday_9())
+    world.step()
+    assert _sent(world) == []
+
+
+@pytest.mark.parametrize(
+    "at, rules, why",
+    [
+        # Approved Monday at 8:30 AM: the 9:00 slot is now inside the day's notice.
+        (datetime(2026, 12, 7, 13, 30, tzinfo=UTC), RULES, "within the business's 1440-minute"),
+        # The business closed on Mondays meanwhile.
+        (NOW, RULES | {"hours": {"tue": [["09:00", "17:00"]]}}, "outside the business's working"),
+        (NOW, None, "no scheduling rules now"),
+    ],
+)
+def test_a_slot_the_rules_no_longer_allow_is_never_moved_to(
+    worlds, monkeypatch, at, rules, why
+) -> None:
+    world = worlds()
+    p = _propose(world)
+    assert p["ok"], p
+    _configure(world, rules)
+    monkeypatch.setattr(store, "now_utc", lambda: at)
+    assert world.approve_both(p)["ok"]
+    made = world.execute(p["request_id"])
+    assert made["code"] == "outside_rules" and why in made["error"], made
+    assert world.gcal.count("PATCH") == 0
     _ingested(world, "2026-12-07", **_monday_9())
     world.step()
     assert _sent(world) == []

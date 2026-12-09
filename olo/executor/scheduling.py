@@ -142,6 +142,22 @@ class SchedulingRules:
                              else default) for name, default in DAY_PARTS.items()),
         )
 
+    def refuses(self, start: datetime, end: datetime, now: datetime) -> str:
+        """Why these rules do not allow an event from *start* to *end* at *now* (notice, the
+        grid, the working hours of its day), or "": a slot chosen earlier is checked again
+        before it is made."""
+        local, step = start.astimezone(self.zone), int(self.step.total_seconds() // 60)
+        minute = local.hour * 60 + local.minute
+        span = int((end - start).total_seconds() // 60)
+        if start < now + self.min_notice:
+            return (f"it starts within the business's"
+                    f" {int(self.min_notice.total_seconds() // 60)}-minute notice")
+        if local.second or minute % step:
+            return f"it is off the business's {step}-minute grid"
+        if not any(a <= minute and minute + span <= b for a, b in self.hours[local.weekday()]):
+            return "it is outside the business's working hours"
+        return ""
+
     def describe(self) -> dict[str, Any]:
         """The rules as they are applied, for the agent and the operator."""
         def hhmm(m: int) -> str:

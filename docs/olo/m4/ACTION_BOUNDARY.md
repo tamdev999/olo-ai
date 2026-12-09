@@ -947,9 +947,29 @@ Calendar is read over the whole period for this: a read that cannot be complete 
 - **No slot:** nothing is proposed, and the agent proposes with `olo_propose_reply` a reply asking the customer for other days.
 - **Approval:** the operator sees the move, "Kept clear …", the reply, and approves once (§11.2).
 - **The Calendar check:** before the PATCH, the Calendar writer checks that `clear` is still free, so an event added since, even inside a buffer, stops the move.
+- **The rules check:** before the move, the executor checks the slot against its rules as they stand then (`SchedulingRules.refuses`): the notice counted to the moment of the move, the grid and the working hours of its day. A late approval, or rules changed or removed since the proposal, refuses it for good (`outside_rules`), and its reply is never sent.
 - **The reply:** it is sent as in §11.3, only after Calendar ingestion records the move. `completed_request` accepts a change for a request that named no date only when the event now starts within the period the email asked for. The same check refuses a confirming draft for a slot the business chose outside the period. The confirmation is sent at most once.
 
-### 14.5 Tests
+### 14.5 What a business must supply before Olo schedules for it
+
+The owner states these, and nothing is assumed. Zero is a valid value but must be stated.
+
+| Field | Mandatory | Meaning |
+|---|---|---|
+| `time_zone` | yes | The business's IANA zone: its week, its hours and "next week" are counted in it |
+| `hours` | yes | Each open weekday's working spans (`mon` … `sun`, `[["HH:MM","HH:MM"], …]`); a day not listed is closed; a break is two spans |
+| `min_notice_minutes` | yes | How long before a new slot it may be booked |
+| `buffer_before_minutes`, `buffer_after_minutes` | yes | Time kept clear of other Calendar events before and after a moved appointment |
+| `slot_step_minutes` | yes | The grid slots start on (e.g. 15, 30, 60; must divide the day) |
+| `day_parts` | no | What `morning`, `afternoon`, `evening` mean for this business; by default 00:00–12:00, 12:00–17:00, 17:00–24:00, always cut to `hours` |
+
+The executor must also have the `calendar` writer and `send_confirmations` (§11.5); the
+accept release guard (the root-run deploy script, kept on the test host) keeps the block across
+deploys, refuses it without `calendar`, and validates the configuration with the new build
+before stopping anything. How rules should
+later come from the owner's own words, without JSON, is in BUSINESS_CONTEXT.md.
+
+### 14.6 Tests
 
 Each was proven red on `93002646df` (the base) and passes now:
 - `tests/olo/test_m4_scheduling_rules.py`: rules refused when missing or unsafe; periods across weeks, a Sunday, the year and the time zone; notice, buffers, conflicts, parts of the day (default and business-defined), no slot, DST.
@@ -961,6 +981,7 @@ Each was proven red on `93002646df` (the base) and passes now:
   - a start time refused, and replies that confirm another time, date or an invitation refused;
   - one approval moving the event and confirming it once;
   - a conflict inside the buffer stopping the PATCH;
+  - a slot the rules no longer allow at the move (notice passed, hours changed, rules removed) never moved to;
   - an acknowledgement while pending;
   - a business change confirmed only inside the period;
   - an ambiguous sender recording nothing.

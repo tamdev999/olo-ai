@@ -471,9 +471,12 @@ def reject_pair(
 
 
 def held(ex: Executor, row: sqlite3.Row, peer_uid: int) -> Optional[Reply]:
-    """None when *row* may be written now (any request but a confirming reply, or one whose
-    move the ledger now shows); else why not: waiting, or refused for good."""
+    """None when *row* may be written now (any request but a confirming reply or a move to a
+    slot Olo chose, or one whose move the ledger now shows, or whose slot the rules still
+    allow); else why not: waiting, or refused for good."""
     action = json.loads(row["action_json"])
+    if action.get("operation") == protocol.MOVE_OPERATION and action.get("clear"):
+        return _still_allowed(ex, row, action, peer_uid)
     if action.get("operation") != protocol.SEND_OPERATION:
         return None
     waits = _waits(ex, row)
@@ -495,6 +498,24 @@ def held(ex: Executor, row: sqlite3.Row, peer_uid: int) -> Optional[Reply]:
             final_from=("approved", "claimed"),
         )
     return None
+
+
+def _still_allowed(
+    ex: Executor, row: sqlite3.Row, action: dict[str, Any], peer_uid: int
+) -> Optional[Reply]:
+    """None when the business's rules, as they stand now, still allow the slot Olo chose within
+    a period; else it is refused for good: the notice counts to the move, not the proposal, and
+    rules changed or removed since are the ones that hold."""
+    rules = ex.cfg.scheduling
+    start, end = instant(action["to"]["start"]), instant(action["to"]["end"])
+    assert start is not None and end is not None  # protocol.move validated the slot
+    why = ("the business has no scheduling rules now" if rules is None
+           else rules.refuses(start, end, store.now_utc()))
+    if not why:
+        return None
+    return ex._refuse(row["request_id"], peer_uid, "outside_rules",
+                      f"the chosen slot {action['to']['start']} is no longer allowed: {why};"
+                      " propose again", final_from=("approved", "claimed"))
 
 
 def advance(ex: Executor) -> Reply | Deferred | None:
