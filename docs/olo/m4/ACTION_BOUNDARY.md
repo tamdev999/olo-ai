@@ -1012,3 +1012,22 @@ has not been exercised live. The 2026-12-09 01:02 email was left rejected (an op
 item): re-queuing it alongside the second live test would have made two requests for one
 appointment. Future reliability work: exercise this path live, and let the operator see,
 from the review item itself, that a newer extraction version could answer it.
+
+## 15. The final M4 audit's fixes, 2026-12-09
+
+Neon's final independent audit of `a4a81190da` found M4 genuine and complete for controlled test use. Its correctness findings are fixed as follows.
+
+| Finding | Fix |
+|---|---|
+| **M1** a period slot search or proposal held the executor's one provider slot under an empty tag, which every `_busy` guard reads as free; its completion cleared any operation started meanwhile | Each holds it under its own tag (`slot:` / `period:` and the commitment), and an empty tag is refused. A completion frees the slot only if it still holds it. Searches, proposals and an operator's execute wait their turn (`writer_busy`), as for every other provider call |
+| **M2** `window_search` read Calendar with `buffer_before` and `buffer_after` swapped | Calendar is read from `buffer_before` ahead of the first day to `buffer_after` past the last, the span `earliest_slot` keeps clear |
+| **L1** a standalone reply confirming the business's own Calendar change checked only the days of a period, not its part of the day | Its proposal is refused unless the event starts in the part asked for, as the business defines it (`scheduling.day_parts`), or as usual when it has no rules (`olo.calendar_action.part_kept`). A reply recorded with its move is bound to the slot Olo chose inside the part |
+| **L3** the buffers were re-checked at execution only through the proposal's `clear` span | A move is refused for good (`outside_rules`, propose again) when the business's buffers now are wider than its approved `clear` span. Narrower buffers keep it |
+
+Tests: `tests/olo/test_m4_closure_fixes.py`, each case as Neon described it, failing on `a4a81190da`.
+
+**Non-blocking follow-ups (recorded, not changed):**
+- **L2:** the Hindsight health probe (`olo/hindsight_service.py`, `probe()`) counts a single connection reset as unhealthy. On WSL, the Windows relay resets a share of loopback connections while the ports stranded before `d95b282434`/`a4a81190da` stay held, about 3–4 checks an hour. The supervisor once restarted Hindsight for it. A restart of WSL or Windows clears the stranded ports. No WSL networking change is planned.
+- **L4, viewer:** `olo activity` labels every `calendar_authoritative` signal "Olo's own reply to …", including an owner's manual reply or a customer's invitation.
+- **L4, docs:** §14's status line still says period scheduling is not deployed and no executor has scheduling rules; the accept executor has them.
+- **Tests:** the keep-alive fixtures of `test_google_transport.py` and `test_hindsight_service.py` connect the instant their server is bound. Under the same WSL relay that can fail as `ConnectionRefusedError` until the port is ready.

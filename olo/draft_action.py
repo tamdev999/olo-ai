@@ -54,7 +54,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from olo.executor.protocol import (
     GMAIL_ID,
@@ -71,10 +71,14 @@ from olo.ledger import (
     utc_instant,
 )
 
+if TYPE_CHECKING:
+    from olo.request_window import Period
+
 __all__ = [
     "DraftRefused",
     "Mailbox",
     "business_id",
+    "completed_period",
     "completed_request",
     "customer_email",
     "draft_proposal",
@@ -256,6 +260,42 @@ def completed_request(
     date) or, for a request naming a period instead of a date, within that period.  A change
     that does not match the request raises DraftRefused: what the business did is not what the
     customer asked for, and a confirmation would say otherwise."""
+    found = _carried_out(conn, state)
+    if found is None:
+        return None
+    request, before = found
+    if request["proposed_date"] is None:  # a period, not a date: the change must fall in it
+        from olo.calendar_action import period_kept
+
+        period_kept(conn, state, request, before)
+        return request
+    if request["proposed_date"] != state["scheduled_date"]:
+        raise DraftRefused(
+            f"the business moved the event to {state['scheduled_date']}, not the"
+            f" {request['proposed_date']} the customer asked for: answer them in Gmail yourself"
+        )
+    _same_time(conn, state, request)
+    return request
+
+
+def completed_period(conn: sqlite3.Connection, state: dict[str, Any]) -> Optional[Period]:
+    """The period, its part of the day included, that the request ``completed_request`` finds
+    asked for, when it named a period rather than a date; else None.  DraftRefused as
+    ``completed_request`` when the change falls outside its days."""
+    found = _carried_out(conn, state)
+    if found is None or found[0]["proposed_date"] is not None:
+        return None
+    from olo.calendar_action import period_kept
+
+    return period_kept(conn, state, *found)
+
+
+def _carried_out(
+    conn: sqlite3.Connection, state: dict[str, Any]
+) -> Optional[tuple[sqlite3.Row, Optional[str]]]:
+    """The customer's request the latest confirmed version answered, before any check of where
+    the event now is, and where the appointment was confirmed when they asked (None if
+    nowhere); None when that version answered no request of theirs."""
     if not (
         state.get("status") == STATUS_SCHEDULED
         and state.get("pending_action") is None
@@ -287,19 +327,8 @@ def completed_request(
         return None
     if any(r["is_confirmed"] for r in rows[asked + 1 : at]):
         return None  # another confirmed change came after the request: that one answered it
-    if request["proposed_date"] is None:  # a period, not a date: the change must fall in it
-        from olo.calendar_action import period_kept
-
-        earlier = [r for r in rows[:asked] if r["is_confirmed"]]
-        period_kept(conn, state, request, earlier[-1]["confirmed_start"] if earlier else None)
-        return request
-    if request["proposed_date"] != state["scheduled_date"]:
-        raise DraftRefused(
-            f"the business moved the event to {state['scheduled_date']}, not the"
-            f" {request['proposed_date']} the customer asked for: answer them in Gmail yourself"
-        )
-    _same_time(conn, state, request)
-    return request
+    earlier = [r for r in rows[:asked] if r["is_confirmed"]]
+    return request, earlier[-1]["confirmed_start"] if earlier else None
 
 
 def _same_time(

@@ -36,6 +36,7 @@ from olo.executor.protocol import instant
 from olo.ledger import get_current_state
 
 if TYPE_CHECKING:
+    from olo.executor.scheduling import SchedulingRules
     from olo.executor.server import Deferred, Executor
 
 #: How long after its approval a confirming reply may still be sent.  The ledger records the
@@ -208,7 +209,7 @@ def slot(ex: Executor, req: protocol.RescheduleSlot, peer_uid: int) -> Reply | D
         return refused
     if ex._busy:
         return ex._busy_reply("")
-    return ex._defer("", _busy_job(ex, search),
+    return ex._defer(f"slot:{req.commitment_id}", _busy_job(ex, search),
                      functools.partial(_slot_found, ex, search, peer_uid), _UNREAD)
 
 
@@ -264,7 +265,7 @@ def _propose_in_period(
         # Calendar was just read over the whole period to choose the slot: it is free.
         return _availability(ex, out["request_id"], out, "free")
 
-    return ex._defer("", _busy_job(ex, search), finish, _UNREAD)
+    return ex._defer(f"period:{req.commitment_id}", _busy_job(ex, search), finish, _UNREAD)
 
 
 def with_availability(ex: Executor, move_id: str, out: Reply) -> Reply | Deferred:
@@ -505,17 +506,32 @@ def _still_allowed(
 ) -> Optional[Reply]:
     """None when the business's rules, as they stand now, still allow the slot Olo chose within
     a period; else it is refused for good: the notice counts to the move, not the proposal, and
-    rules changed or removed since are the ones that hold."""
+    rules changed or removed since are the ones that hold.  Its buffers included: the span
+    Calendar is checked over before the PATCH (``clear``) was fixed at the proposal, so buffers
+    grown since refuse it (M4 closure L3)."""
     rules = ex.cfg.scheduling
     start, end = instant(action["to"]["start"]), instant(action["to"]["end"])
     assert start is not None and end is not None  # protocol.move validated the slot
     why = ("the business has no scheduling rules now" if rules is None
-           else rules.refuses(start, end, store.now_utc()))
+           else rules.refuses(start, end, store.now_utc()) or _buffers_grown(rules, action))
     if not why:
         return None
     return ex._refuse(row["request_id"], peer_uid, "outside_rules",
                       f"the chosen slot {action['to']['start']} is no longer allowed: {why};"
                       " propose again", final_from=("approved", "claimed"))
+
+
+def _buffers_grown(rules: SchedulingRules, action: dict[str, Any]) -> str:
+    """Why the move's approved ``clear`` span no longer covers the business's buffers around
+    its slot, or ""."""
+    start, end = instant(action["to"]["start"]), instant(action["to"]["end"])
+    kept = instant(action["clear"]["start"]), instant(action["clear"]["end"])
+    assert start is not None and end is not None and None not in kept  # protocol.move
+    if kept[0] <= start - rules.buffer_before and end + rules.buffer_after <= kept[1]:
+        return ""
+    return (f"the business now keeps {int(rules.buffer_before.total_seconds() // 60)} minutes"
+            f" clear before and {int(rules.buffer_after.total_seconds() // 60)} after other"
+            " events, more than when it was proposed")
 
 
 def advance(ex: Executor) -> Reply | Deferred | None:

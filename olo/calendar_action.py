@@ -34,12 +34,19 @@ from olo.calendar_commitments import CALENDAR_EVENT_KINDS
 from olo.draft_action import (
     DraftRefused,
     business_id,
+    completed_period,
     completed_request,
     draft_proposal,
     ledger_basis,
 )
 from olo.executor.protocol import RESCHEDULE_EFFECTS, instant
-from olo.executor.scheduling import Choice, SchedulingRules, earliest_slot, window_days
+from olo.executor.scheduling import (
+    DAY_PARTS,
+    Choice,
+    SchedulingRules,
+    earliest_slot,
+    window_days,
+)
 from olo.extractor import stated_times, written_dates
 from olo.ledger import PROVIDER_KEY_PREFIX, STATUS_SCHEDULED, get_current_state
 from olo.request_window import Period, read_period
@@ -376,9 +383,11 @@ def window_search(
                    "part_words": period.part_words},
         "first": first.isoformat(),
         "last": last.isoformat(),
-        "read_from": datetime.combine(first, time(), rules.zone) - rules.buffer_after,
+        # Another event's end must be read buffer_before ahead of the first slot's start,
+        # and its start buffer_after past the last slot's end (``earliest_slot``'s ``clear``).
+        "read_from": datetime.combine(first, time(), rules.zone) - rules.buffer_before,
         "read_to": datetime.combine(last + timedelta(days=1), time(), rules.zone)
-        + rules.buffer_before,
+        + rules.buffer_after,
         "answers": state["pending_source_doc_id"] or "",
         "asked_at": state.get("pending_occurred_at"),
     }
@@ -432,10 +441,10 @@ def window_reschedule_proposal(
 
 def period_kept(
     conn: sqlite3.Connection, state: dict[str, Any], request: Any, before: Optional[str]
-) -> None:
-    """DraftRefused unless the event now starts within the period the customer's request
-    (which names no date) asked for, counted on the event's own clock.  *before* is where the
-    appointment was when they asked, which their email may name."""
+) -> Period:
+    """The period the customer's request (which names no date) asked for, or DraftRefused
+    unless the event now starts on one of its days, counted on the event's own clock.
+    *before* is where the appointment was when they asked, which their email may name."""
     starts = instant(state.get("scheduled_start"))
     period, why = requested_period(conn, state["id"], request["source_doc_id"],
                                    sent_at=request["occurred_at"], current=before)
@@ -449,6 +458,30 @@ def period_kept(
         raise DraftRefused(
             f"the business moved the event to {starts.date()}, outside the period the customer"
             f" asked for ({period.words}, {first} to {last}): answer them in Gmail yourself")
+    return period
+
+
+def part_kept(
+    conn: sqlite3.Connection, commitment_id: str, rules: Optional[SchedulingRules]
+) -> None:
+    """DraftRefused when the change a reply would confirm answers a request for a part of the
+    day ("next week, mornings") but the event does not start in that part, on its own clock:
+    the part as the business defines it (``scheduling.day_parts``), or as usual when it has no
+    rules (M4 closure L1).  A reply recorded with its move needs no check: Olo chose that slot
+    inside the part, and the reply is bound to it."""
+    state = get_current_state(conn, commitment_id)
+    period = completed_period(conn, state) if state is not None else None
+    if state is None or period is None or period.part is None:
+        return
+    lo, hi = rules.part(period.part) if rules is not None else DAY_PARTS[period.part]
+    starts = instant(state.get("scheduled_start"))
+    assert starts is not None  # completed_period checked the day it starts on
+    minute = starts.hour * 60 + starts.minute
+    if not lo <= minute < hi:
+        raise DraftRefused(
+            f"the business moved the event to {starts:%H:%M} on {starts.date()}, outside the"
+            f" {period.part} ({lo // 60:02d}:{lo % 60:02d}-{hi // 60:02d}:{hi % 60:02d}) the"
+            " customer asked for: answer them in Gmail yourself")
 
 
 def _reply_disagrees(body: str, moving: dict[str, Any], asked_at: Optional[str]) -> str:

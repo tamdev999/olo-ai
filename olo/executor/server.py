@@ -315,7 +315,8 @@ class Executor:
                 "error": f"refused: {exc}",
             }
         finally:
-            self._busy = ""
+            if self._busy == deferred.request_id:  # only its own: never a later operation's
+                self._busy = ""
 
     def advance(self) -> Reply | Deferred | None:
         """The executor's own step, between requests: send one approved reply confirming a move
@@ -347,6 +348,8 @@ class Executor:
         finish: Callable[[Any], Reply],
         failed: Any,
     ) -> Deferred:
+        if not request_id:  # the tag every _busy guard reads (M4 closure M1)
+            raise ValueError("a deferred operation needs a non-empty tag")
         self._busy = request_id
         return Deferred(request_id, job, finish, failed)
 
@@ -465,15 +468,11 @@ class Executor:
         """A draft reply: the text from the agent, everything else from the ledger."""
 
         def proposal(conn: sqlite3.Connection) -> protocol.Draft:
-            return protocol.draft(
-                draft_proposal(
-                    conn,
-                    req.commitment_id,
-                    subject=req.subject,
-                    body=req.body,
-                    mailbox=self.cfg.mailbox,
-                )
-            )
+            from olo.calendar_action import part_kept
+
+            part_kept(conn, req.commitment_id, self.cfg.scheduling)  # M4 closure L1
+            return protocol.draft(draft_proposal(conn, req.commitment_id, subject=req.subject,
+                                                 body=req.body, mailbox=self.cfg.mailbox))
 
         return self._proposed(protocol.OPERATION, req, proposal, peer_uid)
 
