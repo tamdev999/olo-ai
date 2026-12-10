@@ -144,7 +144,7 @@ def test_setup_force_rewrites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 # ── No tools or hooks registered ─────────────────────────────────────────────
 
 def test_plugin_adds_only_the_ledger_read_and_the_proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The olo plugin registers exactly five tools: the read-only olo_customer_context
+    """The olo plugin registers exactly ten tools.  The deployed agent's five: the read-only olo_customer_context
     (post-audit batch 4), olo_propose_reply (M4 batch 3), which only submits a draft for
     the operator's approval and is unavailable until an executor is connected,
     olo_propose_calendar_move (ACTION_BOUNDARY §10), which only submits a move and is
@@ -152,7 +152,9 @@ def test_plugin_adds_only_the_ledger_read_and_the_proposals(tmp_path: Path, monk
     (§11), which only submits a move with its confirming reply, and the read-only
     olo_reschedule_slot (M4 Resolution Hardening), the slot Olo would choose for a customer
     who asked for a period, both unavailable until an executor that also sends confirming
-    replies is connected."""
+    replies is connected.  The context-first agent's five (olo_context, olo_business_rules,
+    olo_recall_memory, olo_find_slots, olo_submit_proposal), offered only to a profile that
+    opted in (olo.context_first) with such an executor, and then instead of the first five."""
     home = tmp_path / "hermes_home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -164,16 +166,24 @@ def test_plugin_adds_only_the_ledger_read_and_the_proposals(tmp_path: Path, monk
     mgr = pmod.PluginManager()
     mgr.discover_and_load()
 
-    # Exactly the five Olo tools, nothing else
+    # Exactly the deployed agent's five Olo tools and the context-first agent's five
+    # (docs/olo/m4/CONTEXT_FIRST.md), nothing else
     olo_tools = sorted(t for t in mgr._plugin_tool_names if "olo" in t.lower())
     assert olo_tools == [
-        "olo_customer_context", "olo_propose_calendar_move", "olo_propose_reply",
-        "olo_propose_reschedule", "olo_reschedule_slot",
+        "olo_business_rules", "olo_context", "olo_customer_context", "olo_find_slots",
+        "olo_propose_calendar_move", "olo_propose_reply", "olo_propose_reschedule",
+        "olo_recall_memory", "olo_reschedule_slot", "olo_submit_proposal",
     ], f"olo plugin registered tools: {olo_tools}"
-    from olo.hermes_plugin import _executor_connected, _executor_moves, _executor_reschedules
+    from olo.hermes_plugin import (
+        _context_first_tools,
+        _executor_connected,
+        _executor_moves,
+        _executor_reschedules,
+    )
     assert not _executor_connected()   # no executor connected here: nothing to propose to
     assert not _executor_moves()
     assert not _executor_reschedules()
+    assert not _context_first_tools()  # and no profile opted in to the context-first agent
 
     # No hook callbacks from olo
     for hook_name in list(pmod.VALID_HOOKS):

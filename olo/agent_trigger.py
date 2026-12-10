@@ -87,9 +87,11 @@ PROMPT = (
 #: Extraction outcomes that recorded nothing and wait for a person (olo.commitments); model and
 #: content errors are retried by the extraction stage itself.
 UNRECORDED = ("rejected", "ledger_unresolved", "ledger_invalid")
-#: The agent's tools whose answer names the request it proposed (olo.hermes_plugin).
+#: The agent's tools whose answer names the request it proposed (olo.hermes_plugin; the
+#: last is the context-first agent's, olo.context_first.tools).
 PROPOSING = frozenset(
-    {"olo_propose_reply", "olo_propose_calendar_move", "olo_propose_reschedule"}
+    {"olo_propose_reply", "olo_propose_calendar_move", "olo_propose_reschedule",
+     "olo_submit_proposal"}
 )
 #: Outcomes that wait for a person.
 REVIEW = ("review", "no_proposal", "failed", "interrupted")
@@ -371,6 +373,7 @@ def _request_items(
     since: datetime,
     known: set[str],
     open_requests: list[dict],
+    context_first: bool = False,
 ) -> list[tuple[datetime, Item]]:
     from olo.ledger import STATUS_SCHEDULED, get_current_state
 
@@ -400,9 +403,10 @@ def _request_items(
                 if _on(r) == commitment and r["state"] != "proposed"
             }
         )
+        # The context-first agent reads the customer's words itself: no phrase reading here.
         dateless = (
             _dateless(ledger, commitment, source, state)
-            if action == "request_change" and not proposed
+            if action == "request_change" and not proposed and not context_first
             else ""
         )
         refusals = (
@@ -470,6 +474,8 @@ def plan(
     store: sqlite3.Connection,
     open_requests: list[dict],
     since: Optional[str] = None,
+    *,
+    context_first: bool = False,
 ) -> list[Item]:
     """Every request not yet considered, oldest first, routed; nothing is recorded."""
     start = since or enabled_at(store)
@@ -478,7 +484,7 @@ def plan(
             "olo agent-trigger: not enabled here (hermes olo agent-trigger setup)"
         )
     known = {r[0] for r in store.execute("SELECT key FROM triggers")}
-    found = _request_items(ledger, _instant(start), known, open_requests)
+    found = _request_items(ledger, _instant(start), known, open_requests, context_first)
     found += _unrecorded_items(ledger, _instant(start), known)
     return [item for _, item in sorted(found, key=lambda pair: pair[0])]
 
@@ -562,11 +568,13 @@ def run(
     launch: Callable[[str, Item], Turn],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     alive: Callable[[Optional[int]], bool] = _alive,
+    context_first: bool = False,
 ) -> Report:
-    """One run (module docstring).  *open_requests* is the executor's view, *launch* one turn."""
+    """One run (module docstring).  *open_requests* is the executor's view, *launch* one turn
+    (which, *context_first*, starts the context-first agent: olo.context_first)."""
     report = Report()
     _interrupted(store, settings, now(), open_requests(), alive, report)
-    for item in plan(ledger, store, open_requests()):
+    for item in plan(ledger, store, open_requests(), context_first=context_first):
         if item.route != "agent":
             if _record(store, item, now()):
                 report.outcomes[item.key] = item.route
@@ -777,9 +785,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     turns = olo_home() / "agent_turns"
     turns.mkdir(mode=0o700, exist_ok=True)
     ledger, store = open_ledger(), connect_store(store_path())
+    from olo.context_first import flag
+
+    context_first = flag.enabled()
 
     def launch(prompt: str, item: Item) -> Turn:
         from olo import agent_scope
+
+        run = ""
+        if context_first:  # the run, bound to this customer, and its code-built context
+            from olo.context_first.prompt import start
+
+            prompt, run = start(ledger, contact_id=item.contact_id,
+                                commitment_id=item.commitment_id,
+                                source_doc_id=item.source_doc_id)
 
         name = f"{_iso(datetime.now(UTC))[:19].replace(':', '')}-"
         name += hashlib.sha256(item.key.encode()).hexdigest()[:12] + ".jsonl"
@@ -787,7 +806,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         # The turn's tools answer this customer and this commitment only (M4 review F3), for
         # as long as the gateway may run it: past turn_seconds unless the client saw it end.
         lasts = timedelta(seconds=seconds)
-        with agent_scope.held(item.contact_id, item.commitment_id, lasts) as scope:
+        with agent_scope.held(item.contact_id, item.commitment_id, lasts, run=run) as scope:
             turn = launch_turn(agent_argv(prompt, settings), turns / name, seconds)
             if turn.ended:
                 scope.ended()
@@ -800,6 +819,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             settings,
             open_requests=lambda: pending(ledger),
             launch=launch,
+            context_first=context_first,
         )
     except (ExecutorUnavailable, ActionRefused) as exc:
         print(

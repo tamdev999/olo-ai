@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-__all__ = ["Held", "active", "held", "refusal", "scope_path"]
+__all__ = ["Held", "active", "held", "refusal", "run_id", "scope_path"]
 
 #: A scope file that cannot be read: in force, and matching nothing.
 _UNREADABLE: dict = {}
@@ -57,11 +57,12 @@ def _utcnow() -> datetime:
 
 
 @contextmanager
-def held(contact_id: str, commitment_id: str, lasts: timedelta, *,
+def held(contact_id: str, commitment_id: str, lasts: timedelta, *, run: str = "",
          clock: Callable[[], datetime] = _utcnow,
          sleep: Callable[[float], None] = time.sleep) -> Iterator[Held]:
     """The turn's scope, written (0600) for the body of the ``with`` and in force for *lasts*
-    from when it is written, unless the body calls ``ended()`` first."""
+    from when it is written, unless the body calls ``ended()`` first.  *run* names the
+    context-first run the turn is (``olo.context_first.runs``), "" for none."""
     import fcntl
 
     path = scope_path()
@@ -73,7 +74,8 @@ def held(contact_id: str, commitment_id: str, lasts: timedelta, *,
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"contact_id": contact_id, "commitment_id": commitment_id,
-                       "until": until.astimezone(UTC).isoformat()}, fh)
+                       "until": until.astimezone(UTC).isoformat()}
+                      | ({"run_id": run} if run else {}), fh)
         os.replace(tmp, path)
         turn = Held()
         try:
@@ -110,6 +112,16 @@ def _current(now: datetime) -> Optional[dict]:
     except (ValueError, KeyError, TypeError):
         return _UNREADABLE
     return scope if until > now else None
+
+
+def run_id(now: Optional[datetime] = None) -> str:
+    """The context-first run the triggered turn in progress is, or "" (no turn, an unreadable
+    scope, or a turn that is not one)."""
+    scope = _current(now or datetime.now(UTC))
+    if scope is None or scope is _UNREADABLE:
+        return ""
+    run = scope.get("run_id")
+    return run if isinstance(run, str) else ""
 
 
 def active(now: Optional[datetime] = None) -> bool:

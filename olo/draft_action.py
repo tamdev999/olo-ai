@@ -78,6 +78,7 @@ __all__ = [
     "DraftRefused",
     "Mailbox",
     "business_id",
+    "carried_out",
     "completed_period",
     "completed_request",
     "customer_email",
@@ -290,6 +291,14 @@ def completed_period(conn: sqlite3.Connection, state: dict[str, Any]) -> Optiona
     return period_kept(conn, state, *found)
 
 
+def carried_out(conn: sqlite3.Connection, state: dict[str, Any]) -> Optional[sqlite3.Row]:
+    """The customer's request the ledger's latest confirmed version answered (the business's
+    Calendar change after it, nothing confirmed between), with no check of where the event
+    went: for a slot the business agent chose, which the operator approved (context-first)."""
+    found = _carried_out(conn, state)
+    return found[0] if found is not None else None
+
+
 def _carried_out(
     conn: sqlite3.Connection, state: dict[str, Any]
 ) -> Optional[tuple[sqlite3.Row, Optional[str]]]:
@@ -371,9 +380,11 @@ def reply_target(
     recipient: str,
     subject: str,
     mailbox: Optional[Mailbox],
+    chosen: str = "",
 ) -> dict[str, Any]:
     """The ``reply`` of a draft to *state*'s pending reschedule, or to the request the ledger's
-    latest version carried out (``completed_request``); see the module docstring.  DraftRefused
+    latest version carried out (``completed_request``; ``carried_out`` for a confirmation of a
+    slot the business agent chose, *chosen* "agent"); see the module docstring.  DraftRefused
     says why no safe reply can be built."""
     email_request = (
         state.get("pending_actor_role") == "customer"
@@ -390,7 +401,7 @@ def reply_target(
             "the customer moved the calendar event; there is no email to answer, so the"
             " reply starts a new conversation"
         )
-    done = completed_request(conn, state)
+    done = carried_out(conn, state) if chosen == "agent" else completed_request(conn, state)
     if done is not None:
         return _answer(conn, state, done, recipient, subject, mailbox)
     raise DraftRefused("there is no customer request to answer")
@@ -577,6 +588,7 @@ def reply_drift(
             recipient=action["recipient"],
             subject=action["subject"],
             mailbox=mailbox,
+            chosen=str(action.get("chosen") or ""),
         )
     except DraftRefused as exc:
         return str(exc)

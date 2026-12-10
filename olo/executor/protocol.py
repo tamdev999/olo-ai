@@ -53,6 +53,8 @@ RESCHEDULE_EFFECTS = (
 #: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
 SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024
+#: Most characters of the business agent's basis and rationale shown with a proposal.
+MAX_NOTE = 8000
 
 _BUSINESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CONTACT = re.compile(r"cid_[0-9a-f]{20,32}")
@@ -273,6 +275,10 @@ class Send:
     answers: str
     asked: str
     slot: Slot
+    #: "agent" when the business agent chose the slot among those Olo listed free
+    #: (``FindSlots``): the send then needs the ledger to show this request carried out at
+    #: this slot, not the date or period a grammar read from the request (context-first).
+    chosen: str = ""
 
     @property
     def business_id(self) -> str:
@@ -290,7 +296,7 @@ class Send:
             "answers": self.answers,
             "asked": self.asked,
             "slot": self.slot.as_dict(),
-        }
+        } | ({"chosen": self.chosen} if self.chosen else {})
 
     def action_hash(self, request_id: str) -> str:
         return hashlib.sha256(
@@ -322,6 +328,39 @@ class RescheduleSlot:
 
     business_id: str
     commitment_id: str
+
+
+@dataclass(frozen=True)
+class FindSlots:
+    """The business agent asks which slots, from *first_day* to *last_day* in the business's
+    time zone, the appointment could move to: free in Calendar now and allowed by the
+    business's scheduling rules, its current slot excluded.  Read-only (context-first)."""
+
+    business_id: str
+    commitment_id: str
+    first_day: str
+    last_day: str
+
+
+@dataclass(frozen=True)
+class BusinessRules:
+    """The business agent reads the scheduling rules the executor enforces.  Read-only."""
+
+    business_id: str
+
+
+@dataclass(frozen=True)
+class ProposeRescheduleTo:
+    """A move to the slot the business agent chose among those ``FindSlots`` listed, and the
+    reply confirming it, for one approval.  *note* is the agent's basis and rationale and the
+    critic's verdict, shown to the operator; it is not part of what is approved."""
+
+    business_id: str
+    commitment_id: str
+    start: str
+    subject: str
+    body: str
+    note: str
 
 
 @dataclass(frozen=True)
@@ -416,6 +455,9 @@ Request = (
     | ProposeMove
     | ProposeReschedule
     | RescheduleSlot
+    | FindSlots
+    | BusinessRules
+    | ProposeRescheduleTo
     | Approve
     | Reject
     | Execute
@@ -558,12 +600,43 @@ def move(d: dict, *, confirmation: str = "") -> Move:
 
 def send(d: dict, *, after: str) -> Send:
     """The confirming reply's fields (built by the executor from the ledger), validated."""
+    chosen = d.get("chosen", "")
+    if chosen not in ("", "agent"):
+        raise ProtocolError("chosen must be '' or 'agent'")
     return Send(
         draft=draft(d),
         after=_text(after, "after", _REQUEST),
         answers=_text(d["answers"], "answers", max_len=200),
         asked=_text(d["asked"], "asked", _DATE),
         slot=_slot(d["slot"], "slot"),
+        chosen=chosen,
+    )
+
+
+def _instant_text(value: Any, what: str) -> str:
+    text = _text(value, what, max_len=40)
+    if instant(text) is None:
+        raise ProtocolError(f"{what} must be an instant with its offset")
+    return text
+
+
+def _find_slots(d: dict) -> FindSlots:
+    return FindSlots(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        first_day=_text(d["first_day"], "first_day", _DATE),
+        last_day=_text(d["last_day"], "last_day", _DATE),
+    )
+
+
+def _propose_reschedule_to(d: dict) -> ProposeRescheduleTo:
+    return ProposeRescheduleTo(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        start=_instant_text(d["start"], "start"),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+        note=_text(d["note"], "note", max_len=MAX_NOTE),
     )
 
 
@@ -678,6 +751,18 @@ _SHAPES = {
     "propose_reschedule": (
         frozenset({"business_id", "commitment_id", "start_time", "subject", "body"}),
         _propose_reschedule,
+    ),
+    "find_slots": (
+        frozenset({"business_id", "commitment_id", "first_day", "last_day"}),
+        _find_slots,
+    ),
+    "business_rules": (
+        frozenset({"business_id"}),
+        lambda d: BusinessRules(_text(d["business_id"], "business_id", _BUSINESS)),
+    ),
+    "propose_reschedule_to": (
+        frozenset({"business_id", "commitment_id", "start", "subject", "body", "note"}),
+        _propose_reschedule_to,
     ),
     "approve": (
         frozenset(

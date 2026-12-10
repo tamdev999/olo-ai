@@ -60,14 +60,19 @@ AVAILABILITY = "availability_checked"
 _UNREAD = "Calendar could not be read: the read failed"
 
 
-#: What the business agent asks of a reschedule (``Executor`` dispatches them here).
-REQUESTS = (protocol.ProposeReschedule, protocol.RescheduleSlot)
+#: What the business agent asks of a reschedule (``Executor`` dispatches them here); the
+#: last three are the context-first agent's (``olo.executor.agent_slots``).
+REQUESTS = (protocol.ProposeReschedule, protocol.RescheduleSlot, protocol.BusinessRules,
+            protocol.FindSlots, protocol.ProposeRescheduleTo)
 
 
 def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
+    from olo.executor import agent_slots
+
     return {
         protocol.ProposeReschedule: functools.partial(propose, ex),
         protocol.RescheduleSlot: functools.partial(slot, ex),
+        **agent_slots.handlers(ex),
     }
 
 

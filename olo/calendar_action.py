@@ -34,6 +34,7 @@ from olo.calendar_commitments import CALENDAR_EVENT_KINDS
 from olo.draft_action import (
     DraftRefused,
     business_id,
+    carried_out,
     completed_period,
     completed_request,
     draft_proposal,
@@ -45,6 +46,7 @@ from olo.executor.scheduling import (
     Choice,
     SchedulingRules,
     earliest_slot,
+    free_slots,
     window_days,
 )
 from olo.extractor import stated_times, written_dates
@@ -439,6 +441,95 @@ def window_reschedule_proposal(
     }
 
 
+def range_search(
+    conn: sqlite3.Connection, commitment_id: str, rules: SchedulingRules, first: date,
+    last: date,
+) -> dict[str, Any]:
+    """What listing the slots from *first* to *last* (the business's days) needs, read from
+    the ledger: the move's fields but its target, and the span Calendar must be read over.
+    DraftRefused unless the event may be moved (``_movable``).  No wording is read: the
+    business agent chose the days (context-first)."""
+    state, calendar_id, event_id, source, payload, begins, ends = _movable(conn, commitment_id)
+    return {
+        "business_id": business_id(conn),
+        "contact_id": state["contact_id"],
+        "commitment_id": commitment_id,
+        "basis": ledger_basis(conn, commitment_id),
+        "calendar_id": calendar_id,
+        "event_id": event_id,
+        "time_zone": _time_zone(conn, source, payload),
+        "from": {"start": begins.isoformat(), "end": ends.isoformat()},
+        "first": first.isoformat(),
+        "last": last.isoformat(),
+        "read_from": datetime.combine(first, time(), rules.zone) - rules.buffer_before,
+        "read_to": datetime.combine(last + timedelta(days=1), time(), rules.zone)
+        + rules.buffer_after,
+        "answers": state["pending_source_doc_id"] or "",
+        "asked_at": state.get("pending_occurred_at"),
+    }
+
+
+def listed_slots(
+    search: dict[str, Any], rules: SchedulingRules, busy: list[tuple[datetime, datetime]],
+    now: datetime,
+) -> list[Choice]:
+    """Every slot ``range_search``'s days allow, the event keeping its length, in order; its
+    current slot is never one (a move there changes nothing)."""
+    begins, ends = instant(search["from"]["start"]), instant(search["from"]["end"])
+    assert begins is not None and ends is not None  # range_search wrote them
+    return [c for c in free_slots(rules, first=date.fromisoformat(search["first"]),
+                                  last=date.fromisoformat(search["last"]), part=None,
+                                  length=ends - begins, busy=busy, now=now)
+            if c.start != begins]
+
+
+def agent_reschedule_proposal(
+    conn: sqlite3.Connection,
+    commitment_id: str,
+    *,
+    start: str,
+    rules: SchedulingRules,
+    busy: list[tuple[datetime, datetime]],
+    now: datetime,
+    subject: str,
+    body: str,
+    mailbox: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``reschedule_proposal`` to the slot starting at *start*, which the business agent
+    chose: refused unless it moves the event, the business's rules allow it now and Calendar
+    (*busy*) shows it clear by the buffers.  The reply must confirm exactly that slot; it is
+    sent once the ledger shows this request carried out there (``move_confirmed``)."""
+    starts = instant(start)
+    if starts is None:
+        raise DraftRefused(f"{start!r} is not an instant")
+    starts = starts.astimezone(rules.zone)
+    day = starts.date()
+    search = range_search(conn, commitment_id, rules, day, day)
+    begins, ends = instant(search["from"]["start"]), instant(search["from"]["end"])
+    assert begins is not None and ends is not None  # range_search wrote them
+    if starts == begins:
+        raise DraftRefused("the appointment is already at that slot: a move there changes"
+                           " nothing")
+    stop = starts + (ends - begins)
+    refused = rules.refuses(starts, stop, now)
+    if refused:
+        raise DraftRefused(f"the business's rules do not allow that slot: {refused}")
+    clear = (starts - rules.buffer_before, stop + rules.buffer_after)
+    if any(b < clear[1] and clear[0] < e for b, e in busy):
+        raise DraftRefused("that slot is no longer free in Calendar: list the slots again")
+    moving = {k: search[k] for k in ("business_id", "contact_id", "commitment_id", "basis",
+                                     "calendar_id", "event_id", "time_zone", "from")}
+    moving["to"] = {"start": starts.isoformat(), "end": stop.astimezone(rules.zone).isoformat()}
+    moving["clear"] = {"start": clear[0].astimezone(rules.zone).isoformat(),
+                       "end": clear[1].astimezone(rules.zone).isoformat()}
+    why = _reply_disagrees(body, moving, search["asked_at"])
+    if why:
+        raise DraftRefused(why)
+    reply = draft_proposal(conn, commitment_id, subject=subject, body=body, mailbox=mailbox)
+    return moving, reply | {"answers": search["answers"], "asked": day.isoformat(),
+                            "slot": moving["to"], "chosen": "agent"}
+
+
 def period_kept(
     conn: sqlite3.Connection, state: dict[str, Any], request: Any, before: Optional[str]
 ) -> Period:
@@ -600,6 +691,13 @@ def move_confirmed(conn: sqlite3.Connection, action: dict[str, Any]) -> str:
     state = get_current_state(conn, action["commitment_id"])
     if state is None:
         return "the commitment is gone"
+    if action.get("chosen") == "agent":  # the operator approved the slot: no wording is read
+        done = carried_out(conn, state)
+        if done is None:
+            return "the ledger does not show the customer's request carried out"
+        if (done["source_doc_id"] or "") != action["answers"]:
+            return "the change the ledger shows answers another request of the customer's"
+        return _at_slot(state, action)
     try:
         done = completed_request(conn, state)
     except DraftRefused as exc:
@@ -611,6 +709,10 @@ def move_confirmed(conn: sqlite3.Connection, action: dict[str, Any]) -> str:
         action["asked"],
     ):  # a request naming a period has no date of its own: the slot below decides
         return "the change the ledger shows answers another request of the customer's"
+    return _at_slot(state, action)
+
+
+def _at_slot(state: dict[str, Any], action: dict[str, Any]) -> str:
     if instant(state.get("scheduled_start")) != instant(action["slot"]["start"]):
         return (
             f"the event starts at {state.get('scheduled_start')}, not the approved"

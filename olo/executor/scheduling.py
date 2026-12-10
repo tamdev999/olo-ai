@@ -11,7 +11,8 @@ refuses), never one guessed.  Only ``day_parts`` is optional: what "morning", "a
 business's time zone, from the instant their email was sent.  ``earliest_slot`` is the
 earliest start on the grid, inside those days and the working hours (and the part of the day
 asked for), at least the notice after now, whose event keeps its length and is clear of every
-busy interval by the buffers.  It is deterministic: the same rules, window and Calendar give
+busy interval by the buffers; ``free_slots`` lists every such start, in order, for the
+business agent to choose among.  It is deterministic: the same rules, window and Calendar give
 the same slot, and it says why.
 
 Standard library only: the executor runs from a root-owned copy with ``python -I``.
@@ -20,6 +21,7 @@ Standard library only: the executor runs from a root-owned copy with ``python -I
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from itertools import pairwise
@@ -32,6 +34,7 @@ __all__ = [
     "Choice",
     "SchedulingRules",
     "earliest_slot",
+    "free_slots",
     "window_days",
 ]
 
@@ -207,7 +210,7 @@ def _local(day: date, minute: int, zone: ZoneInfo) -> Optional[datetime]:
     return at if at.astimezone(UTC).astimezone(zone).replace(tzinfo=None) == naive else None
 
 
-def earliest_slot(
+def free_slots(
     rules: SchedulingRules,
     *,
     first: date,
@@ -216,21 +219,14 @@ def earliest_slot(
     length: timedelta,
     busy: list[tuple[datetime, datetime]],
     now: datetime,
-) -> Choice:
-    """The earliest start from *first* to *last* (inclusive) that the rules allow for an
-    event of *length*, clear of *busy* by the buffers; see the module docstring."""
+) -> Iterator[Choice]:
+    """Every start from *first* to *last* (inclusive), in order, that the rules allow for an
+    event of *length*, clear of *busy* by the buffers (``why`` is left empty)."""
     zone = rules.zone
     earliest = now + rules.min_notice
     step = int(rules.step.total_seconds() // 60)
     span = int(length.total_seconds() // 60)
     lo, hi = rules.part(part) if part else (0, 24 * 60)
-    searched = (f"{first:%A, %B} {first.day} to {last:%A, %B} {last.day}, {rules.time_zone}"
-                + (f", {part} ({lo // 60:02d}:{lo % 60:02d}-{hi // 60:02d}:{hi % 60:02d})"
-                   if part else ""))
-    rule = (f"within working hours, at least {int(rules.min_notice.total_seconds() // 60)}"
-            f" minutes from now, {int(rules.buffer_before.total_seconds() // 60)} minutes clear"
-            f" before and {int(rules.buffer_after.total_seconds() // 60)} after other events,"
-            f" starting on the {step}-minute grid")
     day = first
     while day <= last:
         for open_, close in rules.hours[day.weekday()]:
@@ -246,7 +242,35 @@ def earliest_slot(
                 clear = (start - rules.buffer_before, stop + rules.buffer_after)
                 if any(b < clear[1] and clear[0] < e for b, e in busy):
                     continue
-                return Choice(start.astimezone(zone), stop.astimezone(zone), clear,
-                              f"the earliest free {span}-minute slot from {searched}, {rule}")
+                yield Choice(start.astimezone(zone), stop.astimezone(zone), clear, "")
         day += timedelta(days=1)
-    return Choice(None, None, None, f"no free {span}-minute slot from {searched}, {rule}")
+
+
+def earliest_slot(
+    rules: SchedulingRules,
+    *,
+    first: date,
+    last: date,
+    part: Optional[str],
+    length: timedelta,
+    busy: list[tuple[datetime, datetime]],
+    now: datetime,
+) -> Choice:
+    """The earliest start from *first* to *last* (inclusive) that the rules allow for an
+    event of *length*, clear of *busy* by the buffers; see the module docstring."""
+    step = int(rules.step.total_seconds() // 60)
+    span = int(length.total_seconds() // 60)
+    lo, hi = rules.part(part) if part else (0, 24 * 60)
+    searched = (f"{first:%A, %B} {first.day} to {last:%A, %B} {last.day}, {rules.time_zone}"
+                + (f", {part} ({lo // 60:02d}:{lo % 60:02d}-{hi // 60:02d}:{hi % 60:02d})"
+                   if part else ""))
+    rule = (f"within working hours, at least {int(rules.min_notice.total_seconds() // 60)}"
+            f" minutes from now, {int(rules.buffer_before.total_seconds() // 60)} minutes clear"
+            f" before and {int(rules.buffer_after.total_seconds() // 60)} after other events,"
+            f" starting on the {step}-minute grid")
+    found = next(free_slots(rules, first=first, last=last, part=part, length=length,
+                            busy=busy, now=now), None)
+    if found is None:
+        return Choice(None, None, None, f"no free {span}-minute slot from {searched}, {rule}")
+    return Choice(found.start, found.end, found.clear,
+                  f"the earliest free {span}-minute slot from {searched}, {rule}")

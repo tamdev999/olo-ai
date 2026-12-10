@@ -13,7 +13,10 @@ for a period instead of a date (read-only).
 Available only when the connected executor makes moves.  In a business profile
 these are the agent's only tools (olo.agent_profile): setup restricts the
 profile's toolsets, and a ``pre_tool_call`` hook blocks any other tool at
-dispatch.
+dispatch.  A profile that opts in to the context-first agent
+(``olo.context_first: true``, olo.context_first.flag) is offered its five tools
+(olo.context_first.tools) instead of these, never both: one reader of the
+customer's words.
 No side effects at import time.
 """
 from __future__ import annotations
@@ -405,10 +408,40 @@ def reschedule_slot_tool(args: dict, **_kw) -> str:
                       | {"note": "Nothing has been proposed or changed."})
 
 
+def _context_first() -> bool:
+    from olo.context_first import flag
+
+    return flag.enabled()
+
+
+def _deployed(check):
+    """*check*, for the deployed agent's tools: none is offered to a context-first profile.
+    Never cached (``no_cache_check_fn``): a cached or grace-served verdict would offer both
+    agents' tools for a while after the profile's opt-in changes."""
+    from tools.registry import no_cache_check_fn
+
+    return no_cache_check_fn(lambda: check() and not _context_first())
+
+
+def _context_first_tools() -> bool:
+    """A context-first profile whose executor moves events and sends confirmations."""
+    return _context_first() and _executor_reschedules()
+
+
+def _context_first_handler(name: str):
+    def handler(args: dict, **_kw) -> str:
+        from olo.context_first import tools
+
+        return json.dumps(tools.call(name, args, tools.live_deps()), default=str)
+    return handler
+
+
 def register(ctx) -> None:
     """Register the `hermes olo` CLI command group, the agent's tools and the business-agent guard."""
     from olo.agent_profile import business_agent_guard
+    from olo.context_first.tools import SCHEMAS
     from olo.hermes_plugin.cli import setup_parser, handler
+    from tools.registry import no_cache_check_fn
 
     ctx.register_cli_command(
         name="olo",
@@ -419,25 +452,30 @@ def register(ctx) -> None:
     )
     ctx.register_tool(
         name=TOOL_NAME, toolset="olo", schema=TOOL_SCHEMA, handler=customer_context_tool,
-        check_fn=_olo_available, description=TOOL_SCHEMA["description"],
+        check_fn=_deployed(_olo_available), description=TOOL_SCHEMA["description"],
     )
     ctx.register_tool(
         name=PROPOSE_NAME, toolset="olo", schema=PROPOSE_SCHEMA, handler=propose_reply_tool,
-        check_fn=_executor_connected, description=PROPOSE_SCHEMA["description"],
+        check_fn=_deployed(_executor_connected), description=PROPOSE_SCHEMA["description"],
     )
     ctx.register_tool(
         name=MOVE_NAME, toolset="olo", schema=MOVE_SCHEMA, handler=propose_move_tool,
-        check_fn=_executor_moves, description=MOVE_SCHEMA["description"],
+        check_fn=_deployed(_executor_moves), description=MOVE_SCHEMA["description"],
     )
     ctx.register_tool(
         name=RESCHEDULE_NAME, toolset="olo", schema=RESCHEDULE_SCHEMA,
-        handler=propose_reschedule_tool, check_fn=_executor_reschedules,
+        handler=propose_reschedule_tool, check_fn=_deployed(_executor_reschedules),
         description=RESCHEDULE_SCHEMA["description"],
     )
     ctx.register_tool(
         name=SLOT_NAME, toolset="olo", schema=SLOT_SCHEMA, handler=reschedule_slot_tool,
-        check_fn=_executor_reschedules, description=SLOT_SCHEMA["description"],
+        check_fn=_deployed(_executor_reschedules), description=SLOT_SCHEMA["description"],
     )
+    for name, schema in SCHEMAS.items():
+        ctx.register_tool(
+            name=name, toolset="olo", schema=schema, handler=_context_first_handler(name),
+            check_fn=no_cache_check_fn(_context_first_tools), description=schema["description"],
+        )
     ctx.register_hook("pre_tool_call", business_agent_guard)
     # A toolset a Hermes update added is denied from the next process start on.
     from olo.agent_profile import reapply_if_stale

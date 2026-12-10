@@ -63,7 +63,8 @@ __all__ = [
     "violations",
 ]
 
-#: The business agent's whole tool surface.
+#: The business agent's whole tool surface: the deployed agent's five, or (a profile that
+#: opts in, olo.context_first.flag) the context-first agent's five, never both at once.
 ALLOWED_TOOLSETS = ("olo",)
 ALLOWED_TOOLS = frozenset(
     {
@@ -72,6 +73,11 @@ ALLOWED_TOOLS = frozenset(
         "olo_propose_calendar_move",
         "olo_propose_reschedule",
         "olo_reschedule_slot",
+        "olo_context",
+        "olo_business_rules",
+        "olo_recall_memory",
+        "olo_find_slots",
+        "olo_submit_proposal",
     }
 )
 #: Offered in every business profile; ``olo_propose_reply`` only once an executor is connected,
@@ -294,9 +300,13 @@ def violations() -> list[str]:
         extra = names - ALLOWED_TOOLS
         if extra:
             found.append(f"{platform}: offers {', '.join(sorted(extra))}")
-    if not REQUIRED_TOOLS <= offered.get("cli", frozenset()):
+    from olo.context_first import flag
+
+    required = frozenset({"olo_context"}) if flag.enabled() else REQUIRED_TOOLS
+    if not required <= offered.get("cli", frozenset()):
         found.append(
-            "cli: olo_customer_context is not offered (is Olo set up in this profile?)"
+            f"cli: {', '.join(sorted(required))} is not offered (is Olo set up in this"
+            " profile, its executor connected?)"
         )
     for path, value in _SETTINGS.items():
         actual = _get(config, path)
@@ -331,9 +341,8 @@ def business_agent_guard(
         "action": "block",
         "message": (
             f"{tool_name} is not available to the Olo business agent. This profile holds a "
-            "business's data; its agent reads customers and commitments only through "
-            "olo_customer_context and proposes replies only through olo_propose_reply"
-            " (and Calendar moves only through olo_propose_calendar_move or"
-            " olo_propose_reschedule)."
+            "business's data; its agent uses Olo's own tools only: it reads customers and"
+            " commitments and proposes replies and Calendar moves for an operator's"
+            " approval, nothing else."
         ),
     }
