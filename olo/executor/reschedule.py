@@ -61,9 +61,9 @@ _UNREAD = "Calendar could not be read: the read failed"
 
 
 #: What the business agent asks of a reschedule (``Executor`` dispatches them here); the
-#: last three are the context-first agent's (``olo.executor.agent_slots``).
+#: last four are the context-first agent's (``olo.executor.agent_slots``).
 REQUESTS = (protocol.ProposeReschedule, protocol.RescheduleSlot, protocol.BusinessRules,
-            protocol.FindSlots, protocol.ProposeRescheduleTo)
+            protocol.FindSlots, protocol.ProposeRescheduleTo, protocol.ProposeReplyNoted)
 
 
 def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:

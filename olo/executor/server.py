@@ -55,7 +55,7 @@ from olo.draft_action import (
     ledger_context,
     reply_drift,
 )
-from olo.executor import protocol, reschedule, store
+from olo.executor import agent_slots, protocol, reschedule, store
 from olo.executor.config import (
     Config,
     LedgerUnavailable,
@@ -1464,6 +1464,7 @@ class Executor:
             **self._evidence(row),
             **reschedule.status(self, row),
             **reschedule.availability(self, row),
+            **agent_slots.reading(self, action, history),
             # How this peer's own operators decide, so olo-operator asks for the right thing.
             "operator_auth": store.operator_auth(
                 self.db, self.cfg.business_id, peer_uid

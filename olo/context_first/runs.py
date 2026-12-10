@@ -9,10 +9,22 @@ appointment at a ledger version; ``slot_h7``: a slot Olo listed free; ``thread_h
 customer's email thread; ``mem_h2``: a memory).  A proposal may refer to facts only by the
 handles issued in its own run, so the model never types an id, a timestamp or a recipient.
 
-Every submission is kept with its verdict (audit evidence), and every clarification the agent
-proposed with the slots it offered, for the run the customer's answer starts.
+Every submission is kept with its verdict (audit evidence).  A clarification the agent
+proposed is indexed (``offer_index``: which executor request, for which customer and
+appointment version), so the run the customer's answer starts can find it; what was offered
+is the executor's record of that request (its approved body and the note beside it), read
+back through the executor, never copied here.
 
-Additive: nothing here is the ledger, and nothing in the ledger or the executor reads it.
+Additive: nothing here is the ledger or a commitment to a customer, and nothing in the ledger
+or the executor reads it.  Tables (docs/olo/m4/CONTEXT_FIRST.md, "The run store"):
+
+- ``meta``         the schema version.
+- ``runs``         one row per run: its customer, commitment, email, counts and outcome.
+- ``handles``      the facts each run's tools issued, by handle.
+- ``submissions``  every envelope submitted and its verdict (audit evidence only).
+- ``offer_index``  request ids of the clarifications proposed (schema 2).
+- ``offers``       schema 1's copy of offered slots: no longer written or read (kept, not
+                   dropped, so a schema-1 store migrates without losing audit rows).
 """
 
 from __future__ import annotations
@@ -31,10 +43,10 @@ __all__ = [
     "Run",
     "connect",
     "get_run",
+    "index_offer",
     "issue",
-    "open_offers",
+    "offers_for",
     "open_run",
-    "record_offer",
     "record_submission",
     "resolve",
     "settle",
@@ -42,7 +54,7 @@ __all__ = [
     "tally",
 ]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: Handle kinds and the prefix their handles carry.
 PREFIX = {"appointment": "appt", "slot": "slot", "thread": "thread", "memory": "mem"}
@@ -87,6 +99,14 @@ CREATE TABLE IF NOT EXISTS offers (
     slots         TEXT NOT NULL,
     offered_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS offer_index (
+    request_id    TEXT PRIMARY KEY,
+    run_id        TEXT NOT NULL REFERENCES runs(run_id),
+    contact_id    TEXT NOT NULL,
+    commitment_id TEXT NOT NULL,
+    version       INTEGER,
+    offered_at    TEXT NOT NULL
+);
 """
 
 
@@ -119,7 +139,8 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(_DDL)
-    conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    conn.execute("INSERT INTO meta VALUES ('schema_version', ?) ON CONFLICT(name) DO UPDATE"
+                 " SET value=excluded.value", (str(SCHEMA_VERSION),))
     return conn
 
 
@@ -207,18 +228,19 @@ def settle(conn: sqlite3.Connection, run_id: str, outcome: str,
                  (outcome, request_id, run_id))
 
 
-def record_offer(conn: sqlite3.Connection, run: Run, request_id: str,
-                 slots: list[dict[str, str]], now: datetime) -> None:
-    conn.execute("INSERT INTO offers (run_id, contact_id, commitment_id, request_id, slots,"
-                 " offered_at) VALUES (?,?,?,?,?,?)",
-                 (run.run_id, run.contact_id, run.commitment_id, request_id,
-                  json.dumps(slots), _iso(now)))
+def index_offer(conn: sqlite3.Connection, run: Run, request_id: str, version: Optional[int],
+                now: datetime) -> None:
+    """Index the clarification *request_id* the run proposed (once: a retry adds nothing)."""
+    conn.execute("INSERT OR IGNORE INTO offer_index VALUES (?,?,?,?,?,?)",
+                 (request_id, run.run_id, run.contact_id, run.commitment_id, version,
+                  _iso(now)))
 
 
-def open_offers(conn: sqlite3.Connection, contact_id: str) -> list[dict[str, Any]]:
-    """The slots offered to this customer in clarifications proposed for them, newest first
-    (offered slots are not held: a later run searches again)."""
-    rows = conn.execute("SELECT commitment_id, request_id, slots, offered_at FROM offers"
-                        " WHERE contact_id=? ORDER BY id DESC LIMIT 5", (contact_id,))
-    return [{"commitment_id": r["commitment_id"], "request_id": r["request_id"],
-             "slots": json.loads(r["slots"]), "offered_at": r["offered_at"]} for r in rows]
+def offers_for(conn: sqlite3.Connection, contact_id: str, since: datetime,
+               most: int = 5) -> list[dict[str, Any]]:
+    """The clarifications proposed for this customer since *since*, newest first: where to
+    read each (its request id), the appointment and its version when it was proposed."""
+    rows = conn.execute("SELECT request_id, commitment_id, version, offered_at FROM offer_index"
+                        " WHERE contact_id=? AND offered_at >= ? ORDER BY offered_at DESC"
+                        " LIMIT ?", (contact_id, _iso(since), most))
+    return [dict(r) for r in rows]

@@ -88,7 +88,7 @@ from olo.executor.protocol import RESCHEDULE_EFFECTS
 from olo.recurrence import occurrence_instant, window
 from olo.series_state import DEFAULT_HORIZON_DAYS, IN_FORCE, MAX_HORIZON_DAYS
 
-__all__ = ["customer_brief", "resolve_customer"]
+__all__ = ["customer_brief", "request_message", "resolve_customer"]
 
 _log = logging.getLogger(__name__)
 
@@ -223,9 +223,24 @@ def _commitment(s: CommitmentState) -> dict:
     return out
 
 
+def request_message(conn: sqlite3.Connection, commitment_id: str) -> Optional[dict]:
+    """The customer's email that made the commitment's pending request, as the ledger holds it
+    now (their authored words), or None when it has none or it cannot be read as one."""
+    from olo.ledger import get_current_state
+    state = get_current_state(conn, commitment_id)
+    if state is None or not state.get("pending_source_doc_id"):
+        return None
+    return _message(conn, state["contact_id"], commitment_id, state["pending_source_doc_id"])
+
+
 def _request_message(conn: sqlite3.Connection, contact_id: str,
                      s: CommitmentState) -> Optional[dict]:
     """The customer's email that made *s*'s pending request, or None (module docstring)."""
+    return _message(conn, contact_id, s.commitment_id, s.pending_source)
+
+
+def _message(conn: sqlite3.Connection, contact_id: str, commitment_id: str,
+             source: str) -> Optional[dict]:
     from olo.signal_content import PREP_READY, load_prepared_signal
     rows = conn.execute(
         "SELECT DISTINCT g.source, g.external_id FROM commitment_versions v"
@@ -234,14 +249,14 @@ def _request_message(conn: sqlite3.Connection, contact_id: str,
         " JOIN signals g ON g.source = r.source AND g.external_id = r.signal_id"
         " WHERE v.commitment_id = ? AND v.source_doc_id = ? AND r.contact_id = ?"
         "   AND g.kind = 'email.content'",
-        (s.commitment_id, s.pending_source, contact_id)).fetchall()
+        (commitment_id, source, contact_id)).fetchall()
     if len(rows) != 1:
         return None
     prep = load_prepared_signal(conn, rows[0][0], rows[0][1])
     text = prep.authored_text.strip()
     if prep.status != PREP_READY or prep.actor_role != "customer" or not text:
         return None
-    return {"source": s.pending_source, "sent_at": prep.occurred_at, "author": "customer",
+    return {"source": source, "sent_at": prep.occurred_at, "author": "customer",
             "text": text[:MAX_REQUEST_MESSAGE_CHARS],
             "truncated": len(text) > MAX_REQUEST_MESSAGE_CHARS}
 

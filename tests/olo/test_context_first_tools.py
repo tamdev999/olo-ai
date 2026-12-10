@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
@@ -400,6 +401,17 @@ def test_a_critic_that_cannot_run_is_reported_not_fatal(agent) -> None:
     assert out["status"] == "proposed" and out["critic"]["ran"] is False
 
 
+def test_a_critic_that_cannot_even_start_does_not_stop_the_proposal(agent) -> None:
+    def unavailable():
+        raise ValueError("DEEPSEEK_API_KEY is not set")  # as olo.extractor raises it
+    a = agent(critic=unavailable)
+    a(tools.CONTEXT)
+    out = a.submit(a.slot(WED_3))
+    assert out["status"] == "proposed", out
+    assert out["critic"] == {"ran": False, "contradiction": False, "customer_words": "",
+                             "why": "the critic could not start (ValueError)"}
+
+
 # ── clarification and handoff ───────────────────────────────────────────────
 
 
@@ -417,10 +429,14 @@ def test_a_clarification_offers_real_slots_written_by_olo(agent) -> None:
     assert action["operation"] == "gmail.draft_reply"
     assert action["body"] == (f"Would {WED_3} work, or is Thursday, December 17, 2026,"
                               " 3:00 PM - 4:00 PM better?")
+    # What was offered is the executor's record of the request; the run store indexes it.
     with runs.connect(a.store_path) as conn:
-        offered = runs.open_offers(conn, a.contact)
-    assert [s["label"] for s in offered[0]["slots"]] == [
+        index = runs.offers_for(conn, a.contact, NOW - timedelta(days=1))
+    assert [r["request_id"] for r in index] == [out["request_id"]]
+    review = a.world.call({"op": "status", "request_id": out["request_id"]}, AGENT)
+    assert review["agent"]["note"]["offers"] == [
         WED_3, "Thursday, December 17, 2026, 3:00 PM - 4:00 PM"]
+    assert "the day after" in review["agent"]["customer_email"]["text"]
 
 
 def test_a_handoff_proposes_nothing(agent) -> None:

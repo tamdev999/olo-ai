@@ -347,7 +347,55 @@ def _show_move(rv: dict[str, Any]) -> None:
     _show_availability(rv)
     if rv.get("confirmation"):
         _show_confirmation(rv)
+    _show_agent(rv)
     _show_hash(rv)
+
+
+def _show_verdict(critic: dict[str, Any]) -> None:
+    if not critic.get("ran"):
+        _say(f"  Second reading  DID NOT RUN: {critic.get('why') or 'unavailable'}")
+    elif critic.get("contradiction"):
+        _say(f"  Second reading  CONTRADICTS the customer's words"
+             f" {visible(critic.get('customer_words') or '')[0]!r}:"
+             f" {visible(critic.get('why') or '')[0]}  CHECK BEFORE APPROVING")
+    else:
+        _say(f"  Second reading  no contradiction found: {visible(critic.get('why') or '')[0]}")
+
+
+def _show_basis(note: dict[str, Any]) -> None:
+    for item in note.get("basis") or []:
+        cited = (f"their words {visible(str(item.get('quote')))[0]!r}" if "quote" in item
+                 else f"rule {item.get('key')}" if "key" in item
+                 else f"memory {item.get('memory')}")
+        _say(f"  Basis           {visible(str(item.get('claim')))[0]}  ({cited})")
+    for line in visible(str(note.get("rationale") or ""), lines=True)[0].split("\n"):
+        _say(f"  Rationale       {line}")
+    for n, label in enumerate(note.get("offers") or [], 1):
+        _say(f"  Offer {n}         {label}  (not held: Olo searches again when they answer)")
+
+
+def _show_agent(rv: dict[str, Any]) -> None:
+    """The agent's reading beside the proposal: the customer's email as the ledger holds it, the
+    agent's basis and rationale, and the second reading.  None of it is approved."""
+    agent = rv.get("agent")
+    if not agent:
+        return
+    note, email = agent.get("note") or {}, agent.get("customer_email")
+    _say()
+    _say("WHY THE AGENT PROPOSES IT (not approved; the approval binds to the actions above):")
+    if email:
+        _say(f"  Customer wrote  (from the ledger, sent {email.get('sent_at') or '-'};"
+             " their words, verbatim)")
+        for line in visible(str(email.get("text") or ""), lines=True)[0].split("\n"):
+            _say(f"    > {line}")
+    else:
+        _say("  Customer wrote  the ledger holds no readable email for this request now")
+    if "unreadable" in note:
+        _say("  Note            UNREADABLE (shown as recorded):")
+        _say(f"    {visible(str(note['unreadable']))[0]}")
+        return
+    _show_basis(note)
+    _show_verdict(note.get("critic") or {})
 
 
 def _show_availability(rv: dict[str, Any]) -> None:
@@ -379,6 +427,7 @@ def show(rv: dict[str, Any]) -> None:
     _say()
     _show_header(rv)
     _show_reply(action)
+    _show_agent(rv)
     _show_hash(rv)
 
 

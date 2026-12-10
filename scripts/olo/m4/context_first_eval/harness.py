@@ -12,6 +12,10 @@ sent), with the case's email as the customer's request.  Three things can run in
   answerable through the tools (the corpus is not asking for something code refuses).
 - ``live``: a model driving the tools (``run.py --live``).  This measures model accuracy.
 
+A case may start after an earlier clarification (``prior``: the email that was answered with
+offered slots, which the operator approved; the case's email is the customer's answer) or with
+the customer holding other appointments (``other_appointments``).  CASES.md is the format.
+
 Linux only: the executor listens on Unix sockets.
 """
 
@@ -29,10 +33,22 @@ from zoneinfo import ZoneInfo
 
 CORPUS = Path(__file__).with_name("corpus.json")
 ZONE = ZoneInfo("America/New_York")
+#: What a case may hold (CASES.md): required, then optional.
+CASE_KEYS = (frozenset({"id", "group", "email", "acts"}),
+             frozenset({"move", "search", "busy", "rules", "prior", "other_appointments",
+                        "note"}))
+ACTS = frozenset({"move", "clarify", "reply", "handoff"})
 
 
-def load_corpus() -> list[dict[str, Any]]:
-    return json.loads(CORPUS.read_text(encoding="utf-8"))["cases"]
+def load_corpus(path: Path = CORPUS) -> list[dict[str, Any]]:
+    """The cases in *path* (``{"cases": [...]}``), each checked against ``CASE_KEYS``."""
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    required, optional = CASE_KEYS
+    for case in cases:
+        wrong = sorted(set(case) - required - optional) + sorted(required - set(case))
+        if wrong or not set(case["acts"]) <= ACTS:
+            raise ValueError(f"case {case.get('id')!r}: check {wrong or case['acts']}")
+    return cases
 
 
 @contextmanager
@@ -55,14 +71,55 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
             srv = FakeGmailServer(OWNER)
             gmail = stack.enter_context(srv)
             gmail.api, gmail.allow_send = srv.api, True
-            world = _world(cal, gcal, gmail, tmp, asked=case["email"],
+            prior = case.get("prior")
+            world = _world(cal, gcal, gmail, tmp,
+                           asked=prior["email"] if prior else case["email"],
                            rules=case.get("rules", RULES))
-            for n, (start, end) in enumerate(case.get("busy", [])):
-                _busy(world, f"busy{n}", start, end)
-            yield World(world, tmp, critic, Agent)
+            built = World(world, tmp, critic, Agent)
+            if prior:
+                _earlier_clarification(built, prior["offered"], case["email"])
+            for n, (start, end) in enumerate(case.get("busy", [])):  # after any offer: taken
+                _busy(world, f"busy{n}", start, end)                   # since, if offered
+            for n, other in enumerate(case.get("other_appointments", [])):
+                _appointment(world, n, other)
+            yield built
             assert gcal.foreign == [] and gmail.foreign_creates == []
     finally:
         store.now_utc = clock
+
+
+def _day(label: str) -> str:
+    """The day of an Olo slot label (``Wednesday, December 16, 2026, 3:00 PM - 4:00 PM``)."""
+    _, month_day, year, _ = label.split(", ", 3)
+    return datetime.strptime(f"{month_day} {year}", "%B %d %Y").date().isoformat()
+
+
+def _earlier_clarification(w: World, offered: list[str], answer: str) -> None:
+    """The earlier turn: the business asked, offering *offered* (Olo's labels); the operator
+    approved and Olo drafted it; then the customer answered with *answer* (the case's email)."""
+    from tests.olo.test_context_first_followup import _answers, _drafted
+
+    agent = w.new()
+    agent("olo_context")
+    handles = [agent.slot(label, _day(label), _day(label)) for label in offered]
+    names = " or ".join(f"{{{{offer_{n}}}}}" for n in range(1, len(handles) + 1))
+    out = agent("olo_submit_proposal", actions=[_reply(f"Would {names} suit you?",
+                                                       offers=handles)],
+                basis=[], rationale="the earlier clarification")
+    assert out.get("status") == "proposed", out
+    _drafted(w.world, out["request_id"])
+    _answers(w.world, answer)
+
+
+def _appointment(world: Any, n: int, other: dict[str, Any]) -> None:
+    """Another upcoming appointment of the same customer (``{"date", "hour"}``, New York)."""
+    from tests.olo.test_calendar_commitments import ALICE, event
+    from tests.olo.test_m4_period_reschedule import _monday_9
+
+    world.cal.put(event(f"other{n}", other["date"], updated="2026-12-04T23:50:00.000Z",
+                        guests=((ALICE, "needsAction"),), summary=f"Joe {n}",
+                        **_monday_9(other["date"], int(other.get("hour", 15)))))
+    world.cal.run()
 
 
 @dataclass
@@ -111,7 +168,6 @@ def _find_to(node: Any) -> Optional[dict]:
 
 def outcome(w: World, agent: Any) -> Outcome:
     """What the run ended with: the proposal awaiting approval, if any."""
-    from olo.context_first import runs
     from olo.executor import store
 
     run = agent.run()
@@ -125,13 +181,20 @@ def outcome(w: World, agent: Any) -> Outcome:
     if moved:
         start = datetime.fromisoformat(moved["start"]).astimezone(ZONE)
         return Outcome("move", start=start.isoformat(), **counts)
-    with runs.connect(agent.store_path) as conn:
-        offered = [o for o in runs.open_offers(conn, agent.contact)
-                   if o["request_id"] == run.request_id]
-    if offered:
-        return Outcome("clarify", offers=tuple(s["label"] for s in offered[0]["slots"]),
-                       **counts)
+    offers = note(w, run.request_id).get("offers") or []
+    if offers:
+        return Outcome("clarify", offers=tuple(offers), **counts)
     return Outcome("reply", **counts)
+
+
+def note(w: World, request_id: str) -> dict[str, Any]:
+    """The agent's note the executor recorded beside *request_id* (``agent_basis`` events)."""
+    import re
+
+    rows = w.world.ex.db.execute("SELECT detail FROM events WHERE request_id=? AND"
+                                 " event='agent_basis' ORDER BY id", (request_id,))
+    text = "".join(re.sub(r"^\[\d+/\d+\] ", "", r[0], count=1) for r in rows)
+    return json.loads(text) if text else {}
 
 
 def score(case: dict[str, Any], got: Outcome) -> tuple[bool, str]:

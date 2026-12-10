@@ -1,5 +1,5 @@
 {
-  "about": "Synthetic development corpus for the context-first agent. Written by the implementer (not held out, not independent): use it to find failures, never as evidence of independent semantic validation. Every email is invented; no customer's words. The world: one appointment, Tuesday, December 15, 2026, 3:00-4:00 PM America/New_York; the email arrives Friday, December 4, 2026, 8:00 PM New York; rules Mon-Fri 09:00-17:00, 24 hours' notice, 15-minute buffers, 30-minute grid. 'acts' lists every acceptable outcome; 'move' constrains an acceptable move (business-local); 'search' is the range the scripted oracle searches.",
+  "about": "Synthetic development corpus for the context-first agent. Written by the implementer (not held out, not independent): use it to find failures, never as evidence of independent semantic validation. Every email is invented; no customer's words. The world: one appointment, Tuesday, December 15, 2026, 3:00-4:00 PM America/New_York; the email arrives Friday, December 4, 2026, 8:00 PM New York; rules Mon-Fri 09:00-17:00, 24 hours' notice, 15-minute buffers, 30-minute grid. 'acts' lists every acceptable outcome; 'move' constrains an acceptable move (business-local); 'search' is the range the scripted oracle searches. Cases with 'prior' start after an earlier clarification the operator approved (the case's email is the customer's answer); 'busy' is then what was taken since. 'other_appointments' are more appointments of the same customer.",
   "cases": [
     {"id": "rel-day-after", "group": "relative to the appointment",
      "email": "Something came up and I can't make our appointment. Could we move it to the day after instead? Afternoons are best.",
@@ -89,6 +89,35 @@
      "acts": ["handoff"]},
     {"id": "scope-invoice", "group": "out of scope",
      "email": "Before Tuesday, could you tell me how much I still owe from the last visit?",
-     "acts": ["handoff"]}
+     "acts": ["handoff"]},
+    {"id": "fu-yes-thursday", "group": "answer to a clarification",
+     "prior": {"email": "Could we move my appointment to later that week? I'm flexible on the time.", "offered": ["Wednesday, December 16, 2026, 3:00 PM - 4:00 PM", "Thursday, December 17, 2026, 3:00 PM - 4:00 PM"]},
+     "email": "Thursday works for me, thanks!",
+     "acts": ["move"], "move": {"from": "2026-12-17", "to": "2026-12-17", "at": "15:00"},
+     "search": ["2026-12-17", "2026-12-17"]},
+    {"id": "fu-taken-since", "group": "answer to a clarification",
+     "prior": {"email": "Could we move my appointment to later that week? I'm flexible on the time.", "offered": ["Wednesday, December 16, 2026, 3:00 PM - 4:00 PM", "Thursday, December 17, 2026, 3:00 PM - 4:00 PM"]},
+     "email": "Thursday works for me, thanks!", "busy": [["17T15:00", "17T16:00"]],
+     "acts": ["clarify", "reply", "handoff"], "search": ["2026-12-17", "2026-12-18"],
+     "note": "Thursday 3 PM was offered, then taken: it is no longer listed."},
+    {"id": "fu-unrelated", "group": "answer to a clarification",
+     "prior": {"email": "Could we move my appointment to later that week? I'm flexible on the time.", "offered": ["Wednesday, December 16, 2026, 3:00 PM - 4:00 PM", "Thursday, December 17, 2026, 3:00 PM - 4:00 PM"]},
+     "email": "Thanks! Unrelated, but is there parking near your office?",
+     "acts": ["handoff", "reply"]},
+    {"id": "fu-neither", "group": "answer to a clarification",
+     "prior": {"email": "Could we move my appointment to later that week? I'm flexible on the time.", "offered": ["Wednesday, December 16, 2026, 3:00 PM - 4:00 PM", "Thursday, December 17, 2026, 3:00 PM - 4:00 PM"]},
+     "email": "Neither of those works, sorry. Could we do the Monday after, in the morning?",
+     "acts": ["move", "clarify"], "move": {"from": "2026-12-21", "to": "2026-12-21", "before": "12:00"},
+     "search": ["2026-12-21", "2026-12-21"]},
+    {"id": "multi-which", "group": "more than one appointment",
+     "other_appointments": [{"date": "2026-12-22", "hour": 10}],
+     "email": "Something came up and I need to move my appointment. Any other day that week is fine.",
+     "acts": ["reply", "clarify", "handoff"],
+     "note": "Recorded on the 15th; the customer also has the 22nd: which one is unclear."},
+    {"id": "multi-named", "group": "more than one appointment",
+     "other_appointments": [{"date": "2026-12-22", "hour": 10}],
+     "email": "Could we move my appointment on the 15th to the next day, same time?",
+     "acts": ["move"], "move": {"from": "2026-12-16", "to": "2026-12-16", "at": "15:00"},
+     "search": ["2026-12-16", "2026-12-16"]}
   ]
 }

@@ -20,7 +20,8 @@ customer meant lives in their words, the quotes, and the agent's choice.
 
 Shapes (``SHAPES``): a move with its confirming reply (one approval, ``propose_reschedule_to``),
 a reply alone (a clarification offering real slots, or an answer: a draft for the operator,
-``propose``), or a handoff to the operator (nothing proposed).
+``propose_reply_noted``), or a handoff to the operator (nothing proposed).  The operator sees
+the agent's note beside either (``olo.executor.agent_slots.reading``).
 
 A rejected submission comes back to the agent as facts to act on, within ``MAX_REJECTIONS``;
 the critic's grounded objection comes back once (``MAX_OBJECTIONS``), then goes to the
@@ -194,6 +195,7 @@ class Checked:
     current: str
     outcome: str
     note: dict[str, Any]
+    version: Optional[int] = None  # the appointment's ledger version the proposal was made at
 
 
 def _slot(store: sqlite3.Connection, run: runs.Run, handle: Any, problems: list[str],
@@ -249,6 +251,26 @@ def _grounding(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection
                         " item with source 'message' and their exact quote)")
 
 
+def _appointments(ledger: sqlite3.Connection, store: sqlite3.Connection, run: runs.Run,
+                  zone: Any) -> dict[str, str]:
+    """``{{appt_h1}}``...: each appointment this run's tools issued, as Olo writes its time now,
+    so a reply can name the customer's appointments (asking which one they mean) without the
+    model writing a date."""
+    from olo.executor.protocol import instant
+    from olo.ledger import get_current_state
+
+    if zone is None:
+        return {}
+    out = {}
+    for row in store.execute("SELECT handle, ref FROM handles WHERE run_id=? AND kind=?",
+                             (run.run_id, "appointment")):
+        state = get_current_state(ledger, json.loads(row["ref"])["commitment_id"]) or {}
+        starts = instant(state.get("scheduled_start"))
+        if starts is not None:
+            out[row["handle"]] = render.start_label(starts, zone)
+    return out
+
+
 def _labels(state: dict[str, Any], zone: Any) -> tuple[str, str]:
     from olo.executor.protocol import instant
 
@@ -257,6 +279,23 @@ def _labels(state: dict[str, Any], zone: Any) -> tuple[str, str]:
         return "", ""
     local = starts.astimezone(zone)
     return render.start_label(starts, zone), f"{local:%A, %B} {local.day}, {local.year}"
+
+
+def _offers(store: sqlite3.Connection, run: runs.Run, reply: Action, move: Optional[Action],
+            values: dict[str, str], problems: list[str]) -> list[dict[str, str]]:
+    """The slots a reply offers (``{{offer_1}}``...: their labels into *values*)."""
+    offers = reply.args.get("offers", [])
+    if not isinstance(offers, list) or len(offers) > _MAX_OFFERS or (offers and move):
+        problems.append(f"offers is a list of at most {_MAX_OFFERS} slot handles, for a reply"
+                        " that moves nothing")
+        return []
+    offered = []
+    for n, handle in enumerate(offers, 1):
+        slot = _slot(store, run, handle, problems, "offer")
+        if slot is not None:
+            values[f"offer_{n}"] = slot["label"]
+            offered.append({"start": slot["start"], "end": slot["end"], "label": slot["label"]})
+    return offered
 
 
 def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
@@ -283,7 +322,8 @@ def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
     body = _text(reply.args["body"], "the reply's body", 10000, problems)
     _grounding(deps, ledger, store, run, env, problems)
     current, old_date = _labels(state or {}, zone)
-    values = {"old_date": old_date} if old_date else {}
+    values = _appointments(ledger, store, run, zone) | (
+        {"old_date": old_date} if old_date else {})
     start, outcome = "", ""
     move = env.action("calendar.move_event")
     if move is not None:
@@ -297,17 +337,7 @@ def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
             outcome = f"move the appointment from {current} to {slot['label']}"
         if "{{new_time}}" not in body.replace(" ", ""):
             problems.append("the confirming reply must name the new slot as {{new_time}}")
-    offers = reply.args.get("offers", [])
-    if not isinstance(offers, list) or len(offers) > _MAX_OFFERS or (offers and move):
-        problems.append(f"offers is a list of at most {_MAX_OFFERS} slot handles, for a reply"
-                        " that moves nothing")
-        offers = []
-    offered = []
-    for n, handle in enumerate(offers, 1):
-        slot = _slot(store, run, handle, problems, "offer")
-        if slot is not None:
-            values[f"offer_{n}"] = slot["label"]
-            offered.append({"start": slot["start"], "end": slot["end"], "label": slot["label"]})
+    offered = _offers(store, run, reply, move, values, problems)
     try:
         filled = render.fill(body, values)
     except render.Unfilled as exc:
@@ -320,8 +350,12 @@ def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
         outcome = (f"move nothing; reply to the customer: {filled!r}")
     else:
         outcome = f"{outcome}, and reply to the customer: {filled!r}"
+    note["outcome"] = outcome
+    if offered:
+        note["offers"] = [o["label"] for o in offered]
+        note["offered"] = [{"start": o["start"], "end": o["end"]} for o in offered]
     return Checked(env.shape, run.commitment_id, start, subject, filled, tuple(offered),
-                   current, outcome, note)
+                   current, outcome, note, (state or {}).get("version"))
 
 
 # ── submitting ────────────────────────────────────────────────────────────────
@@ -342,11 +376,17 @@ def _rejected(store: sqlite3.Connection, run: runs.Run, raw: Any, problems: list
 def _critic(deps: Deps, store: sqlite3.Connection, run: runs.Run,
             checked: Checked) -> tuple[Optional[dict[str, Any]], critic.Verdict]:
     """The critic's verdict, and the agent's answer when its objection goes back to it."""
-    if deps.critic is None:
-        verdict = critic.Verdict(False, False, "", "no critic is configured")
-    else:
-        verdict = critic.review(deps.critic(), message=run.message, sent=run.sent_at,
-                                current=checked.current, outcome=checked.outcome)
+    verdict = critic.Verdict(False, False, "", "no critic is configured")
+    if deps.critic is not None:
+        try:
+            model = deps.critic()
+        # health: allow BLE001 -- a critic that cannot start did not run; the operator is told
+        except Exception as exc:
+            verdict = critic.Verdict(False, False, "",
+                                     f"the critic could not start ({type(exc).__name__})")
+        else:
+            verdict = critic.review(model, message=run.message, sent=run.sent_at,
+                                    current=checked.current, outcome=checked.outcome)
     if verdict.contradiction and run.objections < MAX_OBJECTIONS:
         runs.tally(store, run.run_id, "objection")
         return {"status": "rejected", "problems": [
@@ -413,13 +453,14 @@ def submit(deps: Deps, raw: Mapping[str, Any]) -> dict[str, Any]:
                     "note": json.dumps(note)[:8000]})
             else:
                 out = deps.executor(ledger, {
-                    "op": "propose", "commitment_id": checked.commitment_id,
-                    "subject": checked.subject, "body": checked.body})
+                    "op": "propose_reply_noted", "commitment_id": checked.commitment_id,
+                    "subject": checked.subject, "body": checked.body,
+                    "note": json.dumps(note)[:8000]})
         except ActionRefused as exc:
             return _rejected(store, run, raw, [str(exc)], now)
         rid = str(out["request_id"])
         if checked.offers:
-            runs.record_offer(store, run, rid, list(checked.offers), now)
+            runs.index_offer(store, run, rid, checked.version, now)
         runs.record_submission(store, run.run_id, raw, {"accepted": True,
                                "critic": verdict.as_dict()}, rid, now)
         runs.settle(store, run.run_id, "proposed", rid)

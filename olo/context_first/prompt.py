@@ -39,6 +39,11 @@ When to act and when to ask:
 - If plausible readings lead to different slots and a wrong one would inconvenience the
   customer, ask: a reply offering one to three real slots (offers), so they can answer in a word.
 - If no listed slot fits what they asked for, say so in a reply offering the nearest real slots.
+- If they have more than one appointment and their email could mean either, ask which one,
+  naming each as its handle in braces ({{appt_h1}}, {{appt_h2}}). You can move only the
+  appointment their request is about; if they mean another one, ask or hand off.
+- If they are answering slots offered to them before, find those days again: an offered slot
+  is not held, and may be taken since.
 - If they ask for something you cannot propose (a cancellation, a refund, a complaint, an
   exception to the business's rules, a question the tools cannot answer), hand off to the
   operator with the reason.
@@ -47,7 +52,8 @@ When to act and when to ask:
 
 Writing the reply:
 - Never write a date or a time yourself. Name the new slot as {{new_time}}, the old day as
-  {{old_date}}, and offered slots as {{offer_1}}, {{offer_2}}, {{offer_3}}: Olo writes them.
+  {{old_date}}, offered slots as {{offer_1}}, {{offer_2}}, {{offer_3}}, and an appointment as
+  its handle in braces ({{appt_h1}}): Olo writes them.
 - Promise nothing beyond the move and the reply (no invitation, reminder or other message).
 - Refer to the customer by name, or as "they"; never "he" or "she".
 - Sign as the business's persona says.

@@ -6,6 +6,8 @@ Three requests from the business socket, none of which reads a customer's words:
 - ``FindSlots``: every slot, over the days the agent names, that the rules allow and Calendar
   shows free now (the business's buffers kept), the appointment keeping its length and its
   current slot excluded.  Read-only.
+- ``ProposeReplyNoted``: a draft reply (a clarification offering slots, or an answer that moves
+  nothing), recorded as ``Propose`` records one, with the agent's note.
 - ``ProposeRescheduleTo``: the move to one of those slots and the reply confirming it, recorded
   as the pair ``reschedule.propose`` records, for one operator decision.  The slot is checked
   again here (the rules, Calendar, no move that changes nothing) and once more before the move
@@ -16,11 +18,16 @@ Three requests from the business socket, none of which reads a customer's words:
 Which slot fits the customer is the agent's judgement, shown to the operator with its basis
 (``note``, recorded as the ``agent_basis`` event, not approved); whether a slot is allowed,
 free and a change is this module's.  Approval and execution are ``reschedule``'s, unchanged.
+
+``reading`` is what the operator is shown beside a proposal that carries a note: the note, and
+the customer's email as the ledger holds it now (never as the agent reported it).
 """
 
 from __future__ import annotations
 
 import functools
+import json
+import re
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -45,7 +52,8 @@ MAX_SLOTS = 120
 #: The event recording the agent's basis, rationale and the critic's verdict on a proposal.
 BASIS = "agent_basis"
 
-REQUESTS = (protocol.BusinessRules, protocol.FindSlots, protocol.ProposeRescheduleTo)
+REQUESTS = (protocol.BusinessRules, protocol.FindSlots, protocol.ProposeRescheduleTo,
+            protocol.ProposeReplyNoted)
 
 
 def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
@@ -53,6 +61,7 @@ def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
         protocol.BusinessRules: functools.partial(rules, ex),
         protocol.FindSlots: functools.partial(find, ex),
         protocol.ProposeRescheduleTo: functools.partial(propose_to, ex),
+        protocol.ProposeReplyNoted: functools.partial(propose_reply, ex),
     }
 
 
@@ -128,11 +137,47 @@ def _listed(ex: Executor, search: dict[str, Any], peer_uid: int, busy: Any) -> R
 _PART = 480
 
 
-def _note(ex: Executor, move_id: str, note: str) -> None:
-    """The agent's note on the move, in numbered events the operator reads in order."""
+def _note(ex: Executor, request_id: str, note: str) -> None:
+    """The agent's note on the proposal, in numbered events the operator reads in order."""
     parts = [note[i:i + _PART] for i in range(0, len(note), _PART)]
     for n, part in enumerate(parts, 1):
-        store.event(ex.db, BASIS, request_id=move_id, detail=f"[{n}/{len(parts)}] {part}")
+        store.event(ex.db, BASIS, request_id=request_id, detail=f"[{n}/{len(parts)}] {part}")
+
+
+_PART_PREFIX = re.compile(r"^\[(\d+)/(\d+)\] ")
+
+
+def reading(ex: Executor, action: dict[str, Any], history: list[dict[str, Any]]
+            ) -> dict[str, Any]:
+    """``{"agent": ...}`` for a proposal that carries the agent's note, else ``{}``: the note
+    (its basis, rationale, offers and the critic's verdict) and the customer's email the
+    ledger holds now for the commitment's pending request (None when it cannot be read)."""
+    from olo.agent_context import request_message
+    from olo.executor.config import LedgerUnavailable
+
+    parts = [e["detail"] or "" for e in history if e["event"] == BASIS]
+    if not parts:
+        return {}
+    text = "".join(_PART_PREFIX.sub("", p, count=1) for p in parts)
+    try:
+        note = json.loads(text)
+    except ValueError:
+        note = None
+    try:
+        email = ex._read(lambda conn: request_message(conn, action["commitment_id"]))
+    except LedgerUnavailable:
+        email = None
+    return {"agent": {"note": note if isinstance(note, dict) else {"unreadable": text[:2000]},
+                      "customer_email": email}}
+
+
+def propose_reply(ex: Executor, req: protocol.ProposeReplyNoted, peer_uid: int) -> Reply:
+    """The draft reply, recorded as ``Propose`` records it, and the agent's note on it."""
+    out = ex._propose(protocol.Propose(req.business_id, req.commitment_id, req.subject,
+                                       req.body), peer_uid)
+    if out.get("ok"):
+        _note(ex, out["request_id"], req.note)
+    return out
 
 
 def propose_to(ex: Executor, req: protocol.ProposeRescheduleTo,

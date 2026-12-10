@@ -364,6 +364,20 @@ class ProposeRescheduleTo:
 
 
 @dataclass(frozen=True)
+class ProposeReplyNoted:
+    """A draft reply the context-first agent proposes (a clarification, or an answer that moves
+    nothing), filled in from the ledger as ``Propose`` is.  *note* is the agent's basis and
+    rationale and the critic's verdict, shown to the operator; it is not part of what is
+    approved."""
+
+    business_id: str
+    commitment_id: str
+    subject: str
+    body: str
+    note: str
+
+
+@dataclass(frozen=True)
 class ProposeMove:
     """A Calendar move the business agent asks for: the commitment, and the start time the
     customer asked for when neither the ledger nor their email states one ("" otherwise)."""
@@ -458,6 +472,7 @@ Request = (
     | FindSlots
     | BusinessRules
     | ProposeRescheduleTo
+    | ProposeReplyNoted
     | Approve
     | Reject
     | Execute
@@ -629,6 +644,16 @@ def _find_slots(d: dict) -> FindSlots:
     )
 
 
+def _propose_reply_noted(d: dict) -> ProposeReplyNoted:
+    return ProposeReplyNoted(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+        note=_text(d["note"], "note", max_len=MAX_NOTE),
+    )
+
+
 def _propose_reschedule_to(d: dict) -> ProposeRescheduleTo:
     return ProposeRescheduleTo(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
@@ -763,6 +788,10 @@ _SHAPES = {
     "propose_reschedule_to": (
         frozenset({"business_id", "commitment_id", "start", "subject", "body", "note"}),
         _propose_reschedule_to,
+    ),
+    "propose_reply_noted": (
+        frozenset({"business_id", "commitment_id", "subject", "body", "note"}),
+        _propose_reply_noted,
     ),
     "approve": (
         frozenset(
