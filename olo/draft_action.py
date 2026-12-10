@@ -514,6 +514,24 @@ def _gmail_reply(
     }
 
 
+def reply_to_message(
+    conn: sqlite3.Connection,
+    contact_id: str,
+    doc: str,
+    *,
+    recipient: str,
+    subject: str,
+    mailbox: Optional[Mailbox],
+) -> dict[str, Any]:
+    """The ``reply`` to the customer's own Gmail message *doc* (its ledger id), checked as a
+    reply to a pending request's email is (``_gmail_reply``), for an email recorded on no
+    commitment (``olo.clarify_action``)."""
+    if not doc.startswith(_GMAIL_DOC):
+        raise DraftRefused("the customer's email did not come through the business's Gmail")
+    return _gmail_reply(conn, {"contact_id": contact_id}, doc[len(_GMAIL_DOC):], "",
+                        recipient, subject, mailbox)
+
+
 def _check_sender(
     conn: sqlite3.Connection,
     state: dict[str, Any],

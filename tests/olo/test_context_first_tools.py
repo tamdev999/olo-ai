@@ -44,16 +44,20 @@ CONFIRM = "Hi, no problem. Your appointment on {{old_date}} is now {{new_time}}.
 class Agent:
     """One context-first run against *world*: the tools as the agent calls them."""
 
-    def __init__(self, world, tmp_path, *, critic=None) -> None:
+    def __init__(self, world, tmp_path, *, critic=None, commitment: str = "",
+                 unrecorded: str = "") -> None:
+        """A run on the world's commitment (or *commitment*), as the trigger starts one for its
+        pending request; with *unrecorded*, a run for that email, recorded on none."""
         self.world = world
         self.store_path = tmp_path / "context_first.db"
         ledger = self._ledger()
-        state = get_current_state(ledger, world.commitment)
+        state = get_current_state(ledger, commitment or world.commitment)
         self.contact = state["contact_id"]
+        bound = "" if unrecorded else (commitment or world.commitment)
         with runs.connect(self.store_path) as conn:
             self.prompt, self.run_id = prompt.start(
-                ledger, contact_id=self.contact, commitment_id=world.commitment,
-                source_doc_id=state["pending_source_doc_id"], now=NOW,
+                ledger, contact_id=self.contact, commitment_id=bound,
+                source_doc_id=unrecorded or state["pending_source_doc_id"], now=NOW,
                 executor=self._executor, store=conn)
         ledger.close()
         self.deps = tools.Deps(ledger=self._ledger, executor=self._executor,
@@ -426,7 +430,7 @@ def test_a_clarification_offers_real_slots_written_by_olo(agent) -> None:
                 "quote": "the day after"}], rationale="Two readings.")
     assert out["status"] == "proposed", out
     action = json.loads(store.get(a.world.ex.db, out["request_id"])["action_json"])
-    assert action["operation"] == "gmail.draft_reply"
+    assert action["operation"] == "gmail.send_reply" and "after" not in action  # Olo sends it
     assert action["body"] == (f"Would {WED_3} work, or is Thursday, December 17, 2026,"
                               " 3:00 PM - 4:00 PM better?")
     # What was offered is the executor's record of the request; the run store indexes it.

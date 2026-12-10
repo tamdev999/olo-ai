@@ -70,6 +70,7 @@ BANNER = "CREATE GMAIL DRAFT — DO NOT SEND"
 MOVE_BANNER = "MOVE CALENDAR EVENT — NO EMAIL"
 RESCHEDULE_BANNER = "RESCHEDULE — MOVE THE CALENDAR EVENT, THEN SEND THE REPLY BELOW"
 SEND_BANNER = "SEND A REPLY TO THE CUSTOMER — APPROVED ONLY WITH ITS MOVE"
+REPLY_BANNER = "SEND THIS REPLY TO THE CUSTOMER — OLO SENDS IT WHEN YOU APPROVE"
 _INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Zl", "Zp"}
 _FINAL_STATES = (
     "rejected",
@@ -151,7 +152,7 @@ def approvable(rv: dict[str, Any]) -> None:
             "not_awaiting_approval",
             f"its reply {linked['request_id']} is not awaiting approval ({linked['state']})",
         )
-    if rv["action"].get("operation") == SEND_OPERATION:
+    if rv["action"].get("operation") == SEND_OPERATION and rv["action"].get("after"):
         raise Refused(
             "approve_with_move",
             f"a confirming reply is approved only with its move: approve"
@@ -222,8 +223,28 @@ def _say(text: str = "", *, err: bool = False) -> None:
     (sys.stderr if err else sys.stdout).write(visible(text)[0] + "\n")
 
 
+def _show_asked(rv: dict[str, Any]) -> None:
+    """A clarification's ledger view: the customer and each appointment it names, now."""
+    ctx, action = rv["context"], rv["action"]
+    _say(f"Customer    {action['contact_id']}  (verified address now:"
+         f" {ctx['recipient'] or 'none single'})")
+    _say(f"Answers     their email {action['email']}, recorded on NO appointment: it names"
+         " none, and they have more than one")
+    for a in ctx["appointments"]:
+        mine = "" if a["owner_is_customer"] else "  NOT THIS CUSTOMER'S: cannot be approved"
+        _say(f"Asks about  {a['type'] or '-'} {a['commitment_id']}  at {a['start'] or a['date']}"
+             f"  ({a['status']}){mine}")
+    current = ("unchanged since the proposal" if rv["ledger_current"] else
+               f"CHANGED since the proposal ({rv.get('source_drift')}): cannot be approved")
+    _say(f"Ledger      {current}")
+    _say("            approving sends this question only; it records nothing on any"
+         " appointment and moves nothing")
+
+
 def _show_context(rv: dict[str, Any]) -> None:
     ctx, action = rv["context"], rv["action"]
+    if ctx is not None and ctx.get("clarify"):
+        return _show_asked(rv)
     if ctx is None:
         why = rv.get("ledger_error") or "the commitment is no longer in the ledger"
         _say(f"Ledger      {why}: cannot be approved")
@@ -410,7 +431,13 @@ def show(rv: dict[str, Any]) -> None:
     action = rv["action"]
     if _is_move(action):
         return _show_move(rv)
-    if action.get("operation") == SEND_OPERATION:
+    if action.get("operation") == SEND_OPERATION and not action.get("after"):
+        _say(REPLY_BANNER)
+        _say(
+            f"  {SEND_OPERATION}: once approved, Olo sends exactly the bytes below, once, in"
+            " the customer's own thread. Nothing is moved; nothing else is sent."
+        )
+    elif action.get("operation") == SEND_OPERATION:
         _say(SEND_BANNER)
         _say(
             f"  {SEND_OPERATION}: sent once its move {action['after']} is made and the ledger"
@@ -569,11 +596,14 @@ def _pending(s: Session, args: argparse.Namespace) -> None:
             )
             continue
         sends = (
-            f"SEND after {a['after']}  " if a.get("operation") == SEND_OPERATION else ""
+            (f"SEND after {a['after']}  " if a.get("after") else "SEND  ")
+            if a.get("operation") == SEND_OPERATION else ""
         )
+        about = (f"commitment {a['commitment_id']}" if a.get("commitment_id")
+                 else f"asks which appointment, email {a.get('email', '')}")
         _say(
             f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  {sends}to {a['recipient']}"
-            f"  commitment {a['commitment_id']}"
+            f"  {about}"
             f"  subject “{a['subject']}”{ledger}"
         )
     if rows:

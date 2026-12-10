@@ -527,22 +527,31 @@ def runtime_entries(source: Path) -> list[Path]:
     ]
 
 
+#: What an evaluation install may add to the runtime (``install_app(include=...)``).
+EVAL_ENTRIES = frozenset({"scripts", "tests"})
+
+
 def install_app(
     dest: Path,
     *,
     python: Optional[str] = None,
     source: Optional[Path] = None,
     site_dirs: Optional[Sequence[str]] = None,
+    include: Sequence[str] = (),
 ) -> Path:
     """A root-owned copy of a checkout's runtime under *dest*/app and a ``hermes`` launcher
     (*dest*/bin/hermes) that imports only from it; return the launcher.  The ledger owner runs
     Hermes and Olo (ingestion, ``hermes olo ...``, the cron shims ``hermes olo setup`` writes,
     which then run through *dest*/bin/python3) through it.  *source* (default: this checkout)
-    must be root's alone; nothing is copied otherwise."""
+    must be root's alone; nothing is copied otherwise.  *include* (of ``EVAL_ENTRIES``) adds the
+    evaluation harness and its fixtures, for an install of its own that runs only the offline
+    evaluation (scripts/olo/m4/context_first_eval), never a business's."""
     if os.geteuid() != 0:
         raise PermissionError("installing needs root")
+    if not set(include) <= EVAL_ENTRIES:
+        raise ValueError(f"only {sorted(EVAL_ENTRIES)} may be included")
     source = source or _CHECKOUT
-    entries = runtime_entries(source)
+    entries = runtime_entries(source) + [source / name for name in sorted(set(include))]
     _verified(source, entries)
     python = python or sys.executable
     site = _trusted_site(python, site_dirs)

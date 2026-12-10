@@ -72,13 +72,23 @@ the disagreement recorded. A critic that cannot run is reported, never fatal.
 
 ## Executor additions (BUSINESS role only)
 
-`business_rules`, `find_slots`, `propose_reschedule_to` and `propose_reply_noted`
-(`olo/executor/agent_slots.py`). `propose_reschedule_to` records the move + reply pair for one
+`business_rules`, `find_slots`, `propose_reschedule_to` (`olo/executor/agent_slots.py`),
+`propose_reply_noted` and `propose_clarify_noted` (`olo/executor/replies.py`). `propose_reschedule_to` records the move + reply pair for one
 approval exactly like `propose_reschedule`, with the reply marked `chosen: "agent"` (part of the
 approval hash). At send time, a reply so marked is checked against the move actually carried
 out (`draft_action.carried_out`) instead of the phrase grammar; everything else about execution
-(re-check at execute, drift, send once) is the existing path. `propose_reply_noted` records a
-draft reply exactly as `propose` does. Both record the agent's note (basis, rationale, offers,
+(re-check at execute, drift, send once) is the existing path.
+
+A reply that moves nothing (a clarification, an answer, a question) is a standalone
+`gmail.send_reply` request: built from the ledger as the deployed `propose` builds a draft (the
+customer's one verified address, their own thread, `In-Reply-To` the email it answers), approved
+alone, and sent by Olo through the same sender as a confirmation: exactly the approved bytes,
+once (the outbox and `Message-ID` reconcile a send whose outcome was lost; such a send is
+`reconciliation_required` and never repeated). It is never a Gmail draft, so nothing reaches the
+customer that the operator did not approve. `propose_reply_noted` records one on the
+commitment's pending request; `propose_clarify_noted` on an email recorded on no appointment
+(below), keyed by that email. The requests' subject (`store.SUBJECT`: the commitment, or the
+email) is what a newer proposal supersedes. Each records the agent's note (basis, rationale, offers,
 the outcome in words, the critic's verdict) as `agent_basis` events on the request: not part of
 what is approved.
 
@@ -89,7 +99,11 @@ verbatim, with Olo's dates and times already written in (the agent's placeholder
 before the executor records the proposal, so no template reaches the operator or the
 customer); the approval binds to those bytes (`action_hash` / `approval_hash`). Sent is what was
 approved: a confirmation is sent by Olo from the recorded bytes once the ledger shows the move;
-a reply that moves nothing becomes a Gmail draft of the recorded bytes.
+a reply that moves nothing is shown under "SEND THIS REPLY TO THE CUSTOMER — OLO SENDS IT WHEN
+YOU APPROVE" with its recipient, thread, subject and body, and Olo sends it on approval. A
+question about an email recorded on no appointment also shows the customer, that the email is
+recorded on none, each appointment it asks about (from the ledger), and whether the ledger has
+changed since (`ledger_view`).
 
 New, beside it and not approved (`agent_slots.reading`, `operator._show_agent`): the
 customer's email as the ledger holds it now (read by the executor, never as the agent reported
@@ -107,7 +121,7 @@ version, when) and copies nothing. When the customer answers, ingestion records 
 their request on the appointment and the trigger starts a run; `olo_context` reads each indexed
 clarification back through the executor (`status`) and shows its slots only if:
 
-- the executor carried it out (state `executed`: the draft is in the business's mailbox);
+- the executor carried it out (state `executed`: Olo sent it);
   rejected, superseded or still-awaiting-approval ones never reached the customer;
 - it is at most 14 days old (`tools.OFFER_DAYS`), and only slots still ahead are shown;
 - the appointment's confirmed version is the one it was offered at; otherwise it is shown as
@@ -126,9 +140,30 @@ key). The executor's request is the only record of what the customer was offered
 ## More than one appointment
 
 Ingestion never records a request that names no appointment on any of two or more eligible
-appointments (`ledger._sole_appointment`): the email stays `ledger_unresolved` and the trigger
-sends it to the operator (`unrecorded:` items go to review whatever the flag). The
-context-first agent does not start, so it cannot pick one. When a request is recorded on one
+appointments (`ledger._sole_appointment`): the email stays `ledger_unresolved`, and no
+appointment is chosen for it. Without the flag the trigger sends it to the operator. With the
+flag, a verified customer's request to change something (`clarify_action.unrecorded_request`:
+an open `unresolved_matches` row, a customer `request_change`, not recorded on any version)
+starts a run bound to that email and to **no** appointment (`agent_trigger._asks_which`):
+
+- `olo_context` lists only that customer's eligible appointments (`ledger.eligible_appointments`,
+  the same rule `_sole_appointment` applies), none marked as the request's, with
+  `can_move: false`; `olo_find_slots` refuses; a move is refused;
+- the only proposal besides a handoff is one reply naming two or more of those appointments as
+  `{{appt_hN}}` (Olo writes each date and description), asking which is meant;
+- the executor rebuilds it (`clarify_action.clarify_proposal`): the email must still be open
+  and unrecorded, the contact the sender, every named appointment that contact's and eligible
+  (at least two), the recipient the customer's one address, the thread their own. The
+  appointments asked about and a basis hash (the email, the open row, each appointment's
+  version) are part of what is approved; any change before approval or sending makes it stale;
+- approved, Olo sends it once (above). No second ledger: the question is an executor request,
+  the email stays unresolved in the ledger, and the run store indexes the question for the
+  customer.
+
+The customer's answer is ingested as any email: one naming a date is matched by date evidence
+to that appointment (or by the operator, `hermes olo resolve commitment`), and the next run is
+bound to it, sees "Olo asked them which of these appointments they meant" with the appointments
+asked about, and rechecks ownership, freshness and availability before proposing any move. When a request is recorded on one
 appointment (by thread, key or date evidence) and the customer has others, `olo_context` lists
 them all by handle, with `this_request_is_about_it`. A reply can name any of them as
 `{{appt_hN}}` (Olo writes the date) to ask which one is meant. Only the recorded one can be
@@ -144,7 +179,7 @@ nothing in either reads it.
 | Table | Holds | Lifetime |
 |---|---|---|
 | `meta` | `schema_version` | the store's |
-| `runs` | one per run: customer (contact id), the commitment the request is recorded on, the email's text and time (copied from the ledger when the run starts), rejection/objection counts, outcome, the proposal's request id | kept (audit) |
+| `runs` | one per run: customer (contact id), the commitment the request is recorded on (empty for an email recorded on none: its document id is the source), the email's text and time (copied from the ledger when the run starts), rejection/objection counts, outcome, the proposal's request id | kept (audit) |
 | `handles` | each fact a run's tools issued, by handle (`appt_h1`: commitment + ledger version; `slot_h3`: start, end, label; `thread_h1`; `mem_h2`) | kept; valid in its run only |
 | `submissions` | every envelope the agent submitted and its verdict (accepted, problems, critic) | kept (audit) |
 | `offer_index` | request ids of clarifications proposed, per customer and appointment version | read for 14 days |
@@ -179,10 +214,10 @@ confirmations. Off restores the deployed tools and grammar routing.
 ## Evaluation
 
 - `tests/olo/test_context_first_*.py`: behaviour contracts.
-- `scripts/olo/m4/context_first_eval/corpus.json`: a synthetic development corpus of 31 cases
+- `scripts/olo/m4/context_first_eval/corpus.json`: a synthetic development corpus of 34 cases
   across relative references, preferences/exclusions, DST/year/week boundaries, ambiguity,
   no-op, unavailable slots, missing rules, injection, out-of-scope requests, answers to a
-  clarification and customers with more than one appointment. Written by the implementer:
+  clarification, customers with more than one appointment and requests recorded on none of them. Written by the implementer:
   **not held out, not independent**.
 - `python -m scripts.olo.m4.context_first_eval.run` (offline): per case, seven proposals no
   model should make must all be refused (enforcement), and a scripted answer must go through
@@ -192,22 +227,37 @@ confirmations. Off restores the deployed tools and grammar routing.
   the model drives the tools in fixture worlds; per case the outcome, a failure category
   (interpretation vs tool use vs runtime), steps, tool errors, the critic's verdicts, seconds
   and tokens. Fixtures only, Google faked.
+- `... run --live --runtime --hermes`: each case is the real Hermes turn (`AIAgent`, its system
+  prompt, loop, tool repair and dispatch guard) in a disposable business profile restricted as
+  production's (`hermes_turn.profile`: the Olo plugin, `olo.context_first: true`,
+  `agent_profile.apply`); before any case `hermes_turn.verify` checks every platform offers
+  exactly the five tools, `violations()` is empty and other tools are blocked at dispatch, and
+  each case records the tools every model request offered. Model requests go through
+  `MeteredUpstream` (calls and spend capped per case; Hermes's auxiliary requests counted apart).
+- `protected_run.sh CHECKOUT SHA OUT` (root): the live run above from an installation of its
+  own. A verified root-owned clone of SHA is installed with `install_app(include=("scripts",
+  "tests"))` to `/opt/olo/eval-cf` (its own release and `olo-boot.py`; the business's installs
+  untouched). In a private mount namespace the executor's and the ledger's directories are
+  covered by empty tmpfs and the agent's home is read-only; as the business agent's identity
+  (no new privileges, no capabilities, an empty environment) it first proves it reaches no
+  executor socket, no ledger and cannot write the agent home, then runs the evaluation. The key
+  is read by Hermes's loader in that process only.
 - `... run --cases-file <file>`: any other set in the same format
   (`scripts/olo/m4/context_first_eval/CASES.md`), for an independent held-out evaluation.
 
 ## Known limits
 
 - One commitment per run: the run acts on the commitment the request was recorded on.
-- A clarification or an answer that moves nothing is an unsent Gmail draft on approval (the
-  deployed `propose` path); the operator sends it from Gmail and can edit it there, which Olo
-  does not see. Offers are never held, so an edit cannot commit the business to a slot, but the
-  executor's record is then what was approved, not what was sent.
-- A vague request from a customer with several appointments goes to the operator (ingestion
-  records it on none); the agent does not ask which one.
+- A question about an email recorded on no appointment can only ask which: the run binds to
+  no appointment, so it cannot move one in the same turn even if the customer's words would
+  decide it; the answer's run does.
+- An answer that names no date (for example "the second one") is not matched by ingestion; it
+  stays unresolved for the operator (`hermes olo resolve commitment`).
 - The reply may not mention other dates than the new slot's (`_reply_disagrees`).
 - No Business Vault: business facts beyond scheduling rules are empty.
-- The live harness approximates the Hermes turn (the run's prompt, tools and dispatch; the
-  persona file only with `--persona`; not Hermes' own loop or system prompt).
+- Without `--hermes` the live harness approximates the Hermes turn (the run's prompt, tools and
+  dispatch; the persona file only with `--persona`). With it, the turn is Hermes's own, in
+  process (`AIAgent`, as `hermes chat -q` builds it), not the trigger's subprocess.
 
 ## Cutover readiness (stage E)
 

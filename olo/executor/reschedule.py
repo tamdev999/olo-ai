@@ -15,7 +15,8 @@ sent by the executor itself (``advance``) only once:
 
 Until then it waits; a move that was not made, a ledger that shows anything else, or an
 approval older than ``CONFIRM_WINDOW`` refuses it for good.  A send whose outcome is lost is
-never repeated (``olo.executor.gmail_send``).  Neither half is ever approved alone.
+never repeated (``olo.executor.gmail_send``).  Neither half is ever approved alone.  (A
+``gmail.send_reply`` request with no ``after`` follows no move: ``olo.executor.replies``.)
 
 Every function takes the ``Executor`` and runs on its loop, inside its transaction.
 """
@@ -61,9 +62,10 @@ _UNREAD = "Calendar could not be read: the read failed"
 
 
 #: What the business agent asks of a reschedule (``Executor`` dispatches them here); the
-#: last four are the context-first agent's (``olo.executor.agent_slots``).
+#: last five are the context-first agent's (``olo.executor.agent_slots``).
 REQUESTS = (protocol.ProposeReschedule, protocol.RescheduleSlot, protocol.BusinessRules,
-            protocol.FindSlots, protocol.ProposeRescheduleTo, protocol.ProposeReplyNoted)
+            protocol.FindSlots, protocol.ProposeRescheduleTo, protocol.ProposeReplyNoted,
+            protocol.ProposeClarifyNoted)
 
 
 def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
@@ -319,7 +321,7 @@ def approve(
 ) -> Optional[Reply]:
     """One decision for a move and its confirming reply, or None when *row* is neither."""
     rid, action = row["request_id"], json.loads(row["action_json"])
-    if action.get("operation") == protocol.SEND_OPERATION:
+    if action.get("operation") == protocol.SEND_OPERATION and action.get("after"):
         return ex._refuse(
             rid,
             peer_uid,
@@ -401,7 +403,7 @@ def approve(
 def after_move(ex: Executor, action: dict[str, Any]) -> bool:
     """Whether *action* is a confirming reply whose move has been made: the ledger must then
     show that change, not stand as it did at the proposal."""
-    if action.get("operation") != protocol.SEND_OPERATION:
+    if action.get("operation") != protocol.SEND_OPERATION or not action.get("after"):
         return False
     move = store.get(ex.db, action["after"])
     return move is not None and move["state"] == "executed"
@@ -411,6 +413,8 @@ def _waits(ex: Executor, row: sqlite3.Row) -> str:
     """Why the confirming reply *row* is not sent yet, though it may be later; "" when it is
     ready, or can never be."""
     action = json.loads(row["action_json"])
+    if not action.get("after"):  # a reply that follows no move: ready once approved
+        return ""
     move = store.get(ex.db, action["after"])
     if move is not None and move["state"] in _MOVING:
         return f"its move {action['after']} is {move['state']}"
@@ -483,7 +487,7 @@ def held(ex: Executor, row: sqlite3.Row, peer_uid: int) -> Optional[Reply]:
     action = json.loads(row["action_json"])
     if action.get("operation") == protocol.MOVE_OPERATION and action.get("clear"):
         return _still_allowed(ex, row, action, peer_uid)
-    if action.get("operation") != protocol.SEND_OPERATION:
+    if action.get("operation") != protocol.SEND_OPERATION or not action.get("after"):
         return None
     waits = _waits(ex, row)
     if waits:

@@ -4,14 +4,15 @@ clarification, and a customer with more than one appointment.
 - The operator approves exact bytes: the move, and the reply with Olo's dates written in, shown
   verbatim; beside them, not approved, the customer's email as the ledger holds it, the
   agent's basis and rationale and the critic's verdict.  What is sent is what was shown.
-- A clarification is the executor's request (its approved body and the note beside it); the run
-  store only indexes it.  The customer's answer starts a run that sees the slots offered, finds
+- A clarification is the executor's request (its approved body and the note beside it), sent by
+  Olo once approved: the customer gets exactly the bytes shown, once.  The run store only
+  indexes it.  The customer's answer starts a run that sees the slots offered, finds
   them again (offered is never held) and proposes through the same checks.  An offer the
   operator never sent, an expired one, or one for an appointment that changed since, is not
   shown; a slot taken since is not listed and the old run's handle is refused.
-- A request naming no appointment, from a customer with two, is never recorded on either: it
-  waits for a person, the context-first agent never starts.  A run on one of two appointments
-  can name both by handle (Olo writes their dates) and moves only its own.
+- A request naming no appointment, from a customer with two, is never recorded on either
+  (test_context_first_which: the agent may ask which).  A run on one of two appointments can
+  name both by handle (Olo writes their dates) and moves only its own.
 
 The model's choices are scripted (tests/olo/test_context_first_tools.Agent); the ledger,
 executor, Calendar writer and sender are real, against the fakes.
@@ -71,10 +72,11 @@ def _clarify(a: Agent) -> str:
     return out["request_id"]
 
 
-def _drafted(world, rid: str) -> None:
-    """The operator approves the clarification and Olo puts its draft in the mailbox."""
+def _sent_by_olo(world, rid: str) -> None:
+    """The operator approves the clarification and Olo sends it, as the confirmation of a move
+    is sent: the approved bytes, once, in the customer's thread."""
     store.enroll(world.ex.db, BIZ, "mail", PASS, uid=OPERATOR,
-                 reach=frozenset({"gmail.draft"}))
+                 reach=frozenset({"gmail.send"}))
     row = store.get(world.ex.db, rid)
     reply = json.loads(row["action_json"])["reply"]  # the customer's email is in the mailbox
     world.gmail.add_thread(reply["thread_id"], SUBJECT, reply["in_reply_to"])
@@ -159,11 +161,16 @@ def test_a_clarification_shows_its_offers_and_its_dates_written_by_olo(world, tm
     assert f"  | Would {WED_3} or {THU_3} suit you? Best, the team" in shown
     assert f"Offer 1         {WED_3}" in shown and f"Offer 2         {THU_3}" in shown
     assert "Second reading  DID NOT RUN" in shown  # no critic configured here: said so
-    _drafted(world, rid)
-    [draft] = world.gmail.drafts.values()
-    message = email.message_from_bytes(draft.raw, policy=email.policy.default)
+    action = json.loads(store.get(world.ex.db, rid)["action_json"])
+    assert operator.REPLY_BANNER in shown and f"To          {action['recipient']}" in shown
+    assert f"Thread      Gmail thread {action['reply']['thread_id']}" in shown
+    _sent_by_olo(world, rid)
+    [sent] = _sent(world)
+    assert not world.gmail.drafts  # sent by Olo, not left as a draft to edit
+    message = email.message_from_bytes(sent.raw, policy=email.policy.default)
     assert message.get_body(("plain",)).get_content().rstrip("\r\n") == (
         f"Would {WED_3} or {THU_3} suit you? Best, the team")
+    assert world.execute(rid)["duplicate"] and len(_sent(world)) == 1  # once
 
 
 # ── the customer answers a clarification ────────────────────────────────────
@@ -172,7 +179,7 @@ def test_a_clarification_shows_its_offers_and_its_dates_written_by_olo(world, tm
 def test_the_answer_to_a_clarification_reaches_the_agent_with_the_offers(world,
                                                                         tmp_path) -> None:
     rid = _clarify(Agent(world, tmp_path))
-    _drafted(world, rid)
+    _sent_by_olo(world, rid)
     _answers(world, "yes, Thursday please.")
     rig = Rig(world, tmp_path / "trigger.db")
     rig.agent = lambda r, item: _stream(_looked(item))
@@ -194,7 +201,7 @@ def test_an_offered_slot_taken_since_is_not_listed_and_its_old_handle_is_refused
     a = Agent(world, tmp_path)
     rid = _clarify(a)
     old = a.slot(THU_3)  # run 1's handle
-    _drafted(world, rid)
+    _sent_by_olo(world, rid)
     _busy(world, "taken", "17T15:00", "17T16:00")
     _answers(world, "yes, Thursday please.")
     b = Agent(world, tmp_path)
@@ -210,7 +217,7 @@ def test_an_offered_slot_taken_since_is_not_listed_and_its_old_handle_is_refused
 def test_an_offer_that_cannot_stand_is_not_shown_as_one(world, tmp_path, what) -> None:
     rid = _clarify(Agent(world, tmp_path))
     if what != "never_sent":  # left awaiting the operator: it never reached the customer
-        _drafted(world, rid)
+        _sent_by_olo(world, rid)
     # The fixture's emails all carry one sent time, so time passing and a change made in
     # between are written as the offer's own record: made 16 days ago, or when the
     # appointment was at an earlier confirmed version.
@@ -230,7 +237,7 @@ def test_an_offer_that_cannot_stand_is_not_shown_as_one(world, tmp_path, what) -
 
 def test_an_unrelated_answer_cannot_be_cited_as_a_choice(world, tmp_path) -> None:
     rid = _clarify(Agent(world, tmp_path))
-    _drafted(world, rid)
+    _sent_by_olo(world, rid)
     _answers(world, "thanks! Is there parking near you?")
     b = Agent(world, tmp_path)
     b(tools.CONTEXT)
@@ -251,8 +258,11 @@ def _second_appointment(world) -> None:
     world.cal.run()
 
 
-def test_a_request_naming_neither_of_two_appointments_waits_for_a_person(world,
-                                                                         tmp_path) -> None:
+def test_a_request_naming_neither_of_two_appointments_waits_for_a_person_without_the_flag(
+    world, tmp_path
+) -> None:
+    """The deployed path: recorded on neither, it waits for a person and no agent starts.
+    (With the context-first agent it may ask which one: test_context_first_which.)"""
     _second_appointment(world)
     words = "something came up, can we move my appointment?"
     row = world.biz.receive("18c0ffee0000c001", f"Hi, {words} Thanks, Joe",
@@ -261,7 +271,7 @@ def test_a_request_naming_neither_of_two_appointments_waits_for_a_person(world,
     rig = Rig(world, tmp_path / "trigger.db")
     rig.agent = lambda r, item: _stream(_looked(item))
     key = "unrecorded:gmail:18c0ffee0000c001"
-    assert rig.run(context_first=True).outcomes[key] == "review"
+    assert rig.run().outcomes[key] == "review"
     assert all("18c0ffee0000c001" not in p for p in rig.prompts)
 
 

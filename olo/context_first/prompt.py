@@ -40,8 +40,9 @@ When to act and when to ask:
   customer, ask: a reply offering one to three real slots (offers), so they can answer in a word.
 - If no listed slot fits what they asked for, say so in a reply offering the nearest real slots.
 - If they have more than one appointment and their email could mean either, ask which one,
-  naming each as its handle in braces ({{appt_h1}}, {{appt_h2}}). You can move only the
-  appointment their request is about; if they mean another one, ask or hand off.
+  naming each as its handle in braces ({{appt_h1}}, {{appt_h2}}), and ask them to answer with
+  its date. You can move only the appointment their request is about; if they mean another
+  one, ask or hand off.
 - If they are answering slots offered to them before, find those days again: an offered slot
   is not held, and may be taken since.
 - If they ask for something you cannot propose (a cancellation, a refund, a complaint, an
@@ -61,6 +62,19 @@ Writing the reply:
 In the proposal's basis, cite the customer's exact words for each thing you took from their
 email (copy them verbatim), the rule keys you relied on, and any memory by its handle. If a
 submission is rejected, the answer says why: fix exactly that and submit again."""
+
+
+#: The first paragraph of a run for an email the ledger recorded on none of the customer's
+#: appointments (olo.clarify_action): the agent may only ask which one, or hand off.
+UNBOUND = (
+    "A customer of {business} has emailed asking to change an appointment without saying which"
+    " one, and they have more than one coming up, so Olo has recorded their email on none of"
+    " them. In this run you cannot look for slots or move anything. Either propose a short"
+    " reply asking which appointment they mean, naming each one olo_context lists as its handle"
+    " in braces ({{appt_h1}}, {{appt_h2}}: Olo writes the dates) and asking them to answer with"
+    " its date; or, if their email asks for something else, hand off to the operator. Nothing"
+    " is sent until the operator approves."
+)
 
 
 def build(run: runs.Run, *, now: datetime, zone: Optional[tzinfo], zone_name: str,
@@ -89,6 +103,8 @@ def build(run: runs.Run, *, now: datetime, zone: Optional[tzinfo], zone_name: st
         "",
         when,
     ]
+    if not run.commitment_id:
+        lines[0:1] = [UNBOUND.format(business=business or "the business")]
     if table:
         lines += ["", "Day table (read weekdays and dates from it; never compute them):",
                   *("  " + line for line in table)]
@@ -119,6 +135,16 @@ def _email(ledger: sqlite3.Connection, contact_id: str, commitment_id: str) -> d
     return message
 
 
+def _unrecorded(ledger: sqlite3.Connection, contact_id: str, doc: str) -> dict[str, Any]:
+    """The customer's email recorded on none of their appointments, or RuntimeError."""
+    from olo.clarify_action import unrecorded_message
+
+    message = unrecorded_message(ledger, contact_id, doc)
+    if not message or not message.get("text"):
+        raise RuntimeError("the customer's email cannot be read: an operator answers it")
+    return message
+
+
 def start(ledger: sqlite3.Connection, *, contact_id: str, commitment_id: str,
           source_doc_id: str, now: Optional[datetime] = None,
           executor: Optional[Callable[[sqlite3.Connection, dict[str, Any]], dict]] = None,
@@ -128,7 +154,8 @@ def start(ledger: sqlite3.Connection, *, contact_id: str, commitment_id: str,
     from olo.draft_action import business_id
 
     now = now or datetime.now(UTC)
-    message = _email(ledger, contact_id, commitment_id)
+    message = (_email(ledger, contact_id, commitment_id) if commitment_id
+               else _unrecorded(ledger, contact_id, source_doc_id))
     try:
         rules = (executor or _call)(ledger, {"op": "business_rules"})["rules"]
         zone_name = rules["time_zone"]

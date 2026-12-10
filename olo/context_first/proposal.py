@@ -19,9 +19,12 @@ operator.  There is no intent label, date expression, preference or confidence f
 customer meant lives in their words, the quotes, and the agent's choice.
 
 Shapes (``SHAPES``): a move with its confirming reply (one approval, ``propose_reschedule_to``),
-a reply alone (a clarification offering real slots, or an answer: a draft for the operator,
-``propose_reply_noted``), or a handoff to the operator (nothing proposed).  The operator sees
-the agent's note beside either (``olo.executor.agent_slots.reading``).
+a reply alone (a clarification offering real slots, or an answer, ``propose_reply_noted``), or
+a handoff to the operator (nothing proposed).  A reply is sent by Olo once approved, exactly as
+shown.  In a run for an email the ledger recorded on no appointment (its customer has several
+and named none), the only reply is one asking which, naming two or more of their appointments
+by handle (``propose_clarify_noted``, olo.clarify_action); nothing moves.  The operator sees
+the agent's note beside each (``olo.executor.agent_slots.reading``).
 
 A rejected submission comes back to the agent as facts to act on, within ``MAX_REJECTIONS``;
 the critic's grounded objection comes back once (``MAX_OBJECTIONS``), then goes to the
@@ -31,6 +34,7 @@ operator with the proposal.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,6 +73,7 @@ _FIELD = {"message": "quote", "config": "key", "memory": "memory"}
 _SOURCES = tuple(_FIELD)
 _MAX_BASIS = 12
 _MAX_OFFERS = 3
+_APPOINTMENT = re.compile(r"\{\{\s*(appt_h\d+)\s*\}\}")
 
 
 class Rejected(Exception):
@@ -196,6 +201,7 @@ class Checked:
     outcome: str
     note: dict[str, Any]
     version: Optional[int] = None  # the appointment's ledger version the proposal was made at
+    asked: tuple[str, ...] = ()  # the appointments a run on no appointment asks about
 
 
 def _slot(store: sqlite3.Connection, run: runs.Run, handle: Any, problems: list[str],
@@ -298,12 +304,55 @@ def _offers(store: sqlite3.Connection, run: runs.Run, reply: Action, move: Optio
     return offered
 
 
+def _asked(store: sqlite3.Connection, run: runs.Run, env: Envelope, body: str,
+           problems: list[str]) -> tuple[str, ...]:
+    """The appointments a reply in a run on no appointment names (``{{appt_hN}}``): it may
+    only ask which one the customer means, naming two or more of those olo_context listed."""
+    if run.commitment_id:
+        return ()
+    if env.action("calendar.move_event") is not None:
+        problems.append("this run cannot move anything: the customer's email is recorded on"
+                        " none of their appointments; ask which one they mean, or hand off")
+        return ()
+    asked = []
+    for handle in dict.fromkeys(_APPOINTMENT.findall(body)):
+        ref = runs.resolve(store, run.run_id, handle, "appointment")
+        if ref is not None:
+            asked.append(ref["commitment_id"])
+    if len(asked) < 2:
+        problems.append("ask which appointment they mean: name two or more of the"
+                        " appointments olo_context listed, each as its handle in braces"
+                        " ({{appt_h1}}, {{appt_h2}})")
+    return tuple(asked)
+
+
+def _moved(store: sqlite3.Connection, run: runs.Run, move: Optional[Action],
+           state: Optional[dict[str, Any]], body: str, values: dict[str, str], current: str,
+           problems: list[str]) -> tuple[str, str]:
+    """(new start, outcome) of the proposal's move, if any; its slot's label becomes
+    ``{{new_time}}``, which the confirming reply must name."""
+    from olo.executor.protocol import instant
+
+    if move is None:
+        return "", ""
+    start = outcome = ""
+    slot = _slot(store, run, move.args["slot"], problems, "slot")
+    if slot is not None and state is not None:
+        if instant(slot["start"]) == instant(state.get("scheduled_start")):
+            problems.append("that slot is where the appointment already is: a move there"
+                            " changes nothing")
+        start = slot["start"]
+        values["new_time"] = slot["label"]
+        outcome = f"move the appointment from {current} to {slot['label']}"
+    if "{{new_time}}" not in body.replace(" ", ""):
+        problems.append("the confirming reply must name the new slot as {{new_time}}")
+    return start, outcome
+
+
 def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
           run: runs.Run, env: Envelope, zone: Any) -> Checked:
     """What code checks of *env*, without reading what the customer meant; Rejected names
     every problem found."""
-    from olo.executor.protocol import instant
-
     problems: list[str] = []
     note = {"basis": [{"claim": b.claim, "source": b.source, _FIELD[b.source]: b.ref}
                       for b in env.basis], "rationale": env.rationale}
@@ -324,20 +373,12 @@ def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
     current, old_date = _labels(state or {}, zone)
     values = _appointments(ledger, store, run, zone) | (
         {"old_date": old_date} if old_date else {})
-    start, outcome = "", ""
     move = env.action("calendar.move_event")
-    if move is not None:
-        slot = _slot(store, run, move.args["slot"], problems, "slot")
-        if slot is not None and state is not None:
-            if instant(slot["start"]) == instant(state.get("scheduled_start")):
-                problems.append("that slot is where the appointment already is: a move there"
-                                " changes nothing")
-            start = slot["start"]
-            values["new_time"] = slot["label"]
-            outcome = f"move the appointment from {current} to {slot['label']}"
-        if "{{new_time}}" not in body.replace(" ", ""):
-            problems.append("the confirming reply must name the new slot as {{new_time}}")
+    start, outcome = _moved(store, run, move, state, body, values, current, problems)
     offered = _offers(store, run, reply, move, values, problems)
+    asked = _asked(store, run, env, body, problems)
+    if asked and offered:
+        problems.append("a reply asking which appointment offers no slots")
     try:
         filled = render.fill(body, values)
     except render.Unfilled as exc:
@@ -354,8 +395,11 @@ def check(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
     if offered:
         note["offers"] = [o["label"] for o in offered]
         note["offered"] = [{"start": o["start"], "end": o["end"]} for o in offered]
+    if asked:
+        note["asked"] = [values[h] for h in dict.fromkeys(_APPOINTMENT.findall(body))
+                         if h in values]
     return Checked(env.shape, run.commitment_id, start, subject, filled, tuple(offered),
-                   current, outcome, note, (state or {}).get("version"))
+                   current, outcome, note, (state or {}).get("version"), asked)
 
 
 # ── submitting ────────────────────────────────────────────────────────────────
@@ -451,6 +495,12 @@ def submit(deps: Deps, raw: Mapping[str, Any]) -> dict[str, Any]:
                     "op": "propose_reschedule_to", "commitment_id": checked.commitment_id,
                     "start": checked.start, "subject": checked.subject, "body": checked.body,
                     "note": json.dumps(note)[:8000]})
+            elif checked.asked:
+                out = deps.executor(ledger, {
+                    "op": "propose_clarify_noted", "contact_id": run.contact_id,
+                    "source_doc_id": run.source_doc_id, "appointments": list(checked.asked),
+                    "subject": checked.subject, "body": checked.body,
+                    "note": json.dumps(note)[:8000]})
             else:
                 out = deps.executor(ledger, {
                     "op": "propose_reply_noted", "commitment_id": checked.commitment_id,
@@ -459,7 +509,7 @@ def submit(deps: Deps, raw: Mapping[str, Any]) -> dict[str, Any]:
         except ActionRefused as exc:
             return _rejected(store, run, raw, [str(exc)], now)
         rid = str(out["request_id"])
-        if checked.offers:
+        if checked.offers or checked.asked:
             runs.index_offer(store, run, rid, checked.version, now)
         runs.record_submission(store, run.run_id, raw, {"accepted": True,
                                "critic": verdict.as_dict()}, rid, now)

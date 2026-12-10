@@ -733,19 +733,16 @@ def _find_matches(
     ), EVIDENCE_NONE
 
 
-def _sole_appointment(
-    conn: sqlite3.Connection, event: LedgerEvent,
-) -> tuple[list[str], Optional[str], str]:
-    """A change request naming no appointment matches the customer's only eligible upcoming
-    one (authorised 2026-12-08, M4 Resolution Hardening).  Eligible: of every type (so an
-    upcoming delivery makes an appointment request ambiguous), scheduled, not a
-    recurring series nor one of its occurrences, starting after the request was sent, with no
-    commitment of theirs awaiting an operator.  None, or more than one: unresolved, never a
-    guess.  The customer is the verified sender: an ambiguous identity never reaches here."""
-    sent = utc_instant(event.occurred_at)
+def eligible_appointments(
+    conn: sqlite3.Connection, contact_id: str, occurred_at: Optional[str],
+) -> list[tuple[str, str]]:
+    """``(commitment id, event type)`` of each of the customer's appointments a request sent at
+    *occurred_at* could be about (``_sole_appointment``): scheduled, neither a recurring series
+    nor one of its occurrences, starting after the request was sent."""
+    sent = utc_instant(occurred_at)
     eligible = []
-    for (cid,) in conn.execute("SELECT id FROM commitments WHERE contact_id=?",
-                               (event.contact_id,)).fetchall():
+    for (cid,) in conn.execute("SELECT id FROM commitments WHERE contact_id=? ORDER BY id",
+                               (contact_id,)).fetchall():
         state = get_current_state(conn, cid)
         if state is None or state["status"] != STATUS_SCHEDULED or conn.execute(
                 "SELECT 1 FROM commitment_aliases WHERE commitment_id=?"
@@ -756,6 +753,19 @@ def _sole_appointment(
                     else bool(sent) and str(state["scheduled_date"]) > sent.date().isoformat())
         if upcoming:
             eligible.append((cid, state["event_type"]))
+    return eligible
+
+
+def _sole_appointment(
+    conn: sqlite3.Connection, event: LedgerEvent,
+) -> tuple[list[str], Optional[str], str]:
+    """A change request naming no appointment matches the customer's only eligible upcoming
+    one (authorised 2026-12-08, M4 Resolution Hardening).  Eligible: of every type (so an
+    upcoming delivery makes an appointment request ambiguous), scheduled, not a
+    recurring series nor one of its occurrences, starting after the request was sent, with no
+    commitment of theirs awaiting an operator.  None, or more than one: unresolved, never a
+    guess.  The customer is the verified sender: an ambiguous identity never reaches here."""
+    eligible = eligible_appointments(conn, event.contact_id, event.occurred_at)
     waiting = conn.execute(
         "SELECT COUNT(*) FROM unresolved_matches WHERE contact_id=? AND resolved_at IS NULL"
         " AND json_extract(event_json, '$.action')='commit'", (event.contact_id,)).fetchone()[0]

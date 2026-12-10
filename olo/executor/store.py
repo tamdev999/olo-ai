@@ -120,6 +120,12 @@ CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
 """
 
 
+#: What a request is about, in SQL: its commitment, or for a clarification asking which
+#: appointment (``olo.clarify_action``) the email it answers (``ledger_view.subject``).
+SUBJECT = ("coalesce(json_extract(action_json, '$.commitment_id'),"
+           " json_extract(action_json, '$.email'))")
+
+
 def now_utc() -> datetime:
     return datetime.now(UTC)
 

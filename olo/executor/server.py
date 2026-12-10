@@ -47,15 +47,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from olo.draft_action import (
-    DraftRefused,
-    customer_email,
-    draft_proposal,
-    ledger_basis,
-    ledger_context,
-    reply_drift,
-)
-from olo.executor import agent_slots, protocol, reschedule, store
+from olo.draft_action import DraftRefused, draft_proposal
+from olo.executor import agent_slots, ledger_view, protocol, reschedule, store
 from olo.executor.config import (
     Config,
     LedgerUnavailable,
@@ -176,65 +169,10 @@ class Executor:
         return self._writer_for(json.loads(row["action_json"])) if row else None
 
     def _drift(self, action: dict[str, Any]) -> Optional[str]:
-        """Why the ledger no longer supports *action* (read now), or None when it does: the
-        commitment's fingerprint must be the one proposed, and, for a draft, the recipient
-        still the customer's one verified address.  (A move's event and its slot are in the
-        fingerprint: any new revision of the event changes it.)"""
-
-        after = reschedule.after_move(self, action)
-
-        def check(conn: sqlite3.Connection) -> Optional[str]:
-            try:
-                if after:
-                    from olo.calendar_action import move_confirmed
-
-                    why = move_confirmed(conn, action)
-                    if why:
-                        return f" ({why})"
-                elif ledger_basis(conn, action["commitment_id"]) != action["basis"]:
-                    return ""
-                if action.get("operation") == protocol.MOVE_OPERATION:
-                    return None
-                if customer_email(conn, action["contact_id"]) != action["recipient"]:
-                    return " (the customer's verified address changed)"
-                moved = reply_drift(conn, action, mailbox=self.cfg.mailbox)
-                if moved:
-                    return f" ({moved})"
-            except DraftRefused as exc:
-                return f" ({exc})"
-            return None
-
-        return self._read(check)
+        return ledger_view.drift(self, action)
 
     def _context(self, action: dict[str, Any]) -> dict[str, Any]:
-        """What the operator is shown about the action's commitment, read from the ledger now
-        (``context`` None: the commitment is gone, or ``ledger_error`` says why it was not read)."""
-
-        move = action.get("operation") == protocol.MOVE_OPERATION
-
-        def context(conn: sqlite3.Connection) -> tuple[Optional[dict[str, Any]], str]:
-            try:
-                ctx = ledger_context(conn, action["commitment_id"])
-            except DraftRefused:
-                return None, ""
-            if move:
-                return ctx, ""
-            return ctx, reply_drift(conn, action, mailbox=self.cfg.mailbox) or ""
-
-        try:
-            ctx, moved = self._read(context)
-        except LedgerUnavailable as exc:
-            return {"context": None, "ledger_current": False, "ledger_error": str(exc)}
-        # Current only when every check an approval makes holds now, the customer's email
-        # the reply answers included (audit B10).
-        return {
-            "context": ctx,
-            "source_drift": moved,
-            "ledger_current": ctx is not None
-            and ctx["basis"] == action["basis"]
-            and (move or ctx["recipient"] == action["recipient"])
-            and not moved,
-        }
+        return ledger_view.context(self, action)
 
     # ── one request ──────────────────────────────────────────────────────
     def handle(self, frame: bytes, peer_uid: int, role: str) -> Reply:
@@ -532,7 +470,7 @@ class Executor:
         commitment (and a replaced move takes its confirming reply with it)."""
         same = (
             "SELECT request_id, action_json FROM requests WHERE state='proposed'"
-            " AND json_extract(action_json, '$.commitment_id')=?"
+            f" AND {store.SUBJECT}=?"
             " AND coalesce(json_extract(action_json, '$.operation'), ?)=?"
         )
         replaces = any(
@@ -623,7 +561,8 @@ class Executor:
         )
         store.event(self.db, "proposed", request_id=request_id, peer_uid=peer_uid)
         replaced = [r["request_id"] for r in earlier]
-        linked = [json.loads(r["action_json"]).get("confirmation") for r in earlier]
+        linked = [json.loads(r["action_json"]).get("confirmation") or json.loads(
+            r["action_json"]).get("after") for r in earlier]
         for old in replaced + [c for c in linked if c]:
             if store.set_state(
                 self.db,
@@ -1262,11 +1201,11 @@ class Executor:
         other."""
         out = []
         for r in self.db.execute(
-            "SELECT * FROM requests WHERE json_extract(action_json, '$.commitment_id')=?"
+            f"SELECT * FROM requests WHERE {store.SUBJECT}=?"
             " AND coalesce(json_extract(action_json, '$.operation'), ?)=?"
             " AND request_id != ? ORDER BY created_at",
             (
-                action["commitment_id"],
+                ledger_view.subject(action),
                 protocol.OPERATION,
                 action.get("operation", protocol.OPERATION),
                 request_id,

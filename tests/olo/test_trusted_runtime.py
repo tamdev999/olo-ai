@@ -421,6 +421,26 @@ def test_the_installer_refuses_a_source_anyone_but_root_can_change(box: Box) -> 
         )
 
 
+def test_only_an_evaluation_install_carries_the_harness_and_nothing_else_is_added(
+    box: Box,
+) -> None:
+    """A business's install is the runtime alone; an evaluation install may add the harness
+    and its fixtures (scripts, tests) and nothing else of the checkout."""
+    from olo.executor import install
+
+    app = box.install / "app"
+    assert not (app / "scripts").exists() and not (app / "tests").exists()
+    with pytest.raises(ValueError, match="may be included"):
+        install.install_app(
+            box.base / "with-docs",
+            python=box.python,
+            source=box.base / "staged",
+            site_dirs=box.site_dirs,
+            include=("docs",),
+        )
+    assert not (box.base / "with-docs").exists()
+
+
 def test_the_installer_refuses_an_interpreter_anyone_but_root_can_change(
     box: Box,
 ) -> None:

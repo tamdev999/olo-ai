@@ -6,8 +6,8 @@ Three requests from the business socket, none of which reads a customer's words:
 - ``FindSlots``: every slot, over the days the agent names, that the rules allow and Calendar
   shows free now (the business's buffers kept), the appointment keeping its length and its
   current slot excluded.  Read-only.
-- ``ProposeReplyNoted``: a draft reply (a clarification offering slots, or an answer that moves
-  nothing), recorded as ``Propose`` records one, with the agent's note.
+- ``ProposeReplyNoted`` and ``ProposeClarifyNoted``: a reply that moves nothing, which Olo
+  sends once approved (``olo.executor.replies``), with the agent's note.
 - ``ProposeRescheduleTo``: the move to one of those slots and the reply confirming it, recorded
   as the pair ``reschedule.propose`` records, for one operator decision.  The slot is checked
   again here (the rules, Calendar, no move that changes nothing) and once more before the move
@@ -32,7 +32,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from olo.draft_action import DraftRefused
-from olo.executor import protocol, store
+from olo.executor import protocol, replies, store
 from olo.executor.reschedule import (
     _UNREAD,
     Reply,
@@ -53,7 +53,7 @@ MAX_SLOTS = 120
 BASIS = "agent_basis"
 
 REQUESTS = (protocol.BusinessRules, protocol.FindSlots, protocol.ProposeRescheduleTo,
-            protocol.ProposeReplyNoted)
+            *replies.REQUESTS)
 
 
 def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
@@ -61,7 +61,8 @@ def handlers(ex: Executor) -> dict[type, Callable[[Any, int], Any]]:
         protocol.BusinessRules: functools.partial(rules, ex),
         protocol.FindSlots: functools.partial(find, ex),
         protocol.ProposeRescheduleTo: functools.partial(propose_to, ex),
-        protocol.ProposeReplyNoted: functools.partial(propose_reply, ex),
+        protocol.ProposeReplyNoted: functools.partial(replies.propose_reply, ex),
+        protocol.ProposeClarifyNoted: functools.partial(replies.propose_clarify, ex),
     }
 
 
@@ -137,9 +138,9 @@ def _listed(ex: Executor, search: dict[str, Any], peer_uid: int, busy: Any) -> R
 _PART = 480
 
 
-def _note(ex: Executor, request_id: str, note: str) -> None:
+def note(ex: Executor, request_id: str, text: str) -> None:
     """The agent's note on the proposal, in numbered events the operator reads in order."""
-    parts = [note[i:i + _PART] for i in range(0, len(note), _PART)]
+    parts = [text[i:i + _PART] for i in range(0, len(text), _PART)]
     for n, part in enumerate(parts, 1):
         store.event(ex.db, BASIS, request_id=request_id, detail=f"[{n}/{len(parts)}] {part}")
 
@@ -163,21 +164,19 @@ def reading(ex: Executor, action: dict[str, Any], history: list[dict[str, Any]]
         note = json.loads(text)
     except ValueError:
         note = None
+    def message(conn: Any) -> Any:
+        if "email" in action:  # a clarification: the email recorded on no appointment
+            from olo.clarify_action import unrecorded_message
+
+            return unrecorded_message(conn, action["contact_id"], action["email"])
+        return request_message(conn, action["commitment_id"])
+
     try:
-        email = ex._read(lambda conn: request_message(conn, action["commitment_id"]))
+        email = ex._read(message)
     except LedgerUnavailable:
         email = None
     return {"agent": {"note": note if isinstance(note, dict) else {"unreadable": text[:2000]},
                       "customer_email": email}}
-
-
-def propose_reply(ex: Executor, req: protocol.ProposeReplyNoted, peer_uid: int) -> Reply:
-    """The draft reply, recorded as ``Propose`` records it, and the agent's note on it."""
-    out = ex._propose(protocol.Propose(req.business_id, req.commitment_id, req.subject,
-                                       req.body), peer_uid)
-    if out.get("ok"):
-        _note(ex, out["request_id"], req.note)
-    return out
 
 
 def propose_to(ex: Executor, req: protocol.ProposeRescheduleTo,
@@ -216,7 +215,7 @@ def propose_to(ex: Executor, req: protocol.ProposeRescheduleTo,
             peer_uid)
         if not out["ok"]:
             return out
-        _note(ex, out["request_id"], req.note)
+        note(ex, out["request_id"], req.note)
         # Calendar was just read over the slot's day to check it: it is free.
         return _availability(ex, out["request_id"], out, "free")
 

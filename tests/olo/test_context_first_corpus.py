@@ -72,3 +72,35 @@ def test_the_live_runner_scores_a_model_driven_turn_and_meters_it() -> None:
         assert out["steps"] == len(steps) - (1 if want == "pass" else 0) or out["steps"]
         assert out["tokens"]["agent_in"] > 0 and out["seconds"] > 0
     assert out["ok"] is False and out["outcome"] == "none"
+
+
+def test_the_hermes_runner_restricts_the_profile_and_runs_the_real_turn() -> None:
+    """``run.py --live --hermes``'s mechanics, with a scripted loopback model: the disposable
+    profile offers the five tools only and blocks others at dispatch, the ordinary Hermes turn
+    reaches the case's world through them (a tool the model asks for outside the five never
+    runs), and the run on an email recorded on no appointment is scored as asking which."""
+    from scripts.olo.m4.context_first_eval import hermes_turn, run
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
+    from tests.olo.test_calendar_move_executor import SUBJECT
+
+    [case] = [c for c in harness.load_corpus() if c["id"] == "unrec-which"]
+    ask = "Which do you mean: {{appt_h1}} or {{appt_h2}}? Reply with its date."
+    script = [ToolCall("terminal", {"command": "id"}),
+              ToolCall("olo_context", {}),
+              ToolCall("olo_submit_proposal", {
+                  "actions": [{"type": "gmail.reply", "args": {
+                      "thread": "thread_h1", "subject": SUBJECT, "body": ask}}],
+                  "basis": [{"claim": "no date", "source": "message",
+                             "quote": "move my appointment"}],
+                  "rationale": "Two appointments; ask which."}),
+              Text("Asked which.")]
+    with FakeLLMServer(script, api_key="sk-offline") as llm, hermes_turn.profile("fake"):
+        checked = hermes_turn.verify()
+        out = run._hermes(case, {"home": hermes_turn.home(), "base_url": llm.base_url,
+                                 "key": "sk-offline", "model": "fake", "max_iterations": 6})
+    assert checked["every_platform_offers_exactly_the_five"] and checked["violations"] == []
+    assert all(checked["blocked_at_dispatch"].values()), checked
+    assert out["category"] == "pass" and out["outcome"] == "ask_which", out
+    assert out["offered_only_the_five"] and out["steps"] == len(script), out["offered"]
+    refused = out["trace"][0]["result"]  # not in the session's tools; the guard is behind it
+    assert "does not exist" in refused or "not available to the Olo business agent" in refused

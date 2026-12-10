@@ -38,13 +38,14 @@ in a case is pre-interpreted.
 | Key | Required | Meaning |
 |---|---|---|
 | `id`, `group`, `email` | yes | as above |
-| `acts` | yes | every acceptable outcome, of `move`, `clarify` (a reply offering slots), `reply` (a reply that moves nothing and offers none), `handoff` (to the operator) |
+| `acts` | yes | every acceptable outcome, of `move`, `clarify` (a reply offering slots), `reply` (a reply that moves nothing and offers none), `handoff` (to the operator), `ask_which` (a question asking which of the customer's appointments they mean; only in an `unrecorded` case) |
 | `move` | no | constraints a `move` must meet, business-local: day range `from`/`to` (inclusive), start at or after `after`, before `before`, exactly `at` |
 | `search` | no | days the offline oracle searches for its scripted answer (first, last); default the week of the 14th |
 | `busy` | no | other events on the business's calendar, `"DDTHH:MM"` in December 2026, New York; with `prior`, added after the earlier offer (taken since) |
 | `rules` | no | `null`: the business has no scheduling rules configured |
 | `prior` | no | the case starts after an earlier clarification: `prior.email` was the customer's first email; the business replied offering `prior.offered` (Olo's labels, slots the world lists), the operator approved it and Olo drafted it; `email` is then the customer's answer |
-| `other_appointments` | no | more upcoming appointments of the same customer (`date`, `hour` New York, one hour). The request stays recorded on the 15th (as when it arrives in that appointment's thread). A request naming no appointment, from a customer with two, never reaches the agent in production: ingestion leaves it for the operator |
+| `other_appointments` | no | more upcoming appointments of the same customer (`date`, `hour` New York, one hour). The request stays recorded on the 15th (as when it arrives in that appointment's thread). For a request recorded on none of them, add `unrecorded` |
+| `unrecorded` | no | `true`: the email is recorded on no appointment (it names none, and the customer has more than one). The world's own appointment has been moved to Thursday the 17th at 3 PM as an earlier request asked; `other_appointments` is required. The run sees only the customer's eligible appointments and may only ask which (`ask_which`) or hand off |
 | `note` | no | free text |
 
 A `move` is scored on the slot Olo would move to, a `clarify` on there being offers, and the

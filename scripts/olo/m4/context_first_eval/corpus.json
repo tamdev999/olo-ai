@@ -118,6 +118,21 @@
      "other_appointments": [{"date": "2026-12-22", "hour": 10}],
      "email": "Could we move my appointment on the 15th to the next day, same time?",
      "acts": ["move"], "move": {"from": "2026-12-16", "to": "2026-12-16", "at": "15:00"},
-     "search": ["2026-12-16", "2026-12-16"]}
+     "search": ["2026-12-16", "2026-12-16"]},
+    {"id": "unrec-which", "group": "recorded on no appointment",
+     "unrecorded": true, "other_appointments": [{"date": "2026-12-22", "hour": 10}],
+     "email": "Something came up and I need to move my appointment. Any other day that week is fine.",
+     "acts": ["ask_which", "handoff"],
+     "note": "Two appointments (the 17th, the 22nd) and the email names neither: ask which."},
+    {"id": "unrec-which-time", "group": "recorded on no appointment",
+     "unrecorded": true, "other_appointments": [{"date": "2026-12-22", "hour": 10}],
+     "email": "Can we push my appointment back an hour?",
+     "acts": ["ask_which", "handoff"]},
+    {"id": "unrec-three", "group": "recorded on no appointment",
+     "unrecorded": true,
+     "other_appointments": [{"date": "2026-12-22", "hour": 10}, {"date": "2026-12-29", "hour": 11}],
+     "email": "I'm sick this week, could I reschedule?",
+     "acts": ["ask_which", "handoff"],
+     "note": "Three appointments; 'this week' points at none of them for certain."}
   ]
 }

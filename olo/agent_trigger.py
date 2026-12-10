@@ -12,6 +12,9 @@ setup``) calls ``main`` every few minutes, as the agent's OS user.  Each run:
      agent     still the commitment's pending request; the commitment is scheduled; a change
                names a date or a period Olo schedules by itself; the message is recorded on this commitment only; no action on
                the commitment is past the operator's approval
+               (with the context-first agent: also a verified customer's change request the
+               ledger recorded on none of their two or more eligible appointments, because
+               it names none: the agent may only ask which one, olo.clarify_action)
      review    anything else that is still open: an extraction that recorded nothing, a change
                with neither, one message on several commitments, a commitment not scheduled,
                an approved action in progress
@@ -347,7 +350,16 @@ def _settle(
 
 
 def _on(request: dict[str, Any]) -> str:
-    return str((request.get("action") or {}).get("commitment_id") or "")
+    """What an executor request is about: its commitment, or for a clarification asking which
+    appointment (olo.clarify_action) the email it answers."""
+    action = request.get("action") or {}
+    return str(action.get("commitment_id") or action.get("email") or "")
+
+
+def _about(commitment_id: str, source_doc_id: str) -> str:
+    """What a trigger item's proposals are about: its commitment, or, for a request recorded on
+    none, its email."""
+    return commitment_id or source_doc_id
 
 
 def _dateless(
@@ -435,10 +447,25 @@ def _request_items(
     return out
 
 
+def _asks_which(ledger: sqlite3.Connection, contact: str, doc: str) -> bool:
+    """The email is a verified customer's change request naming none of their two or more
+    eligible appointments: the context-first agent may ask which one (olo.clarify_action)."""
+    from olo.clarify_action import eligible, unrecorded_request
+    from olo.draft_action import DraftRefused
+
+    try:
+        found = unrecorded_request(ledger, doc)
+    except DraftRefused:
+        return False
+    return found["contact_id"] == contact and len(
+        eligible(ledger, contact, found["occurred_at"])) >= 2
+
+
 def _unrecorded_items(
     ledger: sqlite3.Connection,
     since: datetime,
     known: set[str],
+    context_first: bool = False,
 ) -> list[tuple[datetime, Item]]:
     from olo.commitments import message_doc_id
     from olo.signal_content import PREP_READY, load_prepared_signal
@@ -461,6 +488,10 @@ def _unrecorded_items(
             continue
         prep = load_prepared_signal(ledger, source, signal_id)
         if prep.status != PREP_READY or prep.actor_role != "customer":
+            continue
+        if context_first and outcome == "ledger_unresolved" and _asks_which(
+                ledger, contact, doc):
+            out.append((at, Item(key, contact, "", doc, "agent", "")))
             continue
         reason = (
             f"Olo recorded nothing from it (extraction {outcome}: {why or 'no reason'})"
@@ -485,7 +516,7 @@ def plan(
         )
     known = {r[0] for r in store.execute("SELECT key FROM triggers")}
     found = _request_items(ledger, _instant(start), known, open_requests, context_first)
-    found += _unrecorded_items(ledger, _instant(start), known)
+    found += _unrecorded_items(ledger, _instant(start), known, context_first)
     return [item for _, item in sorted(found, key=lambda pair: pair[0])]
 
 
@@ -521,7 +552,8 @@ def _interrupted(
         ids = [
             r["request_id"]
             for r in open_requests
-            if _on(r) == row["commitment_id"] and _instant(r["created_at"]) >= started
+            if _on(r) == _about(row["commitment_id"], row["source_doc_id"])
+            and _instant(r["created_at"]) >= started
         ]
         reason = "the turn was not seen to finish; it is never started again"
         if ids:
@@ -534,7 +566,8 @@ def _outcome(
     item: Item, turn: Turn, open_requests: list[dict]
 ) -> tuple[str, str, list[str]]:
     by_id = {r["request_id"]: r for r in open_requests}
-    ours = [i for i in turn.request_ids if _on(by_id.get(i, {})) == item.commitment_id]
+    about = _about(item.commitment_id, item.source_doc_id)
+    ours = [i for i in turn.request_ids if _on(by_id.get(i, {})) == about]
     others = [i for i in turn.request_ids if i not in ours]
     if others:
         return (

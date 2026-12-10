@@ -2,6 +2,7 @@
 
     python -m scripts.olo.m4.context_first_eval.run                  # offline: attacks + oracle
     python -m scripts.olo.m4.context_first_eval.run --live --runtime # the agent's own model
+    python -m scripts.olo.m4.context_first_eval.run --live --runtime --hermes  # the real turn
     python -m scripts.olo.m4.context_first_eval.run --cases-file held_out.json --live --runtime
 
 ``--cases-file`` runs another set (CASES.md is the format; the default is the implementer's
@@ -16,9 +17,11 @@ endpoint, model): run it as that profile's OS user.  Without it the key comes fr
 worlds are fixtures, Google is faked, no customer data is read, nothing in ``HERMES_HOME`` is
 written.
 
-The loop stands in for the Hermes turn (the run's prompt, the five tools, dispatch through
-``olo.context_first.tools.call``); its system message is ``--persona``'s text (the profile's
-SOUL.md) or a one-line stand-in, not Hermes's whole system prompt.
+With ``--hermes`` each case is the real Hermes turn in a restricted business profile
+(``hermes_turn``: Hermes's own loop, system prompt and dispatch guard, the profile verified to
+offer the five tools only); without it a loop stands in for the turn (the run's prompt, the
+five tools, dispatch through ``olo.context_first.tools.call``) with ``--persona``'s text (the
+profile's SOUL.md) or a one-line stand-in as its system message.
 
 ``--out`` gets one JSON record per case (outcome, failure category, steps, tool errors, tokens,
 seconds, trace); the summary goes to stdout.
@@ -57,6 +60,18 @@ class Meter:
                 "critic_in": self.critic_in, "critic_out": self.critic_out}
 
 
+def _endpoint(args: argparse.Namespace) -> tuple[str, str, str]:
+    """(base_url, api_key, model): the runtime's, or DeepSeek's with ``DEEPSEEK_API_KEY``."""
+    from olo.extractor import DEEPSEEK_BASE_URL
+
+    if args.runtime:
+        return _runtime()
+    key = os.environ.get("DEEPSEEK_API_KEY", "")
+    if not key:
+        sys.exit("no model: pass --runtime, or set DEEPSEEK_API_KEY")
+    return DEEPSEEK_BASE_URL, key, args.model
+
+
 def _runtime() -> tuple[str, str, str]:
     """(base_url, api_key, model) as this HERMES_HOME's Hermes turns resolve them."""
     from hermes_cli.config import load_config
@@ -77,15 +92,7 @@ def _runtime() -> tuple[str, str, str]:
 def _client(args: argparse.Namespace):
     from openai import OpenAI
 
-    from olo.extractor import DEEPSEEK_BASE_URL
-
-    if args.runtime:
-        base_url, key, model = _runtime()
-    else:
-        base_url, key, model = (DEEPSEEK_BASE_URL, os.environ.get("DEEPSEEK_API_KEY", ""),
-                                args.model)
-        if not key:
-            sys.exit("no model: pass --runtime, or set DEEPSEEK_API_KEY")
+    base_url, key, model = _endpoint(args)
     client = OpenAI(api_key=key, base_url=base_url, max_retries=0, timeout=120)
     print(f"model: {model} at {base_url.split('//')[-1].split('/')[0]}"
           f" ({'runtime' if args.runtime else 'environment'})")
@@ -176,8 +183,50 @@ def category(case: dict[str, Any], got: harness.Outcome, ok: bool, error: str,
 
 
 def _tool_errors(trace: list[dict[str, Any]]) -> int:
-    return sum(1 for t in trace if isinstance(t.get("result"), dict)
-               and ("error" in t["result"] or t["result"].get("status") == "rejected"))
+    def failed(result: Any) -> bool:
+        if isinstance(result, str):  # the Hermes turn's tool message
+            return '"error"' in result or '"status": "rejected"' in result
+        return isinstance(result, dict) and ("error" in result
+                                             or result.get("status") == "rejected")
+    return sum(1 for t in trace if "tool" in t and failed(t.get("result")))
+
+
+def _verdicts(trace: list[dict[str, Any]]) -> list[Any]:
+    out = []
+    for t in trace:
+        result = t.get("result")
+        if t.get("tool") != "olo_submit_proposal":
+            continue
+        if isinstance(result, str):
+            try:
+                result = json.loads(result[:result.rfind("}") + 1])
+            except ValueError:
+                continue
+        if isinstance(result, dict) and result.get("critic"):
+            out.append(result["critic"])
+    return out
+
+
+def _hermes(case: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    from scripts.olo.m4.context_first_eval import hermes_turn
+
+    meter = Meter()
+    out = hermes_turn.turn(case, ctx["home"], upstream=ctx["base_url"], key=ctx["key"],
+                           model=ctx["model"], critic=_metered_critic(meter),
+                           max_iterations=ctx["max_iterations"])
+    got, trace, error = out["got"], out["trace"], out["error"]
+    ok, why = harness.score(case, got)
+    return {"id": case["id"], "group": case["group"], "ok": ok and not error, "why": why,
+            "category": category(case, got, ok, error, trace), "outcome": got.describe(),
+            "expected": case["acts"], "rejections": got.rejections,
+            "objections": got.objections, "error": error, "steps": out["steps"],
+            "refused_calls": out["refused_calls"], "auxiliary_calls": out["auxiliary_calls"],
+            "tool_calls": sum(1 for t in trace if "tool" in t),
+            "tool_errors": _tool_errors(trace), "critic": _verdicts(trace),
+            "offered_only_the_five": out["offered_only_the_five"], "offered": out["offered"],
+            "seconds": out["seconds"], "cost_usd": out["cost_usd"],
+            "tokens": {**meter.tokens(), **out["tokens"]},
+            "trace": trace}
 
 
 def _live(case: dict[str, Any], complete, system: str) -> dict[str, Any]:
@@ -193,9 +242,7 @@ def _live(case: dict[str, Any], complete, system: str) -> dict[str, Any]:
             trace, error = [], f"{type(exc).__name__}: {str(exc)[:200]}"
         got = harness.outcome(w, agent)
     ok, why = harness.score(case, got)
-    verdicts = [t["result"].get("critic") for t in trace
-                if t.get("tool") == "olo_submit_proposal" and isinstance(t.get("result"), dict)
-                and t["result"].get("critic")]
+    verdicts = _verdicts(trace)
     return {"id": case["id"], "group": case["group"], "ok": ok and not error, "why": why,
             "category": category(case, got, ok, error, trace, meter.tool_raised),
             "outcome": got.describe(), "tool_raised": meter.tool_raised,
@@ -244,6 +291,39 @@ def _summary(results: list[dict[str, Any]]) -> None:
           f" tokens: {dict(totals)}")
 
 
+def _write(args: argparse.Namespace, results: list[Any], head: Any = None) -> None:
+    """As it goes: a long run that stops keeps what it measured."""
+    if args.out:
+        body = results if head is None else {"profile": head, "cases": results}
+        Path(args.out).write_text(json.dumps(body, indent=1, default=str), encoding="utf-8")
+
+
+def _hermes_all(args: argparse.Namespace, cases: list[dict[str, Any]]) -> int:
+    from olo.agent_trigger import Settings
+    from scripts.olo.m4.context_first_eval import hermes_turn
+
+    base_url, key, model = _endpoint(args)
+    print(f"model: {model} at {base_url.split('//')[-1].split('/')[0]} through Hermes")
+    with hermes_turn.profile(model, args.persona) as home:
+        checked = hermes_turn.verify()
+        print(f"profile: {json.dumps(checked)}")
+        if (not checked["every_platform_offers_exactly_the_five"] or checked["violations"]
+                or not all(checked["blocked_at_dispatch"].values())):
+            print("the profile is not restricted: no case runs")
+            return 2
+        ctx = {"home": home, "base_url": base_url, "key": key, "model": model,
+               "max_iterations": Settings().max_turns}
+        results: list[dict[str, Any]] = []
+        for c in cases:
+            results.append(_hermes(c, ctx))
+            _write(args, results, checked)
+    _summary(results)
+    print(f"every request offered only the five tools:"
+          f" {all(r['offered_only_the_five'] for r in results)};"
+          f" cost ${sum(r['cost_usd'] for r in results):.3f}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--live", action="store_true")
@@ -254,21 +334,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--persona", default="", help="a system message file (SOUL.md)")
     parser.add_argument("--cases-file", default="", help="cases to run (CASES.md)")
     parser.add_argument("--cases", default="", help="ids to run, comma-separated")
+    parser.add_argument("--hermes", action="store_true",
+                        help="the real Hermes turn in a restricted profile (with --live)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
+    if args.hermes and not args.live:
+        sys.exit("--hermes is a live mode: add --live")
     cases = harness.load_corpus(Path(args.cases_file)) if args.cases_file else (
         harness.load_corpus())
     if args.cases:
         wanted = set(args.cases.split(","))
         cases = [c for c in cases if c["id"] in wanted]
+    if args.hermes:
+        return _hermes_all(args, cases)
     system = Path(args.persona).read_text(encoding="utf-8") if args.persona else SYSTEM
     complete = _client(args) if args.live else None
     results = []
     for c in cases:
         results.append(_live(c, complete, system) if args.live else _offline(c))
-        if args.out:  # as it goes: a long run that stops keeps what it measured
-            Path(args.out).write_text(json.dumps(results, indent=1, default=str),
-                                      encoding="utf-8")
+        _write(args, results)
     if args.live:
         _summary(results)
         return 0

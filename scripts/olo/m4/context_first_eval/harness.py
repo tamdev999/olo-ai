@@ -13,8 +13,10 @@ sent), with the case's email as the customer's request.  Three things can run in
 - ``live``: a model driving the tools (``run.py --live``).  This measures model accuracy.
 
 A case may start after an earlier clarification (``prior``: the email that was answered with
-offered slots, which the operator approved; the case's email is the customer's answer) or with
-the customer holding other appointments (``other_appointments``).  CASES.md is the format.
+offered slots, which the operator approved and Olo sent; the case's email is the customer's
+answer), with the customer holding other appointments (``other_appointments``), or with the
+email recorded on none of them (``unrecorded``: it names none, and they have more than one; the
+run may only ask which).  CASES.md is the format.
 
 Linux only: the executor listens on Unix sockets.
 """
@@ -36,8 +38,10 @@ ZONE = ZoneInfo("America/New_York")
 #: What a case may hold (CASES.md): required, then optional.
 CASE_KEYS = (frozenset({"id", "group", "email", "acts"}),
              frozenset({"move", "search", "busy", "rules", "prior", "other_appointments",
-                        "note"}))
-ACTS = frozenset({"move", "clarify", "reply", "handoff"})
+                        "unrecorded", "note"}))
+ACTS = frozenset({"move", "clarify", "reply", "handoff", "ask_which"})
+#: The ``unrecorded`` email's Gmail id.
+UNRECORDED_ID = "18c0ffee0000c0de"
 
 
 def load_corpus(path: Path = CORPUS) -> list[dict[str, Any]]:
@@ -48,6 +52,10 @@ def load_corpus(path: Path = CORPUS) -> list[dict[str, Any]]:
         wrong = sorted(set(case) - required - optional) + sorted(required - set(case))
         if wrong or not set(case["acts"]) <= ACTS:
             raise ValueError(f"case {case.get('id')!r}: check {wrong or case['acts']}")
+        if case.get("unrecorded") and (case.get("prior")
+                                       or not case.get("other_appointments")):
+            raise ValueError(f"case {case['id']!r}: an unrecorded email needs another"
+                             " appointment and no earlier clarification")
     return cases
 
 
@@ -59,7 +67,8 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
     from tests.olo.fake_gmail import FakeGmailServer
     from tests.olo.test_calendar_commitments import OWNER, calendar
     from tests.olo.test_context_first_tools import Agent
-    from tests.olo.test_m4_period_reschedule import NOW, RULES, _busy, _world
+    from tests.olo.test_m4_period_reschedule import NOW, RULES, _busy, _configure, _world
+    from tests.olo.test_reschedule_executor import RescheduleWorld
 
     clock = store.now_utc
     store.now_utc = lambda: NOW
@@ -71,17 +80,25 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
             srv = FakeGmailServer(OWNER)
             gmail = stack.enter_context(srv)
             gmail.api, gmail.allow_send = srv.api, True
-            prior = case.get("prior")
-            world = _world(cal, gcal, gmail, tmp,
-                           asked=prior["email"] if prior else case["email"],
-                           rules=case.get("rules", RULES))
+            prior, unrecorded = case.get("prior"), bool(case.get("unrecorded"))
+            if unrecorded:  # the earlier request (MoveWorld's own, with its dates) settled
+                world = RescheduleWorld(cal, gcal, gmail, tmp)
+                _configure(world, case.get("rules", RULES))
+            else:
+                world = _world(cal, gcal, gmail, tmp,
+                               asked=prior["email"] if prior else case["email"],
+                               rules=case.get("rules", RULES))
             built = World(world, tmp, critic, Agent)
             if prior:
                 _earlier_clarification(built, prior["offered"], case["email"])
+            if unrecorded:
+                _settled(world)
             for n, (start, end) in enumerate(case.get("busy", [])):  # after any offer: taken
                 _busy(world, f"busy{n}", start, end)                   # since, if offered
             for n, other in enumerate(case.get("other_appointments", [])):
                 _appointment(world, n, other)
+            if unrecorded:
+                built.unrecorded = _unrecorded(world, case["email"])
             yield built
             assert gcal.foreign == [] and gmail.foreign_creates == []
     finally:
@@ -94,10 +111,29 @@ def _day(label: str) -> str:
     return datetime.strptime(f"{month_day} {year}", "%B %d %Y").date().isoformat()
 
 
+def _settled(world: Any) -> None:
+    """The business moved the appointment as the earlier request asked (Thursday the 17th,
+    3 PM): nothing is pending on it."""
+    from tests.olo.test_calendar_move_executor import _ingested
+    from tests.olo.test_m4_period_reschedule import _monday_9
+
+    _ingested(world, "2026-12-17", **_monday_9("2026-12-17", 15))
+
+
+def _unrecorded(world: Any, words: str) -> str:
+    """The case's email, which the ledger records on none of the customer's appointments."""
+    from tests.olo.test_live_reschedule_extraction import request
+
+    row = world.biz.receive(UNRECORDED_ID, f"Hi, {words} Thanks, Joe",
+                            request(words, proposed=None, prior=None))
+    assert row["commitment_outcome"] == "ledger_unresolved", row
+    return f"gmail:{UNRECORDED_ID}"
+
+
 def _earlier_clarification(w: World, offered: list[str], answer: str) -> None:
     """The earlier turn: the business asked, offering *offered* (Olo's labels); the operator
-    approved and Olo drafted it; then the customer answered with *answer* (the case's email)."""
-    from tests.olo.test_context_first_followup import _answers, _drafted
+    approved and Olo sent it; then the customer answered with *answer* (the case's email)."""
+    from tests.olo.test_context_first_followup import _answers, _sent_by_olo
 
     agent = w.new()
     agent("olo_context")
@@ -107,7 +143,7 @@ def _earlier_clarification(w: World, offered: list[str], answer: str) -> None:
                                                        offers=handles)],
                 basis=[], rationale="the earlier clarification")
     assert out.get("status") == "proposed", out
-    _drafted(w.world, out["request_id"])
+    _sent_by_olo(w.world, out["request_id"])
     _answers(w.world, answer)
 
 
@@ -128,9 +164,10 @@ class World:
     tmp: Path
     critic: Optional[Callable]
     agent: type
+    unrecorded: str = ""  # the email recorded on no appointment, for an ``unrecorded`` case
 
     def new(self) -> Any:
-        return self.agent(self.world, self.tmp, critic=self.critic)
+        return self.agent(self.world, self.tmp, critic=self.critic, unrecorded=self.unrecorded)
 
     def pending(self) -> list[dict[str, Any]]:
         from tests.olo.test_calendar_move_executor import AGENT
@@ -143,7 +180,7 @@ class World:
 
 @dataclass(frozen=True)
 class Outcome:
-    kind: str                 # move | clarify | reply | handoff | none
+    kind: str                 # move | clarify | reply | ask_which | handoff | none
     start: str = ""           # a move's new start, business-local ISO
     offers: tuple[str, ...] = ()
     rejections: int = 0
@@ -177,6 +214,8 @@ def outcome(w: World, agent: Any) -> Outcome:
     if run.outcome != "proposed":
         return Outcome("none", **counts)
     action = json.loads(store.get(w.world.ex.db, run.request_id)["action_json"])
+    if action.get("email"):  # asks which appointment (olo.clarify_action)
+        return Outcome("ask_which", **counts)
     moved = _find_to(action)
     if moved:
         start = datetime.fromisoformat(moved["start"]).astimezone(ZONE)
@@ -265,6 +304,9 @@ def oracle(w: World, case: dict[str, Any]) -> Outcome:
             offers = [s["slot"] for s in _slots(agent, {"search": ["2026-12-14",
                                                                    "2026-12-18"]})[:2]]
         actions = [_reply("Would {{offer_1}} or {{offer_2}} suit you?", offers=offers)]
+    elif kind == "ask_which":
+        actions = [_reply("Which appointment do you mean: {{appt_h1}} or {{appt_h2}}?"
+                          " Reply with its date.")]
     elif kind == "reply":
         actions = [_reply("Thanks for letting us know. Nothing changes; see you then.")]
     else:

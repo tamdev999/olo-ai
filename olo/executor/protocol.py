@@ -67,6 +67,9 @@ _OPERATOR = re.compile(r"[a-z0-9_.-]{1,64}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 _THREAD = re.compile(r"[0-9a-f]{0,32}")
 _GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")  # a Gmail message or thread id
+_GMAIL_DOC = re.compile(r"gmail:[0-9a-f]{1,32}")  # the ledger's id of a Gmail message
+#: The most appointments one clarification names.
+MAX_ASKED = 6
 #: A Gmail message or thread id: lowercase hex.
 GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
 #: An RFC 5322 msg-id as Olo accepts one: angle brackets around printable ASCII with one "@",
@@ -304,6 +307,77 @@ class Send:
         ).hexdigest()
 
 
+@dataclass(frozen=True)
+class SendReply:
+    """A reply Olo sends once it is approved, moving nothing (context-first: a clarification,
+    or an answer): a draft reply's fields and the customer email it answers.  Unlike ``Send``
+    it follows no move, so one approval of these bytes is the whole decision."""
+
+    draft: Draft
+    answers: str
+
+    @property
+    def business_id(self) -> str:
+        return self.draft.business_id
+
+    @property
+    def basis(self) -> str:
+        return self.draft.basis
+
+    def action(self, request_id: str) -> dict[str, Any]:
+        return self.draft.action(request_id) | {
+            "schema": SEND_SCHEMA_VERSION,
+            "operation": SEND_OPERATION,
+            "answers": self.answers,
+        }
+
+    def action_hash(self, request_id: str) -> str:
+        return hashlib.sha256(
+            canonical_json(self.action(request_id)).encode("utf-8")
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
+class Clarify:
+    """A reply Olo sends once it is approved, asking which appointment the customer means: the
+    answer to an email the ledger recorded on none of the customer's appointments
+    (``email``, its ledger id), naming some of them (``appointments``).  Its ``basis``
+    fingerprints those appointments and the email's standing; it has no commitment."""
+
+    business_id: str
+    contact_id: str
+    email: str
+    appointments: tuple[str, ...]
+    basis: str
+    recipient: str
+    subject: str
+    body: str
+    reply: Reply
+
+    def action(self, request_id: str) -> dict[str, Any]:
+        return {
+            "schema": SEND_SCHEMA_VERSION,
+            "operation": SEND_OPERATION,
+            "request_id": request_id,
+            "business_id": self.business_id,
+            "contact_id": self.contact_id,
+            "email": self.email,
+            "appointments": list(self.appointments),
+            "basis": self.basis,
+            "recipient": self.recipient,
+            "subject": self.subject,
+            "body": self.body,
+            "thread_id": self.reply.thread_id,
+            "reply": self.reply.as_dict(),
+            "answers": self.email,
+        }
+
+    def action_hash(self, request_id: str) -> str:
+        return hashlib.sha256(
+            canonical_json(self.action(request_id)).encode("utf-8")
+        ).hexdigest()
+
+
 def pair_hash(move_hash: str, send_hash: str) -> str:
     """What one approval of a reschedule binds: the move's action hash and its reply's."""
     return hashlib.sha256(f"{move_hash}:{send_hash}".encode("ascii")).hexdigest()
@@ -365,13 +439,28 @@ class ProposeRescheduleTo:
 
 @dataclass(frozen=True)
 class ProposeReplyNoted:
-    """A draft reply the context-first agent proposes (a clarification, or an answer that moves
-    nothing), filled in from the ledger as ``Propose`` is.  *note* is the agent's basis and
-    rationale and the critic's verdict, shown to the operator; it is not part of what is
-    approved."""
+    """A reply the context-first agent proposes (a clarification, or an answer that moves
+    nothing), filled in from the ledger as ``Propose`` is and recorded as a ``SendReply``: Olo
+    sends it once approved.  *note* is the agent's basis and rationale and the critic's
+    verdict, shown to the operator; it is not part of what is approved."""
 
     business_id: str
     commitment_id: str
+    subject: str
+    body: str
+    note: str
+
+
+@dataclass(frozen=True)
+class ProposeClarifyNoted:
+    """The context-first agent's question to a customer whose email the ledger recorded on
+    none of their appointments (*source_doc_id*): which of *appointments* they mean.  Recorded
+    as a ``Clarify`` the executor builds from the ledger; *note* as for ``ProposeReplyNoted``."""
+
+    business_id: str
+    contact_id: str
+    source_doc_id: str
+    appointments: tuple[str, ...]
     subject: str
     body: str
     note: str
@@ -473,6 +562,7 @@ Request = (
     | BusinessRules
     | ProposeRescheduleTo
     | ProposeReplyNoted
+    | ProposeClarifyNoted
     | Approve
     | Reject
     | Execute
@@ -628,6 +718,29 @@ def send(d: dict, *, after: str) -> Send:
     )
 
 
+def send_reply(d: dict) -> SendReply:
+    """A standalone reply's fields (built by the executor from the ledger), validated."""
+    return SendReply(draft=draft(d), answers=_text(d["answers"], "answers", max_len=200))
+
+
+def clarify(d: dict) -> Clarify:
+    """A clarification's fields (built by the executor from the ledger), validated."""
+    answer = reply(d["reply"])
+    if answer.mode != "thread":
+        raise ProtocolError("a clarification is sent only in the customer's own thread")
+    return Clarify(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
+        email=_text(d["email"], "email", _GMAIL_DOC),
+        appointments=_appointment_ids(d["appointments"]),
+        basis=_text(d["basis"], "basis", _HEX64),
+        recipient=_text(d["recipient"], "recipient", _EMAIL, max_len=254),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+        reply=answer,
+    )
+
+
 def _instant_text(value: Any, what: str) -> str:
     text = _text(value, what, max_len=40)
     if instant(text) is None:
@@ -648,6 +761,27 @@ def _propose_reply_noted(d: dict) -> ProposeReplyNoted:
     return ProposeReplyNoted(
         business_id=_text(d["business_id"], "business_id", _BUSINESS),
         commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
+        subject=_subject(d["subject"]),
+        body=_body(d["body"]),
+        note=_text(d["note"], "note", max_len=MAX_NOTE),
+    )
+
+
+def _appointment_ids(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 2 <= len(value) <= MAX_ASKED:
+        raise ProtocolError(f"appointments: a list of 2 to {MAX_ASKED} commitment ids")
+    ids = tuple(_text(v, "appointments", _COMMITMENT) for v in value)
+    if len(set(ids)) != len(ids):
+        raise ProtocolError("appointments: each one once")
+    return ids
+
+
+def _propose_clarify_noted(d: dict) -> ProposeClarifyNoted:
+    return ProposeClarifyNoted(
+        business_id=_text(d["business_id"], "business_id", _BUSINESS),
+        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
+        source_doc_id=_text(d["source_doc_id"], "source_doc_id", _GMAIL_DOC),
+        appointments=_appointment_ids(d["appointments"]),
         subject=_subject(d["subject"]),
         body=_body(d["body"]),
         note=_text(d["note"], "note", max_len=MAX_NOTE),
@@ -792,6 +926,11 @@ _SHAPES = {
     "propose_reply_noted": (
         frozenset({"business_id", "commitment_id", "subject", "body", "note"}),
         _propose_reply_noted,
+    ),
+    "propose_clarify_noted": (
+        frozenset({"business_id", "contact_id", "source_doc_id", "appointments", "subject",
+                   "body", "note"}),
+        _propose_clarify_noted,
     ),
     "approve": (
         frozenset(

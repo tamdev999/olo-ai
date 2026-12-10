@@ -70,8 +70,8 @@ OFFER_DAYS = 14
 def offered(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
             run: runs.Run, now: datetime) -> list[dict[str, Any]]:
     """The clarifications this customer was sent in the last ``OFFER_DAYS``, as the executor
-    holds them: only one it carried out (its draft is in the business's mailbox; one rejected,
-    superseded or still awaiting approval never reached them), with the offered slots still
+    holds them: only one it carried out (Olo sent it; one rejected, superseded or still
+    awaiting approval never reached them), with the offered slots still
     ahead; none of an appointment that changed since.  Offered is never held: the agent
     searches again before proposing any of them."""
     from olo.actions import ActionRefused
@@ -87,6 +87,11 @@ def offered(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
         if status.get("state") != "executed":
             continue
         note = ((status.get("agent") or {}).get("note")) or {}
+        if not row["commitment_id"]:  # a run on no appointment asked which one
+            out.append({"offered_at": row["offered_at"], "asked_which": note.get("asked") or [],
+                        "note": "Olo asked them which of these appointments they meant, in a"
+                                " reply sent as the operator approved it"})
+            continue
         state = get_current_state(ledger, row["commitment_id"]) or {}
         entry: dict[str, Any] = {"offered_at": row["offered_at"],
                                  "this_request_is_about_it":
@@ -99,8 +104,8 @@ def offered(deps: Deps, ledger: sqlite3.Connection, store: sqlite3.Connection,
                                                 note.get("offered") or [])
                      if (instant(at.get("start")) or now) > now]
             entry["slots"] = ahead
-            entry["note"] = ("offered in a draft the operator sent from the business's mailbox"
-                             " (they may have edited it); not held: find the slot again")
+            entry["note"] = ("offered in a reply Olo sent as the operator approved it; not"
+                             " held: find the slot again")
         out.append(entry)
     return out
 
@@ -137,7 +142,7 @@ def context(deps: Deps, args: dict[str, Any]) -> dict[str, Any]:
         zone, _rules = _zone(deps, ledger)
         brief = customer_brief(ledger, run.contact_id, now=now)
         appointments = []
-        for entry in brief.get("current", []):
+        for entry in _shown(ledger, run, brief):
             state = get_current_state(ledger, entry["commitment_id"]) or {}
             starts = instant(state.get("scheduled_start"))
             handle = runs.issue(store, run.run_id, "appointment",
@@ -150,7 +155,10 @@ def context(deps: Deps, args: dict[str, Any]) -> dict[str, Any]:
                 "when": render.start_label(starts, zone) if starts and zone else None,
                 "this_request_is_about_it": entry["commitment_id"] == run.commitment_id,
                 **shown})
+        unbound = {} if run.commitment_id else {"request_recorded_on": None, "can_move": False,
+                                                 "why": UNBOUND_NOTE}
         return {
+            **unbound,
             "customer": brief.get("customer", {}).get("name") or "the customer",
             "business": brief.get("business"),
             "appointments": appointments,
@@ -166,6 +174,29 @@ def context(deps: Deps, args: dict[str, Any]) -> dict[str, Any]:
     finally:
         store.close()
         ledger.close()
+
+
+#: What ``olo_context`` says of a run for an email recorded on no appointment.
+UNBOUND_NOTE = ("they did not say which appointment, and they have more than one, so Olo"
+                " recorded their email on none: ask which one (naming each by handle), or hand"
+                " off; nothing can be moved in this run")
+
+
+def _shown(ledger: sqlite3.Connection, run: runs.Run, brief: dict[str, Any]) -> list[dict]:
+    """The appointments ``olo_context`` lists: every current one of the customer's; for an
+    email recorded on none, only those it could be about (``olo.clarify_action.eligible``)."""
+    current = brief.get("current", [])
+    if run.commitment_id:
+        return current
+    from olo.clarify_action import eligible, unrecorded_request
+    from olo.draft_action import DraftRefused
+
+    try:
+        found = unrecorded_request(ledger, run.source_doc_id)
+    except DraftRefused:
+        return []
+    pool = set(eligible(ledger, run.contact_id, found["occurred_at"]))
+    return [e for e in current if e["commitment_id"] in pool]
 
 
 def business_rules(deps: Deps, args: dict[str, Any]) -> dict[str, Any]:
@@ -229,6 +260,8 @@ def find_slots(deps: Deps, args: dict[str, Any]) -> dict[str, Any]:
         run = _run(deps, store)
         if run is None:
             return _NO_RUN
+        if not run.commitment_id:
+            return {"error": "this run cannot look for slots: " + UNBOUND_NOTE}
         ref = runs.resolve(store, run.run_id, args.get("appointment"), "appointment")
         days = _days(args)
         if ref is None:
