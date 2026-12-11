@@ -3,7 +3,7 @@
 For every signal whose identity is verified, a Calendar event (calendar.event.changed /
 .cancelled) takes the deterministic path in olo.calendar_commitments — no model call — keyed by
 the event itself.  So does a Calendar revision that names no counterparty (identity
-'unresolved'): it applies to the event's existing record with none (the provider-record rule).
+'unresolved'): it is recorded with none (the provider-record rule).
 Nothing is inferred from prose into the ledger.
 
 A message (email, call transcript) is settled without a model: ``skipped``, with no outcome,
@@ -28,8 +28,6 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
                                   but the content copy has not arrived yet
   (none)              skipped     a message: nothing is read from prose
   no_change           resolved    calendar revision leaves the meeting date as is
-  no_counterparty     skipped     calendar revision naming no counterparty, for an
-                                  event with no record
   ledger_invalid      skipped     the ledger refused the revision (permanent; see
                                   olo.health)
   stale_revision      skipped     calendar revision older than the one applied, or
@@ -70,6 +68,9 @@ _METADATA_EMAIL_KINDS: frozenset[str] = frozenset({"email.sent", "email.received
 #: The outcome a Calendar revision was left with, before X0.5, when its verified customer
 #: differed from its event's recorded one (stored data; nothing writes it now).
 _HELD_FOR_OPERATOR = "ledger_unresolved"
+#: The outcome a new Calendar event naming no counterparty was skipped with, at X0.5's
+#: first commit (stored data; nothing writes it now).
+_NOT_RECORDED = "no_counterparty"
 
 
 @dataclass(frozen=True)
@@ -105,16 +106,19 @@ def reopen_calendar_signals(conn: sqlite3.Connection, source: str, now: str) -> 
     X0.5 a revision whose verified customer differed from its event's
     recorded one was held for an operator (_HELD_FOR_OPERATOR); the
     provider-record rule applies it now, so those rows become pending once.
+    A new event naming no counterparty, once skipped (_NOT_RECORDED), is
+    recorded now, so those rows become pending once too.
     """
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     conn.execute("BEGIN IMMEDIATE")
     n = conn.execute(
         "UPDATE signal_resolution SET commitment_status='pending', updated_at=?"
         " WHERE source=? AND ((commitment_status='skipped'"
-        "   AND (commitment_outcome IS NULL OR commitment_outcome='recurring_series'))"
+        "   AND (commitment_outcome IS NULL OR commitment_outcome IN ('recurring_series', ?)))"
         "   OR (commitment_status='unresolved' AND commitment_outcome=?))"
         f"   AND signal_id IN (SELECT external_id FROM signals WHERE source=? AND kind IN ({marks}))",
-        (now, source, _HELD_FOR_OPERATOR, source, *sorted(CALENDAR_EVENT_KINDS))).rowcount
+        (now, source, _NOT_RECORDED, _HELD_FOR_OPERATOR, source,
+         *sorted(CALENDAR_EVENT_KINDS))).rowcount
     conn.execute("COMMIT")
     return n
 

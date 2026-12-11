@@ -1,55 +1,124 @@
 # Invariant I1 allowlist (scripts/olo/check_wording.py): every regular expression and every
-# case-normalised keyword test in olo/, with its technical purpose.  Reviewed at X0.5.
+# case-normalised keyword test in olo/, with its technical purpose.  Reviewed at X0.5; the
+# multi-statement normalisation sites and pattern-module aliases were added and reviewed in
+# the X0.5 final remediation.
 # path | scope | kind | count | category | purpose
 olo/activation.py | <module> | regex | 1 | identifier | business id syntax
 olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
+olo/activity.py | Feed.status_line | keyword | 2 | identifier | source ids (gmail, gcal) in a runner name
 olo/activity.py | _duration | regex | 1 | format | the --since duration argument (15m, 2h, 1d)
+olo/activity.py | _runner_lane | keyword | 2 | identifier | source ids (gmail, gcal) in an audit actor
+olo/adapters/contacts.py | _addr_list | normalised-text | 1 | identifier | a lower-cased email address checked for an @
+olo/adapters/contacts.py | _calendar_counterparties | normalised-text | 2 | identifier | lower-cased organiser and attendee email addresses checked for an @
+olo/adapters/contacts.py | _pick_calendar_emails | normalised-text | 1 | identifier | a lower-cased attendee email address checked for an @
+olo/adapters/contacts.py | _pick_emails_from_gmail | normalised-text | 1 | identifier | a lower-cased header email address checked for an @
+olo/adapters/contacts.py | is_automated_sender | normalised-text | 1 | identifier | the local part of an email address against automated-sender prefixes (noreply@, mailer-daemon@)
+olo/adapters/contacts.py | make_contact_id | normalised-text | 1 | identifier | a lower-cased canonical email address checked for an @
+olo/adapters/contacts.py | migrate_contacts | keyword | 2 | format | a stored table's SQL definition (UNIQUE, new_contact_id) during migration
+olo/adapters/contacts.py | normalize_phone | normalised-text | 1 | format | an upper-cased ISO region code (US, CA) for phone numbering
+olo/adapters/contacts.py | resolve_contact_from_signal | normalised-text | 4 | identifier | a lower-cased customer email address; the invoice's source system name (stripe, qbo)
+olo/adapters/contacts_migration.py | _build_entity_email_map | normalised-text | 2 | identifier | lower-cased organiser and attendee email addresses checked for an @
+olo/adapters/entity_extractor.py | entity_id_from_email | normalised-text | 2 | carried-forward | a lower-cased email address hashed into an entity id; benchmark-era extractor kept until X1
 olo/adapters/entity_extractor.py | extract_entities | normalised-text | 3 | carried-forward | email addresses lower-cased for entity ids; benchmark-era extractor kept for migration and benchmarks until X1
 olo/adapters/gcal.py | <module> | regex | 1 | identifier | source alias syntax
+olo/adapters/gcal.py | GcalAdapter._fetch_calendar_list | keyword | 1 | field | the primary sentinel in a sync cursor
+olo/adapters/gcal.py | GcalAdapter._fetch_next | keyword | 1 | field | the cycle field of a sync cursor
 olo/adapters/gcal.py | _is_system_calendar | normalised-text | 1 | identifier | Google's generated calendar ids (holidays, birthdays) by domain
+olo/adapters/gcal.py | _is_v1_cursor | keyword | 1 | field | the phase and v fields of a sync cursor
 olo/adapters/gcal.py | _truncate | regex | 1 | format | whitespace collapsed before truncating a stored summary
 olo/adapters/gmail.py | <module> | regex | 1 | identifier | source alias syntax
+olo/adapters/gmail.py | GmailAdapter._message_to_signal | keyword | 1 | identifier | Gmail's SENT system label id
 olo/adapters/gmail.py | _decode_header_value | regex | 1 | format | whitespace collapsed in a decoded RFC 2047 header
 olo/adapters/gmail_calendar.py | <module> | regex | 1 | mime | iCalendar line unfolding (RFC 5545 3.1)
-olo/adapters/gmail_calendar.py | _is_calendar | normalised-text | 1 | mime | text/calendar part type and .ics filename
+olo/adapters/gmail_calendar.py | _is_calendar | normalised-text | 2 | mime | text/calendar part type and .ics filename
 olo/adapters/gmail_calendar.py | _kept_inline | normalised-text | 1 | mime | text/* part type
 olo/adapters/gmail_calendar.py | calendar_parts.walk | normalised-text | 1 | mime | multipart/* part type
+olo/adapters/gmail_full.py | _drop_inline | keyword | 2 | field | data and parts fields of a Gmail message part
+olo/adapters/gmail_full.py | _extract_attachment_refs | normalised-text | 1 | mime | multipart/ MIME type prefix
 olo/adapters/gmail_full.py | _split_refs | regex | 1 | identifier | Message-ID tokens in References and In-Reply-To
+olo/adapters/gmail_full.py | _strip_body_data | keyword | 2 | field | data and parts fields of a Gmail message part
+olo/adapters/gmail_full.py | _strip_body_data | normalised-text | 1 | mime | text/ MIME type prefix
+olo/adapters/gmail_full.py | build_email_content_signal | keyword | 1 | identifier | Gmail's SENT system label id
 olo/adapters/gmail_full.py | build_email_content_signal | regex | 1 | format | whitespace collapsed in the stored subject
+olo/adapters/gmail_full.py | canonical_message_doc | keyword | 1 | field | the payload field of a Gmail message
 olo/content.py | _HTMLTextExtractor.get_text | regex | 2 | format | whitespace and blank lines collapsed after HTML-to-text
+olo/content.py | _HTMLTextExtractor.handle_endtag | normalised-text | 2 | mime | HTML tag names (skipped and block tags)
+olo/content.py | _HTMLTextExtractor.handle_starttag | normalised-text | 2 | mime | HTML tag names (skipped and block tags)
+olo/content.py | _walk_parts | normalised-text | 1 | mime | multipart/ MIME type prefix
 olo/content.py | _walk_parts | regex | 1 | mime | charset parameter of a Content-Type header
 olo/context_first/render.py | <module> | regex | 1 | format | {{placeholder}} template syntax
+olo/executor/__main__.py | main | keyword | 2 | field | command switches (--os-auth, --delegated)
+olo/executor/config.py | CalendarWriter.load | keyword | 1 | field | a configuration key
+olo/executor/config.py | Config.load | keyword | 1 | field | a configuration key
+olo/executor/config.py | _scheduling | keyword | 1 | field | a configuration key
 olo/executor/gmail_drafts.py | <module> | regex | 1 | identifier | Gmail draft id syntax
+olo/executor/gmail_send.py | accepted | keyword | 2 | identifier | Gmail's SENT and DRAFT system label ids
 olo/executor/google_api.py | <module> | regex | 1 | identifier | loopback test API base URL
 olo/executor/install.py | _boot | regex | 2 | format | values substituted into the generated boot script
 olo/executor/protocol.py | <module> | regex | 18 | identifier | request, business, commitment, operator, hash, address and timestamp syntax of the executor protocol
 olo/executor/scheduling.py | <module> | regex | 1 | format | HH:MM business-hours configuration
+olo/executor/store.py | _migrate_reach | keyword | 1 | field | a table column during migration
+olo/executor/store.py | _migrate_states | keyword | 1 | format | the store's own DDL split at a table definition
+olo/executor/store.py | connect | keyword | 6 | field | table columns during migration
 olo/google/credentials.py | <module> | regex | 2 | identifier | account name and API base host syntax
+olo/google/http.py | GoogleClient._check_status | keyword | 5 | identifier | Google API URL paths of a failed request
 olo/google/http.py | GoogleClient._check_status | regex | 1 | identifier | Gmail messages API path in a 404
 olo/google/http.py | _redact | regex | 3 | redaction | OAuth tokens removed from logged responses
+olo/google/oauth.py | _verify_new_credentials | keyword | 1 | identifier | Olo's own scope_union refusal code
+olo/google/oauth.py | exchange_code | keyword | 1 | field | the error field of Google's token response
+olo/google/oauth.py | refresh_access_token | keyword | 1 | field | the error field of Google's token response
+olo/google/oauth.py | upgrade_credentials | keyword | 1 | field | the error field of Google's token response
+olo/google/transport.py | _headers | keyword | 1 | field | an HTTP header name
 olo/hermes_plugin/cli.py | <module> | regex | 3 | identifier | source, option key and alias syntax of CLI arguments
 olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
+olo/ledger.py | _migrate_columns | keyword | 3 | field | table columns during migration
+olo/m3/benchmark_eval_v2_1.py | <module> | keyword | 17 | carried-forward | M3 benchmark: selects questions from synthetic corpus subjects; benchmark scripts only, imported by no product module
 olo/m3/benchmark_eval_v2_1.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
 olo/m3/benchmark_eval_v2_1.py | build_labels | regex | 1 | carried-forward | M3 benchmark: question ids; benchmark scripts only
+olo/m3/benchmark_eval_v2_2.py | <module> | keyword | 3 | carried-forward | M3 benchmark: selects questions from synthetic corpus text; benchmark scripts only, imported by no product module
 olo/m3/benchmark_eval_v2_2.py | _entity_id_from_qid | regex | 1 | carried-forward | M3 benchmark: entity id inside a question id; benchmark scripts only
 olo/m3/benchmark_eval_v2_2.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
+olo/m3/benchmark_eval_v2_2.py | is_complaint_email | keyword | 2 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_dispute_email | keyword | 2 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_meeting_change_request | keyword | 5 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_meeting_evidence | keyword | 2 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_meeting_reschedule_evidence | keyword | 4 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_reschedule_transcript | keyword | 1 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_schedule_change_broader | keyword | 3 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
+olo/m3/benchmark_eval_v2_2.py | is_schedule_change_request | keyword | 2 | carried-forward | M3 benchmark: labels synthetic corpus text; benchmark scripts only, imported by no product module
 olo/m3/benchmark_v2.py | _invoice_questions | normalised-text | 2 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
 olo/m3/benchmark_v2.py | _relationship_questions | normalised-text | 3 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject and body words; imported by no product module
 olo/m3/benchmark_v3.py | _relationship_questions | normalised-text | 1 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
 olo/m3/feeder.py | build_signal_item | normalised-text | 2 | identifier | source tag (stripe, qbo) of an M3 feeder item
+olo/m3/feeder.py | populate_olo_db | keyword | 1 | field | the headers field of a feeder item's metadata
+olo/m3/hindsight/client.py | _request | keyword | 5 | identifier | Hindsight API paths and the operation_id field of a request body
 olo/m3/model_benchmark.py | _find_pid_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
 olo/m3/model_benchmark.py | _kill_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
 olo/m3/model_benchmark.py | _measure_pss | regex | 2 | carried-forward | M3 benchmark harness: smaps_rollup fields
+olo/m3/pg0_lifecycle.py | _find_live_pg_pids_under | keyword | 2 | identifier | the database's postmaster.pid file and postgres process name
 olo/m3/pg0_lifecycle.py | _find_live_pg_pids_under | normalised-text | 2 | identifier | postgres process names and stderr of the bundled database
+olo/m3/pg0_lifecycle.py | pg0_stop | normalised-text | 2 | identifier | the bundled database's stop command stderr (not running / no running)
+olo/m3/synthetic/generator.py | _add_entity_signals | keyword | 1 | carried-forward | M3 synthetic corpus generator: a signal kind (email.received)
+olo/m3/synthetic/generator.py | _cid_from_signal_meta | normalised-text | 1 | carried-forward | M3 synthetic corpus generator: a lower-cased email address checked for an @
+olo/m3/synthetic/generator.py | _extract_temporal_ym | normalised-text | 2 | carried-forward | M3 synthetic corpus generator: month names in its own generated benchmark questions; imported by no product module
 olo/m3/synthetic/generator.py | _extract_temporal_ym | regex | 1 | carried-forward | M3 synthetic corpus generator: year-month in generated text
+olo/m3/synthetic/generator_v3.py | _add_delta_signals | keyword | 2 | carried-forward | M3 synthetic corpus generator: a signal kind (email.received)
+olo/message_state.py | _state_from_labels | keyword | 2 | identifier | Gmail's TRASH and SPAM system label ids
+olo/projection.py | _descriptor | normalised-text | 2 | identifier | the invoice's source system name (stripe, qbo) in a document descriptor
 olo/quotes.py | <module> | regex | 1 | format | whitespace in quoted-text comparison
 olo/recurrence.py | <module> | regex | 1 | format | RRULE NAME=VALUE parts (RFC 5545)
+olo/recurrence.py | Series.ends | keyword | 1 | format | RRULE parts (UNTIL)
 olo/recurrence.py | Series.ends | normalised-text | 1 | format | RRULE part names
+olo/recurrence.py | _bounded | keyword | 4 | format | RRULE parts (COUNT, UNTIL)
 olo/recurrence.py | _bounded | normalised-text | 1 | format | RRULE part names
 olo/recurrence.py | _bounded | regex | 1 | format | RRULE property name
+olo/recurrence.py | _unsupported_line | keyword | 4 | format | RRULE parts (BYDAY, COUNT, UNTIL)
+olo/recurrence.py | _unsupported_line | normalised-text | 1 | format | iCalendar line names (RRULE:) upper-cased
 olo/recurrence.py | _unsupported_line | regex | 1 | format | recurrence property name
 olo/signal_content.py | <module> | regex | 13 | quoted-history | charset, HTML structure and the quote markers of mail clients that start quoted earlier messages
 olo/signal_content.py | _html_to_text | regex | 2 | format | blank lines collapsed after HTML-to-text
 olo/signal_content.py | _is_attachment | normalised-text | 1 | mime | Content-Disposition attachment
+olo/signal_content.py | _mime_body | normalised-text | 1 | mime | MIME type of a message part
 olo/signals.py | <module> | regex | 2 | identifier | source and kind syntax
+olo/signals.py | NormalizedSignal.__post_init__ | keyword | 1 | field | the sha256 field of a content reference
 olo/verified_reply.py | <module> | regex | 1 | identifier | Re:/Fwd: reply-subject prefixes (RFC 5322 3.6.5 convention) when threading a reply

@@ -50,6 +50,22 @@ def test_the_wording_check_passes_on_this_tree() -> None:
     ("def route(text):\n    return 'cancel' in text.lower()\n", "normalised-text"),
     ("def route(text):\n    return text.casefold() in ('yes', 'ok')\n", "normalised-text"),
     ("def route(s):\n    return s.subject.upper().startswith('URGENT')\n", "normalised-text"),
+    # The bypasses the X0.5 audit reproduced, and their neighbours:
+    ("from re import compile\nPAT = compile(r'reschedule')\n", "regex"),
+    ("from re import search as find\ndef route(t):\n    return find('cancel', t)\n", "regex"),
+    ("import re as _rx\ndef route(t):\n    return _rx.search('cancel', t)\n", "regex"),
+    ("def route(text):\n    low = text.lower()\n    return 'reschedule' in low\n",
+     "normalised-text"),
+    ("def route(text):\n    low = text.strip().lower().strip()\n    return low.startswith('re')\n",
+     "normalised-text"),
+    ("def route(text):\n    return any(w in {'cancel'} for w in text.lower().split())\n",
+     "normalised-text"),
+    ("def route(text):\n    for w in text.casefold().split():\n        if w in WORDS:\n"
+     "            return True\n", "normalised-text"),
+    ("def route(text):\n    return 'cancel' in text\n", "keyword"),
+    ("def route(text):\n    return text.find('reschedule') >= 0\n", "keyword"),
+    ("def route(text):\n    return text.partition('cancel')[1]\n", "keyword"),
+    ("import fnmatch\ndef route(t):\n    return fnmatch.fnmatch(t, '*cancel*')\n", "pattern"),
 ])
 def test_an_unlisted_wording_site_fails(tmp_path, code: str, kind: str) -> None:
     root = _tree(tmp_path, {"olo/router.py": code})
@@ -109,6 +125,29 @@ def test_a_returning_component_fails(tmp_path, rel: str, code: str, expect: str)
     root = _tree(tmp_path, {"olo/__init__.py": "", rel: code})
     findings = removed.check(root)
     assert any(expect in f for f in findings), findings
+
+
+def test_a_rebound_name_is_no_longer_normalised(tmp_path) -> None:
+    root = _tree(tmp_path, {"olo/ids.py": "def f(s):\n    v = s.lower()\n    v = KEYS\n"
+                                          "    return 'k' in v\n"})
+    assert wording.check(root) == []
+
+
+_HELD = '_HELD_FOR_OPERATOR = "ledger_unresolved"\n'
+
+
+def test_the_legacy_outcome_is_allowed_only_as_its_migration_constant(tmp_path) -> None:
+    root = _tree(tmp_path, {"olo/__init__.py": "", "olo/commitments.py": _HELD})
+    assert removed.check(root) == []
+    (root / "olo/commitments.py").write_text(
+        _HELD + "def f(conn):\n    conn.execute(\"UPDATE t SET o='ledger_unresolved'\")\n",
+        encoding="utf-8")
+    [finding] = removed.check(root)
+    assert "olo/commitments.py:3: names removed component 'ledger_unresolved'" in finding
+    (root / "olo/commitments.py").write_text(_HELD + _HELD, encoding="utf-8")
+    assert any("occurs 2 times" in f for f in removed.check(root))
+    (root / "olo/commitments.py").write_text("X = 1\n", encoding="utf-8")
+    assert any("occurs 0 times" in f for f in removed.check(root))
 
 
 def test_words_in_prose_and_test_strings_are_not_components(tmp_path) -> None:

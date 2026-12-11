@@ -7,9 +7,9 @@ name: Olo Guard
 
 on:
   pull_request:
-    branches: ["main", "olo/**"]
+    branches: ["main", "X0", "olo/**"]
   push:
-    branches: ["main", "olo/**"]
+    branches: ["main", "X0", "olo/**"]
 
 jobs:
   olo-guard:

@@ -15,10 +15,15 @@ every file when ROOT is not a git checkout):
 5. The Olo plugin registers no agent tool: no ``register_tool`` call under olo/ (I5: the
    declared tool surface is empty until X3).
 
-ALLOWED lists the few places a removed string must stay, each with the reason.
+ALLOWED lists the few places a removed string must stay, each as its exact source line (one
+occurrence, in one file), with the reason: the same string anywhere else in that file fails,
+and an entry whose file holds no such line, or more than one, fails too.
 
 A tracked file that does not parse (two historical benchmark scripts) is read line by line
 for import statements and removed names instead.
+
+Untracked files are not read (a working copy's scratch scripts are not the product); a removed
+module recreated untracked is still found by its path (1).
 
 Limitations: it finds what it names.  Re-implementing a removed component under a new name,
 or loading a module by a computed name (``importlib.import_module(var)``), is not detected;
@@ -62,11 +67,11 @@ REMOVED_STRINGS = (
     "olo_recall_memory", "olo_find_slots", "olo_submit_proposal",
 )
 
-#: (path, string) -> why it stays.
+#: (path, exact source line, stripped) -> why it stays.
 ALLOWED = {
-    ("olo/commitments.py", "ledger_unresolved"):
-        "_HELD_FOR_OPERATOR: the outcome stored on calendar rows held before X0.5, read once "
-        "to re-queue them (reopen_calendar_signals); nothing writes it",
+    ("olo/commitments.py", '_HELD_FOR_OPERATOR = "ledger_unresolved"'):
+        "the outcome stored on calendar rows held before X0.5, read once to re-queue them "
+        "(reopen_calendar_signals); nothing writes it",
 }
 
 
@@ -150,11 +155,31 @@ def check(root: Path) -> list[str]:
                     and isinstance(node.func, ast.Attribute) and node.func.attr == "register_tool"):
                 findings.append(f"{rel}:{node.lineno}: registers an agent tool (I5)")
         if rel.startswith("olo/"):
-            for n, line in enumerate(text.splitlines(), 1):
-                for s in REMOVED_STRINGS:
-                    if s in line and (rel, s) not in ALLOWED:
-                        findings.append(f"{rel}:{n}: names removed component {s!r}")
+            findings += _strings(rel, text)
+    findings += _stale_allowances(root)
     return sorted(set(findings))
+
+
+def _strings(rel: str, text: str) -> list[str]:
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for s in REMOVED_STRINGS:
+            if s in line and (rel, line.strip()) not in ALLOWED:
+                found.append(f"{rel}:{n}: names removed component {s!r}")
+    return found
+
+
+def _stale_allowances(root: Path) -> list[str]:
+    found = []
+    for rel, line in ALLOWED:
+        path = root / rel
+        if not path.exists():
+            continue
+        n = sum(1 for x in path.read_text(encoding="utf-8-sig").splitlines()
+                if x.strip() == line)
+        if n != 1:
+            found.append(f"{rel}: ALLOWED line {line!r} occurs {n} times; expected exactly once")
+    return found
 
 
 def main(argv: list[str]) -> int:

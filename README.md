@@ -14,46 +14,58 @@
 **Developed by SMB Automation Research LLC — Miami, Florida, USA**  
 **Website:** [meetolo.ai](https://meetolo.ai)
 
-Olo AI is a business-focused evolution of Hermes Agent, the open-source AI agent created by Nous Research. We are building on Hermes's existing agent architecture, tools, scheduling, skills, memory, and delegation capabilities to create an AI system that helps businesses monitor operations, understand what needs attention, and prepare useful work.
+Olo AI is a promptless autonomous operating system for small businesses, built on Hermes Agent, the open-source AI agent created by Nous Research. It continuously observes business activity, understands the business and its relationships, discovers work on its own, prepares the appropriate action, obtains approval, executes, and verifies the outcome.
 
-Our goal is practical autonomy with clear human control: Olo should work proactively, minimize unnecessary inference costs, and require explicit approval before consequential external actions.
+The architecture is governed by one document: [`docs/olo/SPECIFICATION.md`](docs/olo/SPECIFICATION.md). Where anything in this repository disagrees with it, the specification wins.
 
-> **Development status:** Olo AI is in early development. The capabilities below describe the intended product, **not features that are all implemented today**. The initial milestone focuses on establishing the Hermes foundation and testing a zero-LLM business-signal pipeline with synthetic data.
-
----
-
-## What Olo AI is being built to do
-
-- **Monitor business activity efficiently.** Deterministic Python automation will collect signals from email, calendars, Stripe, QuickBooks, invoices, customer records, projects, and future integrations without requiring an LLM for routine polling.
-- **Maintain persistent business context.** Structured business records and secure hot/cold memory will preserve active commitments, customer relationships, decisions, and relevant history. Sensitive business information will require appropriate encryption and isolation.
-- **Assemble relevant context at low cost.** Olo will retrieve the signals, records, and memories needed for a specific decision rather than send entire databases to models.
-- **Decide what deserves attention.** TypeSafe AI's Jev is the planned lightweight structured decision layer for ignoring, queuing, preparing, or escalating situations, subject to deterministic business rules.
-- **Prepare work with capable AI agents.** When warranted, frontier models will use Hermes tools, skills, and delegation to draft communications, research issues, and prepare proposed actions.
-- **Keep humans in control.** Consequential actions—such as sending customer communications or changing financial records—will require explicit, action-specific human approval before a permission-scoped executor can perform them.
-
-Jev's decision to *prepare* work will **never** count as human authorization to *execute* it.
+> **Development status:** Olo AI is in early development. The architecture below is the target; **most of it is not implemented yet**. See [Current milestone](#current-milestone).
 
 ---
 
-## How Olo will operate
+## Foundations
 
-1. Python monitors collect and normalize business signals.
-2. Durable storage records events and workflow state.
-3. Relevant business context and memory are retrieved.
-4. Deterministic policies and Jev assess what needs attention.
-5. Frontier agents prepare bounded tasks when justified.
-6. The user reviews supporting evidence and approves or rejects proposed actions.
-7. Only approved actions execute, with reconciliation and audit records.
+| Foundation | Role |
+| --- | --- |
+| Hermes | Agent runtime and orchestration: scheduling, agent execution, model access, tools, skills, profiles, hooks, gateways |
+| Hindsight | Persistent memory: retention, retrieval, entity relationships, temporal understanding, consolidation, reflection |
+| TypeSafe's Jev | Inexpensive structured decisions: whether work exists, how signals relate, what is urgent |
+| A generative model | Contextual reasoning, language understanding, writing and preparation |
+
+Olo extends Hermes and Hindsight; it does not modify the Hermes core.
+
+## Governing principles
+
+- **Models determine meaning.** Relevance, intent, correlation and business judgement belong to Jev and the generative model.
+- **Code maintains facts and guarantees.** Collection, storage, retrieval, validation, permissions, approval and execution are deterministic.
+- **No semantic gates in code.** No code interprets natural language, routes by wording, or selects an action.
+- **Authority is explicit, with one writer.** Every piece of information has one authoritative home; the worker is the only writer of Olo's authoritative database.
+- **Approval is intentional.** Nothing acts on the outside world without an approval of the exact proposal.
+
+---
+
+## How Olo operates
+
+Olo is one loop: observe, decide whether there is work, prepare it, get approval, act, and learn the outcome by observing again.
+
+1. **Collect.** Adapters, run by Hermes cron, turn provider changes into signals and store the originals.
+2. **Identify.** Each signal is resolved to a counterparty from verified identifiers.
+3. **Canonicalize and gather.** Code reduces raw records to canonical signals and gathers candidate context. It interprets nothing.
+4. **Decide attention.** Jev answers a small, fixed set of typed questions about whether there is work and how it relates to existing work.
+5. **Resolve uncertainty.** Anything Jev is not confident about goes to one generative triage call.
+6. **Prepare.** A preparation agent, bound to one work item, reasons over context and ends in exactly one outcome, such as a proposal.
+7. **Approve.** Proposals wait for an approver.
+8. **Execute and verify.** The executor performs exactly what was approved, once, and confirms the result against the provider.
+9. **Return.** The outcome comes back as new signals and is remembered.
 
 ---
 
 ## Current milestone
 
-**Milestone 1 — Hermes foundation and zero-LLM monitoring**
+Development follows the specification's roadmap (section 10): X0 → X0.5 → X1 (memory foundation) → X2 (work discovery) → X3 (generic preparation and the action registry) → X4 (approval, execution and verified outcomes) → X5 (Gmail and Calendar proofs of concept; acceptance). Each milestone ends in an independent audit.
 
-The initial engineering work aims to establish a working Hermes-based repository, then demonstrate a synthetic Python monitor running through Hermes cron with normalized signals, SQLite persistence, deduplication, atomic synchronization checkpoints, crash recovery, and basic audit logging.
+The current work is **X0.5, foundation realignment and remediation**: a clean, audited baseline. Collection, identity, storage, provider records, projection to Hindsight and the approval-gated executor exist today; work discovery, Jev, generic preparation and the action registry do not.
 
-No production business accounts, Jev, frontier execution, or human-approval workflow are required for this first milestone.
+Developer documentation: [`docs/olo/README.md`](docs/olo/README.md).
 
 ---
 

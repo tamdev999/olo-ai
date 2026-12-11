@@ -188,6 +188,18 @@ def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
+def _ledger_unprojected(conn: sqlite3.Connection) -> int:
+    """Ledger documents Olo projects (olo.projection: one per confirmed version, per
+    counterparty) that Hindsight has not confirmed."""
+    from olo.projection import ledger_document_ids
+    try:
+        confirmed = {r[0] for r in conn.execute(
+            "SELECT signal_id FROM hindsight_projection WHERE status='confirmed'")}
+    except sqlite3.OperationalError:
+        confirmed = set()
+    return len(ledger_document_ids(conn) - confirmed)
+
+
 def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
     """What is waiting at each stage, from the tables that own it."""
     def by(column: str) -> dict[str, int]:
@@ -205,11 +217,7 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
         "operations_in_flight": _scalar(
             conn, "SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"),
         "ledger_versions": _scalar(conn, "SELECT COUNT(*) FROM commitment_versions"),
-        "ledger_unprojected": _scalar(
-            conn, "SELECT COUNT(*) FROM commitment_versions v WHERE ((v.is_confirmed=1"
-                  " AND v.contact_id IS NOT NULL) OR v.action='reassign') AND NOT EXISTS"
-                  " (SELECT 1 FROM hindsight_projection p WHERE p.status='confirmed'"
-                  "  AND p.signal_id = 'ledger:' || v.commitment_id || ':v' || v.version)"),
+        "ledger_unprojected": _ledger_unprojected(conn),
         "operator": _operator_items(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},

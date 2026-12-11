@@ -23,6 +23,17 @@ through the existing ``hindsight_projection`` outbox:
   the current state) and tagged ``ledger:superseded``, so a new version
   re-renders the one it supersedes.  Pending proposals are not state changes
   and get no state document.
+* Counterparty isolation (provider records, olo.ledger.reassign).  Every
+  ledger document belongs to one counterparty: it names, tags and carries
+  that counterparty only.  A version recorded with no counterparty is no
+  one's memory.  A change of counterparty closes the earlier counterparty's
+  span: its documents are rendered from that span alone (its last state is
+  ``ENDED``, never ``CURRENT``) and nothing recorded later reaches them.  The
+  change itself is one ``kind:ledger.counterparty`` document per
+  counterparty: ``ledger:<id>:v<n>`` tells the earlier one that its
+  association ended, and the new one (``ledger:<id>:v<n>:assigned``, or
+  ``ledger:<id>:v<n>`` when there was none before) that it began, with the
+  event's current state (``ledger:current`` until a version of its own is).
 
 Change detection: the outbox's ``content_sha256`` column holds a fingerprint
 of the whole item, so a changed identity or commitment link re-projects the
@@ -121,6 +132,7 @@ __all__ = [
     "ProjectionRefused",
     "bind_bank",
     "desired_documents",
+    "ledger_document_ids",
     "olo_strategies",
     "prepare_bank",
     "reconcile_documents",
@@ -366,8 +378,8 @@ def _signal_documents(
 # ── Ledger-state documents ────────────────────────────────────────────────────
 
 #: Tags marking which ledger-state document holds a commitment's current
-#: confirmed state.  Exactly one document per commitment carries
-#: LEDGER_CURRENT_TAG; every earlier confirmed version carries
+#: confirmed state.  Exactly one document of the record's current counterparty
+#: carries LEDGER_CURRENT_TAG; every other confirmed version carries
 #: LEDGER_SUPERSEDED_TAG and says so in its first line.  Both are derived from
 #: olo.db on every run, so a new version re-renders (and Hindsight replaces in
 #: place) the document it supersedes.
@@ -378,16 +390,75 @@ LEDGER_SUPERSEDED_TAG = "ledger:superseded"
 LEDGER_RENDER_VERSION = "2"
 
 
-def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
-    from olo.ledger import (
-        CANCEL_ACTION,
-        REASSIGN_ACTION,
-        STATUS_CANCELLED,
-        STATUS_SCHEDULED,
-        WITHDRAWN_STATUSES,
-        get_current_state,
-        utc_instant,
+@dataclass
+class _Span:
+    """The versions of a provider record while one counterparty held it (olo.ledger.reassign).
+
+    Each counterparty's documents are rendered from its own span only: once a span is closed
+    by a change of counterparty, nothing after it (the next counterparty's identity, or the
+    event's later states) reaches them."""
+    holder: str                           # '' while the provider names no counterparty
+    opened: Optional[tuple] = None        # the reassign version that began it
+    closed: Optional[tuple] = None        # the reassign version that ended it (None: current)
+    confirmed: list = field(default_factory=list)
+    final: Optional[tuple] = None         # the record's last confirmed version when it closed
+
+
+def _spans(versions: list) -> list[_Span]:
+    """*versions* (every version of one record, in ledger order) as counterparty spans."""
+    from olo.ledger import REASSIGN_ACTION
+    first = min(versions, key=lambda v: v[0])
+    spans, span, last = [], _Span(holder=first[9] or ""), None
+    for v in versions:
+        if v[1] == REASSIGN_ACTION:
+            span.closed, span.final = v, last
+            spans.append(span)
+            span = _Span(holder=v[9] or "", opened=v)
+        elif v[10]:                       # confirmed
+            span.confirmed.append(v)
+            last = v
+    spans.append(span)
+    return spans
+
+
+def _state_line(v: Optional[tuple]) -> str:
+    """One confirmed version as a state ("scheduled, date … at …" / "cancelled, …")."""
+    from olo.ledger import CANCEL_ACTION, STATUS_CANCELLED, STATUS_SCHEDULED
+    if v is None:
+        return "no confirmed state"
+    if v[1] == CANCEL_ACTION:
+        return f"version {v[0]}: {STATUS_CANCELLED}, no scheduled date"
+    return (f"version {v[0]}: {STATUS_SCHEDULED}"
+            + (f", date {v[3]}" if v[3] else ", no scheduled date")
+            + (f" at {v[8]}" if v[3] and v[8] else ""))
+
+
+def _current_line(current: dict) -> str:
+    from olo.ledger import WITHDRAWN_STATUSES
+    withdrawn = current.get("status") in WITHDRAWN_STATUSES
+    return (
+        f"{current.get('status')}"
+        + (f", date {current['scheduled_date']}" if current.get("scheduled_date")
+           else ", no scheduled date")
+        + (f" at {current['scheduled_start']}" if current.get("scheduled_start") else "")
+        + (f"; the customer changed the calendar event to {current.get('revision_date')}"
+           + (f" at {current['revision_start']}" if current.get("revision_start") else "")
+           + ", not accepted by the business" if withdrawn else "")
     )
+
+
+@dataclass(frozen=True)
+class _Record:
+    cid: str
+    event_type: str
+    key: str
+    series: bool
+    current: dict                         # olo.ledger.get_current_state
+    current_line: str
+
+
+def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
+    from olo.ledger import get_current_state, utc_instant
     try:
         commitments = conn.execute(
             "SELECT id, contact_id, event_type, business_key FROM commitments ORDER BY id"
@@ -400,143 +471,193 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
     series = series_commitments(conn)
     items: list[dict] = []
     for c in commitments:
-        cid, event_type, key = c[0], c[2], c[3]
+        cid = c[0]
         # Each version is the memory of the counterparty it was recorded for; a provider
-        # record's change of counterparty (olo.ledger.reassign) is a document of its own.
+        # record's change of counterparty (olo.ledger.reassign) ends one span and begins the
+        # next (_Span).
         versions = conn.execute(
             "SELECT version, action, actor_role, confirmed_date, prior_confirmed_date,"
-            "       occurred_at, source_doc_id, notes, confirmed_start, contact_id"
-            " FROM commitment_versions WHERE commitment_id=? AND (is_confirmed=1 OR action=?)",
-            (cid, REASSIGN_ACTION),
-        ).fetchall()
+            "       occurred_at, source_doc_id, notes, confirmed_start, contact_id, is_confirmed"
+            " FROM commitment_versions WHERE commitment_id=?", (cid,)).fetchall()
         if not versions:
             continue
         # The ledger's own reading of "current" (latest confirmed by UTC
         # instant) decides which document is current — never this ordering.
         current = get_current_state(conn, cid) or {}
-        current_version = current.get("version")
-        withdrawn = current.get("status") in WITHDRAWN_STATUSES
-        current_line = (
-            f"{current.get('status')}"
-            + (f", date {current['scheduled_date']}" if current.get("scheduled_date")
-               else ", no scheduled date")
-            + (f" at {current['scheduled_start']}" if current.get("scheduled_start") else "")
-            + (f"; the customer changed the calendar event to {current.get('revision_date')}"
-               + (f" at {current['revision_start']}" if current.get("revision_start") else "")
-               + ", not accepted by the business" if withdrawn else "")
+        record = _Record(cid, c[2], c[3], cid in series, current, _current_line(current))
+        ordered = sorted((tuple(v) for v in versions),
+                         key=lambda v: (utc_instant(v[5]) or _EARLIEST, v[0]))
+        spans = _spans(ordered)
+        for i, span in enumerate(spans):
+            if span.opened is not None:
+                items.extend(_counterparty_documents(record, span, spans[i - 1]))
+            if span.holder:
+                items.extend(_span_state_documents(record, span))
+    return items
+
+
+def _span_state_documents(record: _Record, span: _Span) -> list[dict]:
+    """The confirmed versions of one counterparty's span, in its timeline only."""
+    from olo.ledger import CANCEL_ACTION, STATUS_CANCELLED, STATUS_SCHEDULED, WITHDRAWN_STATUSES
+    cid, current = record.cid, record.current
+    current_version = current.get("version")
+    withdrawn = current.get("status") in WITHDRAWN_STATUSES
+    items, previous, contact = [], None, span.holder
+    for v in span.confirmed:
+        version, action, actor, confirmed, prior, occurred, doc, notes, start = v[:9]
+        cancelled = action == CANCEL_ACTION
+        status = STATUS_CANCELLED if cancelled else STATUS_SCHEDULED
+        date = None if cancelled else confirmed
+        is_current = span.closed is None and version == current_version
+        supporting = [d for d in (notes, doc) if d]
+        supersedes = (
+            f"supersedes version {previous[0]} (date {previous[3] or 'none'})"
+            if previous is not None else "first confirmed version"
         )
-        ordered = sorted(versions, key=lambda v: (utc_instant(v[5]) or _EARLIEST, v[0]))
-        previous = None
-        held = ""
-        for v in ordered:
-            version, action, actor, confirmed, prior, occurred, doc, notes, start, holder = tuple(v)
-            contact, held, was = holder or "", holder or "", held
-            if action == REASSIGN_ACTION:
-                items.append(_reassignment_document(
-                    cid, event_type, key, (version, occurred, doc, notes), (was, contact),
-                    f"version {current_version}: {current_line}"))
-                continue
-            if not contact:
-                continue                # a version with no counterparty is no one's memory
-            cancelled = action == CANCEL_ACTION
-            status = STATUS_CANCELLED if cancelled else STATUS_SCHEDULED
-            date = None if cancelled else confirmed
-            is_current = version == current_version
-            supporting = [d for d in (notes, doc) if d]
-            supersedes = (
-                f"supersedes version {previous[0]} (date {previous[3] or 'none'})"
-                if previous is not None else "first confirmed version"
+        if span.closed is not None:
+            ended = span.closed[0]
+            role = (
+                f"ENDED: version {version} is the last confirmed state recorded while customer "
+                f"{contact} was this calendar event's counterparty; that ended at version "
+                f"{ended}, so it is history, not the event's current state."
+                if v is span.confirmed[-1] else
+                f"SUPERSEDED: version {version} is history, not the current state. Last "
+                f"confirmed state while this customer was the event's counterparty "
+                f"({_state_line(span.confirmed[-1])}); that ended at version {ended}."
             )
+        else:
             role = (
                 f"NOT IN FORCE: version {version} is the last confirmed state, but "
-                f"{current_line}."
+                f"{record.current_line}."
                 if is_current and withdrawn else
                 f"CURRENT: version {version} is the latest confirmed state of this commitment."
                 if is_current else
                 f"SUPERSEDED: version {version} is history, not the current state. "
-                f"Current confirmed state (version {current_version}): {current_line}."
+                f"Current confirmed state (version {current_version}): {record.current_line}."
             )
-            content = (
-                f"{role}\n"
-                f"Commitment ledger state (authoritative record: olo.db).\n"
-                f"Commitment {cid} · {event_type} · key {key or 'none'} · customer {contact}.\n"
-                f"Status as of version {version}: {status}"
-                + (f", recurring series, first occurrence {date}" if date and cid in series
-                   else f", date {date}" if date else ", no scheduled date")
-                + (f" at {start}" if date and start else "")
-                + ("; which occurrences are in force is read from olo.db" if cid in series else "")
-                + (f" (cancelled date {prior})" if cancelled and prior else "")
-                + f".\nVersion {version}: {action} by {actor} at {occurred}; {supersedes}.\n"
-                f"Supporting documents: {', '.join(supporting) or 'none'}."
-            )
-            ent_tag = f"ent:{contact}"
-            items.append({
-                "content": content,
-                "timestamp": occurred,
-                "document_id": f"ledger:{cid}:v{version}",
-                "entities": [{"text": contact, "type": "person"}],
-                "resolve_entities": False,
-                "tags": [ent_tag, _ym_tag(occurred), "kind:ledger.state",
-                         LEDGER_CURRENT_TAG if is_current else LEDGER_SUPERSEDED_TAG],
-                "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
-                "metadata": {
-                    "kind": "ledger.state",
-                    "commitment_id": cid,
-                    "version": str(version),
-                    "status": status,
-                    "scheduled_date": date or "",
-                    # Only timed versions carry it: untimed documents keep
-                    # their fingerprints (no re-projection on upgrade).
-                    **({"scheduled_start": start} if date and start else {}),
-                    "superseded_version": str(previous[0]) if previous is not None else "",
-                    "ledger_role": "current" if is_current else "superseded",
-                    "current_version": str(current_version or ""),
-                    "supporting_documents": ",".join(supporting),
-                    "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                    "render_version": LEDGER_RENDER_VERSION,
-                },
-                "strategy": STRUCTURED_STRATEGY,
-            })
-            previous = (version, action, actor, confirmed)
+        content = (
+            f"{role}\n"
+            f"Commitment ledger state (authoritative record: olo.db).\n"
+            f"Commitment {cid} · {record.event_type} · key {record.key or 'none'} · "
+            f"customer {contact}.\n"
+            f"Status as of version {version}: {status}"
+            + (f", recurring series, first occurrence {date}" if date and record.series
+               else f", date {date}" if date else ", no scheduled date")
+            + (f" at {start}" if date and start else "")
+            + ("; which occurrences are in force is read from olo.db" if record.series else "")
+            + (f" (cancelled date {prior})" if cancelled and prior else "")
+            + f".\nVersion {version}: {action} by {actor} at {occurred}; {supersedes}.\n"
+            f"Supporting documents: {', '.join(supporting) or 'none'}."
+        )
+        ent_tag = f"ent:{contact}"
+        if span.closed is not None:
+            placement = {"ledger_role": "ended" if v is span.confirmed[-1] else "superseded",
+                         "association_ended_version": str(span.closed[0])}
+        else:
+            placement = {"ledger_role": "current" if is_current else "superseded",
+                         "current_version": str(current_version or "")}
+        items.append({
+            "content": content,
+            "timestamp": occurred,
+            "document_id": f"ledger:{cid}:v{version}",
+            "entities": [{"text": contact, "type": "person"}],
+            "resolve_entities": False,
+            "tags": [ent_tag, _ym_tag(occurred), "kind:ledger.state",
+                     LEDGER_CURRENT_TAG if is_current else LEDGER_SUPERSEDED_TAG],
+            "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
+            "metadata": {
+                "kind": "ledger.state",
+                "commitment_id": cid,
+                "version": str(version),
+                "status": status,
+                "scheduled_date": date or "",
+                # Only timed versions carry it: untimed documents keep
+                # their fingerprints (no re-projection on upgrade).
+                **({"scheduled_start": start} if date and start else {}),
+                "superseded_version": str(previous[0]) if previous is not None else "",
+                **placement,
+                "supporting_documents": ",".join(supporting),
+                "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                "render_version": LEDGER_RENDER_VERSION,
+            },
+            "strategy": STRUCTURED_STRATEGY,
+        })
+        previous = v
     return items
 
 
-def _reassignment_document(cid: str, event_type: str, key: str, version: tuple,
-                           holders: tuple[str, str], current: str) -> dict:
-    """The memory of a provider record's change of counterparty: in the timeline of the
-    counterparty it had and of the one it has now (neither, when it names none)."""
-    number, occurred, doc, notes = version
-    was, now = holders
-    content = (
-        f"COUNTERPARTY CHANGED: version {number} of commitment {cid} records that the "
-        f"calendar event's verified counterparty changed from {was or 'none'} to "
-        f"{now or 'none'} at {occurred}; the provider (Google Calendar) says so.\n"
-        f"Commitment ledger state (authoritative record: olo.db).\n"
-        f"Commitment {cid} · {event_type} · key {key or 'none'}.  The change itself sets no "
-        f"date or time; current confirmed state ({current}).\n"
-        f"Supporting documents: {', '.join(d for d in (notes, doc) if d) or 'none'}."
-    )
-    parties = [p for p in dict.fromkeys((was, now)) if p]
-    tags = [f"ent:{p}" for p in parties]
+def _counterparty_documents(record: _Record, span: _Span, before: _Span) -> list[dict]:
+    """The change of counterparty that began *span*, as one document per counterparty.
+
+    The counterparty it ended for is told that its association ended, and the state the
+    event was in then; the one it began for is told that it began, and the state since.
+    Neither document names, tags or carries the other counterparty.  The version's own
+    document id (``ledger:<record>:v<n>``) is the ended counterparty's document, else the
+    new one's; a version that both ends and begins one gives the new counterparty
+    ``ledger:<record>:v<n>:assigned``."""
+    number, occurred, doc, notes = span.opened[0], span.opened[5], span.opened[6], span.opened[7]
+    supporting = ", ".join(d for d in (notes, doc) if d) or "none"
+    head = (f"Commitment ledger state (authoritative record: olo.db).\n"
+            f"Commitment {record.cid} · {record.event_type} · key {record.key or 'none'}.")
+    out = []
+    if before.holder:
+        content = (
+            f"COUNTERPARTY ENDED: version {number} records that customer {before.holder} is no "
+            f"longer this calendar event's verified counterparty, from {occurred}; the provider "
+            f"(Google Calendar) says so.  The event's later states are not this customer's.\n"
+            f"{head}  Confirmed state when it ended ({_state_line(before.final)}).\n"
+            f"Supporting documents: {supporting}."
+        )
+        out.append(_counterparty_item(record, f"ledger:{record.cid}:v{number}", before.holder,
+                                      occurred, content, number, "ended", False))
+    if span.holder:
+        is_current = (span.closed is None and record.current.get("version")
+                      not in {v[0] for v in span.confirmed})
+        state = (f"Current confirmed state (version {record.current.get('version')}): "
+                 f"{record.current_line}." if span.closed is None else
+                 f"Confirmed state when that ended at version {span.closed[0]} "
+                 f"({_state_line(span.final)}).")
+        content = (
+            f"COUNTERPARTY ASSIGNED: version {number} records that customer {span.holder} "
+            f"became this calendar event's verified counterparty at {occurred}; the provider "
+            f"(Google Calendar) says so.\n{head}  {state}\n"
+            f"Supporting documents: {supporting}."
+        )
+        doc_id = f"ledger:{record.cid}:v{number}" + (":assigned" if before.holder else "")
+        out.append(_counterparty_item(record, doc_id, span.holder, occurred, content, number,
+                                      "assigned", is_current))
+    return out
+
+
+def _counterparty_item(record: _Record, doc_id: str, contact: str, occurred: str,
+                       content: str, number: int, role: str, is_current: bool) -> dict:
+    ent_tag = f"ent:{contact}"
     return {
         "content": content,
         "timestamp": occurred,
-        "document_id": f"ledger:{cid}:v{number}",
-        "entities": [{"text": p, "type": "person"} for p in parties],
+        "document_id": doc_id,
+        "entities": [{"text": contact, "type": "person"}],
         "resolve_entities": False,
-        "tags": [*tags, _ym_tag(occurred), "kind:ledger.counterparty"],
-        "observation_scopes": [scope for t in tags for scope in ([t, "ym:*"], [t])],
+        "tags": [ent_tag, _ym_tag(occurred), "kind:ledger.counterparty",
+                 *([LEDGER_CURRENT_TAG] if is_current else [])],
+        "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
         "metadata": {
             "kind": "ledger.counterparty",
-            "commitment_id": cid,
+            "commitment_id": record.cid,
             "version": str(number),
-            "previous_counterparty": was,
-            "counterparty": now,
+            "counterparty_role": role,
+            "counterparty": contact,
+            **({"ledger_role": "current"} if is_current else {}),
             "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             "render_version": LEDGER_RENDER_VERSION,
         },
         "strategy": STRUCTURED_STRATEGY,
     }
+
+
+def ledger_document_ids(conn: sqlite3.Connection) -> set[str]:
+    """The ids of every ledger document Hindsight should hold."""
+    return {item["document_id"] for item in _ledger_documents(conn)}
 
 
 def desired_documents(

@@ -119,11 +119,14 @@ nothing waits for an operator; earlier versions keep the counterparty they
 had, and the record's version increases, so anything based on the earlier
 version is stale.  A revision with several plausible counterparties is
 'ambiguous' in the identity stage and is not applied until that is settled.
-A revision naming no counterparty is applied to the event's existing record
-with none; an event that has no record and names no counterparty is not
-recorded (``no_counterparty``).  A deletion stub names nobody because Google
-omits its attendees, not because the event has none: the identity stage gives
-it the record's current counterparty (``inherited_contact``).
+A revision naming no counterparty is recorded with none: a new event becomes
+a record with no counterparty (an owner-only block, a hold booked by phone,
+a series with no guest yet), and an existing record is reassigned to none.
+No contact is created for it.  A later revision naming a verified
+counterparty reassigns the same record, so its earlier versions stay in its
+history.  A deletion stub names nobody because Google omits its attendees,
+not because the event has none: it acts for the record's current
+counterparty (``inherited_contact``).
 
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records ledger versions and outcomes.
@@ -187,7 +190,6 @@ OUTCOME_NO_COMMITMENT = "no_commitment"
 OUTCOME_NO_INPUT = "no_input"
 OUTCOME_STALE = "stale_revision"
 OUTCOME_RECURRING_SERIES = "recurring_series"
-OUTCOME_NO_COUNTERPARTY = "no_counterparty"
 OUTCOME_LEDGER_INVALID = "ledger_invalid"
 
 #: outcome → commitment_status
@@ -198,7 +200,6 @@ STATUS_OF: dict[str, str] = {
     OUTCOME_NO_INPUT: "skipped",
     OUTCOME_STALE: "skipped",
     OUTCOME_RECURRING_SERIES: "skipped",
-    OUTCOME_NO_COUNTERPARTY: "skipped",
     # The ledger refused the revision (malformed provider data): never retried by itself;
     # olo.health counts it as permanent, re-queued with `hermes olo retry`.
     OUTCOME_LEDGER_INVALID: "skipped",
@@ -527,12 +528,14 @@ def _not_after_acceptance(rev: Revision, cover: SeriesCover) -> bool:
 def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_id: str,
                                now: str, why: str) -> int:
     """Re-queue this customer's revisions of the series' occurrences that
-    found no commitment, so a new acceptance of the series decides them."""
+    found no commitment, so a new acceptance of the series decides them.
+    *contact_id* '' is the series with no counterparty, and its occurrences
+    naming none."""
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     return conn.execute(
         "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
         " commitment_reason='re-queued: ' || ?"
-        " WHERE contact_id=? AND commitment_outcome IN (?, ?) AND signal_id IN ("
+        " WHERE COALESCE(contact_id, '')=? AND commitment_outcome IN (?, ?) AND signal_id IN ("
         f"   SELECT external_id FROM signals WHERE kind IN ({marks})"
         "    AND json_extract(payload, '$.recurring_event_id')=?"
         "    AND json_extract(payload, '$.calendar_id')=?)",
@@ -744,9 +747,6 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, con
         # current counterparty, never as a change of counterparty (a stub held 'unresolved'
         # before X0.5 reaches here with none).
         contact_id = counterparty(conn, mine)
-    if mine is None and not contact_id:
-        return (OUTCOME_NO_COUNTERPARTY, f"calendar event {rev.key} names no counterparty and "
-                "has no record", None, None)
     # The record holds this event only through an alias (its iCalendar UID): apply to it
     # directly, and let the event's own key name it too (a deletion stub carries no UID).
     if mine is not None and _named(conn, mine) != rev.key:
@@ -776,6 +776,12 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, con
         reason = f"{moved.message} (v{moved.version}); {reason}"
         if step.outcome in (OUTCOME_NO_CHANGE, OUTCOME_NO_COMMITMENT):
             outcome = OUTCOME_APPLIED
+        if rev.series and moved.outcome == OutcomeKind.UPDATED:
+            # The series is now the new counterparty's: its occurrences that found no record
+            # under it are decided again, without waiting for a change of schedule.
+            n = requeue_series_occurrences(conn, payload, contact_id, now,
+                                           f"series {rev.key} reassigned ({rev.doc_id})")
+            reason += f"; re-queued {n} occurrence revision(s) of the series" if n else ""
     if step.action is None:
         return outcome, reason, commitment_id, version
     event = LedgerEvent(
@@ -873,8 +879,8 @@ def restore_calendar_slot(conn: sqlite3.Connection, commitment_id: str, live: di
                     and step.confirmed_date == state.get("scheduled_date"))
         action = "reaffirm" if same_day else step.action
         event = LedgerEvent(
-            event_type="meeting", contact_id=state["contact_id"], business_key=rev.key,
-            source_doc_id=f"{rev.doc_id}#restored@{now}", source_kind=kind, occurred_at=now,
+            event_type="meeting", contact_id=counterparty(conn, commitment_id),
+            business_key=rev.key, source_doc_id=f"{rev.doc_id}#restored@{now}", source_kind=kind, occurred_at=now,
             actor_role="business", action=action, confirmed_date=step.confirmed_date,
             prior_confirmed_date=None if same_day else step.prior_confirmed_date,
             thread_id=rev.key, notes=f"sig:{signal_id}", confirmed_start=step.confirmed_start)

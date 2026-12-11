@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
 from tests.olo.live_agent import turn
 from tests.olo.live_agent.metered import MeteredUpstream
 
@@ -65,31 +65,31 @@ def test_the_ledger_truth_has_every_kind_of_commitment(home) -> None:
                   "superseded": []}}
 
 
-def _post(base_url: str) -> int:
-    import urllib.error
-    import urllib.request
-    req = urllib.request.Request(base_url + "/chat/completions", method="POST",
-                                 data=json.dumps({"model": turn.MODEL, "messages": []}).encode(),
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status
-    except urllib.error.HTTPError as exc:
-        return exc.code
+#: A model reply calling a tool the turn does not offer (no Olo agent tool exists): Hermes
+#: answers the call with an error and asks the model again, so the turn needs a second request.
+UNOFFERED = ToolCall("no_such_tool", {})
 
 
-def test_the_call_cap_is_hard() -> None:
-    """X0.5: the turn used to reach the cap through a scripted call to the removed
-    olo_customer_context tool.  The cap is exercised on the meter itself, which every
-    request of a turn goes through: nothing past it is forwarded."""
-    with FakeLLMServer([Text(GOOD), Text(GOOD)], api_key=KEY) as srv, MeteredUpstream(
-            srv.base_url, api_key=KEY, model=turn.MODEL, max_calls=1, max_usd=1.0,
-            max_output_tokens=800, price_in_per_m=0.3, price_out_per_m=1.2) as meter:
-        assert _post(meter.base_url) == 200
-        assert _post(meter.base_url) != 200
-        acct = meter.report()
-    assert acct["forwarded_calls"] == 1 and len(srv.requests) == 1    # nothing past the cap
-    assert acct["refused_calls"] >= 1
+def test_the_call_cap_is_hard(home) -> None:
+    """The real turn, driven past its cap: nothing past it is forwarded, and the turn ends
+    without the scripted answer.  X0.5: the turn used to reach the cap through a scripted
+    call to the removed olo_customer_context tool; any call that needs a further request
+    does, and the meter sees every request of the turn."""
+    evidence, srv = _run(home, [UNOFFERED, Text(GOOD)], max_calls=1)
+    acct = evidence["accounting"]
+    assert acct["forwarded_calls"] == 1 and len(srv.requests) == 1     # nothing past the cap
+    assert acct["refused_calls"] >= 1 and evidence["response"] != GOOD
+    assert evidence["tool_invocations"] == []          # the refused request never left
+
+
+def test_under_the_cap_the_same_turn_completes(home) -> None:
+    """The control: the same script with room for its second request reaches the answer, so
+    the cap, not the script, is what stopped the turn above."""
+    evidence, srv = _run(home, [UNOFFERED, Text(GOOD)], max_calls=2)
+    acct = evidence["accounting"]
+    assert acct["forwarded_calls"] == 2 and len(srv.requests) == 2
+    assert acct["refused_calls"] == 0 and evidence["response"] == GOOD
+    assert [c["name"] for c in evidence["tool_invocations"]] == ["no_such_tool"]
 
 
 def test_the_spend_cap_refuses_before_the_provider_sees_a_request() -> None:

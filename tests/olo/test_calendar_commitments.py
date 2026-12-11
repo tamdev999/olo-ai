@@ -342,13 +342,13 @@ class TestCalendarPipeline:
             finally:
                 conn.close()
             assert waiting == {"identity_ambiguous": 0, "identifier_conflicts": 0}
-            # The change is a memory in both customers' timelines; v1 stays Alice's.
+            # The change is a memory in each customer's own timeline, never in both
+            # (tests/olo/test_counterparty_records.py); v1 stays Alice's.
             docs = cal.hindsight.docs("olo-biz")
-            moved = docs[f"ledger:{cid}:v2"]
-            assert moved["metadata"]["kind"] == "ledger.counterparty"
-            assert {f"ent:{alice}", f"ent:{carol}"} <= set(moved["tags"])
-            assert f"ent:{alice}" in docs[f"ledger:{cid}:v1"]["tags"]
-            assert f"ent:{carol}" not in docs[f"ledger:{cid}:v1"]["tags"]
+            assert docs[f"ledger:{cid}:v2"]["tags"][0] == f"ent:{alice}"
+            assert docs[f"ledger:{cid}:v2:assigned"]["tags"][0] == f"ent:{carol}"
+            for doc in (f"ledger:{cid}:v1", f"ledger:{cid}:v2", f"ledger:{cid}:v2:assigned"):
+                assert len([t for t in docs[doc]["tags"] if t.startswith("ent:")]) == 1
             assert unprojected == 0
             # The next revision for the new customer applies as usual, to the same record.
             cal.put(event("e1", "2027-01-17", updated="2026-11-22T10:00:00.000Z",
@@ -426,13 +426,14 @@ class TestCalendarPipeline:
             assert cal.state(cid)["status"] == STATUS_CANCELLED
 
     def test_an_event_naming_no_customer(self, tmp_path) -> None:
-        """A new event with no counterparty is not recorded; an existing record whose event
-        drops its customer is reassigned to none, keeping the earlier customer in history."""
+        """A new event with no counterparty is a record with none (the full lifecycle is in
+        tests/olo/test_counterparty_records.py); an existing record whose event drops its
+        customer is reassigned to none, keeping the earlier customer in history."""
         with calendar(tmp_path) as cal:
             cal.put(event("n1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", guests=()))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(0,)]
-            assert [o for _, o in cal.outcomes()] == ["no_counterparty"]
+            assert cal.query("SELECT contact_id FROM commitments") == [("",)]
+            assert [o for _, o in cal.outcomes()] == ["applied"]
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
             cid = cal.commitment("e1")
