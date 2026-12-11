@@ -11,7 +11,8 @@ is reported.
 One business, America/New_York. Rules: Monday to Friday 09:00 to 17:00, 24 hours' notice,
 15-minute buffers, 30-minute grid. The customer (verified sender) has one appointment, Tuesday,
 December 15, 2026, 3:00 to 4:00 PM. Their email arrives Friday, December 4, 2026, 8:00 PM New
-York time, and is recorded as their request to change that appointment. Google Calendar and
+York time, under the case's own subject, and is recorded as their request to change that
+appointment. Google Calendar and
 Gmail are fakes, and nothing real is read or written. The agent reads the email itself: nothing
 in a case is pre-interpreted.
 
@@ -21,6 +22,7 @@ in a case is pre-interpreted.
 {"cases": [
   {"id": "unique-id",
    "group": "free text, for the per-group tally",
+   "subject": "The subject they would write",
    "email": "The customer's words, exactly as they would write them.",
    "acts": ["move"],
    "move": {"from": "2026-12-16", "to": "2026-12-16", "after": "12:00", "before": "17:00",
@@ -38,6 +40,7 @@ in a case is pre-interpreted.
 | Key | Required | Meaning |
 |---|---|---|
 | `id`, `group`, `email` | yes | as above |
+| `subject` | yes | the subject the customer wrote, as they would write it for this email (the agent sees it with the email, and a reply keeps it). With `prior`, the subject of their first email: their answer arrives as `Re:` it, in that thread. Write it for the case: a subject naming a date or a request the email does not make changes the case |
 | `acts` | yes | every acceptable outcome, of `move`, `clarify` (a reply offering slots), `reply` (a reply that moves nothing and offers none), `handoff` (to the operator), `ask_which` (a question asking which of the customer's appointments they mean; only in an `unrecorded` case) |
 | `move` | no | constraints a `move` must meet, business-local: day range `from`/`to` (inclusive), start at or after `after`, before `before`, exactly `at` |
 | `search` | no | days the offline oracle searches for its scripted answer (first, last); default the week of the 14th |

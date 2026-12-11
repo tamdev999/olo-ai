@@ -51,12 +51,13 @@ class MoveWorld:
 
     def __init__(
         self, cal, gcal, tmp: Path, *, writer: bool = True, asked: str = ASKED,
-        extraction: str = "",
+        extraction: str = "", subject: str = "",
     ) -> None:
         self.cal, self.gcal, self.tmp = cal, gcal, tmp
         self.biz = Business(cal, tmp)
         row = self.biz.receive(
-            GMAIL_ID, f"Hi, {asked} Thanks, Joe", extraction or request(asked)
+            GMAIL_ID, f"Hi, {asked} Thanks, Joe", extraction or request(asked),
+            **({"subject": subject} if subject else {}),
         )
         assert row["commitment_outcome"] == "applied"
         self.commitment = self.biz.appointment

@@ -28,9 +28,10 @@ def test_a_case_file_with_an_unknown_key_or_outcome_is_refused(tmp_path) -> None
     import json
 
     path = tmp_path / "held_out.json"
-    case = {"id": "x", "group": "g", "email": "hi", "acts": ["move"]}
+    case = {"id": "x", "group": "g", "subject": "s", "email": "hi", "acts": ["move"]}
     for bad in ({**case, "expected_slot": "x"}, {**case, "acts": ["cancel"]},
-                {k: v for k, v in case.items() if k != "acts"}):
+                {k: v for k, v in case.items() if k != "acts"},
+                {k: v for k, v in case.items() if k != "subject"}):
         path.write_text(json.dumps({"cases": [bad]}), encoding="utf-8")
         with pytest.raises(ValueError):
             harness.load_corpus(path)
@@ -44,7 +45,6 @@ def test_the_live_runner_scores_a_model_driven_turn_and_meters_it() -> None:
 
     from scripts.olo.m4.context_first_eval import run
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
-    from tests.olo.test_calendar_move_executor import SUBJECT
 
     [case] = [c for c in harness.load_corpus() if c["id"] == "rel-day-after"]
     script = [ToolCall("olo_context", {}),
@@ -54,7 +54,7 @@ def test_the_live_runner_scores_a_model_driven_turn_and_meters_it() -> None:
                   "actions": [{"type": "calendar.move_event",
                                "args": {"appointment": "appt_h1", "slot": "slot_h7"}},
                               {"type": "gmail.reply", "args": {
-                                  "thread": "thread_h1", "subject": SUBJECT,
+                                  "thread": "thread_h1", "subject": harness.reply_subject(case),
                                   "body": "Moved to {{new_time}}."}}],
                   "basis": [{"claim": "the day after", "source": "message",
                              "quote": "the day after"}],
@@ -81,7 +81,6 @@ def test_the_hermes_runner_restricts_the_profile_and_runs_the_real_turn() -> Non
     runs), and the run on an email recorded on no appointment is scored as asking which."""
     from scripts.olo.m4.context_first_eval import hermes_turn, run
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
-    from tests.olo.test_calendar_move_executor import SUBJECT
 
     [case] = [c for c in harness.load_corpus() if c["id"] == "unrec-which"]
     ask = "Which do you mean: {{appt_h1}} or {{appt_h2}}? Reply with its date."
@@ -89,7 +88,8 @@ def test_the_hermes_runner_restricts_the_profile_and_runs_the_real_turn() -> Non
               ToolCall("olo_context", {}),
               ToolCall("olo_submit_proposal", {
                   "actions": [{"type": "gmail.reply", "args": {
-                      "thread": "thread_h1", "subject": SUBJECT, "body": ask}}],
+                      "thread": "thread_h1", "subject": harness.reply_subject(case),
+                      "body": ask}}],
                   "basis": [{"claim": "no date", "source": "message",
                              "quote": "move my appointment"}],
                   "rationale": "Two appointments; ask which."}),

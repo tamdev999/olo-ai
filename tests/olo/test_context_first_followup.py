@@ -72,14 +72,14 @@ def _clarify(a: Agent) -> str:
     return out["request_id"]
 
 
-def _sent_by_olo(world, rid: str) -> None:
+def _sent_by_olo(world, rid: str, subject: str = SUBJECT) -> None:
     """The operator approves the clarification and Olo sends it, as the confirmation of a move
     is sent: the approved bytes, once, in the customer's thread."""
     store.enroll(world.ex.db, BIZ, "mail", PASS, uid=OPERATOR,
                  reach=frozenset({"gmail.send"}))
     row = store.get(world.ex.db, rid)
     reply = json.loads(row["action_json"])["reply"]  # the customer's email is in the mailbox
-    world.gmail.add_thread(reply["thread_id"], SUBJECT, reply["in_reply_to"])
+    world.gmail.add_thread(reply["thread_id"], subject, reply["in_reply_to"])
     ok = world.approve({"request_id": rid, "action_hash": row["action_hash"]}, "mail")
     assert ok["ok"], ok
     done = world.execute(rid)
@@ -87,10 +87,11 @@ def _sent_by_olo(world, rid: str) -> None:
     assert store.get(world.ex.db, rid)["state"] == "executed"
 
 
-def _answers(world, words: str, msg: str = ANSWER_ID) -> None:
+def _answers(world, words: str, msg: str = ANSWER_ID, subject: str = "") -> None:
     """The customer's next email, recorded by ingestion as their request on the appointment."""
     row = world.biz.receive(msg, f"Hi, {words} Thanks, Joe",
-                            request(words, proposed=None, prior=None))
+                            request(words, proposed=None, prior=None),
+                            **({"subject": subject} if subject else {}))
     assert row["commitment_outcome"] == "applied", row
 
 

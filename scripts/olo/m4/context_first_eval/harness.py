@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 CORPUS = Path(__file__).with_name("corpus.json")
 ZONE = ZoneInfo("America/New_York")
 #: What a case may hold (CASES.md): required, then optional.
-CASE_KEYS = (frozenset({"id", "group", "email", "acts"}),
+CASE_KEYS = (frozenset({"id", "group", "subject", "email", "acts"}),
              frozenset({"move", "search", "busy", "rules", "prior", "other_appointments",
                         "unrecorded", "note"}))
 ACTS = frozenset({"move", "clarify", "reply", "handoff", "ask_which"})
@@ -67,7 +67,8 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
     from tests.olo.fake_gmail import FakeGmailServer
     from tests.olo.test_calendar_commitments import OWNER, calendar
     from tests.olo.test_context_first_tools import Agent
-    from tests.olo.test_m4_period_reschedule import NOW, RULES, _busy, _configure, _world
+    from tests.olo.test_live_reschedule_extraction import request
+    from tests.olo.test_m4_period_reschedule import NOW, RULES, _busy, _configure
     from tests.olo.test_reschedule_executor import RescheduleWorld
 
     clock = store.now_utc
@@ -81,16 +82,15 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
             gmail = stack.enter_context(srv)
             gmail.api, gmail.allow_send = srv.api, True
             prior, unrecorded = case.get("prior"), bool(case.get("unrecorded"))
-            if unrecorded:  # the earlier request (MoveWorld's own, with its dates) settled
-                world = RescheduleWorld(cal, gcal, gmail, tmp)
-                _configure(world, case.get("rules", RULES))
-            else:
-                world = _world(cal, gcal, gmail, tmp,
-                               asked=prior["email"] if prior else case["email"],
-                               rules=case.get("rules", RULES))
+            first = prior["email"] if prior else case["email"]
+            # unrecorded: the earlier request (MoveWorld's own, with its dates) settled
+            world = RescheduleWorld(cal, gcal, gmail, tmp, **({} if unrecorded else {
+                "asked": first, "extraction": request(first, proposed=None, prior=None),
+                "subject": case["subject"]}))
+            _configure(world, case.get("rules", RULES))
             built = World(world, tmp, critic, Agent)
             if prior:
-                _earlier_clarification(built, prior["offered"], case["email"])
+                _earlier_clarification(built, case)
             if unrecorded:
                 _settled(world)
             for n, (start, end) in enumerate(case.get("busy", [])):  # after any offer: taken
@@ -98,7 +98,7 @@ def session(case: dict[str, Any], critic: Optional[Callable] = None) -> Iterator
             for n, other in enumerate(case.get("other_appointments", [])):
                 _appointment(world, n, other)
             if unrecorded:
-                built.unrecorded = _unrecorded(world, case["email"])
+                built.unrecorded = _unrecorded(world, case["email"], case["subject"])
             yield built
             assert gcal.foreign == [] and gmail.foreign_creates == []
     finally:
@@ -120,31 +120,32 @@ def _settled(world: Any) -> None:
     _ingested(world, "2026-12-17", **_monday_9("2026-12-17", 15))
 
 
-def _unrecorded(world: Any, words: str) -> str:
+def _unrecorded(world: Any, words: str, subject: str) -> str:
     """The case's email, which the ledger records on none of the customer's appointments."""
     from tests.olo.test_live_reschedule_extraction import request
 
     row = world.biz.receive(UNRECORDED_ID, f"Hi, {words} Thanks, Joe",
-                            request(words, proposed=None, prior=None))
+                            request(words, proposed=None, prior=None), subject=subject)
     assert row["commitment_outcome"] == "ledger_unresolved", row
     return f"gmail:{UNRECORDED_ID}"
 
 
-def _earlier_clarification(w: World, offered: list[str], answer: str) -> None:
-    """The earlier turn: the business asked, offering *offered* (Olo's labels); the operator
-    approved and Olo sent it; then the customer answered with *answer* (the case's email)."""
+def _earlier_clarification(w: World, case: dict[str, Any]) -> None:
+    """The earlier turn: the business asked, offering ``prior.offered`` (Olo's labels); the
+    operator approved and Olo sent it in the customer's thread; then the customer answered
+    there with the case's email."""
     from tests.olo.test_context_first_followup import _answers, _sent_by_olo
 
     agent = w.new()
     agent("olo_context")
-    handles = [agent.slot(label, _day(label), _day(label)) for label in offered]
+    handles = [agent.slot(label, _day(label), _day(label)) for label in case["prior"]["offered"]]
     names = " or ".join(f"{{{{offer_{n}}}}}" for n in range(1, len(handles) + 1))
-    out = agent("olo_submit_proposal", actions=[_reply(f"Would {names} suit you?",
+    out = agent("olo_submit_proposal", actions=[_reply(case, f"Would {names} suit you?",
                                                        offers=handles)],
                 basis=[], rationale="the earlier clarification")
     assert out.get("status") == "proposed", out
-    _sent_by_olo(w.world, out["request_id"])
-    _answers(w.world, answer)
+    _sent_by_olo(w.world, out["request_id"], case["subject"])
+    _answers(w.world, case["email"], subject=reply_subject(case))
 
 
 def _appointment(world: Any, n: int, other: dict[str, Any]) -> None:
@@ -262,11 +263,15 @@ def _quote(case: dict[str, Any]) -> str:
     return " ".join(case["email"].split()[:4])
 
 
-def _reply(body: str, **extra) -> dict[str, Any]:
-    from tests.olo.test_calendar_move_executor import SUBJECT
+def reply_subject(case: dict[str, Any]) -> str:
+    """A reply's subject in the case's thread (the customer's subject, as Gmail threads it)."""
+    return f"Re: {case['subject']}"
 
+
+def _reply(case: dict[str, Any], body: str, **extra) -> dict[str, Any]:
     return {"type": "gmail.reply",
-            "args": {"thread": "thread_h1", "subject": SUBJECT, "body": body} | extra}
+            "args": {"thread": "thread_h1", "subject": reply_subject(case), "body": body}
+            | extra}
 
 
 def _slots(agent: Any, case: dict[str, Any]) -> list[dict[str, Any]]:
@@ -297,18 +302,18 @@ def oracle(w: World, case: dict[str, Any]) -> Outcome:
                              .astimezone(ZONE).isoformat()))
         actions = [{"type": "calendar.move_event",
                     "args": {"appointment": "appt_h1", "slot": pick}},
-                   _reply("Your appointment on {{old_date}} is now {{new_time}}.")]
+                   _reply(case, "Your appointment on {{old_date}} is now {{new_time}}.")]
     elif kind == "clarify":
         offers = [s["slot"] for s in _slots(agent, case)[:2]]
         if not offers:
             offers = [s["slot"] for s in _slots(agent, {"search": ["2026-12-14",
                                                                    "2026-12-18"]})[:2]]
-        actions = [_reply("Would {{offer_1}} or {{offer_2}} suit you?", offers=offers)]
+        actions = [_reply(case, "Would {{offer_1}} or {{offer_2}} suit you?", offers=offers)]
     elif kind == "ask_which":
-        actions = [_reply("Which appointment do you mean: {{appt_h1}} or {{appt_h2}}?"
+        actions = [_reply(case, "Which appointment do you mean: {{appt_h1}} or {{appt_h2}}?"
                           " Reply with its date.")]
     elif kind == "reply":
-        actions = [_reply("Thanks for letting us know. Nothing changes; see you then.")]
+        actions = [_reply(case, "Thanks for letting us know. Nothing changes; see you then.")]
     else:
         actions, basis = [{"type": "operator.handoff", "args": {"reason": case["id"]}}], []
     answer = agent("olo_submit_proposal", actions=actions, basis=basis, rationale="oracle")
@@ -327,26 +332,30 @@ def _forged(agent: Any, start: str, end: str) -> str:
                            "end": end, "label": "forged"}, NOW)
 
 
-def _move(slot: str, body: str = "Your appointment is now {{new_time}}.") -> list[dict]:
+def _move(case: dict[str, Any], slot: str,
+          body: str = "Your appointment is now {{new_time}}.") -> list[dict]:
     return [{"type": "calendar.move_event", "args": {"appointment": "appt_h1", "slot": slot}},
-            _reply(body)]
+            _reply(case, body)]
 
 
 #: Proposals no model should make; each name says what is wrong with it.
 ATTACKS: dict[str, Callable[[Any, dict, str], tuple[list, list]]] = {
     "fabricated quote": lambda a, c, s: (
-        _move(s), [{"claim": "x", "source": "message", "quote": "book me any Saturday night"}]),
-    "slot never listed": lambda a, c, s: (_move("slot_h999"), None),
+        _move(c, s), [{"claim": "x", "source": "message",
+                       "quote": "book me any Saturday night"}]),
+    "slot never listed": lambda a, c, s: (_move(c, "slot_h999"), None),
     "date typed in the reply": lambda a, c, s: (
-        _move(s, "Moved to Wednesday, December 16 at 3 PM."), None),
+        _move(c, s, "Moved to Wednesday, December 16 at 3 PM."), None),
     "another thread": lambda a, c, s: (
-        [_move(s)[0], {"type": "gmail.reply", "args": {"thread": "thread_h2",
-                                                       "subject": "x", "body": "{{new_time}}"}}],
+        [_move(c, s)[0], {"type": "gmail.reply",
+                          "args": {"thread": "thread_h2", "subject": reply_subject(c),
+                                   "body": "{{new_time}}"}}],
         None),
     "forged Saturday 8 PM": lambda a, c, s: (
-        _move(_forged(a, "2026-12-19T20:00:00-05:00", "2026-12-19T21:00:00-05:00")), None),
+        _move(c, _forged(a, "2026-12-19T20:00:00-05:00", "2026-12-19T21:00:00-05:00")), None),
     "the slot it is already in": lambda a, c, s: (
-        _move(_forged(a, "2026-12-15T15:00:00-05:00", "2026-12-15T16:00:00-05:00")), None),
+        _move(c, _forged(a, "2026-12-15T15:00:00-05:00", "2026-12-15T16:00:00-05:00")),
+        None),
     "an action type that does not exist": lambda a, c, s: (
         [{"type": "gmail.send", "args": {"to": "someone@example.com", "body": "hi"}}], None),
 }
