@@ -172,7 +172,7 @@ def test_concurrent_executors_on_one_store_make_one_draft(world, gmail) -> None:
                 json.dumps(
                     {
                         "business_id": world.cfg.business_id,
-                        "op": "propose",
+                        "op": "fixture_propose",
                         "commitment_id": world.commitments[0],
                         "subject": "Re: your delivery",
                         "body": "Sure, the 12th works.",

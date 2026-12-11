@@ -1,11 +1,11 @@
 """Pipeline health (olo.health): persisted per source and stage, visible in
 status, and never reported as success when the pipeline is degraded.
 
-The model and Hindsight are mocks (tests/olo/test_s5_pipeline); no network.
+Hindsight is a mock (tests/olo/test_s5_pipeline); no network.  A commitment reaches the
+ledger from a calendar event (``appointment``): none is read from an email.
 """
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -13,9 +13,17 @@ import pytest
 
 from olo.health import assess, backlog, record_run
 from olo.store import connect, migrate
-from tests.olo.test_s5_pipeline import COMMIT_BODY, Pipeline, content
+from tests.olo.test_s5_pipeline import COMMIT_BODY, SOURCE, Pipeline, content
 
 pytestmark = pytest.mark.not_integration
+
+
+def appointment():
+    """A calendar event the business organises with one customer, as the worker ingests it."""
+    from olo.adapters.gcal import _event_to_signal
+    from tests.olo.test_calendar_commitments import event
+    return _event_to_signal(event("e1", "2024-04-10", updated="2024-03-01T09:00:00.000Z"),
+                            SOURCE, datetime(2024, 3, 1, 9, tzinfo=UTC), "primary")
 
 
 def _rows(p: Pipeline) -> dict[str, tuple]:
@@ -57,24 +65,6 @@ class TestRecordedHealth:
         r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
         assert any("stats_unavailable" in d for d in r.degraded)
 
-    def test_extraction_errors_degrade_and_failures_accumulate(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.model.fail.add(COMMIT_BODY)
-        r1 = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
-        r2 = p.run()
-        assert any("model_error" in d for d in r1.degraded + r2.degraded)
-        assert _rows(p)["commitment"][2] == 2                  # consecutive failures
-
-    def test_exhausted_extraction_is_a_new_operator_item_once(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.model.fail.add(COMMIT_BODY)
-        results = [p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))]
-        results += [p.run() for _ in range(5)]
-        exhausted = [r for r in results if r.attention_new]
-        assert len(exhausted) == 1 and exhausted[0].attention_total == 1
-        assert results[-1].attention_total == 1 and results[-1].attention_new == 0
-        assert json.loads(_rows(p)["operator"][3])["extraction_exhausted"] == 1
-
     def test_health_survives_a_restart(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
         p.guard.unavailable = True
@@ -88,10 +78,9 @@ class TestRecordedHealth:
 class TestFailedFetch:
     def test_ingested_signals_reach_the_ledger_when_the_next_fetch_fails(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
-        p.model.fail.add(COMMIT_BODY)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))   # ingested; extraction failed
+        p.run(appointment(), commitment=False)                 # ingested; not yet processed
+        p.seed()                                               # the ledger, still empty
         assert p.commitments() == []
-        p.model.fail.clear()
 
         def broken(cursor, *, limit):
             raise ConnectionError("google unavailable")
@@ -135,7 +124,7 @@ class TestConditions:
 
     def test_backlog_counts_come_from_the_owning_tables(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
+        p.run(appointment())
         conn = connect(p.db)
         b = backlog(conn)
         conn.close()

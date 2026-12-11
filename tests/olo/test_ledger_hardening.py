@@ -2,7 +2,7 @@
 
 Regression tests for the reproduced audit cases (baseline 7e0a56d324):
 
-  L1  commit for a NEW key claimed an unrelated unnamed commitment
+  L1  commit for a NEW key claimed an unrelated commitment
   L2  cancel for an UNKNOWN key with no date cancelled an unrelated commitment
   L3  dateless, keyless reaffirm wiped the scheduled date
   L4  reaffirm with a different date silently changed the schedule
@@ -70,37 +70,6 @@ def _unresolved_sources(db: sqlite3.Connection) -> set[str]:
 # ── L1: unknown key must not claim an unrelated unnamed commitment ────────────
 
 class TestL1UnknownKeyCommit:
-    def test_new_key_with_different_date_creates_separate_commitment(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
-        second = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-2",
-                                     confirmed_date="2026-05-20", occurred_at=_later(1)),
-                             recorded_at=T)
-        assert second.outcome == OutcomeKind.CREATED
-        assert second.commitment_id != first.commitment_id
-        state = get_current_state(db, first.commitment_id)
-        assert state["scheduled_date"] == "2026-04-10"
-        assert state["business_key"] == ""
-        assert len(get_all_versions(db, first.commitment_id)) == 1
-
-    def test_new_key_with_same_date_is_ambiguous(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
-        res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-2",
-                                  occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
-        assert _count(db, "commitments") == 1
-        assert get_current_state(db, first.commitment_id)["business_key"] == ""
-        assert "d2" in _unresolved_sources(db)
-
-    def test_new_key_claims_unnamed_only_with_prior_date_evidence(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
-        res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-2",
-                                  action="confirm_change", confirmed_date="2026-04-15",
-                                  prior_confirmed_date="2026-04-10", occurred_at=_later(1)),
-                          recorded_at=T)
-        assert res.outcome == OutcomeKind.UPDATED
-        assert res.commitment_id == first.commitment_id
-        assert get_current_state(db, first.commitment_id)["business_key"] == "ORD-2"
-
     def test_other_named_commitment_is_never_a_candidate(self, db) -> None:
         a = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-2",
@@ -115,7 +84,7 @@ class TestL1UnknownKeyCommit:
 
 class TestL2L3NoEvidence:
     def test_cancel_for_unknown_key_without_date_is_unresolved(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
+        first = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-9",
                                   action="cancel", confirmed_date=None,
                                   occurred_at=_later(1)), recorded_at=T)
@@ -129,7 +98,7 @@ class TestL2L3NoEvidence:
     def test_keyless_dateless_threadless_update_is_unresolved(
         self, db, actor: str, action: str,
     ) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
+        first = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         extra = {"proposed_date": "2026-04-20"} if action == "request_change" else {}
         res = apply_event(db, _ev(source_doc_id="d2", actor_role=actor, action=action,
                                   confirmed_date=None, occurred_at=_later(1), **extra),
@@ -138,19 +107,11 @@ class TestL2L3NoEvidence:
         assert len(get_all_versions(db, first.commitment_id)) == 1
 
     def test_dateless_reaffirm_is_invalid(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
+        first = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", action="reaffirm",
                                   confirmed_date=None, occurred_at=_later(1)), recorded_at=T)
         assert res.outcome == OutcomeKind.INVALID
         assert get_current_state(db, first.commitment_id)["scheduled_date"] == "2026-04-10"
-
-    def test_thread_is_trustworthy_evidence(self, db) -> None:
-        first = apply_event(db, _ev(thread_id="t-1"), recorded_at=T)
-        res = apply_event(db, _ev(source_doc_id="d2", action="cancel", confirmed_date=None,
-                                  thread_id="t-1", occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UPDATED and res.commitment_id == first.commitment_id
-        assert get_current_state(db, first.commitment_id)["status"] == STATUS_CANCELLED
-
 
 # ── L4: reaffirm cannot change the confirmed date ─────────────────────────────
 
@@ -197,7 +158,7 @@ class TestL4Reaffirm:
 
 class TestL5SameDateCommit:
     def test_second_same_date_commit_is_unresolved_not_merged(self, db) -> None:
-        first = apply_event(db, _ev(), recorded_at=T)
+        first = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", occurred_at=_later(1)), recorded_at=T)
         assert res.outcome == OutcomeKind.UNRESOLVED
         assert _count(db, "commitments") == 1
@@ -208,23 +169,6 @@ class TestL5SameDateCommit:
         res = apply_event(db, _ev(source_doc_id="d2", thread_id="t-2",
                                   occurred_at=_later(1)), recorded_at=T)
         assert res.outcome == OutcomeKind.UNRESOLVED
-
-    def test_commit_matching_a_superseded_date_links(self, db) -> None:
-        """Out-of-order original: its date is another version's prior date."""
-        trans = apply_event(db, _ev(source_doc_id="t", confirmed_date="2026-04-18",
-                                    prior_confirmed_date="2026-04-10",
-                                    occurred_at=_later(2)), recorded_at=T)
-        email = apply_event(db, _ev(source_doc_id="e"), recorded_at=T)
-        assert email.outcome == OutcomeKind.UPDATED
-        assert email.commitment_id == trans.commitment_id
-
-    def test_different_date_commit_creates(self, db) -> None:
-        apply_event(db, _ev(), recorded_at=T)
-        res = apply_event(db, _ev(source_doc_id="d2", confirmed_date="2026-05-01",
-                                  occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.CREATED
-        assert _count(db, "commitments") == 2
-
 
 # ── L6: binding actions need a valid confirmed date ───────────────────────────
 
@@ -271,10 +215,11 @@ class TestPreservedGuarantees:
 
     def test_replay_is_idempotent(self) -> None:
         events = [
-            _ev(),
-            _ev(source_doc_id="d2", action="confirm_change", confirmed_date="2026-04-20",
-                prior_confirmed_date="2026-04-10", occurred_at=_later(1)),
-            _ev(source_doc_id="d3", action="cancel", confirmed_date=None,
+            _ev(business_key="ORD-1"),
+            _ev(source_doc_id="d2", business_key="ORD-1", action="confirm_change",
+                confirmed_date="2026-04-20", prior_confirmed_date="2026-04-10",
+                occurred_at=_later(1)),
+            _ev(source_doc_id="d3", business_key="ORD-1", action="cancel", confirmed_date=None,
                 prior_confirmed_date="2026-04-20", occurred_at=_later(2)),
         ]
         conn = sqlite3.connect(":memory:")

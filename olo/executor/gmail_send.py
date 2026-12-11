@@ -1,5 +1,5 @@
-"""The executor's Gmail sender: the reply confirming a Calendar move, sent in the customer's own
-thread once the ledger shows the move made (docs/olo/m4/ACTION_BOUNDARY.md §11).  Selected by
+"""The executor's Gmail sender: an approved reply, sent in the customer's own thread by the
+executor itself (``Executor.advance``; docs/olo/m4/ACTION_BOUNDARY.md §11).  Selected by
 ``send_confirmations: true`` beside ``draft_writer: gmail``; it holds the same ``gmail.compose``
 grant, and an operator authorises it only with the ``gmail.send`` grant.
 

@@ -8,14 +8,8 @@ import types
 
 import pytest
 
-from olo import extractor
-from olo.extractor import (
-    DEFAULT_DEEPSEEK_MODEL,
-    Budget,
-    _cache_key,
-    _deepseek_model_id,
-    make_deepseek_model_fn,
-)
+from olo import deepseek
+from olo.deepseek import DEFAULT_DEEPSEEK_MODEL, Budget, make_deepseek_model_fn
 from olo.m3.hindsight import budget as hs_budget
 from olo.m3.hindsight.budget import parse_stats
 
@@ -48,6 +42,9 @@ def _fake_openai(monkeypatch, usage) -> _Recorder:
     return rec
 
 
+SYSTEM = "Answer in JSON."
+
+
 def _usage(prompt, completion, reasoning=None):
     details = None if reasoning is None else types.SimpleNamespace(reasoning_tokens=reasoning)
     return types.SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion,
@@ -56,7 +53,7 @@ def _usage(prompt, completion, reasoning=None):
 
 def test_requests_deepseek_flash_with_thinking_disabled(monkeypatch) -> None:
     rec = _fake_openai(monkeypatch, _usage(100, 20, 0))
-    fn = make_deepseek_model_fn(api_key="sk-test-not-real")
+    fn = make_deepseek_model_fn(system=SYSTEM, api_key="sk-test-not-real")
     fn("prompt")
     (call,) = rec.calls
     assert DEFAULT_DEEPSEEK_MODEL == "deepseek-flash"
@@ -68,7 +65,7 @@ def test_requests_deepseek_flash_with_thinking_disabled(monkeypatch) -> None:
 
 def test_reasoning_tokens_are_charged_as_output(monkeypatch) -> None:
     _fake_openai(monkeypatch, _usage(100, 20, 300))
-    _, inp, out = make_deepseek_model_fn(api_key="sk-test-not-real")("prompt")
+    _, inp, out = make_deepseek_model_fn(system=SYSTEM, api_key="sk-test-not-real")("prompt")
     assert (inp, out) == (100, 320)
     b = Budget()
     b.charge_reply((inp, out))
@@ -76,21 +73,14 @@ def test_reasoning_tokens_are_charged_as_output(monkeypatch) -> None:
 
 
 def test_model_identity_names_model_and_mode() -> None:
-    fn = make_deepseek_model_fn(api_key="sk-test-not-real")
+    fn = make_deepseek_model_fn(system=SYSTEM, api_key="sk-test-not-real")
     assert fn.model_id == ("deepseek:deepseek-flash@https://api.deepseek.com/v1:thinking=disabled"
                            ":temperature=0:max_tokens=400")
-    assert extractor._default_model_fn.model_id == fn.model_id
-
-
-def test_cached_answers_of_the_retired_model_are_not_reused() -> None:
-    old = "deepseek:deepseek-chat@https://api.deepseek.com/v1:temperature=0:max_tokens=400"
-    new = _deepseek_model_id(DEFAULT_DEEPSEEK_MODEL, "https://api.deepseek.com/v1", 0, 400)
-    assert _cache_key("p", old) != _cache_key("p", new)
 
 
 def test_one_price_basis_at_current_peak_list_prices() -> None:
     assert (hs_budget.COST_INPUT_PER_M, hs_budget.COST_OUTPUT_PER_M) == (0.30, 1.20)
-    assert (extractor._DEEPSEEK_INPUT_PER_M, extractor._DEEPSEEK_OUTPUT_PER_M) == (0.30, 1.20)
+    assert (deepseek._DEEPSEEK_INPUT_PER_M, deepseek._DEEPSEEK_OUTPUT_PER_M) == (0.30, 1.20)
 
 
 def test_usage_guard_counts_hindsight_reasoning_tokens_as_output() -> None:

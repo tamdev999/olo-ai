@@ -5,8 +5,8 @@ evidenced commitment (``unresolved_matches``), a signal with more than one
 plausible customer (``identity_status='ambiguous'``) and an identifier two
 contacts claim (``identifier_conflicts``).  Until post-audit batch 3 the only
 resolution entry points were DenyAll stubs taking an ``OperatorToken`` anyone
-could construct.  Those stay DenyAll.  This module is the concrete,
-authorized mechanism beside them.
+could construct; the one left (olo.adapters.contacts) stays DenyAll.  This
+module is the concrete, authorized mechanism.
 
 Authorization.  An operator enrols a passphrase for this business
 (``hermes olo operator enroll``); only a salted PBKDF2-SHA256 hash is kept,

@@ -2,10 +2,8 @@
 
 Every consumer of signal text goes through this module:
 
-* the commitment extractor (``olo.extractor``) — synthetic corpus payloads and
-  production signals alike;
-* the Hindsight item builder (``olo.m3.feeder.build_hindsight_items``) — for
-  reading and verifying content blobs;
+* the Hindsight projection (``olo.projection``; the benchmark feeder
+  ``olo.m3.feeder`` too) — for reading and verifying content blobs;
 * the signal worker — via ``load_prepared_signal`` for a stored signal.
 
 What it guarantees
@@ -26,8 +24,8 @@ Authored text  — ``authored_text`` drops ``>``-quoted lines and everything fro
                  the start of quoted history (attribution lines, forward
                  markers, Outlook header blocks; never a lone "From:" line);
                  only it may support an authoritative statement.  The
-                 commitment extractor and the Hindsight projection both use
-                 ``PreparedSignal.authored_text`` (``authored_sha256``).
+                 Hindsight projection uses ``PreparedSignal.authored_text``
+                 (``authored_sha256``).
 MIME           — the readable body of a Gmail document: text/plain from
                  multipart/alternative (HTML otherwise), each part decoded by
                  olo.content.decode_text_part (its declared charset, unless
@@ -393,7 +391,7 @@ def trusted_actor_role(kind: str, payload: dict) -> Optional[str]:
 
 @dataclass(frozen=True)
 class PreparedSignal:
-    """A signal ready (or explicitly not ready) for commitment extraction.
+    """A signal ready (or explicitly not ready) to be read.
 
     ``full_text`` is the verification text; ``authored_text`` the subset that
     may support an authoritative statement.  ``occurred_at`` is canonical UTC
@@ -425,7 +423,7 @@ class PreparedSignal:
 
     @property
     def authored_sha256(self) -> str:
-        """Checksum of the authored text both extraction and projection use."""
+        """Checksum of the authored text the projection uses."""
         return hashlib.sha256(self.authored_text.encode("utf-8")).hexdigest()
 
 
@@ -469,7 +467,7 @@ def prepare_signal(
     blob_reader: Optional[BlobReader] = None,
     calendar_parts: tuple[tuple[str, bytes], ...] = (),
 ) -> PreparedSignal:
-    """Prepare one signal for extraction.
+    """Prepare one signal to be read.
 
     Text sources, in order: inline ``subject``/``body`` (synthetic corpus
     shape) or ``transcript``; otherwise the content blob via *blob_reader*;

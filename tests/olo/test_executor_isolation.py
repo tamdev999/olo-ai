@@ -27,6 +27,7 @@ from typing import Iterator, Optional
 
 import pytest
 
+from tests.olo import executor_fixture
 from tests.olo.identities import (
     LEDGER,
     PLACEHOLDER,
@@ -38,6 +39,7 @@ from tests.olo.identities import (
     roles,
     run,
     setpriv,
+    stage_fixtures,
 )
 from tests.waiting import wait_until
 
@@ -49,6 +51,7 @@ pytestmark = [
     ),
 ]
 
+FIXTURE = "tests.olo.executor_fixture"
 PASS_A, PASS_B = "operator-a-passphrase", "operator-b-passphrase"
 SUBJECT, BODY = "Re: Your delivery ORD-2", "Thank you, the new date works."
 
@@ -61,14 +64,13 @@ class World:
         self.procs: dict[str, subprocess.Popen] = {}
 
     def start(self, biz: Business) -> None:
-        from olo.executor import install
-
         for sock in (biz.sock, biz.op_sock):
             if sock.exists():
                 sock.unlink()
         log = open(self.base / f"{biz.root.name}.log", "a", encoding="utf-8")
         self.procs[biz.business_id] = subprocess.Popen(
-            [*setpriv(biz.exe), *install.launch_argv(biz.root, "serve", str(biz.cfg))],
+            [*setpriv(biz.exe), *executor_fixture.serve_argv(
+                biz.root, biz.cfg, stage_fixtures(self.base / "fixtures", FIXTURE))],
             stdout=log,
             stderr=subprocess.STDOUT,
             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
@@ -131,7 +133,7 @@ def b(world: World, monkeypatch) -> Iterator[Business]:
 
 def _propose(biz: Business) -> dict:
     reply = biz.agent_call(
-        {"op": "propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": BODY}
+        {"op": "fixture_propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": BODY}
     )
     assert reply["ok"], reply
     return reply
@@ -360,7 +362,7 @@ def test_one_business_cannot_use_another_business_executor_operator_or_ledger(
     )
     other = a.agent_call(
         {
-            "op": "propose",
+            "op": "fixture_propose",
             "business_id": "bizb",
             "commitment_id": b.ord2(),
             "subject": SUBJECT,
@@ -397,7 +399,7 @@ def test_the_executor_accepts_only_its_closed_request_shapes(
     world: World, a: Business
 ) -> None:
     good = {
-        "op": "propose",
+        "op": "fixture_propose",
         "commitment_id": a.ord2(),
         "subject": SUBJECT,
         "body": BODY,

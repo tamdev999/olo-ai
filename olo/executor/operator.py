@@ -63,13 +63,10 @@ from olo.executor.protocol import (
     SEND_OPERATION,
     canonical_json,
     instant,
-    pair_hash,
 )
 
 BANNER = "CREATE GMAIL DRAFT — DO NOT SEND"
 MOVE_BANNER = "MOVE CALENDAR EVENT — NO EMAIL"
-RESCHEDULE_BANNER = "RESCHEDULE — MOVE THE CALENDAR EVENT, THEN SEND THE REPLY BELOW"
-SEND_BANNER = "SEND A REPLY TO THE CUSTOMER — APPROVED ONLY WITH ITS MOVE"
 REPLY_BANNER = "SEND THIS REPLY TO THE CUSTOMER — OLO SENDS IT WHEN YOU APPROVE"
 _INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Zl", "Zp"}
 _FINAL_STATES = (
@@ -117,22 +114,13 @@ class Session:
     def review(self, request_id: str) -> dict[str, Any]:
         """One request as the executor holds it, with the ledger context it read now."""
         reply = self.call({"op": "status", "request_id": request_id})
-        linked = reply.get("confirmation")
-        for part in (reply, linked) if linked else (reply,):
-            digest = hashlib.sha256(
-                canonical_json(part["action"]).encode("utf-8")
-            ).hexdigest()
-            if digest != part["action_hash"]:
-                raise Refused(
-                    "integrity",
-                    "the executor's action does not match its own hash; do not approve",
-                )
-        if linked and reply.get("approval_hash") != pair_hash(
-            reply["action_hash"], linked["action_hash"]
-        ):
+        digest = hashlib.sha256(
+            canonical_json(reply["action"]).encode("utf-8")
+        ).hexdigest()
+        if digest != reply["action_hash"]:
             raise Refused(
                 "integrity",
-                "the executor's approval hash does not bind both halves; do not approve",
+                "the executor's action does not match its own hash; do not approve",
             )
         return reply
 
@@ -145,18 +133,6 @@ def approvable(rv: dict[str, Any]) -> None:
         raise Refused(
             state if state in _FINAL_STATES else "not_awaiting_approval",
             f"{rv['request_id']} is not awaiting approval (state {state}{detail})",
-        )
-    linked = rv.get("confirmation")
-    if linked and linked["state"] != "proposed":
-        raise Refused(
-            "not_awaiting_approval",
-            f"its reply {linked['request_id']} is not awaiting approval ({linked['state']})",
-        )
-    if rv["action"].get("operation") == SEND_OPERATION and rv["action"].get("after"):
-        raise Refused(
-            "approve_with_move",
-            f"a confirming reply is approved only with its move: approve"
-            f" {rv['action']['after']}",
         )
     if not rv["ledger_current"]:
         moved = f" ({rv['source_drift']})" if rv.get("source_drift") else ""
@@ -172,8 +148,6 @@ def _is_move(action: dict[str, Any]) -> bool:
 
 
 def _noun(action: dict[str, Any]) -> str:
-    if action.get("confirmation"):
-        return "reschedule"
     if action.get("operation") == SEND_OPERATION:
         return "reply"
     return "move" if _is_move(action) else "draft"
@@ -223,53 +197,17 @@ def _say(text: str = "", *, err: bool = False) -> None:
     (sys.stderr if err else sys.stdout).write(visible(text)[0] + "\n")
 
 
-def _show_asked(rv: dict[str, Any]) -> None:
-    """A clarification's ledger view: the customer and each appointment it names, now."""
-    ctx, action = rv["context"], rv["action"]
-    _say(f"Customer    {action['contact_id']}  (verified address now:"
-         f" {ctx['recipient'] or 'none single'})")
-    _say(f"Answers     their email {action['email']}, recorded on NO appointment: it names"
-         " none, and they have more than one")
-    for a in ctx["appointments"]:
-        mine = "" if a["owner_is_customer"] else "  NOT THIS CUSTOMER'S: cannot be approved"
-        _say(f"Asks about  {a['type'] or '-'} {a['commitment_id']}  at {a['start'] or a['date']}"
-             f"  ({a['status']}){mine}")
-    current = ("unchanged since the proposal" if rv["ledger_current"] else
-               f"CHANGED since the proposal ({rv.get('source_drift')}): cannot be approved")
-    _say(f"Ledger      {current}")
-    _say("            approving sends this question only; it records nothing on any"
-         " appointment and moves nothing")
-
-
 def _show_context(rv: dict[str, Any]) -> None:
     ctx, action = rv["context"], rv["action"]
-    if ctx is not None and ctx.get("clarify"):
-        return _show_asked(rv)
     if ctx is None:
         why = rv.get("ledger_error") or "the commitment is no longer in the ledger"
         _say(f"Ledger      {why}: cannot be approved")
         return
-    move = f"{ctx['in_force'] or '-'} → {ctx['requested'] or '-'}"
-    if ctx["requested_start"]:
-        move += f" (start {ctx['requested_start']})"
     _say(f"Customer    {ctx['customer']}")
     _say(
         f"Commitment  {ctx['commitment']} ({ctx['type']})  id {action['commitment_id']}"
     )
-    if ctx["pending_reschedule"]:
-        _say(
-            f"Reschedule  {ctx['requested_by']} asked to move {move}"
-            f"  (asked {ctx['requested_at'] or '-'}; status {ctx['status']})"
-        )
-    elif ctx.get("completed"):
-        done = ctx["completed"]
-        _say(
-            f"Reschedule  DONE: the customer asked for {done['requested']}"
-            f" (asked {done['asked_at']}); the business moved it in Calendar,"
-            f" ledger version {done['version']} ({done['made_at']}); status {ctx['status']}"
-        )
-    else:
-        _say(f"Reschedule  NONE PENDING NOW (status {ctx['status']})")
+    _say(f"Status      {ctx['status']}  (in force: {ctx['in_force'] or '-'})")
     current = (
         "unchanged since the proposal"
         if rv["ledger_current"]
@@ -306,12 +244,6 @@ def _show_header(rv: dict[str, Any]) -> None:
 
 def _show_hash(rv: dict[str, Any]) -> None:
     _say()
-    if rv.get("approval_hash"):
-        _say(f"Approval    {rv['approval_hash']}")
-        _say(
-            "            one decision for the move and the reply, bound to both actions"
-        )
-        return
     _say(f"Action hash {rv['action_hash']}")
     _say(
         "            an approval binds to exactly these bytes; any other revision needs its own"
@@ -336,23 +268,12 @@ def _show_reply(action: dict[str, Any]) -> None:
         )
 
 
-def _show_confirmation(rv: dict[str, Any]) -> None:
-    linked = rv["confirmation"]
-    _say()
-    _say(f"THEN, SENT TO THE CUSTOMER ({linked['request_id']}, {linked['state']}):")
-    _say(
-        f"  {SEND_OPERATION}: sent by Olo only once the move is made and the ledger shows it"
-        f" (at {linked['action']['slot']['start']}); never if the move fails."
-    )
-    _show_reply(linked["action"])
-
-
 def _show_move(rv: dict[str, Any]) -> None:
     action = rv["action"]
-    _say(RESCHEDULE_BANNER if rv.get("confirmation") else MOVE_BANNER)
+    _say(MOVE_BANNER)
     _say(
         f"  {MOVE_OPERATION}: moves one event in the business's Calendar, start and end only."
-        " Google emails no one about it; the customer hears from the reply you approve."
+        " Google emails no one about it."
     )
     _say()
     _show_header(rv)
@@ -363,88 +284,21 @@ def _show_move(rv: dict[str, Any]) -> None:
     _say(f"From        {_slot(action, 'from')}  (where the event must still be)")
     _say(f"To          {_slot(action, 'to')}")
     if action.get("clear"):
-        _say(f"Kept clear  {_slot(action, 'clear')}  (Olo chose the slot in the period the"
-             " customer asked for; this span must still be free when the move is made)")
-    _show_availability(rv)
-    if rv.get("confirmation"):
-        _show_confirmation(rv)
-    _show_agent(rv)
+        _say(f"Kept clear  {_slot(action, 'clear')}  (this span must still be free, and the"
+             " business's rules must still allow the slot, when the move is made)")
     _show_hash(rv)
-
-
-def _show_verdict(critic: dict[str, Any]) -> None:
-    if not critic.get("ran"):
-        _say(f"  Second reading  DID NOT RUN: {critic.get('why') or 'unavailable'}")
-    elif critic.get("contradiction"):
-        _say(f"  Second reading  CONTRADICTS the customer's words"
-             f" {visible(critic.get('customer_words') or '')[0]!r}:"
-             f" {visible(critic.get('why') or '')[0]}  CHECK BEFORE APPROVING")
-    else:
-        _say(f"  Second reading  no contradiction found: {visible(critic.get('why') or '')[0]}")
-
-
-def _show_basis(note: dict[str, Any]) -> None:
-    for item in note.get("basis") or []:
-        cited = (f"their words {visible(str(item.get('quote')))[0]!r}" if "quote" in item
-                 else f"rule {item.get('key')}" if "key" in item
-                 else f"memory {item.get('memory')}")
-        _say(f"  Basis           {visible(str(item.get('claim')))[0]}  ({cited})")
-    for line in visible(str(note.get("rationale") or ""), lines=True)[0].split("\n"):
-        _say(f"  Rationale       {line}")
-    for n, label in enumerate(note.get("offers") or [], 1):
-        _say(f"  Offer {n}         {label}  (not held: Olo searches again when they answer)")
-
-
-def _show_agent(rv: dict[str, Any]) -> None:
-    """The agent's reading beside the proposal: the customer's email as the ledger holds it, the
-    agent's basis and rationale, and the second reading.  None of it is approved."""
-    agent = rv.get("agent")
-    if not agent:
-        return
-    note, email = agent.get("note") or {}, agent.get("customer_email")
-    _say()
-    _say("WHY THE AGENT PROPOSES IT (not approved; the approval binds to the actions above):")
-    if email:
-        _say(f"  Customer wrote  (from the ledger, sent {email.get('sent_at') or '-'};"
-             " their words, verbatim)")
-        for line in visible(str(email.get("text") or ""), lines=True)[0].split("\n"):
-            _say(f"    > {line}")
-    else:
-        _say("  Customer wrote  the ledger holds no readable email for this request now")
-    if "unreadable" in note:
-        _say("  Note            UNREADABLE (shown as recorded):")
-        _say(f"    {visible(str(note['unreadable']))[0]}")
-        return
-    _show_basis(note)
-    _show_verdict(note.get("critic") or {})
-
-
-def _show_availability(rv: dict[str, Any]) -> None:
-    seen = rv.get("availability") or {"found": "not checked", "checked_at": None}
-    when = f" (Calendar, {seen['checked_at']})" if seen["checked_at"] else ""
-    flag = "" if seen["found"] == "free" else "  CHECK BEFORE APPROVING"
-    _say(f"Slot        {seen['found']}{when}{flag}")
-    _say("            the move is refused at execution if the slot is not free then")
 
 
 def show(rv: dict[str, Any]) -> None:
     action = rv["action"]
     if _is_move(action):
         return _show_move(rv)
-    if action.get("operation") == SEND_OPERATION and not action.get("after"):
+    if action.get("operation") == SEND_OPERATION:
         _say(REPLY_BANNER)
         _say(
             f"  {SEND_OPERATION}: once approved, Olo sends exactly the bytes below, once, in"
             " the customer's own thread. Nothing is moved; nothing else is sent."
         )
-    elif action.get("operation") == SEND_OPERATION:
-        _say(SEND_BANNER)
-        _say(
-            f"  {SEND_OPERATION}: sent once its move {action['after']} is made and the ledger"
-            " shows it."
-        )
-        if rv.get("waiting"):
-            _say(f"  Waiting: {rv['waiting']}")
     else:
         _say(BANNER)
         _say(
@@ -454,7 +308,6 @@ def show(rv: dict[str, Any]) -> None:
     _say()
     _show_header(rv)
     _show_reply(action)
-    _show_agent(rv)
     _show_hash(rv)
 
 
@@ -591,31 +444,17 @@ def _pending(s: Session, args: argparse.Namespace) -> None:
             _say(
                 f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  MOVE event"
                 f" {a['event_id']}  commitment {a['commitment_id']}"
-                f"  to {_slot(a, 'to')}{ledger}{_slot_flag(r)}"
-                + (f"  THEN SEND {a['confirmation']}" if a.get("confirmation") else "")
+                f"  to {_slot(a, 'to')}{ledger}"
             )
             continue
-        sends = (
-            (f"SEND after {a['after']}  " if a.get("after") else "SEND  ")
-            if a.get("operation") == SEND_OPERATION else ""
-        )
-        about = (f"commitment {a['commitment_id']}" if a.get("commitment_id")
-                 else f"asks which appointment, email {a.get('email', '')}")
+        sends = "SEND  " if a.get("operation") == SEND_OPERATION else ""
         _say(
             f"  {r['request_id']}  {r['state']:<8}  {r['created_at']}  {sends}to {a['recipient']}"
-            f"  {about}"
+            f"  commitment {a['commitment_id']}"
             f"  subject “{a['subject']}”{ledger}"
         )
     if rows:
         _say("Inspect one with: olo-operator inspect <request id>")
-
-
-def _slot_flag(r: dict[str, Any]) -> str:
-    found = (r.get("availability") or {}).get("found", "not checked")
-    if found == "free":
-        return ""
-    unread = ("unknown", "not checked")
-    return f"  SLOT {next((w for w in unread if found.startswith(w)), 'busy').upper()}"
 
 
 def _inspect(s: Session, args: argparse.Namespace) -> None:
@@ -655,17 +494,12 @@ def _approve(s: Session, args: argparse.Namespace) -> None:
         {
             "op": "approve",
             "request_id": rv["request_id"],
-            "action_hash": rv.get("approval_hash") or rv["action_hash"],
+            "action_hash": rv["action_hash"],
             "operator": args.operator,
             "passphrase": passphrase,
         }
     )
     _say(f"Approved by {args.operator}; the approval expires {approved['expires_at']}.")
-    if approved.get("confirmation"):
-        _say(
-            f"The reply {approved['confirmation']} is sent once the move is made and the"
-            f" ledger shows it, until {approved['confirmation_expires_at']}."
-        )
     try:
         reply = s.call({"op": "execute", "request_id": rv["request_id"]})
     except Refused as exc:

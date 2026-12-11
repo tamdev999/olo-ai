@@ -48,30 +48,36 @@ from tests.waiting import wait_until
 pytestmark = [pytest.mark.platforms("linux"), NEEDS_SYSTEMD]
 
 #: A pass of the real worker over a fake mailbox, as the ledger owner, from the root-owned
-#: install (argv: olo.db, the checkout: appended last, for the test's fake mailbox and model).
+#: install (argv: olo.db, the checkout: appended last, for the test's fake mailbox).  The
+#: commitment stage reads no prose since X0.0, so the business's confirmation the pass ingests is
+#: recorded by the ledger owner in the same process, from the same install.
 INGEST = """
 import json, sys
 from pathlib import Path
 sys.path.append(sys.argv[2])
 import hermes_cli, olo.ledger, olo.runner, olo.store
 from olo.commitments import CommitmentStageConfig
+from olo.ledger import LedgerEvent, apply_event
 from olo.runner import run_source
-from tests.olo.test_s5_pipeline import Adapter, Model, answer, content
+from olo.store import connect
+from tests.olo.test_s5_pipeline import Adapter, content
 body = "Confirmed: order ORD-2 moved from 2024-04-15 to 2024-04-20."
+thread = "18f2a0c4d6e8a002"
 adapter = Adapter()
-adapter.queue.append(content("m10", sent=True, body=body, day=10, thread="18f2a0c4d6e8a002"))
-model = Model({body: answer("confirm_change", body.rstrip("."), key="ORD-2",
-                            confirmed="2024-04-20", prior="2024-04-15")})
-r = run_source(adapter, db_path=Path(sys.argv[1]), commitment=CommitmentStageConfig(model_fn=model))
-print(json.dumps({"status": r.status, "error": r.error,
+adapter.queue.append(content("m10", sent=True, body=body, day=10, thread=thread))
+r = run_source(adapter, db_path=Path(sys.argv[1]), commitment=CommitmentStageConfig())
+conn = connect(Path(sys.argv[1]))
+contact = conn.execute("SELECT contact_id FROM commitments WHERE business_key='ORD-2'").fetchone()[0]
+at = "2024-03-10T09:00:00+00:00"
+applied = apply_event(conn, LedgerEvent(
+    event_type="delivery", contact_id=contact, business_key="ORD-2", source_doc_id="gmail:m10",
+    source_kind="email.content", occurred_at=at, actor_role="business", action="confirm_change",
+    confirmed_date="2024-04-20", prior_confirmed_date="2024-04-15", thread_id=thread),
+    recorded_at=at)
+conn.commit()
+conn.close()
+print(json.dumps({"status": r.status, "error": r.error, "applied": applied.outcome.value,
                   "code": [m.__file__ for m in (hermes_cli, olo.ledger, olo.runner, olo.store)]}))
-"""
-
-#: The agent's ledger read, as its tool runs it (argv: customer).
-CONTEXT = """
-import json, sys
-from olo.hermes_plugin import customer_context_tool
-print(customer_context_tool({"customer": sys.argv[1]}))
 """
 
 
@@ -408,7 +414,8 @@ def test_the_business_agent_cannot_alter_the_operator_command(
         code / "executor" / "operator.py",
         code / "executor" / "client.py",
         code / "executor" / "protocol.py",
-        code / "draft_action.py",
+        code / "executor" / "ledger_view.py",
+        code / "verified_reply.py",
         biz.cfg,
     ]
     assert py(biz.agent, PROBE, biz.agent_home, *map(str, targets)) == {
@@ -488,8 +495,8 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
     status = run([*setpriv(biz.owner), str(hermes), "olo", "status"], env=owner_env)
     assert status.returncode == 0, status.stdout + status.stderr
 
-    # A proposal, approved; then the ledger owner's ingestion pass records the business's
-    # confirmation of ORD-2 from its mailbox.
+    # A proposal, approved; then the ledger owner's pass over its mailbox, and its record of
+    # the business's confirmation of ORD-2.
     rid = agent_proposes(rig)["request_id"]
     assert biz.operator_call(
         {
@@ -516,23 +523,12 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
     )
     assert ingested.returncode == 0, ingested.stderr[-3000:]
     result = json.loads(ingested.stdout.strip().splitlines()[-1])
-    assert result["status"] == "succeeded", result
+    assert result["status"] == "succeeded" and result["applied"] == "updated", result
     assert all(p.startswith(str(app) + "/") for p in result["code"]), result["code"]
 
-    # The executor reads the change itself; the agent reads it through its link.
+    # The executor reads the change itself.
     rc, out = rig.operator("execute", rid)
     assert rc == 1 and "STALE" in out
-    brief = json.loads(
-        as_user(
-            biz.agent,
-            [sys.executable, "-c", CONTEXT, "alice@x.com"],
-            biz.agent_home,
-        )
-        .stdout.strip()
-        .splitlines()[-1]
-    )
-    ord2 = next(c for c in brief["current"] if c["key"] == "ORD-2")
-    assert ord2["status"] == "scheduled" and ord2["date"] == "2024-04-20"
     # The ledger keeps its sharing after the owner's writes: group read, never write.
     for p in (biz.ledger, Path(f"{biz.ledger}-wal"), Path(f"{biz.ledger}-shm")):
         assert p.exists() and p.stat().st_mode & 0o777 == 0o640, p

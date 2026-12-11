@@ -346,7 +346,7 @@ def test_racing_replacements_after_a_refusal_make_one_local_draft(
             barrier.wait()
             p = call(
                 {
-                    "op": "propose",
+                    "op": "fixture_propose",
                     "commitment_id": world.commitments[0],
                     "subject": "Re: your delivery",
                     "body": "Sure, the 12th works.",

@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from olo.executor import config, server, store
+from tests.olo import executor_fixture
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -79,6 +80,7 @@ class World:
             )
         )
         self.cfg = config.Config.load(self.cfg_path)
+        executor_fixture.install()
         self.ex = server.Executor(self.cfg)
         # The business's own operator: it may also authorise the Gmail writer's drafts
         # (the worlds built on this one select it).
@@ -143,7 +145,7 @@ class World:
     def propose(self, n: int = 0) -> dict:
         return self.call(
             {
-                "op": "propose",
+                "op": "fixture_propose",
                 "commitment_id": self.commitments[n],
                 "subject": "Re: your delivery",
                 "body": "Sure, the 12th works.",

@@ -1,5 +1,7 @@
 # Business Context & Memory: what Olo knows about the business, and what it enforces
 
+> **Superseded (X0.0, 2026-12-11)** by the four memory layers of the architectural redesign. Layer 2 here (`olo.agent_context`) and period scheduling (ACTION_BOUNDARY §14) were removed. What still holds: the executor enforces approved structured configuration only (its `scheduling` rules), never a recollection, summary or model's reading.
+
 Status: architecture decision, 2026-12-08. Nothing here is built beyond the executor's
 `scheduling` rules (ACTION_BOUNDARY §14.3). It records how knowledge about the *business*
 relates to the rules Olo enforces, so later work keeps one authority.

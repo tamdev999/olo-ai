@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from olo.adapters import FetchBatch
 from olo.adapters.gcal import _event_to_signal
 from olo.runner import run_source
 from olo.store import connect
@@ -24,7 +25,6 @@ from tests.olo.fake_google import FakeGoogleServer
 from tests.olo.live_seed import acceptance_fixtures as af
 from tests.olo.live_seed.fake_write import FakeWriteApi
 from tests.olo.test_calendar_commitments import event
-from tests.olo.test_calendar_email_linking import Queue
 from tests.olo.test_google_cron_e2e import _save_creds
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "olo" / "m3"))
@@ -34,6 +34,18 @@ ACCOUNT = "biz@acceptance.test"
 REAL = "second.identity@customer-mail.org"         # a genuine (non-reserved) second party
 RUN = "acc20261128t120000beef"
 T0 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+
+class Queue:
+    """An adapter that hands the worker whatever was queued since its last fetch."""
+
+    def __init__(self, source: str) -> None:
+        self.source, self.queue, self.n = source, [], 0
+
+    def fetch(self, cursor, *, limit):
+        batch, self.queue = self.queue, []
+        self.n += 1
+        return FetchBatch(signals=batch, has_more=False, next_cursor=f"c{self.n}")
 
 
 def _mime(frm: str, to: str, subject: str, text: str, msgid: str, in_reply_to: str = "") -> bytes:
@@ -71,7 +83,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _outcome(pf, evidence, sid: str) -> dict:
-    run.check(pf, {sid}, "A", run=RUN)
+    run.check(pf, {sid}, run=RUN)
     report = json.loads(run.results_path(evidence, RUN).read_text(encoding="utf-8"))
     return {o["id"]: o for o in report["outcomes"]}[sid]
 
@@ -157,11 +169,11 @@ def test_an_invitation_counts_only_when_the_customer_organized_it(tmp_path) -> N
 def _l3_after(tmp_path: Path, *responses: str) -> tuple[bool, dict]:
     """The real L1 event as the business's calendar sees it, one revision per
     sync: the customer's invitation answered *responses* in turn, then the
-    customer (organizer) cancels it.  Returns L3's check (Mode A, no model)."""
+    customer (organizer) cancels it.  Returns L3's check."""
     from olo.commitments import CommitmentStageConfig
     title = f"[OLO-L1] consultation - acc {RUN}"
     db, q = tmp_path / "olo.db", Queue("gcal_biz")
-    stage = CommitmentStageConfig(model_fn=lambda _p: ("", 0), extraction_enabled=False)
+    stage = CommitmentStageConfig()
     revisions = [event("cust0003", "2026-12-12", updated=f"2026-11-28T12:0{i}:00.000Z", summary=title,
                        organiser_self=False, guests=((REAL, "accepted"),), my_response=r)
                  for i, r in enumerate(responses)]
@@ -194,15 +206,14 @@ def test_a_synthetic_customer_is_never_a_real_identity(tmp_path) -> None:
 
 
 def test_every_outcome_class_stays_distinct(tmp_path) -> None:
-    """not_run, needs_identity, needs_approval, passed_simulated, passed and
-    failed never collapse into one another (verdict and exit code follow)."""
+    """not_run, needs_identity, passed_simulated, passed and failed never
+    collapse into one another (verdict and exit code follow)."""
     from olo.store import connect, migrate
     conn = connect(tmp_path / "olo.db")
     migrate(conn)
     ctx = scenarios.Ctx(conn, ACCOUNT, REAL, {}, run_id=RUN)
     out = {o.id: o.status for o in scenarios.evaluate(ctx)}
     assert {out[s] for s in ("C4", "L1", "L3", "G2")} == {"needs_identity"}
-    assert out["B1"] == out["L2"] == "needs_approval"                 # mode B, not approved
     assert out["G5"] == out["E2"] == "not_run"
     assert scenarios.verdict(scenarios.evaluate(ctx)) == ("incomplete", 2)
     ctx.actions = {"G2": {"at": "2026-11-28T12:00:00Z", "by": "real-identity"}}

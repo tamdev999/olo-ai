@@ -11,7 +11,7 @@ import sqlite3
 import pytest
 
 from olo.adapters.contacts import OperatorToken, create_operator_token
-from olo.ledger import AuthorizationError, LedgerEvent, apply_event, resolve_unresolved_match
+from olo.ledger import AuthorizationError, LedgerEvent, apply_event
 from olo.operator import (
     OperatorGrant,
     assign_signal_identity,
@@ -45,9 +45,10 @@ def decisions(db) -> list[tuple]:
 
 
 def unresolved_commit(db, doc="d2", contact="cid_alice") -> None:
-    for d in ("d1", doc):
+    """d1 records a commitment; *doc* names none (no key), so it stays unresolved."""
+    for d, key in (("d1", "ORD-1"), (doc, "")):
         apply_event(db, LedgerEvent(
-            event_type="delivery", contact_id=contact, business_key="", source_doc_id=d,
+            event_type="delivery", contact_id=contact, business_key=key, source_doc_id=d,
             source_kind="email.content", occurred_at="2024-03-01T09:00:00+00:00",
             actor_role="business", action="commit", confirmed_date="2024-04-10",
             thread_id=f"t-{d}"), recorded_at=NOW)
@@ -112,16 +113,13 @@ class TestAuthorization:
         from olo.adapters.contacts import IdentityResolutionError
         with pytest.raises(IdentityResolutionError):
             create_operator_token("ops")
-        unresolved_commit(db)
-        with pytest.raises(AuthorizationError):
-            resolve_unresolved_match(db, "d2", "anything", operator=OperatorToken(actor="ops"))
 
 
 class TestCommitmentDecisions:
     def test_link_to_another_customers_commitment_is_refused_and_audited(self, db) -> None:
         unresolved_commit(db, contact="cid_alice")
         apply_event(db, LedgerEvent(
-            event_type="delivery", contact_id="cid_bob", business_key="", source_doc_id="b1",
+            event_type="delivery", contact_id="cid_bob", business_key="ORD-B", source_doc_id="b1",
             source_kind="email.content", occurred_at="2024-03-01T09:00:00+00:00",
             actor_role="business", action="commit", confirmed_date="2024-04-10"), recorded_at=NOW)
         db.commit()
@@ -146,7 +144,7 @@ class TestIdentityDecisions:
     TWO = "Dear both, your delivery is confirmed for 2024-04-10."
 
     def test_an_ambiguous_signal_is_assigned_only_to_a_party_it_names(self, tmp_path) -> None:
-        p = Pipeline(tmp_path, routes={})
+        p = Pipeline(tmp_path)
         p.run(content("m0", sent=False, body="hello", day=1, frm="Alice <alice@x.com>"),
               content("m9", sent=False, body="hi", day=1, frm="Carol <carol@z.com>"),
               content("m1", sent=True, body=self.TWO, day=2,

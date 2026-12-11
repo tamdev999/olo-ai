@@ -1,4 +1,9 @@
-# Context-first evaluation cases: the format, and how to run a held-out set
+> **X0.0:** the context-first agent and this harness (`harness.py`, `run.py`, `hermes_turn.py`,
+> `protected_run.sh`) were removed with the appointment-specific architecture. The cases in
+> `corpus.json` are kept as regression scenarios (real customer phrasings of change requests);
+> their expected outcomes describe the removed agent, not the new architecture.
+
+# Context-first evaluation cases: the format
 
 `corpus.json` here is the implementer's **development** corpus: its scores are not independent
 validation. An independent evaluator (Neon) writes a separate file in this format, without
@@ -53,29 +58,3 @@ in a case is pre-interpreted.
 
 A `move` is scored on the slot Olo would move to, a `clarify` on there being offers, and the
 rest on the outcome kind alone. The reply's wording is not scored: it is shown to the operator.
-
-## Running it
-
-Offline first (no model): every case must be answerable through the tools. A case that isn't
-is a fixture or expectation problem, reported as such, not a model failure.
-
-```sh
-python -m scripts.olo.m4.context_first_eval.run --cases-file held_out.json
-```
-
-Then live, as the business agent's OS user with `HERMES_HOME` its profile, so the model is the
-one its Hermes turns resolve (the key is never printed):
-
-```sh
-python -m scripts.olo.m4.context_first_eval.run --cases-file held_out.json --live --runtime \
-    --persona "$HERMES_HOME/SOUL.md" --out held_out_results.json
-```
-
-Each record in `--out`: `ok`, `outcome`, `expected`, `category` (`pass`; `interpretation: ...`,
-the model's reading; `tool use: ...`, it did not reach a valid proposal; `stopped after the
-critic's objection`; `runtime: ...`, the model or API failed), `steps`, `tool_calls`,
-`tool_errors`, `rejections`, `objections`, the critic's verdicts, `seconds`, `model_seconds`,
-`tokens` and the full trace.
-
-Linux only (the executor listens on Unix sockets). The checkout's code is what runs: run it
-where that code may run with the agent's credentials (see docs/olo/m4/CONTEXT_FIRST.md).

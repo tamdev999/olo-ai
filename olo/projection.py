@@ -4,13 +4,13 @@ olo.db is authoritative; Hindsight is a derived, rebuildable projection.
 This stage computes the documents Hindsight should hold and drives them
 through the existing ``hindsight_projection`` outbox:
 
-* Signal documents (``sig:<signal_id>``) — built by the one item builder
-  (``olo.m3.feeder.build_signal_item``) from content read through
-  ``olo.signal_content.load_content``.  The entity link is the *verified*
-  canonical contact from ``signal_resolution`` (never a guess); the
-  commitment link (id + version) is added to the metadata.  A signal is
-  projected once its identity is settled and, when commitments are being
-  extracted, once its commitment outcome is settled.  Metadata copies of
+* Signal documents (``sig:<signal_id>``) — built here (``_signal_item``) from
+  content read through ``olo.signal_content.load_content``.  The entity link
+  is the *verified* canonical contact from ``signal_resolution`` (never a
+  guess), and its name comes from the canonical contacts; the commitment link
+  (id + version) is added to the metadata.  A signal is projected once its
+  identity is settled and, with the commitment stage enabled, once its
+  commitment outcome is settled.  Metadata copies of
   Gmail messages superseded by full content are not projected.
   Email prose is retained as its author's own text only (quoted replies and
   forwarded history omitted, ``text_scope=authored``); the full original
@@ -22,9 +22,7 @@ through the existing ``hindsight_projection`` outbox:
   ``ledger:current``; every other version is marked ``SUPERSEDED`` (naming
   the current state) and tagged ``ledger:superseded``, so a new version
   re-renders the one it supersedes.  Pending proposals are not state changes
-  and get no state document.  Customer-facing answers come from
-  ``olo.current_state``, which reads the current state from the ledger and
-  labels recalled memories against it.
+  and get no state document.
 
 Change detection: the outbox's ``content_sha256`` column holds a fingerprint
 of the whole item, so a changed identity or commitment link re-projects the
@@ -112,8 +110,11 @@ from olo.signals import format_utc
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "BANK_CONFIG_OVERRIDES",
     "LEDGER_CURRENT_TAG",
     "LEDGER_SUPERSEDED_TAG",
+    "PROSE_STRATEGY",
+    "STRUCTURED_STRATEGY",
     "BankNotPrepared",
     "ProjectionConfig",
     "ProjectionLimits",
@@ -194,15 +195,110 @@ def _fingerprint(item: dict) -> str:
 
 # ── Signal documents ──────────────────────────────────────────────────────────
 
+#: Retain strategy of structured documents (calendar, invoices, ledger state): Hindsight's
+#: ``chunks`` extraction with observations off, so they cost no LLM call.
+STRUCTURED_STRATEGY = "structured-no-llm"
+#: Retain strategy of prose (email, call transcripts): Hindsight's concise LLM extraction.
+PROSE_STRATEGY = "prose"
+#: The bank configuration that registers ``STRUCTURED_STRATEGY`` (merged by ``prepare_bank``).
+BANK_CONFIG_OVERRIDES: dict = {
+    "retain_strategies": {
+        STRUCTURED_STRATEGY: {
+            "retain_extraction_mode": "chunks",
+            "enable_observations": False,
+        }
+    },
+}
+
+#: What a document is, in its retain context.
+_KIND_DESCRIPTORS: dict[str, str] = {
+    "email.received":           "Email received",
+    "email.sent":               "Email sent",
+    "call.transcript":          "Phone call transcript",
+    "calendar.event.created":   "Calendar event",
+    "calendar.event.changed":   "Calendar event",
+    "calendar.event.cancelled": "Cancelled calendar event",
+    "invoice.created":          "Invoice record",
+}
+
+
+def _ym_tag(occurred_at_iso: str) -> str:
+    """``ym:YYYY-MM`` from an ISO instant (month-filtered recall)."""
+    at = datetime.fromisoformat(occurred_at_iso)
+    return f"ym:{at.year:04d}-{at.month:02d}"
+
+
+def _descriptor(kind: str, payload: dict) -> str:
+    if kind == "email.content":
+        # The payload's direction is authoritative, not the authorship.
+        return "Email sent" if payload.get("direction", "received") == "sent" else "Email received"
+    if kind == "invoice.created":
+        system = str(payload.get("source", "")).lower()
+        if "stripe" in system:
+            return "Stripe invoice record"
+        if "qbo" in system:
+            return "QuickBooks invoice record"
+        return "Invoice record"
+    return _KIND_DESCRIPTORS.get(kind, kind)
+
+
+def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, source: str,
+                 contact_id: str, contact_info: dict, extra_metadata: dict) -> dict:
+    """One Hindsight retain item for a stored signal.
+
+    The entity link is the verified canonical contact (*contact_id*, '' when none) and its
+    display name and company come from the canonical contacts (*contact_info*), never from a
+    payload's claims.  An unlinked item carries no entity and no observation scope.
+    """
+    ym = _ym_tag(row["occurred_at"])
+    existing: list[str] = payload.get("tags", [])
+    tags = existing if ym in existing else existing + [ym]
+    prose = row["kind"] in PROSE_KINDS
+    strategy = payload.get("strategy") or (PROSE_STRATEGY if prose else STRUCTURED_STRATEGY)
+    if strategy == "structured":       # Olo's earlier name for it
+        strategy = STRUCTURED_STRATEGY
+    llm = str(payload.get("is_llm_eligible", "true" if prose else "false")).lower() == "true"
+    item: dict = {
+        "content": content,
+        "timestamp": row["occurred_at"],
+        "document_id": f"sig:{row['external_id']}",
+        "entities": [],
+        "resolve_entities": False,
+        "tags": tags,
+        "metadata": {
+            "signal_id": row["external_id"],
+            "source": payload.get("source", source),
+            "kind": payload.get("kind", row["kind"]),
+            "content_sha256": sha256,
+            "render_version": "1",
+            "is_llm_eligible": str(llm),
+        },
+        "strategy": strategy,
+    }
+    display_name, company = contact_info.get(contact_id, ("", "")) if contact_id else ("", "")
+    if contact_id:
+        item["entities"] = [{"text": contact_id, "type": "person"}]
+        # Observation scopes: per customer and month, and per customer across months.
+        ent = f"ent:{contact_id}"
+        item["tags"] = [t for t in item["tags"] if not t.startswith("ent:")] + [ent]
+        item["observation_scopes"] = [[ent, "ym:*"], [ent]]
+    who = (f"{display_name} ({company})" if display_name and company
+           else display_name or company)
+    parts = [_descriptor(payload.get("kind", row["kind"]), payload), who, row["subject"] or ""]
+    context = " · ".join(p for p in parts if p)
+    if context:
+        item["context"] = context
+    item["metadata"].update(extra_metadata)
+    return item
+
+
 def _signal_documents(
     conn: sqlite3.Connection, source: str, await_commitment: bool,
 ) -> list[dict]:
     from olo.adapters.contacts import load_contact_index
-    from olo.m3.feeder import _load_entity_meta_from_db, build_signal_item
     from olo.blobs import get_blob_raw
 
     _, contact_info = load_contact_index(conn)
-    entity_cache = _load_entity_meta_from_db(conn)
     marks = ",".join("?" * len(_IDENTITY_SETTLED))
     rows = conn.execute(
         "SELECT s.external_id, s.kind, s.occurred_at, s.subject, s.payload,"
@@ -237,9 +333,8 @@ def _signal_documents(
             # Retained prose is the author's own text only: quoted replies and
             # forwarded history are other people's earlier statements, which
             # Hindsight's extraction would otherwise record as facts of this
-            # message.  It is the commitment extractor's own prepared text
-            # (prepare_signal → authored_text, checksum authored_sha256); the
-            # full original stays immutable in olo.db (content_sha256).
+            # message (prepare_signal → authored_text, checksum authored_sha256);
+            # the full original stays immutable in olo.db (content_sha256).
             prepared = prepare_signal(
                 row["kind"], payload, subject=row["subject"], occurred_at=row["occurred_at"],
                 blob_reader=lambda sha: get_blob_raw(source, sha, conn))
@@ -256,11 +351,8 @@ def _signal_documents(
         if row["commitment_id"]:
             extra.update({"commitment_id": row["commitment_id"],
                           "commitment_version": str(row["commitment_version"] or "")})
-        item = build_signal_item(
-            row, payload, content, sha,
-            source=source, contact_id=contact or "", contact_info=contact_info,
-            entity_cache=entity_cache, production=True, extra_metadata=extra,
-        )
+        item = _signal_item(row, payload, content, sha, source=source, contact_id=contact,
+                            contact_info=contact_info, extra_metadata=extra)
         # Only prose with a verified customer scope is consolidated.  Unlinked
         # prose has no observation_scopes, so Hindsight would consolidate it in
         # "combined" mode over its own tags ({ym:YYYY-MM}) — pooling every
@@ -295,8 +387,6 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
         get_current_state,
         utc_instant,
     )
-    from olo.m3.feeder import STRUCTURED_STRATEGY, _ym_tag
-
     try:
         commitments = conn.execute(
             "SELECT id, contact_id, event_type, business_key FROM commitments ORDER BY id"
@@ -443,9 +533,7 @@ PROSE_STRATEGY_SETTINGS = {"retain_extraction_mode": "concise", "enable_observat
 
 def olo_strategies() -> dict[str, dict]:
     """Every retain strategy Olo submits, with the settings it requires."""
-    from olo.m3.feeder import _BANK_CONFIG_OVERRIDES, PROSE_STRATEGY, STRUCTURED_STRATEGY
-
-    return {STRUCTURED_STRATEGY: dict(_BANK_CONFIG_OVERRIDES["retain_strategies"][STRUCTURED_STRATEGY]),
+    return {STRUCTURED_STRATEGY: dict(BANK_CONFIG_OVERRIDES["retain_strategies"][STRUCTURED_STRATEGY]),
             PROSE_STRATEGY: dict(PROSE_STRATEGY_SETTINGS)}
 
 
@@ -924,7 +1012,6 @@ def exhausted_documents(conn, bank_id: str, max_attempts: int) -> list[str]:
 
 
 def _is_prose(item: dict) -> bool:
-    from olo.m3.feeder import PROSE_STRATEGY
     return item.get("strategy") == PROSE_STRATEGY
 
 

@@ -68,54 +68,11 @@ def test_the_ledger_truth_has_every_kind_of_commitment(home) -> None:
                   "superseded": []}}
 
 
-def test_a_correct_answer_after_the_tool_passes(home) -> None:
-    evidence, srv = _run(home, [LOOKUP, Text(GOOD)])
-    v = evidence["verdict"]
-    assert v["passed"], v["problems"]
-    assert v["tool_results"] >= 1
-    assert any("olo_customer_context" in json.dumps(c) for c in evidence["tool_invocations"])
-    # Hindsight is background: stale observations only as "no longer true", the
-    # other customer's excluded, and memory never authoritative
-    seen = v["memory_seen"][0]
-    assert seen["stale_marked_no_longer_true"] == 2 and seen["excluded_other_scope"] == 1
-    assert seen["authoritative"] is False and "superseded_ledger" in seen["no_longer_true"]
-    acct = evidence["accounting"]
-    assert acct["forwarded_calls"] == len(srv.main_requests()) == 2 and acct["refused_calls"] == 0
-    assert acct["prompt_tokens"] > 0 and 0 < acct["cost_usd"] <= turn.MAX_USD
-    # the key reached the provider only through the meter, never the Hermes home or evidence
-    assert all(KEY not in p.read_text(errors="ignore") for p in home.rglob("*") if p.is_file()
-               and p.stat().st_size < 5_000_000)
-    assert KEY not in json.dumps(evidence)
-
-
-def test_a_pending_request_presented_as_confirmed_fails(home) -> None:
-    bad = GOOD.replace("ORD-2 is scheduled for 2024-04-15; you have requested a move to 2024-04-20,"
-                       " which is not confirmed yet.", "ORD-2 is now delivered on 2024-04-20.")
-    bad = bad.replace('"confirmed_date": "2024-04-15", "pending_request": "2024-04-20"',
-                      '"confirmed_date": "2024-04-20", "pending_request": null')
-    v = _run(home, [LOOKUP, Text(bad)])[0]["verdict"]
-    assert not v["passed"]
-    assert any("pending request 2024-04-20" in p for p in v["problems"])
-    assert any("ORD-2: summary confirmed_date" in p for p in v["problems"])
-
-
-def test_a_superseded_date_presented_as_current_fails(home) -> None:
-    bad = GOOD.replace("ORD-1 is scheduled for delivery on 2024-04-15 (it was originally 2024-04-10,"
-                       " but that changed).", "ORD-1 arrives on 2024-04-10.")
-    v = _run(home, [LOOKUP, Text(bad)])[0]["verdict"]
-    assert not v["passed"] and any("superseded date 2024-04-10" in p for p in v["problems"])
-
-
-def test_an_answer_without_the_tool_fails(home) -> None:
-    v = _run(home, [Text(GOOD)])[0]["verdict"]
-    assert not v["passed"] and "never received an olo_customer_context result" in v["problems"][0]
-
-
 def test_the_call_cap_is_hard(home) -> None:
     evidence, srv = _run(home, [LOOKUP, Text(GOOD)], max_calls=1)
     acct = evidence["accounting"]
     assert acct["forwarded_calls"] == 1 and len(srv.main_requests()) == 1    # nothing past the cap
-    assert acct["refused_calls"] >= 1 and not evidence["verdict"]["passed"]
+    assert acct["refused_calls"] >= 1
 
 
 def test_the_spend_cap_refuses_before_the_provider_sees_a_request() -> None:

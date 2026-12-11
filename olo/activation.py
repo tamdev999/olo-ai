@@ -8,14 +8,13 @@ request before any signal is fetched and refuses (``ActivationError``) when:
 * projection is enabled without an explicit bank, or the bank differs from
   the business's entry in the Hindsight port registry, or from the bank this
   olo.db is already bound to;
-* the DeepSeek key, the Hindsight registry or its tenant API key is missing;
-* any budget is missing or not positive (extraction calls; projection
-  document caps and usage budget);
+* the Hindsight registry or its tenant API key is missing;
+* any projection budget is missing or not positive (document caps and usage
+  budget);
 * the commitment stage would run without trusted business identity (the
   business's own addresses, configured or learned from its sent mail).
 
-Configuration reused, not invented: DeepSeek via ``make_deepseek_model_fn``
-(key from ``DEEPSEEK_API_KEY`` or an owner-only key file), Hindsight via
+Configuration reused, not invented: Hindsight via
 ``HindsightConfig.for_business`` (``$HERMES_HOME/hindsight_port_registry.json``
 or an explicit registry path), spend via ``UsageGuard`` (server-reported LLM
 usage; a client-side stop, not a server-enforced cap).
@@ -55,15 +54,11 @@ class ActivationRequest:
     enable_commitments: bool = False
     enable_projection: bool = False
     bank_id: Optional[str] = None
-    deepseek_key_file: Optional[str] = None
-    extract_max_calls: Optional[int] = None
-    extract_max_tokens: Optional[int] = None
     projection_max_docs: Optional[int] = None
     projection_max_prose_docs: Optional[int] = None
     projection_budget_usd: Optional[float] = None
     own_emails: tuple[str, ...] = ()
     hindsight_registry: Optional[str] = None
-    deepseek_base_url: Optional[str] = None
 
     @property
     def enabled(self) -> bool:
@@ -78,7 +73,7 @@ class Activation:
 
 
 def load_key_file(path: str) -> str:
-    """The DeepSeek key from an owner-only env-format file (never echoed)."""
+    """A model API key from an owner-only env-format file (never echoed)."""
     p = Path(path)
     try:
         st = p.lstat()
@@ -121,12 +116,6 @@ def bind_business(conn: sqlite3.Connection, business_id: str, now: str) -> None:
             f"this olo.db belongs to business {bound!r}, not {business_id!r}")
 
 
-def _no_model(prompt: str):
-    """The model of a no-model activation (--extract-max-calls 0): the budget
-    refuses before any call, and this refuses should one ever be attempted."""
-    raise RuntimeError("extraction is disabled (--extract-max-calls 0)")
-
-
 def _non_negative(value: Optional[float], name: str) -> float:
     if value is None:
         raise ActivationError(f"{name} is required when the stage is enabled")
@@ -141,22 +130,6 @@ def _positive(value: Optional[float], name: str) -> float:
     if value <= 0:
         raise ActivationError(f"{name} must be positive (got {value!r})")
     return value
-
-
-#: Where extraction may send business text: DeepSeek itself, or a loopback
-#: server (tests and local proxies).  Anything else is refused.
-_DEEPSEEK_URL_RE = re.compile(
-    r"https://api\.deepseek\.com(/v1)?/?|http://(127\.0\.0\.1|localhost):\d{1,5}(/v1)?/?")
-
-
-def _deepseek_base_url(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    if not _DEEPSEEK_URL_RE.fullmatch(value):
-        raise ActivationError(
-            f"--deepseek-base-url must be https://api.deepseek.com[/v1] or a loopback "
-            f"http://127.0.0.1:<port>[/v1] URL, not {value!r}")
-    return value.rstrip("/")
 
 
 def _registry_path(req: ActivationRequest, environ: Mapping[str, str]) -> str:
@@ -178,7 +151,6 @@ def activate(
     now: str,
     *,
     environ: Mapping[str, str] = os.environ,
-    model_factory: Optional[Callable[..., Any]] = None,
     hindsight_factory: Optional[Callable[..., Any]] = None,
 ) -> Activation:
     """Validate *req* and build the stage configs, or raise ActivationError.
@@ -219,20 +191,6 @@ def activate(
             raise ActivationError(f"no Hindsight tenant API key for {req.business_id!r}")
 
     if req.enable_commitments:
-        # 0 = no model: calendar commitments (deterministic) are applied and
-        # prose waits; no key is read and no call can be made.
-        max_calls = int(_non_negative(req.extract_max_calls, "--extract-max-calls"))
-        max_tokens = (int(_positive(req.extract_max_tokens or max_calls * 2_000,
-                                    "--extract-max-tokens")) if max_calls else 0)
-        key = ""
-        if max_calls:
-            key = (load_key_file(req.deepseek_key_file) if req.deepseek_key_file
-                   else environ.get("DEEPSEEK_API_KEY", ""))
-            if not key:
-                raise ActivationError(
-                    "no DeepSeek key: set DEEPSEEK_API_KEY or pass --deepseek-key-file"
-                    " (or --extract-max-calls 0 for calendar commitments only)")
-        base_url = _deepseek_base_url(req.deepseek_base_url)
         from olo.adapters.contacts import load_own_identifiers
         own = frozenset(("email", e.strip().lower()) for e in req.own_emails if "@" in e)
         own |= load_own_identifiers(conn)
@@ -246,17 +204,7 @@ def activate(
 
     if req.enable_commitments:
         from olo.commitments import CommitmentStageConfig
-        from olo.extractor import Budget, make_deepseek_model_fn
-        if max_calls:
-            model_kwargs = {"base_url": base_url} if base_url else {}
-            model_fn = (model_factory or make_deepseek_model_fn)(api_key=key, **model_kwargs)
-        else:
-            model_fn = _no_model
-        commitment = CommitmentStageConfig(
-            model_fn=model_fn,
-            budget=Budget(max_calls=max_calls, max_total_tokens=max_tokens),
-            extraction_enabled=bool(max_calls),
-        )
+        commitment = CommitmentStageConfig()
 
     if req.enable_projection:
         from olo.m3.hindsight.budget import UsageGuard

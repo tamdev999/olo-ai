@@ -1,5 +1,7 @@
 # M4: enabling Gmail request extraction on the protected host
 
+> **History (X0.0, 2026-12-11).** Gmail request extraction, the context it fed and the reschedule workflow built on it were removed. This file is kept as the operations record of the live M4 host (grants, drafts, moves, Hindsight units, the drains) and of what was found there; it describes no current code path.
+
 **Status, 2026-12-05 UTC: applied and drained (§7.4); owner install at `86edae9b4f` (§7.6).**
 - The live customer reschedule email was rejected at first by a prompt/verifier mismatch (§7.5). After the fix it is recorded as a pending customer request on the confirmed appointment (§7.6).
 - The US holiday calendar is no longer synced (§7.6).

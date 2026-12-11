@@ -42,16 +42,9 @@ def registry(tmp_path) -> Path:
     return reg
 
 
-def _model_factory(**kw):
-    def fn(prompt):
-        raise AssertionError("no model call during activation")
-    fn.model_id = "fake"
-    return fn
-
-
 def _req(registry: Path | None = None, **kw) -> ActivationRequest:
     base = dict(business_id="biz", enable_commitments=True, enable_projection=True,
-                bank_id="olo-biz", extract_max_calls=50, projection_max_docs=100,
+                bank_id="olo-biz", projection_max_docs=100,
                 projection_max_prose_docs=20, projection_budget_usd=1.0,
                 own_emails=("owner@biz.example",),
                 hindsight_registry=str(registry) if registry else None)
@@ -60,8 +53,7 @@ def _req(registry: Path | None = None, **kw) -> ActivationRequest:
 
 
 def _activate(conn, req, **env):
-    return activate(req, conn, NOW, environ={"DEEPSEEK_API_KEY": FAKE_KEY, **env},
-                    model_factory=_model_factory)
+    return activate(req, conn, NOW, environ=env)
 
 
 def _bindings(conn) -> dict[str, str]:
@@ -89,7 +81,6 @@ class TestDisabledByDefault:
 class TestValidActivation:
     def test_builds_both_stages(self, conn, registry) -> None:
         act = _activate(conn, _req(registry))
-        assert act.commitment.budget.max_calls == 50
         assert act.projection.bank_id == "olo-biz"
         assert act.projection.limits.max_docs_per_run == 100
         assert act.projection.limits.max_prose_docs_per_run == 20
@@ -97,19 +88,6 @@ class TestValidActivation:
         assert act.projection.await_commitment is True
         assert ("email", "owner@biz.example") in act.own_identifiers
         assert _bindings(conn) == {"business_id": "biz"}
-
-    def test_key_file_is_reused(self, conn, registry, tmp_path) -> None:
-        keyfile = tmp_path / "deepseek.env"
-        keyfile.write_text(f"HINDSIGHT_API_LLM_API_KEY={FAKE_KEY}\n")
-        os.chmod(keyfile, 0o600)
-        seen = {}
-
-        def factory(**kw):
-            seen.update(kw)
-            return _model_factory()
-        activate(_req(registry, deepseek_key_file=str(keyfile)), conn, NOW,
-                 environ={}, model_factory=factory)
-        assert seen["api_key"] == FAKE_KEY
 
     def test_projection_alone_does_not_await_commitments(self, conn, registry) -> None:
         act = _activate(conn, _req(registry, enable_commitments=False))
@@ -121,8 +99,6 @@ class TestRefusals:
         ({"business_id": None}, "--business-id"),
         ({"business_id": "Biz Name!"}, "--business-id"),
         ({"bank_id": None}, "--bank-id"),
-        ({"extract_max_calls": None}, "--extract-max-calls"),
-        ({"extract_max_calls": -1}, "--extract-max-calls"),
         ({"projection_max_docs": None}, "--projection-max-docs"),
         ({"projection_max_prose_docs": -1}, "--projection-max-prose-docs"),
         ({"projection_budget_usd": None}, "--projection-budget-usd"),
@@ -132,24 +108,6 @@ class TestRefusals:
     def test_refused_and_nothing_bound(self, conn, registry, change, needle) -> None:
         with pytest.raises(ActivationError, match=needle.replace("-", r"\-")):
             _activate(conn, _req(registry, **change))
-        assert _bindings(conn) == {}
-
-    def test_zero_calls_is_a_no_model_mode(self, conn, registry) -> None:
-        """--extract-max-calls 0: calendar commitments only.  No key is read,
-        no model is built (the factory would raise) and none can be called."""
-        def factory(**kw):
-            raise AssertionError("no model may be built in no-model mode")
-        act = activate(_req(registry, extract_max_calls=0, projection_max_prose_docs=0),
-                       conn, NOW, environ={}, model_factory=factory)
-        assert act.commitment.budget.max_calls == 0
-        assert act.commitment.budget.call_refusal(1) is not None
-        with pytest.raises(RuntimeError, match="extraction is disabled"):
-            act.commitment.model_fn("prompt")
-        assert act.projection.limits.max_prose_docs_per_run == 0
-
-    def test_missing_deepseek_key(self, conn, registry) -> None:
-        with pytest.raises(ActivationError, match="DeepSeek key"):
-            activate(_req(registry), conn, NOW, environ={}, model_factory=_model_factory)
         assert _bindings(conn) == {}
 
     def test_missing_registry(self, conn) -> None:
@@ -175,7 +133,7 @@ class TestRefusals:
         keyfile.write_text(f"DEEPSEEK_API_KEY={FAKE_KEY}\n")
         os.chmod(keyfile, 0o644)
         with pytest.raises(ActivationError, match="owner-only") as exc:
-            _activate(conn, _req(registry, deepseek_key_file=str(keyfile)))
+            load_key_file(str(keyfile))
         assert FAKE_KEY not in str(exc.value)
 
     def test_runner_main_refuses_before_running(self, monkeypatch, capsys) -> None:

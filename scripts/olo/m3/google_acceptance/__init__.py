@@ -14,7 +14,7 @@ One controlled run against a dedicated Google test account
              report)
 
 Nothing here writes to Google: Olo's client is GET-only on an allow-list
-(olo.google.http) and its scopes are read-only.  Every scenario ends as
-passed, failed, not_run (its action was not recorded) or needs_approval
-(mode B); none is ever skipped silently.
+(olo.google.http) and its scopes are read-only.  Every scenario ends in one
+of the outcomes scenarios.py lists (passed, failed, not_run when its action
+was not recorded, ...); none is ever skipped silently.
 """

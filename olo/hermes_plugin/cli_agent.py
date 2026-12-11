@@ -34,7 +34,7 @@ def report(*, apply: bool) -> list[str]:
         offered = agent_profile.surface().get("cli", frozenset())
         print(
             f"olo agent-profile: restricted on {len(agent_profile.platforms())} platforms; "
-            f"the agent is offered only {', '.join(sorted(offered))}"
+            f"the agent is offered {', '.join(sorted(offered)) or 'no tools'}"
         )
     return found
 
@@ -51,7 +51,7 @@ def link_ledger(ledger: Path) -> str:
     import os
     import sqlite3
 
-    from olo.draft_action import business_id
+    from olo.verified_reply import business_id
     from olo.paths import olo_home
 
     if not ledger.is_absolute():

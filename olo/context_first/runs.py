@@ -9,22 +9,15 @@ appointment at a ledger version; ``slot_h7``: a slot Olo listed free; ``thread_h
 customer's email thread; ``mem_h2``: a memory).  A proposal may refer to facts only by the
 handles issued in its own run, so the model never types an id, a timestamp or a recipient.
 
-Every submission is kept with its verdict (audit evidence).  A clarification the agent
-proposed is indexed (``offer_index``: which executor request, for which customer and
-appointment version), so the run the customer's answer starts can find it; what was offered
-is the executor's record of that request (its approved body and the note beside it), read
-back through the executor, never copied here.
+Every submission is kept with its verdict (audit evidence).
 
 Additive: nothing here is the ledger or a commitment to a customer, and nothing in the ledger
-or the executor reads it.  Tables (docs/olo/m4/CONTEXT_FIRST.md, "The run store"):
+or the executor reads it.  Tables:
 
 - ``meta``         the schema version.
-- ``runs``         one row per run: its customer, commitment, email, counts and outcome.
+- ``runs``         one row per run: its customer, commitment, email, rejections and outcome.
 - ``handles``      the facts each run's tools issued, by handle.
 - ``submissions``  every envelope submitted and its verdict (audit evidence only).
-- ``offer_index``  request ids of the clarifications proposed (schema 2).
-- ``offers``       schema 1's copy of offered slots: no longer written or read (kept, not
-                   dropped, so a schema-1 store migrates without losing audit rows).
 """
 
 from __future__ import annotations
@@ -43,9 +36,7 @@ __all__ = [
     "Run",
     "connect",
     "get_run",
-    "index_offer",
     "issue",
-    "offers_for",
     "open_run",
     "record_submission",
     "resolve",
@@ -54,7 +45,7 @@ __all__ = [
     "tally",
 ]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 #: Handle kinds and the prefix their handles carry.
 PREFIX = {"appointment": "appt", "slot": "slot", "thread": "thread", "memory": "mem"}
@@ -70,7 +61,6 @@ CREATE TABLE IF NOT EXISTS runs (
     sent_at       TEXT NOT NULL,
     started_at    TEXT NOT NULL,
     rejections    INTEGER NOT NULL DEFAULT 0,
-    objections    INTEGER NOT NULL DEFAULT 0,
     outcome       TEXT,
     request_id    TEXT
 );
@@ -90,23 +80,6 @@ CREATE TABLE IF NOT EXISTS submissions (
     verdict    TEXT NOT NULL,
     request_id TEXT
 );
-CREATE TABLE IF NOT EXISTS offers (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id        TEXT NOT NULL REFERENCES runs(run_id),
-    contact_id    TEXT NOT NULL,
-    commitment_id TEXT NOT NULL,
-    request_id    TEXT NOT NULL,
-    slots         TEXT NOT NULL,
-    offered_at    TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS offer_index (
-    request_id    TEXT PRIMARY KEY,
-    run_id        TEXT NOT NULL REFERENCES runs(run_id),
-    contact_id    TEXT NOT NULL,
-    commitment_id TEXT NOT NULL,
-    version       INTEGER,
-    offered_at    TEXT NOT NULL
-);
 """
 
 
@@ -120,7 +93,6 @@ class Run:
     sent_at: str
     started_at: str
     rejections: int
-    objections: int
     outcome: Optional[str]
     request_id: Optional[str] = None  # the proposal it ended with, if any
 
@@ -198,19 +170,11 @@ def resolve(conn: sqlite3.Connection, run_id: str, handle: Any, kind: str
     return json.loads(row[0]) if row is not None else None
 
 
-_TALLY = {
-    "rejection": ("UPDATE runs SET rejections = rejections + 1 WHERE run_id=?",
-                  "SELECT rejections FROM runs WHERE run_id=?"),
-    "objection": ("UPDATE runs SET objections = objections + 1 WHERE run_id=?",
-                  "SELECT objections FROM runs WHERE run_id=?"),
-}
-
-
-def tally(conn: sqlite3.Connection, run_id: str, what: str) -> int:
-    """Count one more rejection or critic objection for the run; the new count."""
-    bump, read = _TALLY[what]
-    conn.execute(bump, (run_id,))
-    return int(conn.execute(read, (run_id,)).fetchone()[0])
+def tally(conn: sqlite3.Connection, run_id: str) -> int:
+    """Count one more rejected submission for the run; the new count."""
+    conn.execute("UPDATE runs SET rejections = rejections + 1 WHERE run_id=?", (run_id,))
+    return int(conn.execute("SELECT rejections FROM runs WHERE run_id=?",
+                            (run_id,)).fetchone()[0])
 
 
 def record_submission(conn: sqlite3.Connection, run_id: str, envelope: Any,
@@ -226,21 +190,3 @@ def settle(conn: sqlite3.Connection, run_id: str, outcome: str,
            request_id: Optional[str]) -> None:
     conn.execute("UPDATE runs SET outcome=?, request_id=? WHERE run_id=? AND outcome IS NULL",
                  (outcome, request_id, run_id))
-
-
-def index_offer(conn: sqlite3.Connection, run: Run, request_id: str, version: Optional[int],
-                now: datetime) -> None:
-    """Index the clarification *request_id* the run proposed (once: a retry adds nothing)."""
-    conn.execute("INSERT OR IGNORE INTO offer_index VALUES (?,?,?,?,?,?)",
-                 (request_id, run.run_id, run.contact_id, run.commitment_id, version,
-                  _iso(now)))
-
-
-def offers_for(conn: sqlite3.Connection, contact_id: str, since: datetime,
-               most: int = 5) -> list[dict[str, Any]]:
-    """The clarifications proposed for this customer since *since*, newest first: where to
-    read each (its request id), the appointment and its version when it was proposed."""
-    rows = conn.execute("SELECT request_id, commitment_id, version, offered_at FROM offer_index"
-                        " WHERE contact_id=? AND offered_at >= ? ORDER BY offered_at DESC"
-                        " LIMIT ?", (contact_id, _iso(since), most))
-    return [dict(r) for r in rows]

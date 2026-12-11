@@ -1,11 +1,14 @@
-"""A Calendar move through the executor (ACTION_BOUNDARY §10): proposed by the business agent,
+"""A Calendar move through the executor (ACTION_BOUNDARY §10): proposed on the business socket,
 approved by an operator who holds ``calendar.move``, made once by the Calendar writer.
 
 The ledger is real: the appointment comes from the Calendar path (GcalAdapter against the fake
-Google API) and the customer's request from the Gmail commitment stage, into one olo.db (as in
-``test_live_reschedule_extraction``).  The executor runs in-process over ``handle``, as the
+Google API, ``test_calendar_commitments``).  The move is proposed with the test-only
+``fixture_propose_move`` (tests/olo/executor_fixture.py), naming the slot; the business socket
+proposes nothing else in this phase.  The executor runs in-process over ``handle``, as the
 sockets deliver requests, with its Calendar writer against the strict fake of the two calls
-(``tests/olo/fake_calendar.py``).
+(``tests/olo/fake_calendar.py``).  The executor's own execution safeguards for a move (the
+business's scheduling rules and buffers, re-checked when the move is made) are in
+``test_executor_safeguards``.
 """
 
 from __future__ import annotations
@@ -20,14 +23,10 @@ import pytest
 from olo.executor import config, operator, protocol, server, store
 from olo.executor.calendar_move import SCOPE
 from olo.ledger import get_current_state
+from tests.olo import executor_fixture
 from tests.olo.fake_calendar import FakeCalendarServer
 from tests.olo.test_calendar_commitments import ALICE, OWNER, calendar, event
 from tests.olo.test_s5_pipeline import SOURCE
-from tests.olo.test_live_reschedule_extraction import (
-    APPOINTMENT,
-    Business,
-    request,
-)
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -37,30 +36,27 @@ BIZ = "acme"
 ZONE = "America/New_York"
 FROM = ("2026-12-15T15:00:00-05:00", "2026-12-15T16:00:00-05:00")
 TO = {"start": "2026-12-17T15:00:00-05:00", "end": "2026-12-17T16:00:00-05:00"}
-#: The customer's request, as Gmail names a message.
-GMAIL_ID = "18c0ffee0000a001"
-#: The request, giving the new date but no time.
-ASKED = (
-    "I have an appointment with you on Tuesday, December 15, 2026. Could we move it to "
-    "Thursday, December 17, 2026?"
-)
+#: The appointment's Calendar event id.
+APPOINTMENT = "joeapt"
 
 
 class MoveWorld:
-    """One business whose customer asked to move the appointment from Dec 15 to Dec 17."""
+    """One business whose appointment on Dec 15 is on its calendar, ingested by the Calendar
+    path; a move of it to Dec 17 is proposed on the business socket."""
 
-    def __init__(
-        self, cal, gcal, tmp: Path, *, writer: bool = True, asked: str = ASKED,
-        extraction: str = "", subject: str = "",
-    ) -> None:
+    def __init__(self, cal, gcal, tmp: Path, *, writer: bool = True) -> None:
         self.cal, self.gcal, self.tmp = cal, gcal, tmp
-        self.biz = Business(cal, tmp)
-        row = self.biz.receive(
-            GMAIL_ID, f"Hi, {asked} Thanks, Joe", extraction or request(asked),
-            **({"subject": subject} if subject else {}),
+        cal.put(
+            event(
+                APPOINTMENT,
+                "2026-12-15",
+                updated="2026-12-04T23:43:05.037Z",
+                guests=((ALICE, "needsAction"),),
+                summary="Joe Apt",
+            )
         )
-        assert row["commitment_outcome"] == "applied"
-        self.commitment = self.biz.appointment
+        cal.run()
+        self.commitment = cal.commitment(APPOINTMENT)
         conn = sqlite3.connect(cal.db, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute(
@@ -110,6 +106,7 @@ class MoveWorld:
         if getattr(self, "ex", None) is not None:
             self.ex.db.close()
         self.cfg = config.Config.load(self.cfg_path)
+        executor_fixture.install()
         self.ex = server.Executor(self.cfg)
 
     def _credential(self) -> Path:
@@ -137,12 +134,15 @@ class MoveWorld:
             json.dumps({"business_id": BIZ, **payload}).encode(), uid, role
         )
 
-    def propose(self, start_time: str = "15:00") -> dict:
+    def propose(self, to: dict = TO, clear: dict | None = None) -> dict:
+        """A move of the appointment to *to*, keeping *clear* free around it (None: the slot
+        alone)."""
         return self.call(
             {
-                "op": "propose_move",
+                "op": "fixture_propose_move",
                 "commitment_id": self.commitment,
-                "start_time": start_time,
+                "to": to,
+                "clear": clear,
             },
             AGENT,
         )
@@ -176,6 +176,21 @@ def _instants(slot) -> tuple[datetime, ...]:
     return tuple(datetime.fromisoformat(v) for v in slot)
 
 
+def _ingested(world: MoveWorld, day: str = "2026-12-17", **slot) -> None:
+    """Calendar ingestion records the event where the business put it."""
+    world.cal.put(
+        event(
+            APPOINTMENT,
+            day,
+            updated="2026-12-06T01:26:22.681Z",
+            guests=((ALICE, "needsAction"),),
+            summary="Joe Apt",
+            **slot,
+        )
+    )
+    world.cal.run()
+
+
 # ── the move ─────────────────────────────────────────────────────────────────
 
 
@@ -186,10 +201,8 @@ def test_an_approved_move_is_made_once_and_emails_no_one(world) -> None:
     assert action["operation"] == protocol.MOVE_OPERATION
     assert action["from"] == {"start": FROM[0], "end": FROM[1]} and action["to"] == TO
     assert action["time_zone"] == ZONE and action["event_id"] == APPOINTMENT
-    # Proposing reads the ledger, and Calendar only to show the slot's availability (F2).
-    assert [(m, path.rsplit("/", 1)[-1]) for m, path, _ in world.gcal.calls] == [
-        ("GET", "events")
-    ]
+    # Proposing reads the ledger, never Calendar.
+    assert world.gcal.calls == []
     assert world.approve(p)["ok"]
     done = world.execute(p["request_id"])
     assert done["ok"] and done["draft_id"] == f"gcal:{world.calendar_id}:{APPOINTMENT}"
@@ -242,7 +255,7 @@ def test_an_event_moved_and_ingested_after_approval_is_stale_before_any_call(
         )
     )
     world.cal.run()
-    proposed = list(world.gcal.calls)            # the proposal's availability read (F2)
+    proposed = list(world.gcal.calls)
     stale = world.execute(p["request_id"])
     assert stale.get("code") == "stale", stale
     assert world.gcal.calls == proposed
@@ -280,177 +293,7 @@ def test_a_delegated_operator_moves_nothing_outside_a_test_executor(world) -> No
     assert world.execute(p["request_id"])["ok"]
 
 
-# ── what is proposed, and beside what ────────────────────────────────────────
-
-
-def test_the_time_the_customers_email_gives_is_the_moves_without_naming_it(
-    tmp_path,
-) -> None:
-    asked = (
-        "I have an appointment with you on Tuesday, December 15, 2026 at 3:00 PM. Could "
-        "we move it to Thursday, December 17, 2026 at 4:30 PM instead?"
-    )
-    with calendar(tmp_path) as cal, FakeCalendarServer(OWNER) as gcal:
-        world = MoveWorld(cal, gcal, tmp_path, asked=asked)
-        p = world.propose(start_time="")
-        assert p["action"]["to"] == {
-            "start": "2026-12-17T16:30:00-05:00",
-            "end": "2026-12-17T17:30:00-05:00",
-        }
-        refused = world.propose(start_time="15:00")
-        assert refused["code"] == "ledger_refused"
-        assert "asked for 16:30 in their email" in refused["error"]
-
-
-def test_a_move_is_built_from_the_ledger_and_keeps_the_time_an_email_leaves_out(
-    world,
-) -> None:
-    refused = world.propose(start_time="09:30")
-    assert refused["code"] == "ledger_refused" and "keeps its time" in refused["error"]
-    assert (
-        world.call(
-            {
-                "op": "propose_move",
-                "commitment_id": world.commitment,
-                "start_time": "3pm",
-            },
-            AGENT,
-        )["code"]
-        == "bad_request"
-    )
-
-
-def test_a_move_and_a_reply_for_the_same_request_are_separate_proposals(world) -> None:
-    move = world.propose()
-    reply = world.call(
-        {
-            "op": "propose",
-            "commitment_id": world.commitment,
-            "subject": "Re: Reschedule my December 15 appointment",
-            "body": "The 17th at 3pm works; see you then.",
-        },
-        AGENT,
-    )
-    assert move["ok"] and reply["ok"], reply
-    assert reply["superseded"] == [] and reply["earlier_drafts"] == []
-    assert world.approve(move)["ok"]
-    # The approved move blocks a second move, never the reply.
-    assert world.propose()["code"] == "approval_pending"
-    again = world.call(
-        {
-            "op": "propose",
-            "commitment_id": world.commitment,
-            "subject": "Re: Reschedule my December 15 appointment",
-            "body": "Confirmed: the 17th at 3pm.",
-        },
-        AGENT,
-    )
-    assert again["ok"] and again["superseded"] == [reply["request_id"]], again
-
-
-# ── the reply confirming the move ────────────────────────────────────────────
-
-SUBJECT = "Re: Reschedule my December 15 appointment"
-
-
-def _reply(world: MoveWorld, body: str) -> dict:
-    return world.call(
-        {
-            "op": "propose",
-            "commitment_id": world.commitment,
-            "subject": SUBJECT,
-            "body": body,
-        },
-        AGENT,
-    )
-
-
-def _made(world: MoveWorld, p: dict, who: str) -> None:
-    assert world.approve(p, who)["ok"]
-    assert world.execute(p["request_id"])["ok"]
-
-
-def _ingested(world: MoveWorld, day: str = "2026-12-17", **slot) -> None:
-    """Calendar ingestion records the event where the business put it."""
-    world.cal.put(
-        event(
-            APPOINTMENT,
-            day,
-            updated="2026-12-06T01:26:22.681Z",
-            guests=((ALICE, "needsAction"),),
-            summary="Joe Apt",
-            **slot,
-        )
-    )
-    world.cal.run()
-
-
-def test_a_request_is_acknowledged_while_pending_and_confirmed_once_the_ledger_has_the_move(
-    world, capsys
-) -> None:
-    store.enroll(
-        world.ex.db, BIZ, "mail", PASS, uid=OPERATOR, reach=frozenset({"gmail.draft"})
-    )
-    ack = _reply(world, "We have your request; nothing is confirmed yet.")
-    assert ack["ok"], ack
-    _made(world, ack, "mail")
-    # The request's one acknowledgement is made: nothing more for the same ledger state.
-    assert _reply(world, "Confirmed: the 17th.")["code"] == "draft_exists"
-    move = world.propose()
-    _made(world, move, "ops")
-    # Calendar has moved, but the ledger has not recorded it: still the same ledger state.
-    assert _reply(world, "Confirmed: the 17th.")["code"] == "draft_exists"
-    _ingested(world)
-    confirm = _reply(world, "Confirmed: Thursday the 17th at 3pm.")
-    assert confirm["ok"], confirm
-    assert (
-        confirm["action"]["reply"] == ack["action"]["reply"]
-    )  # the request's own thread
-    assert confirm["action"]["recipient"] == ack["action"]["recipient"]
-    assert [d["request_id"] for d in confirm["earlier_drafts"]] == [ack["request_id"]]
-    operator.show(world.call({"op": "status", "request_id": confirm["request_id"]}))
-    assert (
-        "Reschedule  DONE: the customer asked for 2026-12-17" in capsys.readouterr().out
-    )
-    _made(world, confirm, "mail")
-    assert _reply(world, "Confirmed again.")["code"] == "draft_exists"
-
-
-@pytest.mark.parametrize(
-    "asked, day, slot, why",
-    [
-        (ASKED, "2026-12-16", {}, "not the 2026-12-17 the customer asked for"),
-        (
-            "I have an appointment with you on Tuesday, December 15, 2026 at 3:00 PM. Could "
-            "we move it to Thursday, December 17, 2026 at 4:30 PM instead?",
-            "2026-12-17",
-            {},
-            "not the 16:30 the customer asked for",
-        ),
-        (
-            ASKED,
-            "2026-12-17",
-            {
-                "start": {"dateTime": "2026-12-17T09:00:00-05:00", "timeZone": ZONE},
-                "end": {"dateTime": "2026-12-17T10:00:00-05:00", "timeZone": ZONE},
-            },
-            None,  # the email gave the date alone: the time is the business's to choose
-        ),
-    ],
-)
-def test_a_confirmation_needs_the_ledger_to_hold_the_slot_the_customer_asked_for(
-    tmp_path, asked, day, slot, why
-) -> None:
-    with calendar(tmp_path) as cal, FakeCalendarServer(OWNER) as gcal:
-        world = MoveWorld(cal, gcal, tmp_path, asked=asked)
-        _ingested(world, day, **slot)
-        confirm = _reply(world, "Confirmed.")
-        if why is None:
-            assert confirm["ok"], confirm
-        else:
-            assert confirm["code"] == "ledger_refused" and why in confirm["error"], (
-                confirm
-            )
+# ── the executor's writers ───────────────────────────────────────────────────
 
 
 def test_an_executor_without_the_calendar_writer_refuses_moves(world) -> None:

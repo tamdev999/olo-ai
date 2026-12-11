@@ -15,8 +15,10 @@ from tests.olo.test_s5_pipeline import (
     COMMIT_BODY,
     CONFIRM_BODY,
     REQUEST_BODY,
+    SOURCE,
     Pipeline,
     content,
+    event,
 )
 
 BANK = "olo-biz"
@@ -125,9 +127,14 @@ def test_a_stale_copy_is_resubmitted_not_confirmed(tmp_path) -> None:
     version superseded it (an older write landed last) is drift."""
     p = Pipeline(tmp_path)
     p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
+    alice = p.contact("c:m1")
+    p.seed(event(alice, "m1", COMMIT_BODY, day=1))
+    p.run()
     [v1] = [d for d in p.hindsight.docs(BANK) if d.startswith("ledger:")]
     stale = dict(p.hindsight.docs(BANK)[v1])
     p.run(content("m3", sent=True, body=CONFIRM_BODY, day=3))
+    p.seed(event(alice, "m3", CONFIRM_BODY, day=3))
+    p.run()
     p.hindsight.retained[BANK].append(stale)       # the old copy wins the race
     _restart_recorded(p)
     r = p.run()
@@ -158,9 +165,18 @@ def test_permanent_failures_stay_visible_until_requeued(tmp_path) -> None:
 
 
 def test_unresolved_and_ambiguous_work_is_reported_as_awaiting_an_operator(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from olo.adapters.gcal import _event_to_signal
+    from tests.olo import test_calendar_commitments as gcal
     from olo.health import processing
+
+    def revision(guest: str, updated: str):
+        return _event_to_signal(gcal.event("e1", "2024-04-10", updated=updated,
+                                           guests=((guest, "accepted"),)),
+                                SOURCE, datetime(2024, 3, 1, 9, tzinfo=UTC), "primary")
     p = Pipeline(tmp_path)
-    p.run(content("m2", sent=False, body=REQUEST_BODY, day=2),      # no commitment to change
+    p.run(revision(gcal.ALICE, "2024-03-01T09:00:00.000Z"))
+    p.run(revision(gcal.BOB, "2024-03-02T09:00:00.000Z"),         # the event's customer changed
           content("m9", sent=True, body=CANCEL_BODY, day=3,
                   to="Alice <alice@x.com>, Bob <bob@y.com>"))         # two customers
     conn = connect(p.db)

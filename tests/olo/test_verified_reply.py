@@ -1,6 +1,9 @@
-"""The business side of the first action (olo.draft_action): which commitments a draft may answer,
-and the ledger fingerprint the operator's approval is bound to.  The executor side and the OS
-boundary are in test_executor_isolation.py."""
+"""What the executor reads from the ledger for a reply, on the business built by the real worker
+(``tests.olo.live_agent.turn``): the ledger fingerprint an approval is bound to
+(``olo.executor.ledger_view.ledger_basis``), the customer's one verified address and the reply in
+the thread of the customer's own Gmail message (``olo.verified_reply``).  The executor side and
+the OS boundary are in test_executor_isolation.py; the Gmail checks in test_reply_threading.py.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +11,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from olo.draft_action import DraftRefused, Mailbox, draft_proposal, ledger_basis
-from olo.executor import protocol
+from olo.executor.ledger_view import ledger_basis
 from olo.ledger import LedgerEvent, apply_to_commitment, get_current_state
 from olo.store import connect
+from olo.verified_reply import DraftRefused, Mailbox, customer_email, reply_to_message
 from tests.olo.live_agent import turn
 from tests.olo.test_s5_pipeline import OWNER, SOURCE
 
@@ -42,25 +45,6 @@ def _cid(conn, key: str) -> str:
     ).fetchone()[0]
 
 
-def test_only_a_pending_customer_reschedule_can_be_drafted(ledger) -> None:
-    proposal = draft_proposal(
-        ledger, _cid(ledger, "ORD-2"), subject=REPLY, body="Yes.", mailbox=MAILBOX
-    )
-    assert proposal["recipient"] == turn.ALICE and proposal["business_id"] == turn.BIZ
-    assert isinstance(
-        protocol.draft(proposal), protocol.Draft
-    )  # what the executor records
-    for key in (
-        "ORD-1",
-        "ORD-3",
-        "ORD-4",
-    ):  # confirmed after a change, cancelled, simply confirmed
-        with pytest.raises(DraftRefused, match="no pending customer reschedule"):
-            draft_proposal(
-                ledger, _cid(ledger, key), subject="x", body="y", mailbox=MAILBOX
-            )
-
-
 def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
     cid = _cid(ledger, "ORD-2")
     before = ledger_basis(ledger, cid)
@@ -85,13 +69,12 @@ def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
         recorded_at=now,
     )
     assert ledger_basis(ledger, cid) != before
-    with pytest.raises(DraftRefused):
-        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)
 
 
 def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
     cid = _cid(ledger, "ORD-2")
     contact = get_current_state(ledger, cid)["contact_id"]
+    assert customer_email(ledger, contact) == turn.ALICE
     ledger.execute(
         "UPDATE contact_identifiers SET revoked_at='2026-12-01T00:00:00Z'"
         " WHERE contact_id=? AND identifier_type='email'",
@@ -99,14 +82,15 @@ def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
     )
     ledger.commit()
     with pytest.raises(DraftRefused, match="has 0 email addresses"):
-        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)
+        customer_email(ledger, contact)
 
 
-def test_the_reply_goes_in_the_thread_of_the_customers_pending_request(ledger) -> None:
-    cid = _cid(ledger, "ORD-2")
-    reply = draft_proposal(ledger, cid, subject=REPLY, body="y", mailbox=MAILBOX)[
-        "reply"
-    ]
+def test_the_reply_goes_in_the_thread_of_the_customers_message(ledger) -> None:
+    contact = get_current_state(ledger, _cid(ledger, "ORD-2"))["contact_id"]
+    doc = f"gmail:{turn.ORD2_REQUEST_ID}"
+    reply = reply_to_message(
+        ledger, contact, doc, recipient=turn.ALICE, subject=REPLY, mailbox=MAILBOX
+    )
     request = f"<{turn.ORD2_REQUEST_ID}@m>"
     assert reply == {
         "mode": "thread",
@@ -118,4 +102,6 @@ def test_the_reply_goes_in_the_thread_of_the_customers_pending_request(ledger) -
     }
     # Gmail threads a reply by its subject too: one that drops it is refused, not misfiled.
     with pytest.raises(DraftRefused, match="keeps its subject"):
-        draft_proposal(ledger, cid, subject="x", body="y", mailbox=MAILBOX)
+        reply_to_message(
+            ledger, contact, doc, recipient=turn.ALICE, subject="x", mailbox=MAILBOX
+        )

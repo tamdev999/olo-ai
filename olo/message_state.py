@@ -11,11 +11,9 @@ Policy (post-audit batch 2):
   produced: ``email.deleted`` → ``deleted``; labels → ``trash`` / ``spam``
   / ``active``.
 * Nothing is cancelled because mail was deleted.  The commitment ledger only
-  changes on extracted, authorised events; a deleted confirmation email does
-  not undo the confirmation.  Downstream consumers see the state instead:
-  ``olo.current_state`` marks memories and ledger versions whose source
-  message is no longer in the mailbox, and the commitment stage stops waiting
-  for full content a deleted message can no longer provide.
+  changes on provider records; a deleted email does not undo anything.
+  Downstream consumers see the state instead: the commitment stage stops
+  waiting for full content a deleted message can no longer provide.
 * Ordering is by Gmail history id.  A state is applied only when its history
   id is at least the recorded one, so duplicated, replayed or reordered
   history records cannot roll a newer state back.  Signals without a history

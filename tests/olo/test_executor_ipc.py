@@ -34,6 +34,8 @@ SERVE = r"""
 import dataclasses, os, sys
 from pathlib import Path
 from olo.executor import config, server
+from tests.olo import executor_fixture
+executor_fixture.install()
 cfg = config.Config.load(Path(sys.argv[1]))
 me = frozenset({os.getuid()})
 run = Path(sys.argv[2])
@@ -103,7 +105,7 @@ def served(tmp_path) -> Iterator[Served]:
 def _propose(s: Served) -> dict:
     return s.ask(
         {
-            "op": "propose",
+            "op": "fixture_propose",
             "commitment_id": s.world.commitments[0],
             "subject": "Re: your delivery",
             "body": "Sure.",
@@ -169,7 +171,7 @@ def test_a_request_without_its_newline_is_not_acted_on(served: Served) -> None:
     s.sendall(
         json.dumps(
             {
-                "op": "propose",
+                "op": "fixture_propose",
                 "business_id": BIZ,
                 "commitment_id": served.world.commitments[0],
                 "subject": "s",

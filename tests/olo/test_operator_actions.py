@@ -48,7 +48,7 @@ def test_the_operator_approves_the_agents_proposal_with_the_installed_command(
     rig: Rig, biz: Business
 ) -> None:
     proposal = agent_proposes(rig)
-    assert proposal["status"] == "proposed" and proposal["recipient"] == "alice@x.com"
+    assert proposal["ok"] and proposal["action"]["recipient"] == "alice@x.com"
     rid = proposal["request_id"]
 
     rc, listing = rig.agent_cli("pending")  # the agent's side sees it waiting
@@ -75,7 +75,6 @@ def test_the_operator_approves_the_agents_proposal_with_the_installed_command(
         "Commitment  ORD-2",
         f"Business    {BIZ}",
         "unchanged since the proposal",
-        "Reschedule  customer asked",
     ):
         assert line in shown, line
     for line in BODY.split("\n"):

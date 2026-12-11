@@ -346,7 +346,7 @@ def test_three_rounds_pass_calendar_for_real_and_gmail_formatting_only_as_simula
 
     for sid in ("G1", "G4", "C4", "L1", "L3"):
         run.record_action(pf, sid, "cross-account API", by="api-identity", run=RUN)
-    code = run.check(pf, {"G1", "G4", "C4", "L1", "L3"}, "A", run=RUN)
+    code = run.check(pf, {"G1", "G4", "C4", "L1", "L3"}, run=RUN)
     report = json.loads(run.results_path(evidence, RUN).read_text(encoding="utf-8"))
     out = {o["id"]: o for o in report["outcomes"]}
     for sid in ("C4", "L1", "L3"):

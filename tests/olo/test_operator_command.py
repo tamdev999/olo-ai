@@ -51,7 +51,9 @@ class Executor:
 
     def __init__(self, root: Path, run: Path, ledger: Path) -> None:
         from olo.executor import config, server, store
+        from tests.olo import executor_fixture
 
+        executor_fixture.install()
         self.root, self.run = root, run
         self.cfg = config.Config(
             business_id=turn.BIZ,
@@ -130,21 +132,24 @@ def _ord2(home: Path) -> str:
         ).fetchone()[0]
 
 
-def _propose(home: Path, body: str = "Fine.") -> dict:
-    from olo import actions
-
-    return actions.propose(
-        actions.open_ledger(),
-        _ord2(home),
-        subject=f"Re: {turn.ORD2_SUBJECT}",
-        body=body,
+def _propose(ex: Executor, body: str = "Fine.") -> dict:
+    """A reply to ORD-2's pending request, proposed on the business socket (the test-only
+    ``fixture_propose``: tests/olo/executor_fixture.py)."""
+    return ex.call(
+        {
+            "op": "fixture_propose",
+            "commitment_id": _ord2(ex.cfg.ledger.parent.parent),
+            "subject": f"Re: {turn.ORD2_SUBJECT}",
+            "body": body,
+        },
+        operator=False,
     )
 
 
 def test_an_approval_that_expires_before_execution_is_reported_as_expired(
     home, executor, capsys
 ) -> None:
-    reply = _propose(home)
+    reply = _propose(executor)
     rid = reply["request_id"]
     approved = executor.call(
         {
@@ -173,7 +178,7 @@ def test_invisible_characters_in_a_draft_are_shown_escaped_with_a_warning(
     home, executor, capsys
 ) -> None:
     body = "Your new date is confirmed\u200b.\nRefund: \u202e001$\u202c"
-    rid = _propose(home, body)["request_id"]
+    rid = _propose(executor, body)["request_id"]
     _operator(executor, "inspect", rid)
     out = capsys.readouterr().out
     assert "  | Your new date is confirmed\\u{200b}." in out
@@ -187,7 +192,7 @@ def test_an_approval_computed_over_altered_bytes_is_refused(home, executor) -> N
 
     from olo.executor.protocol import canonical_json
 
-    reply = _propose(home)
+    reply = _propose(executor)
     altered = {**reply["action"], "recipient": "mallory@evil.test"}
     forged = executor.call(
         {
@@ -208,10 +213,10 @@ def test_an_approval_computed_over_altered_bytes_is_refused(home, executor) -> N
 def test_the_business_socket_accepts_proposals_only_and_their_ledger_facts_come_from_the_ledger(
     home, executor
 ) -> None:
-    from olo.draft_action import ledger_basis
+    from olo.executor.ledger_view import ledger_basis
     from olo.store import connect
 
-    reply = _propose(home)
+    reply = _propose(executor)
     action = reply["action"]
     with connect(home / "olo" / "olo.db") as conn:
         assert action["basis"] == ledger_basis(conn, _ord2(home))
@@ -243,7 +248,7 @@ def test_the_business_socket_accepts_proposals_only_and_their_ledger_facts_come_
     ):
         refused = executor.call(
             {
-                "op": "propose",
+                "op": "fixture_propose",
                 "commitment_id": _ord2(home),
                 "subject": "s",
                 "body": "b",
@@ -252,22 +257,12 @@ def test_the_business_socket_accepts_proposals_only_and_their_ledger_facts_come_
             operator=False,
         )
         assert refused["code"] == "bad_request"
-    # A commitment without a pending customer reschedule cannot be answered.
-    with sqlite3.connect(home / "olo" / "olo.db") as db:
-        ord1 = db.execute(
-            "SELECT id FROM commitments WHERE business_key='ORD-1'"
-        ).fetchone()[0]
-    refused = executor.call(
-        {"op": "propose", "commitment_id": ord1, "subject": "s", "body": "b"},
-        operator=False,
-    )
-    assert refused["code"] == "ledger_refused"
 
 
 def test_a_changed_address_or_an_unreadable_ledger_stops_the_approval(
     home, executor, capsys
 ) -> None:
-    reply = _propose(home)
+    reply = _propose(executor)
     rid = reply["request_id"]
     ledger = home / "olo" / "olo.db"
     # Unreadable: refused for now, not finally.

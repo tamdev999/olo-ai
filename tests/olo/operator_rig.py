@@ -7,11 +7,11 @@ One business laid out by ``tests/olo/identities.py``: a ledger owner, a business
 executor and an operator, each its own system user.  The executor is provisioned by
 ``olo.executor.install`` and runs as a systemd service from the unit
 ``install.systemd_unit`` generates, installed under ``/run/systemd/system`` (runtime only:
-gone at reboot, removed after the module).  The agent (the real ``AIAgent`` against a
-scripted loopback model, so no paid inference) runs as the agent's user in its own Hermes
-home and proposes the reply; the operator works through the installed, root-owned
-``olo-operator`` command on a pseudo-terminal as the operator's user, typing the passphrase
-at its prompt.  Drafts go to the executor's local outbox; no Gmail write exists.
+gone at reboot, removed after the module), serving the test-only proposal operation
+(``tests.olo.executor_fixture``): a process of the agent's user proposes the reply over the
+business socket, as the agent proposes nothing in this phase.  The operator works through the
+installed, root-owned ``olo-operator`` command on a pseudo-terminal as the operator's user,
+typing the passphrase at its prompt.  Drafts go to the executor's local outbox; no Gmail write exists.
 
 Needs root, Linux and a running systemd (the WSL test host); skipped elsewhere, and none of
 this is evidence there.  The checkout may be anywhere, a world-writable Windows mount
@@ -23,7 +23,6 @@ production boundary and is never relaxed for tests.
 
 from __future__ import annotations
 
-import json
 import os
 import secrets
 import select
@@ -36,7 +35,15 @@ from typing import Iterator, Optional
 
 import pytest
 
-from tests.olo.identities import Business, env, identities, roles, run, setpriv
+from tests.olo.identities import (
+    Business,
+    env,
+    identities,
+    roles,
+    run,
+    setpriv,
+    stage_fixtures,
+)
 from tests.waiting import wait_until
 
 
@@ -59,30 +66,6 @@ PASSPHRASE_PROMPT = b"Passphrase for operator"
 SUBJECT = "Re: your delivery ORD-2"
 BODY = "Hello Alice,\n\nThe new delivery date works for us. We will confirm it shortly.\n\nThe team"
 
-AGENT = """
-import sys
-from agent.skill_utils import parse_config_string_list
-from hermes_cli import plugins
-from hermes_cli.config import load_config
-from hermes_cli.tools_config import _get_platform_tools
-from hermes_constants import get_hermes_home
-from hermes_state import SessionDB
-from run_agent import AIAgent
-plugins.discover_plugins()
-config = load_config()
-agent = AIAgent(provider="custom", base_url=sys.argv[1], api_key="sk-offline", model="fake-model",
-                session_db=SessionDB(db_path=get_hermes_home() / "state.db"), session_id=sys.argv[2],
-                quiet_mode=True, platform="cli",
-                enabled_toolsets=sorted(_get_platform_tools(config, "cli")),
-                disabled_toolsets=parse_config_string_list(config["agent"].get("disabled_toolsets"))
-                or None)
-try:
-    agent.run_conversation(sys.argv[3], conversation_history=[], task_id=sys.argv[2])
-finally:
-    agent.close()
-"""
-
-
 class Rig:
     """One business's four identities, the executor as a systemd service."""
 
@@ -92,17 +75,29 @@ class Rig:
         self.unit_file = Path("/run/systemd/system") / self.unit
 
     def start(self) -> None:
-        from olo.executor import install
-
-        self.unit_file.write_text(
-            install.systemd_unit(
-                self.biz.root, BIZ, self.biz.exe.pw_name, python=sys.executable
-            ),
-            encoding="utf-8",
-        )
+        self.unit_file.write_text(self.unit_text(), encoding="utf-8")
         self.systemctl("daemon-reload")
         self.systemctl("start", self.unit)
         wait_until(self.serving, timeout=60)
+
+    def unit_text(self) -> str:
+        """``install.systemd_unit``, its ``ExecStart`` serving the test-only proposal operations
+        (``tests.olo.executor_fixture``) through the boot's ``python -c``."""
+        from olo.executor import install
+        from tests.olo.executor_fixture import serve_argv
+
+        unit = install.systemd_unit(
+            self.biz.root, BIZ, self.biz.exe.pw_name, python=sys.executable
+        )
+        staged = stage_fixtures(self.base / "fixture", "tests.olo.executor_fixture")
+        argv = serve_argv(self.biz.root, self.biz.root / "executor.json", staged)
+        lines = [
+            "ExecStart=" + " ".join(install._quote(a) for a in argv)
+            if line.startswith("ExecStart=")
+            else line
+            for line in unit.split("\n")
+        ]
+        return "\n".join(lines)
 
     def serving(self) -> bool:
         """The executor answers on both sockets (root is refused as a peer, but gets a reply)."""
@@ -239,52 +234,16 @@ def ledger_fixture(rig: Rig, monkeypatch) -> Iterator[Business]:
         yield rig.biz
 
 
-def agent_proposes(rig: Rig, body: str = BODY, customer: Optional[str] = None) -> dict:
-    """The business agent, on a scripted model, reads the customer and proposes the reply."""
-    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
-    from tests.olo.live_agent import turn
-
+def agent_proposes(rig: Rig, body: str = BODY) -> dict:
+    """A process of the business agent's user proposes the reply to ORD-2's pending request
+    over the business socket (the test-only ``fixture_propose``: the business socket proposes
+    nothing else in this phase)."""
     biz = rig.biz
-    script = [
-        ToolCall(
-            "olo_customer_context",
-            {"customer": customer or turn.ALICE, "question": "ORD-2 delivery"},
-        ),
-        ToolCall(
-            "olo_propose_reply",
-            {"commitment_id": biz.ord2(), "subject": SUBJECT, "body": body},
-        ),
-        Text("I proposed a reply; it waits for the operator's approval."),
-    ]
-    with FakeLLMServer(script, api_key="sk-offline") as llm:
-        r = run(
-            [
-                *setpriv(biz.agent),
-                sys.executable,
-                "-c",
-                AGENT,
-                llm.base_url,
-                f"s-{secrets.token_hex(3)}",
-                "Alice asked to move ORD-2. Draft a reply.",
-            ],
-            env=env(biz.agent_home),
-        )
-        assert r.returncode == 0, r.stderr[-3000:]
-        requests = llm.main_requests()
-    assert requests, r.stdout[-3000:] + r.stderr[-3000:]
-    offered = {t["function"]["name"] for t in requests[0].get("tools") or []}
-    assert offered == {"olo_customer_context", "olo_propose_reply"}
-    results = [
-        json.loads(m["content"])
-        for m in requests[-1]["messages"]
-        if m["role"] == "tool"
-    ]
-    brief = next(r for r in results if "customer" in r)
-    # The agent read the ledger it cannot write, and recalled the business's Hindsight.
-    assert (
-        brief["identity"]["status"] == "verified" and brief["memory"]["status"] == "ok"
+    reply = biz.agent_call(
+        {"op": "fixture_propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": body}
     )
-    return next(r for r in results if "request_id" in r)
+    assert reply.get("ok"), reply
+    return reply
 
 
 def no_passphrase_anywhere(rig: Rig, *outputs: str) -> None:

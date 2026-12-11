@@ -21,7 +21,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from olo.draft_action import Mailbox
+from olo.verified_reply import Mailbox
 from olo.executor import protocol
 from olo.executor.outbox import LocalOutbox
 from olo.executor.scheduling import SchedulingRules
@@ -110,11 +110,11 @@ class Config:
     test_executor: bool = False
     #: The Calendar move writer, or None: no move is proposed, approved or made.
     calendar: Optional[CalendarWriter] = None
-    #: Whether this executor sends the reply confirming a move, approved with it
-    #: (ACTION_BOUNDARY §11).  Only with the Gmail writer and the Calendar writer.
+    #: Whether this executor sends an approved reply itself (ACTION_BOUNDARY §11).  Only with
+    #: the Gmail writer and its source.
     send_confirmations: bool = False
-    #: The business's scheduling rules (``olo.executor.scheduling``), or None: Olo then chooses
-    #: no slot for a customer who asked for a period, and an operator answers them.
+    #: The business's scheduling rules (``olo.executor.scheduling``), or None: a move approved
+    #: with a span to keep clear (``clear``) is then refused at execution (``_outside_rules``).
     scheduling: Optional[SchedulingRules] = None
 
     @property
@@ -167,10 +167,8 @@ class Config:
         if not isinstance(sends, bool):
             raise ValueError("send_confirmations must be true or false")
         calendar = CalendarWriter.load(raw)
-        if sends and (writer != "gmail" or calendar is None or not source):
-            raise ValueError(
-                "send_confirmations needs the gmail draft writer, gmail.source and calendar"
-            )
+        if sends and (writer != "gmail" or not source):
+            raise ValueError("send_confirmations needs the gmail draft writer and gmail.source")
         return cls(
             business_id=protocol._text(
                 raw["business_id"], "business_id", protocol._BUSINESS

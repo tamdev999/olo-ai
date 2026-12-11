@@ -6,13 +6,11 @@ olo.db and runs ingestion) and the operators' (which approve).  It alone can
 open its store and its credential directory, it reads the ledger itself
 (read-only), and it does one thing: create a draft reply exactly as an
 operator approved it, at most once, while the approval is live and the
-ledger is as it was when proposed and approved.  Its later actions (a Gmail draft, a
-Calendar move, and the reply confirming a move, sent only when approved with that move and
-once the ledger shows it: ``reschedule``, ``gmail_send``) are in docs/olo/m4/ACTION_BOUNDARY.md
-§9 to §11.
+ledger is as it was when proposed and approved.  Its other writers (a Gmail draft in the
+mailbox, a sent reply, a Calendar move) hold to the same rules.
 
 Modules:
-    protocol  the six request shapes, validation, the action hash (stdlib only)
+    protocol  the request shapes, validation, the action hash (stdlib only)
     store     the executor's own database: operator verifiers, requests, events
     outbox    where an approved draft is written (local outbox; no Gmail call)
     server    the two sockets (business agent, operators): peer uid, role, validation,
@@ -23,7 +21,7 @@ Modules:
               launchers, systemd unit
     __main__  ``serve`` and ``enroll``
 
-The business agent proposes through ``olo.actions`` (its ``olo_propose_reply`` tool,
-``hermes olo actions``); the action's ledger facts come from ``olo.draft_action``, run here.
-Design and limits: docs/olo/m4/ACTION_BOUNDARY.md.
+The business socket proposes nothing in this phase (the work-item proposal operation comes
+later); it reads requests (``olo.actions``, ``hermes olo actions``).  The ledger facts an action
+is checked against come from ``olo.executor.ledger_view`` and ``olo.verified_reply``, run here.
 """

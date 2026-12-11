@@ -3,14 +3,14 @@ must never fail the customer's whole context (independent audit V6).
 
 Before the fix:
 - ``COUNT=abc`` was refused by the reader, yet ``Series.ends()`` parsed it again with ``int()``,
-  so ``olo_customer_context`` raised for every commitment of that customer;
+  so reading the customer's context raised for every commitment of that customer;
 - no COUNT was too large, and ``last()`` listed every occurrence to find the final one;
 - BYHOUR/BYMINUTE/BYSECOND were accepted, expanding a "daily" rule into many slots a day;
 - dateutil walks a rule from its start until it ends, so a rule that never produces a slot (30
   February) walked to the year 9999, and membership of a distant slot walked every day to it.
 
-Each test goes through the calendar commitment processor (``cal.run``) and reads the result as
-the agent does, through ``customer_brief`` or the registered ``olo_customer_context`` tool.
+Each test goes through the calendar commitment processor (``cal.run``) and reads the series'
+occurrences from olo.db (``olo.series_state.series_view``).
 """
 
 from __future__ import annotations
@@ -21,24 +21,12 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from olo import agent_context
 from olo.calendar_commitments import event_key
 from olo import recurrence
 from olo.recurrence import read_series
 from tests.olo import google_series_shapes as shapes
 from tests.olo.test_calendar_commitments import calendar, event
-from tests.olo import test_recurring_commitments as recurring
-from tests.olo.test_recurring_commitments import (
-    _series,
-    brief,
-    call_tool,
-    contact_of,
-    series_entry,
-)
-
-tool_home = (
-    recurring.tool_home
-)  # fixture: a HERMES_HOME with the olo_customer_context tool
+from tests.olo.test_recurring_commitments import _series, view
 
 NY = {"dateTime": "2026-12-07T09:00:00-05:00", "timeZone": "America/New_York"}
 GOOD = "RRULE:FREQ=WEEKLY;COUNT=3"
@@ -60,33 +48,17 @@ def _two_series(cal, rule: str) -> tuple[str, str]:
 DEC_1 = datetime(2026, 12, 1, tzinfo=UTC)
 
 
-class _AtDec1(datetime):
-    """The clock the registered tool reads (``olo.agent_context``), held at DEC_1: the tool
-    takes no ``now``, and its schedule starts from the clock."""
-
-    @classmethod
-    def now(cls, tz=None):
-        return DEC_1.astimezone(tz) if tz else DEC_1.replace(tzinfo=None)
-
-
-def test_a_malformed_count_is_reported_and_the_customers_context_still_answers(
-    tmp_path, tool_home, monkeypatch
+def test_a_malformed_count_is_reported_and_the_customers_other_series_still_reads(
+    tmp_path,
 ) -> None:
-    monkeypatch.setattr(agent_context, "datetime", _AtDec1)
     with calendar(tmp_path) as cal:
-        cal.db = tool_home / "olo" / "olo.db"
         bad, good = _two_series(cal, "RRULE:FREQ=WEEKLY;COUNT=abc")
-        b = brief(cal, now=DEC_1, days=30)
-        out = call_tool({"customer": contact_of(cal), "horizon_days": 30})
+        rec, other = view(cal, bad, now=DEC_1, days=30), view(cal, good, now=DEC_1, days=30)
 
-    rec = series_entry(b, bad)["recurrence"]
     assert rec["coverage"] == "unsupported_rule" and "COUNT" in rec["coverage_note"]
     assert rec["occurrences"] == [] and rec["ends"] == {} and rec["last_start"] is None
-    assert [w for w in b["warnings"] if bad in w and "never assume" in w]
     # The customer's other series is unaffected.
-    assert series_entry(b, good)["recurrence"]["coverage"] == "complete"
-    assert "error" not in out
-    assert [s["key"] for s in out["schedule"]["in_force"]] == [good] * 3
+    assert other["coverage"] == "complete"
 
 
 @pytest.mark.parametrize(
@@ -122,12 +94,10 @@ def test_an_oversized_or_sub_daily_rule_is_refused_not_expanded(
     tmp_path, rule, why
 ) -> None:
     with calendar(tmp_path) as cal:
-        bad, good = _two_series(cal, rule)
-        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
-    rec = series_entry(b, bad)["recurrence"]
+        bad, _ = _two_series(cal, rule)
+        rec = view(cal, bad, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
     assert rec["coverage"] == "unsupported_rule" and why in rec["coverage_note"]
     assert rec["occurrences"] == [] and rec["last_start"] is None
-    assert {s["key"] for s in b["schedule"]["in_force"]} == {good}
 
 
 def test_an_occurrence_with_a_distant_original_start_is_not_searched_for(
@@ -158,13 +128,10 @@ def test_an_occurrence_with_a_distant_original_start_is_not_searched_for(
         began = time.perf_counter()
         cal.run()  # before: walked the daily rule to the year 9999 (over 3 s)
         took = time.perf_counter() - began
-        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
+        rec = view(cal, event_key("primary", sid), now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
     assert took < 2, took
     # The series' acceptance is not taken to cover a slot it was not checked to contain.
-    assert (
-        series_entry(b, event_key("primary", sid))["recurrence"]["coverage"]
-        == "complete"
-    )
+    assert rec["coverage"] == "complete"
 
 
 # ── olo.recurrence on its own ─────────────────────────────────────────────────
@@ -277,7 +244,7 @@ def test_many_rules_in_one_series_are_refused_before_any_walk(tmp_path) -> None:
     assert time.perf_counter() - began < 2
     with calendar(tmp_path) as cal:
         bad = _lines_series(cal, many, "many0series0shape00000xyz")
-        good = _series(
+        _series(
             cal,
             rule=GOOD,
             start=NY,
@@ -286,13 +253,11 @@ def test_many_rules_in_one_series_are_refused_before_any_walk(tmp_path) -> None:
         )
         began = time.perf_counter()
         cal.run()
-        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
+        rec = view(cal, bad, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
         took = time.perf_counter() - began
-    rec = series_entry(b, bad)["recurrence"]
     assert (
         rec["coverage"] == "unsupported_rule" and "RRULE lines" in rec["coverage_note"]
     )
-    assert {s["key"] for s in b["schedule"]["in_force"]} == {good}
     assert took < 2, took
 
 
@@ -328,8 +293,7 @@ def test_every_weekday_is_read_again(tmp_path) -> None:
     rule = "RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;COUNT=10"
     with calendar(tmp_path) as cal:
         key = _series(cal, rule=rule, start=NY, sid="week0days0shape000000xyz")
-        b = brief(cal, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
-    rec = series_entry(b, key)["recurrence"]
+        rec = view(cal, key, now=datetime(2026, 12, 1, tzinfo=UTC), days=30)
     assert rec["coverage"] == "complete", rec
     days = [date.fromisoformat(o["original_start"][:10]) for o in rec["occurrences"]]
     assert len(days) == 10 and all(d.weekday() < 5 for d in days), days

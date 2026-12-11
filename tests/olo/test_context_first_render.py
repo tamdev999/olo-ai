@@ -3,13 +3,13 @@ and whether a quote is the customer's own words."""
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from olo.context_first import critic, render
+from olo import quotes
+from olo.context_first import render
 
 NY = ZoneInfo("America/New_York")
 
@@ -46,29 +46,4 @@ def test_placeholders_are_filled_and_unknown_ones_named() -> None:
 def test_a_quote_counts_only_as_the_customers_own_words(quote, found) -> None:
     message = ("Something came up and I can’t make our appointment. Could we move it to the "
                "day after instead? Afternoons are best.")
-    assert critic.verbatim(message, quote) is found
-
-
-def _model(answer):
-    return lambda prompt: (answer if isinstance(answer, str) else json.dumps(answer), 1)
-
-
-@pytest.mark.parametrize("answer, contradiction, ran", [
-    ({"contradiction": False, "customer_words": "", "why": "fits"}, False, True),
-    ({"contradiction": True, "customer_words": "Afternoons are best", "why": "9 AM"}, True, True),
-    ({"contradiction": True, "customer_words": "not on Wednesdays", "why": "x"}, False, True),
-    ("not json", False, False),
-])
-def test_the_critic_blocks_only_on_the_customers_words(answer, contradiction, ran) -> None:
-    v = critic.review(_model(answer), message="Afternoons are best.", sent="Friday",
-                      current="Tuesday", outcome="move to Wednesday 9 AM")
-    assert (v.contradiction, v.ran) == (contradiction, ran)
-
-
-def test_the_critic_sees_the_outcome_and_the_email_not_the_agents_reasoning() -> None:
-    seen = []
-    critic.review(lambda p: (seen.append(p) or '{"contradiction": false}', 1),
-                  message="Mornings are tough.", sent="Fri", current="Tue 10 AM",
-                  outcome="move to Fri 2 PM")
-    assert "Mornings are tough." in seen[0] and "move to Fri 2 PM" in seen[0]
-    assert "rationale" not in seen[0]
+    assert quotes.verbatim(message, quote) is found

@@ -14,6 +14,7 @@ time and from the denylist, as an update that added it would leave them.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -153,13 +154,17 @@ def _offered(requests: list[dict]) -> set[str]:
 
 def _first_session(h: Path, llm, entry: str, job: str = "") -> set[str]:
     """The tools the first session offers: a one-shot chat (its turn runs in the gateway, which
-    also fires scheduled agent jobs), or ``hermes cron run`` (the job runs in a cron worker)."""
-    before = len(llm.main_requests())
+    also fires scheduled agent jobs), or ``hermes cron run`` (the job runs in a cron worker).
+    Every request counts: one that offers no tool is an "aux" request to the fake."""
+    before = len(llm.requests)
     args = ["chat", "-q", "hello", "-Q"] if entry == "chat" else ["cron", "run", job]
     r = _run(args, h, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
-    llm.wait_for_requests(before + 1, timeout=120)
-    return _offered(llm.main_requests()[before:])
+    deadline = time.monotonic() + 120
+    while len(llm.requests) <= before:
+        assert time.monotonic() < deadline, "the session sent the model no request"
+        time.sleep(0.05)
+    return _offered([r["body"] for r in llm.requests[before:]])
 
 
 def _cron_job(h: Path) -> str:
@@ -192,7 +197,7 @@ def test_the_first_session_after_an_update_is_offered_only_olo_tools(
     job = _cron_job(h) if entry == "cron" else ""
     group = _update(h, record=record)
     first = _first_session(h, llm, entry, job)
-    assert first and first <= ALLOWED_TOOLS, sorted(first - ALLOWED_TOOLS)
+    assert first <= ALLOWED_TOOLS, sorted(first - ALLOWED_TOOLS)
     assert group <= set(_config(h)["agent"]["disabled_toolsets"])
     assert (h / "olo_private" / "agent_toolsets.json").is_file()
     check = _run(["olo", "agent-profile"], h)
@@ -231,14 +236,13 @@ def test_a_business_profile_whose_record_is_unreadable_offers_only_olo_tools(
     tmp_path, llm, how
 ) -> None:
     """Before the fix the plugin's ``register`` raised on the record, so Hermes disposed of
-    the Olo tools and the business-agent guard, and the update's toolsets were offered."""
+    the business-agent guard, and the update's toolsets were offered."""
     from olo.agent_profile import ALLOWED_TOOLS
 
     h = _home(tmp_path, llm, business=True)
     group = _update(h, record="updated")
     _corrupt(h, how)
     first = _first_session(h, llm, "chat")
-    assert "olo_customer_context" in first  # the plugin loaded, its guard with it
     assert first <= ALLOWED_TOOLS, sorted(first - ALLOWED_TOOLS)
     assert group <= set(_config(h)["agent"]["disabled_toolsets"])
     record = h / "olo_private" / "agent_toolsets.json"

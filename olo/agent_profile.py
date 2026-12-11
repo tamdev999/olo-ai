@@ -2,10 +2,8 @@
 
 A Hermes profile that holds an Olo database (``$HERMES_HOME/olo/olo.db``), or
 reads one another OS identity owns (``olo/ledger.json``, written by ``hermes
-olo link-ledger``), is a **business profile**.  Its agent answers about customers and commitments, so
-it gets exactly Olo's tools (``ALLOWED_TOOLS``: the ledger read and the
-proposal of a reply for the operator to approve) and nothing that reads,
-writes or runs anything else: no terminal, file, code execution, browser,
+olo link-ledger``), is a **business profile**.  Its agent gets exactly Olo's own tools
+(``ALLOWED_TOOLS``, none at present) and nothing that reads, writes or runs anything else: no terminal, file, code execution, browser,
 delegation, skills, cron scheduling, web, messaging or MCP.  Saved Hermes
 memories and session recall are off, so no earlier note or answer reaches a
 later session outside the ledger's labels.  Operator and developer work runs
@@ -53,7 +51,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "ALLOWED_TOOLS",
     "ALLOWED_TOOLSETS",
-    "REQUIRED_TOOLS",
     "apply",
     "business_agent_guard",
     "denied_toolsets",
@@ -63,28 +60,9 @@ __all__ = [
     "violations",
 ]
 
-#: The business agent's whole tool surface: the deployed agent's five, or (a profile that
-#: opts in, olo.context_first.flag) the context-first agent's five, never both at once.
+#: The business agent's whole tool surface: Olo's own toolset, which offers no tool now.
 ALLOWED_TOOLSETS = ("olo",)
-ALLOWED_TOOLS = frozenset(
-    {
-        "olo_customer_context",
-        "olo_propose_reply",
-        "olo_propose_calendar_move",
-        "olo_propose_reschedule",
-        "olo_reschedule_slot",
-        "olo_context",
-        "olo_business_rules",
-        "olo_recall_memory",
-        "olo_find_slots",
-        "olo_submit_proposal",
-    }
-)
-#: Offered in every business profile; ``olo_propose_reply`` only once an executor is connected,
-#: ``olo_propose_calendar_move`` only when that executor makes Calendar moves, and
-#: ``olo_propose_reschedule`` and ``olo_reschedule_slot`` only when it also sends confirming
-#: replies.
-REQUIRED_TOOLS = frozenset({"olo_customer_context"})
+ALLOWED_TOOLS: frozenset[str] = frozenset()
 
 #: Settings that keep earlier sessions' content out of later ones, and the tool one step away.
 _SETTINGS = {
@@ -300,14 +278,6 @@ def violations() -> list[str]:
         extra = names - ALLOWED_TOOLS
         if extra:
             found.append(f"{platform}: offers {', '.join(sorted(extra))}")
-    from olo.context_first import flag
-
-    required = frozenset({"olo_context"}) if flag.enabled() else REQUIRED_TOOLS
-    if not required <= offered.get("cli", frozenset()):
-        found.append(
-            f"cli: {', '.join(sorted(required))} is not offered (is Olo set up in this"
-            " profile, its executor connected?)"
-        )
     for path, value in _SETTINGS.items():
         actual = _get(config, path)
         if actual != value:
@@ -341,8 +311,6 @@ def business_agent_guard(
         "action": "block",
         "message": (
             f"{tool_name} is not available to the Olo business agent. This profile holds a "
-            "business's data; its agent uses Olo's own tools only: it reads customers and"
-            " commitments and proposes replies and Calendar moves for an operator's"
-            " approval, nothing else."
+            "business's data; its agent uses Olo's own tools only, nothing else."
         ),
     }

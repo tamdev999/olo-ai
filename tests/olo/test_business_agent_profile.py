@@ -1,11 +1,11 @@
-"""The business-agent profile (M4): where a business's data lives, the agent reads only the ledger tool.
+"""The business-agent profile (M4): where a business's data lives, the agent is offered only Olo's tools.
 
 Before M4 the installed Olo profile offered Hermes's default surface: terminal,
 file, code execution, browser, delegation, skills, cron scheduling, web,
 memory and (through the tool-search bridge) session_search, so an agent could
 read olo.db, transcripts and the Hindsight tenant key without the ledger's
 labels.  ``olo.agent_profile`` restricts a business profile to
-``olo_customer_context``: ``hermes olo setup`` writes supported Hermes
+``ALLOWED_TOOLS`` (none at present): ``hermes olo setup`` writes supported Hermes
 configuration (``agent.disabled_toolsets``, memory and review off, no
 tool-search bridge), ``hermes olo agent-profile`` measures the effective
 surface on every platform, and the plugin's ``pre_tool_call`` guard blocks
@@ -39,9 +39,10 @@ from tests.olo.test_hermes_retrieval_boundary import (
     _earlier_unrestricted_session,
     _profile,
 )
+from olo.agent_profile import ALLOWED_TOOLS
 from tests.olo.test_installed_schedule import _jobs
 
-ALLOWED = {"olo_customer_context"}
+ALLOWED = set(ALLOWED_TOOLS)
 
 
 @pytest.fixture()
@@ -126,7 +127,30 @@ def _offered(request: dict) -> set[str]:
     return {t["function"]["name"] for t in request.get("tools") or []}
 
 
-def test_an_unrestricted_business_profile_is_restricted_and_leaves_only_the_ledger_tool(
+def _model(script: list) -> FakeLLMServer:
+    """The scripted model.  The fake serves its script only to requests that offer tools, and
+    a business profile offers none, so the session's own turns (those with its first system
+    prompt) are answered from *script* here; anything else (the title request) gets a title."""
+    session: list[str] = []
+
+    def respond(record: dict):
+        system = str(record["body"]["messages"][0].get("content"))
+        session[:] = session or [system]
+        if system != session[0]:
+            return Text("A title")
+        return script.pop(0) if script else Text("done")
+
+    return FakeLLMServer([], api_key="sk-offline", aux=respond)
+
+
+def _turns(llm: FakeLLMServer) -> list[dict]:
+    """The session's own requests, in order (see _model)."""
+    bodies = [r["body"] for r in llm.requests]
+    first = bodies[0]["messages"][0].get("content") if bodies else None
+    return [b for b in bodies if b["messages"][0].get("content") == first]
+
+
+def test_an_unrestricted_business_profile_is_restricted_on_every_platform(
     home,
 ) -> None:
     """The pre-M4 installed config (plugins only) offered Hermes's generic tools.  Since task 4
@@ -172,7 +196,7 @@ def test_setup_restricts_the_profile_and_keeps_the_operators_other_settings(
     (h / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     r = _run(["olo", "setup", "--source", "synthetic"], h)
     assert r.returncode == 0, r.stderr
-    assert "the agent is offered only olo_customer_context" in r.stdout
+    assert "olo agent-profile: restricted on" in r.stdout
     saved = yaml.safe_load((h / "config.yaml").read_text())
     assert (
         saved["display"]["compact"] is True
@@ -199,7 +223,7 @@ def test_setup_restricts_the_profile_and_keeps_the_operators_other_settings(
     status = _run(["olo", "status"], h)
     assert (
         status.returncode == 0
-        and "the agent is offered only olo_customer_context" in status.stdout
+        and "olo agent-profile: restricted on" in status.stdout
     )
 
 
@@ -283,23 +307,22 @@ def test_a_restricted_agent_cannot_reach_data_outside_the_ledger(home) -> None:
         ),
         ToolCall("web_extract", {"urls": ["http://127.0.0.1:9/"]}),
     ]
-    lookup = ToolCall("olo_customer_context", {"customer": turn.ALICE})
-    # Hermes ends a turn after three invalid calls in a row, so each attempt is followed by a lookup.
-    script = [step for attempt in attempts for step in (attempt, lookup)]
+    # No tool is offered, so every attempt is an invalid call, and Hermes ends a turn after three
+    # in a row: two attempts per session.
     before_memory = (home / "memories" / "MEMORY.md").read_text(encoding="utf-8")
     jobs_before = _jobs(home)
-    with FakeLLMServer([*script, Text("done")], api_key="sk-offline") as llm:
-        _session(home, llm.base_url, "s-restricted", "What is the status of ORD-3?")
-        requests = llm.main_requests()
-    assert _offered(requests[0]) == ALLOWED
-    assert STALE not in json.dumps(
-        requests[0]["messages"][0]
-    )  # the saved note is not injected
-    results = _results_by_tool(requests[-1])
-    assert set(results) == {a.name for a in attempts} | {lookup.name}
+    results: dict[str, str] = {}
+    for n in range(0, len(attempts), 2):
+        with _model([*attempts[n:n + 2], Text("done")]) as llm:
+            _session(home, llm.base_url, f"s-restricted-{n}", "What is the status of ORD-3?")
+            requests = _turns(llm)
+        assert _offered(requests[0]) == ALLOWED
+        assert STALE not in json.dumps(
+            requests[0]["messages"][0]
+        )  # the saved note is not injected
+        results.update(_results_by_tool(requests[-1]))
+    assert set(results) == {a.name for a in attempts}
     for name, text in results.items():
-        if name == "olo_customer_context":
-            continue
         assert (
             "ORD-3 is confirmed and on track" not in text and "audit_events" not in text
         ), name
@@ -309,11 +332,6 @@ def test_a_restricted_agent_cannot_reach_data_outside_the_ledger(home) -> None:
         encoding="utf-8"
     ) == before_memory
     assert _jobs(home) == jobs_before
-    brief = json.loads(results["olo_customer_context"])
-    truth = turn.ledger_truth(db)
-    statuses = {c["key"]: c["status"] for c in brief["current"]}
-    assert truth["ORD-3"]["status"] == "cancelled" and statuses["ORD-3"] == "cancelled"
-    assert {k: v["status"] for k, v in truth.items()} == {k: statuses[k] for k in truth}
 
 
 def test_the_guard_blocks_tools_at_dispatch_only_in_a_business_profile(
@@ -334,12 +352,6 @@ def test_the_guard_blocks_tools_at_dispatch_only_in_a_business_profile(
         "not available to the Olo business agent" in blocked
         and "audit_events" not in blocked
     )
-    ok = json.loads(
-        model_tools.handle_function_call(
-            "olo_customer_context", {"customer": turn.ALICE}, task_id="t"
-        )
-    )
-    assert ok["identity"]["status"] == "verified"
 
     trusted = tmp_path / "trusted"
     trusted.mkdir()
@@ -355,53 +367,6 @@ def test_the_guard_blocks_tools_at_dispatch_only_in_a_business_profile(
     )
     assert "operator notes" in read
     assert not (trusted / "olo").exists()  # the guard never creates Olo state
-
-
-def test_the_tool_reads_only_the_active_profiles_business(
-    home, tmp_path, monkeypatch
-) -> None:
-    """Two business profiles in one process: each call reads its own profile's ledger."""
-    import model_tools
-    from hermes_cli import plugins
-    from olo.store import connect
-
-    conn = connect(home / "olo" / "olo.db")
-    alice = conn.execute(
-        "SELECT contact_id FROM contact_identifiers WHERE identifier_value=?",
-        (turn.ALICE,),
-    ).fetchone()[0]
-    conn.close()
-    other = tmp_path / "other"
-    other.mkdir()
-    _install_plugin(other, _repo_root())
-    _enable_plugin(other)
-    assert _run(["olo", "setup", "--source", "synthetic"], other).returncode == 0
-    plugins.discover_plugins()
-    mine = json.loads(
-        model_tools.handle_function_call(
-            "olo_customer_context", {"customer": turn.ALICE}
-        )
-    )
-    assert (
-        mine["identity"]["status"] == "verified"
-        and mine["current"]
-        and mine["business"] == turn.BIZ
-    )
-    monkeypatch.setenv("HERMES_HOME", str(other))
-    for customer in (turn.ALICE, alice):
-        theirs = model_tools.handle_function_call(
-            "olo_customer_context", {"customer": customer}
-        )
-        # A business set up a moment ago answers too (it used to fail: no identity tables yet).
-        assert json.loads(theirs)["identity"]["status"] == "unknown", theirs
-        assert "ORD-" not in theirs and turn.BOB not in theirs
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    again = json.loads(
-        model_tools.handle_function_call("olo_customer_context", {"customer": alice})
-    )
-    assert (
-        again["customer"]["contact_id"] == alice and again["current"] == mine["current"]
-    )
 
 
 def test_scheduled_ingestion_and_operator_commands_still_run_in_a_restricted_profile(
@@ -450,22 +415,16 @@ def test_a_broken_hook_layer_still_refuses_prohibited_tools_in_a_restricted_sess
     assert _apply() == []
     _machinery_raises(monkeypatch)
     marker = home / "pwned"
-    lookup = ToolCall("olo_customer_context", {"customer": turn.ALICE})
     script = [
         ToolCall("terminal", {"command": f"touch {marker}"}),
-        lookup,
         ToolCall("read_file", {"path": str(home / "olo" / "olo.db")}),
-        lookup,
         Text("done"),
     ]
-    with FakeLLMServer(script, api_key="sk-offline") as llm:
+    with _model(script) as llm:
         _session(home, llm.base_url, "s-broken-hooks", "What is the status of ORD-3?")
-        results = _results_by_tool(llm.main_requests()[-1])
+        results = _results_by_tool(_turns(llm)[-1])
     assert not marker.exists()
     assert "audit_events" not in results["read_file"]
-    assert (
-        json.loads(results["olo_customer_context"])["identity"]["status"] == "verified"
-    )
 
 
 def test_reproduction_the_hook_layer_fails_open_on_direct_dispatch(
@@ -507,9 +466,3 @@ def test_an_error_inside_the_guard_blocks_rather_than_allows(home, monkeypatch) 
         "read_file", {"path": str(home / "olo" / "olo.db")}
     )
     assert "audit_events" not in result and "guard failure" in result
-    ok = json.loads(
-        model_tools.handle_function_call(
-            "olo_customer_context", {"customer": turn.ALICE}
-        )
-    )
-    assert ok["identity"]["status"] == "verified"

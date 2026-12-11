@@ -1,5 +1,7 @@
 # Context-first: live development-corpus run (2026-12-10)
 
+> **History (X0.0, 2026-12-11).** The context-first agent this run evaluated and its harness were removed; this is the record of the run. The cases remain in `scripts/olo/m4/context_first_eval/corpus.json`.
+
 Commit `2f59d71d6a`, `protected_run.sh` (install `/opt/olo/eval-cf`, release of its own, run as
 the business agent's identity with the executor and ledger hidden, agent home read-only). Model
 `deepseek-flash` through the real Hermes turn (`run.py --live --runtime --hermes`), max 6

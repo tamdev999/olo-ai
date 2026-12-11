@@ -1,5 +1,6 @@
-"""A draft answers the customer's email behind the *pending* reschedule, in that email's Gmail
-thread, and nothing else (independent audit G4).
+"""A draft answers the customer's email behind the commitment's latest customer version, in that
+email's Gmail thread, and nothing else (independent audit G4; ``olo.verified_reply``).  Proposed
+through the test-only ``fixture_propose`` (tests/olo/executor_fixture.py).
 
 Before the fix, the proposal took the latest version's ``thread_id`` whatever it was, and the
 draft carried no In-Reply-To or References: a reschedule asked in a new thread was answered in
@@ -22,7 +23,7 @@ from datetime import UTC, datetime
 import pytest
 
 from olo.adapters.gmail_full import build_email_content_signal
-from olo.draft_action import DraftRefused, reply_target
+from olo.verified_reply import DraftRefused, reply_to_message
 from olo.executor import operator
 from olo.signals import canonical_json, format_utc
 from olo.store import ensure_signal_resolution, record_identity_resolved
@@ -207,7 +208,7 @@ def _conversation(
 def _propose(world: GmailWorld, cid: str, subject: str = REPLY) -> dict:
     return world.call(
         {
-            "op": "propose",
+            "op": "fixture_propose",
             "commitment_id": cid,
             "subject": subject,
             "body": "Yes, the 12th works.",
@@ -333,11 +334,11 @@ def test_a_request_from_outside_gmail_starts_a_new_thread_and_says_so(
     assert world.execute(p["request_id"])["ok"]
     [draft] = gmail.drafts.values()
     assert "In-Reply-To" not in draft.raw.decode()
-    calendar = {"id": "c", "contact_id": world.contact, "revision_date": "2026-12-12"}
-    assert (
-        reply_target(None, calendar, recipient=ALICE, subject="s", mailbox=None)["mode"]
-        == "new_thread"
-    )
+    # A calendar event's change is not an email: there is no message of the customer's to answer.
+    with pytest.raises(DraftRefused, match="did not come through the business's Gmail"):
+        reply_to_message(
+            None, world.contact, "gcal:evt1", recipient=ALICE, subject="s", mailbox=None
+        )
 
 
 def test_a_long_references_chain_is_kept_and_bounded(world, gmail) -> None:
@@ -515,22 +516,7 @@ def test_an_email_from_another_mailbox_or_ingested_twice_is_refused(
     assert p["code"] == "ledger_refused" and "ambiguous" in p["error"], p
 
 
-def test_a_gmail_thread_without_its_message_is_refused(world, gmail) -> None:
-    world._event(
-        "ORD-X", "ORD-X-1", 10, "business", "commit", confirmed_date="2026-12-10"
-    )
-    done = world._event(
-        "ORD-X",
-        "ORD-X-2",
-        11,
-        "customer",
-        "request_change",
-        proposed_date="2026-12-12",
-        prior_confirmed_date="2026-12-10",
-        thread_id=T_A,
-    )
-    p = _propose(world, done.commitment_id)
-    assert p["code"] == "ledger_refused" and "no Gmail message" in p["error"], p
+def test_a_gmail_message_without_its_stored_headers_is_refused(world, gmail) -> None:
     cid, request_id, _ = _conversation(world, gmail, key="ORD-Y", n=1)
     conn = sqlite3.connect(world.ledger, isolation_level=None)
     conn.execute("DELETE FROM signals WHERE external_id=?", (f"c:{request_id}",))

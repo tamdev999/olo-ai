@@ -1,13 +1,12 @@
-"""Deterministic unit tests for olo/m3/commitment_ledger.py.
+"""Deterministic unit tests for olo/ledger.py.
 
 Covers U1–U11 from the Opus architecture review.
 All tests use injected events over in-memory SQLite — no LLM, no Hindsight,
 no network, no file I/O.
 
-U10 specifically verifies cross-channel linking without a shared business key,
-using the ``prior_confirmed_date`` field as verified date evidence.  Multiple
-unnamed commitments may now coexist for the same customer; the matcher only
-merges when evidence is unambiguous.
+An event names its commitment by business key only; what remains of U10 is
+that an event never crosses event types and that an event naming no key is
+never applied by its date.
 """
 from __future__ import annotations
 
@@ -52,7 +51,8 @@ def _ev(**kw) -> LedgerEvent:
     defaults: dict = dict(
         event_type="delivery",
         contact_id=ALICE,
-        business_key="",
+        # An event names its commitment by key (olo.ledger matches on business_key only).
+        business_key="ORD-APR",
         source_doc_id="sig:test_default",
         source_kind="email.sent",
         occurred_at="2026-04-02T00:00:00+00:00",
@@ -576,41 +576,15 @@ class TestU9DeterministicReplay:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# U10 — Cross-channel linking without a shared business key
+# U10 — Cross-channel events
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestU10CrossChannelLinking:
-    """U10: Opus acceptance scenarios for cross-channel commitment linking.
+    """U10: Opus acceptance scenarios for cross-channel events.
 
-    Two unnamed deliveries for one customer may coexist when their dates
-    differ.  Cross-channel update (email → transcript) uses the transcript's
-    ``prior_confirmed_date`` as evidence.  Out-of-order arrival (transcript
-    first, email second) produces the same final state as normal order.
-    Two plausible matches with the same date are left unresolved.
+    A delivery and a meeting never share a commitment, and an event naming no
+    key is left unresolved rather than applied to a same-date commitment.
     """
-
-    # ── Scenario 1: two unnamed deliveries for one customer ───────────────────
-
-    def test_two_unnamed_deliveries_coexist(self, db: sqlite3.Connection) -> None:
-        """Different dates → two distinct unnamed commitments."""
-        r_apr = apply_event(
-            db, _ev(source_doc_id="sig:apr04",
-                    confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-        r_may = apply_event(
-            db, _ev(source_doc_id="sig:may01",
-                    confirmed_date="2026-05-01"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_apr.outcome == OutcomeKind.CREATED
-        assert r_may.outcome == OutcomeKind.CREATED
-        assert r_apr.commitment_id != r_may.commitment_id
-        total = db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
-        assert total == 2
 
     # ── Scenario 2: same customer, same dates, delivery ≠ meeting ─────────────
 
@@ -641,74 +615,6 @@ class TestU10CrossChannelLinking:
         mtg_state = get_current_state(db, r_mtg.commitment_id)
         assert del_state["event_type"] == "delivery"
         assert mtg_state["event_type"] == "meeting"
-
-    # ── Scenario 3: unambiguous cross-channel update without order ID ──────────
-
-    def test_unambiguous_cross_channel_update_no_order_id(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Email (Apr 04, no key) then transcript (prior=Apr04, new=Apr08, no key)
-        → one commitment, two versions, correct final state."""
-        r_email = apply_event(
-            db, _ev(source_doc_id="sig:conf_email",
-                    source_kind="email.sent",
-                    business_key="",
-                    confirmed_date="2026-04-04",
-                    occurred_at="2026-04-02T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-        r_trans = apply_event(
-            db, _ev(source_doc_id="sig:call_transcript",
-                    source_kind="call.transcript",
-                    business_key="",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08",
-                    occurred_at="2026-04-03T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_email.outcome == OutcomeKind.CREATED
-        assert r_trans.outcome == OutcomeKind.UPDATED
-        assert r_trans.commitment_id == r_email.commitment_id
-        total = db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
-        assert total == 1
-
-        state = get_current_state(db, r_email.commitment_id)
-        assert state["confirmed_date"] == "2026-04-08"
-        assert state["prior_confirmed_date"] == "2026-04-04"
-        assert state["version"] == 2
-
-    def test_cross_channel_update_preserves_history(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """The original Apr 04 version is accessible in history after update."""
-        r_email = apply_event(
-            db, _ev(source_doc_id="sig:email",
-                    confirmed_date="2026-04-04",
-                    occurred_at="2026-04-02T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-        apply_event(
-            db, _ev(source_doc_id="sig:trans",
-                    source_kind="call.transcript",
-                    business_key="",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08",
-                    occurred_at="2026-04-03T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        versions = get_all_versions(db, r_email.commitment_id)
-        assert len(versions) == 2
-        assert versions[0]["confirmed_date"] == "2026-04-04"
-        assert versions[0]["source_kind"] == "email.sent"
-        assert versions[1]["confirmed_date"] == "2026-04-08"
-        assert versions[1]["prior_confirmed_date"] == "2026-04-04"
-        assert versions[1]["source_kind"] == "call.transcript"
 
     # ── Scenario 4: two plausible matches left unresolved ─────────────────────
 
@@ -747,143 +653,6 @@ class TestU10CrossChannelLinking:
             ).fetchone()
             assert get_current_state(db, row[0])["version"] == 1
 
-    def test_different_dates_disambiguate_two_unnamed_deliveries(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """When two unnamed deliveries have different dates, the transcript's
-        prior_confirmed_date uniquely identifies the right one."""
-        r_apr = apply_event(
-            db, _ev(source_doc_id="sig:apr04", confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-        r_may = apply_event(
-            db, _ev(source_doc_id="sig:may01", confirmed_date="2026-05-01"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Transcript for the April delivery only
-        r_trans = apply_event(
-            db, _ev(source_doc_id="sig:trans_apr",
-                    source_kind="call.transcript",
-                    business_key="",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_trans.outcome == OutcomeKind.UPDATED
-        assert r_trans.commitment_id == r_apr.commitment_id
-        # May commitment untouched
-        may_state = get_current_state(db, r_may.commitment_id)
-        assert may_state["version"] == 1
-        assert may_state["confirmed_date"] == "2026-05-01"
-
-    # ── Scenario 5: out-of-order arrival same final state ─────────────────────
-
-    def test_out_of_order_transcript_first_email_second(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Transcript arrives before email and both have no business key.
-        The email (confirmed=Apr04) finds the transcript via its stored
-        prior_confirmed_date='2026-04-04' → one commitment, two versions."""
-        # Transcript arrives first (out-of-order)
-        r_trans = apply_event(
-            db, _ev(source_doc_id="sig:trans",
-                    source_kind="call.transcript",
-                    business_key="",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08",
-                    occurred_at="2026-04-03T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Email arrives later (occurred earlier but processed second)
-        r_email = apply_event(
-            db, _ev(source_doc_id="sig:email",
-                    source_kind="email.sent",
-                    business_key="",
-                    confirmed_date="2026-04-04",
-                    occurred_at="2026-04-02T00:00:00+00:00"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_trans.outcome == OutcomeKind.CREATED
-        assert r_email.outcome == OutcomeKind.UPDATED
-        assert r_email.commitment_id == r_trans.commitment_id
-        total = db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
-        assert total == 1
-
-    def test_out_of_order_same_state_as_normal_order(self) -> None:
-        """Email→transcript and transcript→email produce the same commitment
-        content (version count and final confirmed_date)."""
-        def _run(email_first: bool) -> dict:
-            conn = sqlite3.connect(":memory:")
-            migrate(conn)
-            email_ev = _ev(source_doc_id="sig:email",
-                           source_kind="email.sent",
-                           business_key="",
-                           confirmed_date="2026-04-04",
-                           occurred_at="2026-04-02T00:00:00+00:00")
-            trans_ev = _ev(source_doc_id="sig:trans",
-                           source_kind="call.transcript",
-                           business_key="",
-                           prior_confirmed_date="2026-04-04",
-                           confirmed_date="2026-04-08",
-                           occurred_at="2026-04-03T00:00:00+00:00")
-            seq = [email_ev, trans_ev] if email_first else [trans_ev, email_ev]
-            results = replay_events(conn, seq, recorded_at=TS)
-            # Find the single commitment
-            cid = (results[0] if results[0].commitment_id else results[1]).commitment_id
-            state = get_current_state(conn, cid)
-            vcount = len(get_all_versions(conn, cid))
-            conn.close()
-            return {"confirmed_date": state["confirmed_date"], "versions": vcount}
-
-        normal   = _run(email_first=True)
-        reversed = _run(email_first=False)
-        assert normal["confirmed_date"] == reversed["confirmed_date"] == "2026-04-08"
-        assert normal["versions"]       == reversed["versions"]       == 2
-
-    # ── Scenario 6: replay and idempotency ────────────────────────────────────
-
-    def test_cross_channel_claim_idempotent(self, db: sqlite3.Connection) -> None:
-        """Transcript that claims an unnamed commitment is idempotent on retry."""
-        apply_event(
-            db, _ev(source_doc_id="sig:email", confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-        r1 = apply_event(
-            db, _ev(source_doc_id="sig:trans",
-                    source_kind="call.transcript",
-                    business_key="ORD-ACME-001",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08"),
-            recorded_at=TS,
-        )
-        db.commit()
-        r2 = apply_event(
-            db, _ev(source_doc_id="sig:trans",
-                    source_kind="call.transcript",
-                    business_key="ORD-ACME-001",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r1.outcome == OutcomeKind.UPDATED
-        assert r2.outcome == OutcomeKind.UNCHANGED
-        assert r2.version == 2
-        assert db.execute(
-            "SELECT COUNT(*) FROM commitment_versions"
-        ).fetchone()[0] == 2
-
     # ── Scenario 7: cross-business isolation ─────────────────────────────────
 
     def test_meeting_transcript_does_not_affect_delivery(
@@ -917,49 +686,6 @@ class TestU10CrossChannelLinking:
         # Meeting got its own commitment
         total = db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
         assert total == 2
-
-    def test_named_exact_match_wins_over_unnamed(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """When an exact named commitment exists, the transcript updates it,
-        leaving any other unnamed commitment untouched."""
-        # Named commitment for ORD-ACME-001
-        r_named = apply_event(
-            db, _ev(source_doc_id="sig:order_001",
-                    business_key="ORD-ACME-001",
-                    confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-        # Unnamed commitment for a different delivery (May)
-        r_unnamed = apply_event(
-            db, _ev(source_doc_id="sig:anon_may",
-                    business_key="",
-                    confirmed_date="2026-05-01"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Transcript naming ORD-ACME-001 → exact match
-        r_trans = apply_event(
-            db, _ev(source_doc_id="sig:trans_001",
-                    source_kind="call.transcript",
-                    business_key="ORD-ACME-001",
-                    prior_confirmed_date="2026-04-04",
-                    confirmed_date="2026-04-08"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_trans.outcome == OutcomeKind.UPDATED
-        assert r_trans.commitment_id == r_named.commitment_id
-        named_state = get_current_state(db, r_named.commitment_id)
-        assert named_state["confirmed_date"] == "2026-04-08"
-        # Unnamed May commitment untouched
-        unnamed_state = get_current_state(db, r_unnamed.commitment_id)
-        assert unnamed_state["version"] == 1
-        assert unnamed_state["confirmed_date"] == "2026-05-01"
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # U11 — Business isolation (delivery ≠ meeting)

@@ -26,17 +26,16 @@ came from (`<exec#123>` is row 123 of the executor's `events`).
 
 | Lane | Lines | Read from |
 |---|---|---|
-| GMAIL | ingestion runs that stored something, failed or recovered; each customer email Olo read and what it made of it (request recorded, no request, rejected for review, Olo's own reply); sends and send failures | ledger `audit_events`, `signal_resolution`; executor `events` |
-| CALENDAR | Calendar sync; the agent's availability search; the executor's chosen and re-checked slot; real moves | ledger `audit_events`; agent tool results; executor `events` |
-| LEDGER | every commitment version: customer requests (never confirmed) and confirmations in force. **The authoritative record.** | ledger `commitment_versions` |
-| AGENT | a turn starting on its own and how it ended (requests, tools, tokens); the customer context it read | `agent_trigger.db`; agent `state.db` messages |
-| HINDSIGHT | recall the context call actually made, or that it was not consulted; memory updates; the bank checked against the ledger; service starts, restarts, crashloops and health changes. **Derived, never authoritative.** | the context call's `memory.status`; ledger `hindsight_*` |
-| EXECUTOR / OPERATOR | proposals (a move together with its confirmation reply), approvals, rejections, claims, dispatches, reconciliation | executor `events`, `requests` |
+| GMAIL | ingestion runs that stored something or failed; emails whose sender matched no customer | ledger `audit_events`, `signal_resolution` |
+| CALENDAR | Calendar sync; real moves | ledger `audit_events`; executor `events` |
+| LEDGER | every commitment version. **The authoritative record.** | ledger `commitment_versions` |
+| AGENT | a turn starting and how it ended; the tools it used | `agent_trigger.db`; agent `state.db` messages |
+| HINDSIGHT | memory updates; service starts, restarts, crashloops and health changes. **Derived, never authoritative.** | ledger `hindsight_*` |
+| EXECUTOR / OPERATOR | proposals, approvals, rejections, claims, dispatches, send attempts, reconciliation | executor `events`, `requests` |
 
-Hindsight is named only where a record shows it. `olo_customer_context` returns
-`memory.status`. The viewer prints its value only: `ok` (recall ran, with the count in each
-ledger-checked group), `unavailable: …` (recall failed; the agent had the ledger only) or
-`not_configured` (not consulted).
+Since X0.0 Olo reads no request from an email, the agent has no customer-context tool, and the
+executor chooses no slot, so the lines for those (what Olo made of an email, the context the
+agent read and its recall status, availability searches and chosen slots) are gone.
 
 After 10 minutes with no new records it prints one line from the pipeline's own health records:
 when Gmail and Calendar were last checked and Hindsight's supervised state.

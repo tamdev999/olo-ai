@@ -62,15 +62,9 @@ cancellation of an event the customer organises, are the customer's
 stub names no organiser; it takes the organiser of the event's earlier
 revisions.
 
-Email and calendar.  A Gmail invitation carries the event's iCalendar UID,
-the one authoritative link between an email and a calendar event
-(olo.commitments.apply_invitation_aware).  Whichever arrives first records
-the commitment; the UID (``ical:<uid>``) and the event's key become aliases
-of it, so the other source's events apply to the same commitment in any
-order.  With no UID, a calendar event on a day that already holds a meeting
-recorded from email for the same customer is left unresolved for an
-operator: the same date alone neither links them nor justifies a second
-commitment.
+Identity.  A commitment is found only by the event's provider key or an alias of it, including
+its iCalendar UID (``ical:<uid>``) for a single, non-recurring event; a date never links two
+records.
 
 Recurring series (A2; live Google probe 2026-11-30).  A series master is one
 commitment, the recurring agreement, keyed by the series' event id and
@@ -554,25 +548,6 @@ def _named(conn: sqlite3.Connection, commitment_id: str) -> str:
     return row[0] if row else ""
 
 
-def _same_day_from_another_source(conn: sqlite3.Connection, contact_id: str,
-                                  day: str) -> list[str]:
-    """This customer's meeting commitments on *day* that no calendar event
-    identifies (recorded from email or calls)."""
-    clash = []
-    for (cid, key) in conn.execute(
-            "SELECT id, business_key FROM commitments WHERE contact_id=? AND event_type='meeting'",
-            (contact_id,)).fetchall():
-        if key.startswith(PROVIDER_KEY_PREFIX) or conn.execute(
-                "SELECT 1 FROM commitment_aliases WHERE commitment_id=? AND alias LIKE ?",
-                (cid, f"{PROVIDER_KEY_PREFIX}%")).fetchone():
-            continue
-        st = get_current_state(conn, cid) or {}
-        if st.get("status") == STATUS_SCHEDULED and day in (
-                st.get("scheduled_date"), st.get("pending_proposed_date")):
-            clash.append(cid)
-    return sorted(clash)
-
-
 def inherited_contact(conn: sqlite3.Connection, source: str, payload: dict) -> tuple[str, str]:
     """``(contact_id, ambiguity_reason)`` from earlier revisions of the event.
 
@@ -725,9 +700,9 @@ def process_calendar_signal(
         owners = _owners(conn, rev)
         mine = next((o[0] for o in owners if o[1] == contact_id), None)
         others = sorted({o[1] for o in owners if o[1] != contact_id})
-        # The commitment holds this event only through an alias (it was
-        # recorded from an invitation email first): apply to it directly, and
-        # let the event's own key name it too (a deletion stub carries no UID).
+        # The commitment holds this event only through an alias (its iCalendar UID):
+        # apply to it directly, and let the event's own key name it too (a deletion
+        # stub carries no UID).
         linked = mine is not None and _named(conn, mine) != rev.key
         if linked:
             add_alias(conn, rev.key, mine, "provider_key", rev.doc_id, now)
@@ -759,9 +734,6 @@ def process_calendar_signal(
                 proposed_start=step.proposed_start,
             )
             waits = waiting_on(conn, event) if mine is None else []
-            clash = (_same_day_from_another_source(conn, contact_id, step.confirmed_date)
-                     if mine is None and step.action == "commit" and not waits
-                     and not rev.series else [])
             if waits:
                 # An earlier revision of this event is still undecided.
                 reason = (f"an earlier revision of {rev.key} awaits an operator "
@@ -774,15 +746,6 @@ def process_calendar_signal(
                 reason = (f"calendar event {rev.key} is recorded for another customer "
                           f"({', '.join(others)}); its customer changed")
                 record_unresolved(conn, event, [], now, reason)
-                outcome = OUTCOME_LEDGER_UNRESOLVED
-            elif clash:
-                # A meeting recorded from email is on the same day and nothing
-                # authoritative (an invitation UID) ties it to this event: a
-                # second commitment could duplicate it, a link would be a guess.
-                reason = (f"{len(clash)} meeting commitment(s) recorded from email are on "
-                          f"{step.confirmed_date} with no invitation UID linking them to "
-                          f"{rev.key}; an operator links or separates them")
-                record_unresolved(conn, event, clash, now, reason)
                 outcome = OUTCOME_LEDGER_UNRESOLVED
             else:
                 # A linked commitment now holds the key as an alias, which

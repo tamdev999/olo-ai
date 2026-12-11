@@ -407,15 +407,13 @@ def test_the_executor_starts_on_the_local_outbox_with_the_ingested_mailbox(
 def test_one_draft_per_ledger_state_survives_an_executor_crash(host: Host) -> None:
     rig, biz = host.rig, host.biz
     assert rig is not None
-    rid = agent_proposes(rig)[
-        "request_id"
-    ]  # recalls the business's Hindsight, reads the ledger
+    rid = agent_proposes(rig)["request_id"]
     rc, out = rig.operator("approve", rid, "--operator", OPERATOR, answer=PASSPHRASE)
     assert rc == 0 and f"local:{rid}" in out, out
     [draft] = biz.outbox()
     assert draft.stem == rid
     again = {
-        "op": "propose",
+        "op": "fixture_propose",
         "commitment_id": biz.ord2(),
         "subject": SUBJECT,
         "body": "A second reply to the same request.",

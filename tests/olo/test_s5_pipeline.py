@@ -2,13 +2,14 @@
 
 Signals are produced by the real Gmail adapters (``gmail_full`` content and
 ``gmail`` metadata) from Gmail API message shapes and ingested by the real
-worker (run_source).  The extraction model and the Hindsight client are
-mocks; nothing touches the network.
+worker (run_source).  No commitment is read from a message: the ledger
+events these tests need are applied directly (``seed``), shaped as the
+retired email extraction recorded them.  The Hindsight client is a mock;
+nothing touches the network.
 """
 from __future__ import annotations
 
 import base64
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from olo.adapters import FetchBatch
 from olo.adapters.gmail import GmailAdapter
 from olo.adapters.gmail_full import build_email_content_signal
 from olo.commitments import CommitmentStageConfig
-from olo.ledger import STATUS_CANCELLED, STATUS_SCHEDULED, get_all_versions, get_current_state
+from olo.ledger import LedgerEvent, apply_event, get_current_state, migrate
 from olo.projection import ProjectionConfig, ProjectionLimits
 from olo.runner import run_source
 from olo.store import connect
@@ -78,45 +79,7 @@ class Adapter:
         return FetchBatch(signals=batch, has_more=False, next_cursor=f"c{self.n}")
 
 
-# ── Mock model and Hindsight ──────────────────────────────────────────────────
-
-def answer(action: str, passage: str, *, event_type="delivery", key=None, confirmed=None,
-           proposed=None, prior=None, confidence=0.9) -> str:
-    return json.dumps({
-        "event_type": event_type, "action": action, "business_key": key,
-        "confirmed_date": confirmed, "proposed_date": proposed,
-        "prior_confirmed_date": prior, "supporting_passage": passage,
-        "confidence": confidence,
-    })
-
-
-NOTHING = json.dumps({"event_type": None, "action": None, "business_key": None,
-                      "confirmed_date": None, "proposed_date": None,
-                      "prior_confirmed_date": None, "supporting_passage": None,
-                      "confidence": 0.0})
-
-
-class Model:
-    """Answers by the first registered body fragment found in the prompt."""
-
-    model_id = "mock-model"
-    max_output_tokens = 200
-
-    def __init__(self, routes: dict[str, str]) -> None:
-        self.routes = routes
-        self.calls: list[str] = []
-        self.fail: set[str] = set()
-
-    def __call__(self, prompt: str):
-        for fragment, reply in self.routes.items():
-            if fragment in prompt:
-                self.calls.append(fragment)
-                if fragment in self.fail:
-                    raise ConnectionError("model unavailable")
-                return reply, 50
-        self.calls.append("<none>")
-        return NOTHING, 20
-
+# ── Mock Hindsight ────────────────────────────────────────────────────────────
 
 class Hindsight:
     """Records retains per bank; operations complete unless told otherwise.
@@ -338,22 +301,31 @@ REQUEST_BODY = "Could we move order ORD-1 from 2024-04-10 to 2024-04-15?"
 CONFIRM_BODY = "Confirmed: order ORD-1 moved from 2024-04-10 to 2024-04-15."
 CANCEL_BODY = "Please cancel order ORD-1 scheduled for 2024-04-10."
 
-ROUTES = {
-    COMMIT_BODY: answer("commit", "Your order ORD-1 is confirmed for delivery on 2024-04-10",
-                        key="ORD-1", confirmed="2024-04-10"),
-    REQUEST_BODY: answer("request_change", REQUEST_BODY.rstrip("?"), key="ORD-1",
-                         proposed="2024-04-15", prior="2024-04-10"),
-    CONFIRM_BODY: answer("confirm_change", CONFIRM_BODY.rstrip("."), key="ORD-1",
-                         confirmed="2024-04-15", prior="2024-04-10"),
-    CANCEL_BODY: answer("cancel", CANCEL_BODY.rstrip("."), key="ORD-1", prior="2024-04-10"),
+#: The ledger event each body stood for (as the retired email extraction recorded it).
+EVENTS = {
+    COMMIT_BODY: dict(actor_role="business", action="commit", confirmed_date="2024-04-10"),
+    REQUEST_BODY: dict(actor_role="customer", action="request_change", proposed_date="2024-04-15",
+                       prior_confirmed_date="2024-04-10"),
+    CONFIRM_BODY: dict(actor_role="business", action="confirm_change",
+                       confirmed_date="2024-04-15", prior_confirmed_date="2024-04-10"),
+    CANCEL_BODY: dict(actor_role="customer", action="cancel", prior_confirmed_date="2024-04-10"),
 }
 
 
+def event(contact: str, msg_id: str, body: str, *, day: int, key: str = "ORD-1",
+          thread: str = "t1") -> LedgerEvent:
+    """The ledger event *body* (message *msg_id*, sent on March *day*) stood for."""
+    return LedgerEvent(
+        event_type="delivery", contact_id=contact, business_key=key,
+        source_doc_id=f"gmail:{msg_id}", source_kind="email.content",
+        occurred_at=datetime(2024, 3, day, 9, tzinfo=UTC).isoformat(),
+        thread_id=thread, notes=f"sig:c:{msg_id}", **EVENTS[body])
+
+
 class Pipeline:
-    def __init__(self, tmp_path: Path, name: str = "biz", routes=None) -> None:
+    def __init__(self, tmp_path: Path, name: str = "biz") -> None:
         self.db = tmp_path / f"{name}.db"
         self.adapter = Adapter()
-        self.model = Model(dict(routes or ROUTES))
         self.hindsight = Hindsight()
         self.guard = Guard()
         self.limits = ProjectionLimits()
@@ -363,13 +335,27 @@ class Pipeline:
         self.adapter.queue.extend(signals)
         return run_source(
             self.adapter, db_path=self.db,
-            commitment=CommitmentStageConfig(model_fn=self.model) if commitment else None,
+            commitment=CommitmentStageConfig() if commitment else None,
             projection=(ProjectionConfig(client=self.hindsight, bank_id=self.bank,
                                          usage_guard=self.guard, limits=self.limits,
                                          await_commitment=commitment)
                         if projection else None),
             **kw,
         )
+
+    def seed(self, *events: LedgerEvent) -> None:
+        """Apply *events* to this business's ledger."""
+        conn = connect(self.db)
+        try:
+            migrate(conn)
+            for e in events:
+                apply_event(conn, e)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def contact(self, signal_id: str) -> str:
+        return self.resolution()[signal_id]["contact_id"]
 
     def resolution(self) -> dict[str, dict]:
         conn = connect(self.db)
@@ -389,100 +375,6 @@ class Pipeline:
         conn.close()
         return st
 
-    def versions(self, cid: str) -> list[dict]:
-        conn = connect(self.db)
-        vs = get_all_versions(conn, cid)
-        conn.close()
-        return vs
-
-
-# ── Worker → ledger ───────────────────────────────────────────────────────────
-
-class TestLedgerFlow:
-    def test_commit_request_confirm(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
-                  content("m2", sent=False, body=REQUEST_BODY, day=2),
-                  content("m3", sent=True, body=CONFIRM_BODY, day=3))
-        assert r.status == "succeeded" and r.commitment == {"applied": 3}
-        [cid] = p.commitments()
-        st = p.state(cid)
-        assert st["status"] == STATUS_SCHEDULED and st["scheduled_date"] == "2024-04-15"
-        assert [v["is_confirmed"] for v in p.versions(cid)] == [True, False, True]
-        res = p.resolution()
-        assert {res[s]["commitment_outcome"] for s in ("c:m1", "c:m2", "c:m3")} == {"applied"}
-        assert all(res[s]["commitment_id"] == cid for s in ("c:m1", "c:m2", "c:m3"))
-        conn = connect(p.db)
-        contact = conn.execute("SELECT contact_id FROM commitments").fetchone()[0]
-        conn.close()
-        assert contact == res["c:m1"]["contact_id"] and contact.startswith("cid_")
-
-    def test_customer_cancellation_stays_pending(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
-              content("m2", sent=False, body=CANCEL_BODY, day=2))
-        [cid] = p.commitments()
-        st = p.state(cid)
-        assert st["status"] == STATUS_SCHEDULED and st["pending_action"] == "cancel"
-
-    def test_business_cancellation_cancels(self, tmp_path) -> None:
-        body = "We have cancelled order ORD-1 previously scheduled for 2024-04-10."
-        routes = dict(ROUTES)
-        routes[body] = answer("cancel", body.rstrip("."), key="ORD-1", prior="2024-04-10")
-        p = Pipeline(tmp_path, routes=routes)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
-              content("m2", sent=True, body=body, day=2))
-        [cid] = p.commitments()
-        assert p.state(cid)["status"] == STATUS_CANCELLED
-
-    def test_multiple_deliveries_stay_separate(self, tmp_path) -> None:
-        b2 = "Your order ORD-2 is confirmed for delivery on 2024-05-01."
-        ch2 = "Confirmed: order ORD-2 moved from 2024-05-01 to 2024-05-03."
-        routes = dict(ROUTES)
-        routes[b2] = answer("commit", b2.rstrip("."), key="ORD-2", confirmed="2024-05-01")
-        routes[ch2] = answer("confirm_change", ch2.rstrip("."), key="ORD-2",
-                             confirmed="2024-05-03", prior="2024-05-01")
-        p = Pipeline(tmp_path, routes=routes)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
-              content("m2", sent=True, body=b2, day=2, thread="t2"),
-              content("m3", sent=True, body=ch2, day=3, thread="t2"))
-        dates = {p.state(c)["business_key"]: p.state(c)["scheduled_date"] for c in p.commitments()}
-        assert dates == {"ORD-1": "2024-04-10", "ORD-2": "2024-05-03"}
-
-    def test_outcomes_are_distinguished_and_persisted(self, tmp_path) -> None:
-        unsupported = "Delivery for order ORD-9 is booked."
-        unknown = "Please move order ORD-7 from 2024-06-01 to 2024-06-02."
-        chat = "Thanks for the lovely lunch yesterday."
-        routes = dict(ROUTES)
-        routes[unsupported] = answer("commit", unsupported.rstrip("."), key="ORD-9",
-                                     confirmed="2024-07-04")
-        routes[unknown] = answer("request_change", unknown.rstrip("."), key="ORD-7",
-                                 proposed="2024-06-02", prior="2024-06-01")
-        routes[chat] = NOTHING
-        p = Pipeline(tmp_path, routes=routes)
-        r = p.run(content("m1", sent=True, body=unsupported, day=1),
-                  content("m2", sent=False, body=unknown, day=2),
-                  content("m3", sent=False, body=chat, day=3))
-        assert r.commitment == {"rejected": 1, "ledger_unresolved": 1, "no_commitment": 1}
-        res = p.resolution()
-        assert (res["c:m1"]["commitment_status"], res["c:m1"]["commitment_outcome"]) == \
-            ("unresolved", "rejected")
-        assert "not stated" in res["c:m1"]["commitment_reason"]
-        assert (res["c:m2"]["commitment_status"], res["c:m2"]["commitment_outcome"]) == \
-            ("unresolved", "ledger_unresolved")
-        assert (res["c:m3"]["commitment_status"], res["c:m3"]["commitment_outcome"]) == \
-            ("resolved", "no_commitment")
-        assert p.commitments() == []
-
-    def test_ambiguous_identity_is_never_extracted(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1,
-                      to="alice@x.com, bob@y.com"))
-        res = p.resolution()["c:m1"]
-        assert res["identity_status"] == "ambiguous"
-        assert res["commitment_status"] == "pending"
-        assert p.model.calls == [] and p.commitments() == []
-
 
 # ── One authoritative representation per Gmail message ────────────────────────
 
@@ -492,9 +384,7 @@ class TestDuplicateRepresentations:
         r = p.run(metadata("m1", sent=True, body=COMMIT_BODY, day=1,
                            subject="Order ORD-1 confirmed for 2024-04-10"),
                   content("m1", sent=True, body=COMMIT_BODY, day=1))
-        assert r.commitment == {"applied": 1, "superseded": 1}
-        [cid] = p.commitments()
-        assert len(p.versions(cid)) == 1
+        assert r.commitment == {"superseded": 1}
         assert p.resolution()["m1"]["commitment_status"] == "skipped"
         assert "sig:m1" not in p.hindsight.docs(p.bank)     # not projected twice
         assert "sig:c:m1" in p.hindsight.docs(p.bank)
@@ -506,69 +396,12 @@ class TestDuplicateRepresentations:
         assert r.commitment == {"awaiting_content": 1}
         assert p.resolution()["m5"]["commitment_status"] == "pending"
         r2 = p.run(content("m5", sent=True, body="Just a reminder about our call.", day=2))
-        assert r2.commitment == {"no_commitment": 1, "superseded": 1}
-
-    def test_same_message_extracted_twice_adds_one_version(self, tmp_path) -> None:
-        """Even if both copies were authoritative, the ledger sees one document."""
-        from olo.commitments import message_doc_id
-        meta = metadata("m1", sent=True, body="", day=1)
-        cont = content("m1", sent=True, body="", day=1)
-        assert message_doc_id(meta.kind, meta.payload, SOURCE, meta.external_id) == \
-            message_doc_id(cont.kind, cont.payload, SOURCE, cont.external_id) == "gmail:m1"
-
-    def test_metadata_only_business_extracts_from_subject(self, tmp_path) -> None:
-        subject = "Order ORD-1 confirmed for 2024-04-10"
-        routes = {subject: answer("commit", subject, key="ORD-1", confirmed="2024-04-10")}
-        p = Pipeline(tmp_path, routes=routes)
-        r = p.run(metadata("m1", sent=True, body="", day=1, subject=subject))
-        assert r.commitment == {"applied": 1}
+        assert r2.commitment == {"superseded": 1}
 
 
 # ── Failures, retries, crash and restart ──────────────────────────────────────
 
 class TestRecovery:
-    def test_model_failure_is_retried_without_duplicates(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.model.fail.add(COMMIT_BODY)
-        r1 = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
-        assert r1.commitment == {"model_error": 1}
-        res = p.resolution()["c:m1"]
-        assert (res["commitment_status"], res["commitment_attempts"]) == ("failed", 1)
-        assert p.commitments() == []
-        assert "sig:c:m1" not in p.hindsight.docs(p.bank)   # not projected while failed
-
-        p.model.fail.clear()
-        r2 = p.run()
-        assert r2.commitment == {"applied": 1}
-        [cid] = p.commitments()
-        assert len(p.versions(cid)) == 1
-        assert p.resolution()["c:m1"]["commitment_attempts"] == 2
-
-    def test_retries_stop_at_max_attempts(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.model.fail.add(COMMIT_BODY)
-        for _ in range(7):
-            p.run()  if p.adapter.n else p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
-        assert p.resolution()["c:m1"]["commitment_attempts"] == 5
-        assert p.model.calls.count(COMMIT_BODY) == 5
-
-    def test_crash_before_commit_rolls_back_and_resumes(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-
-        def crash(name):
-            if name == "before_commitment_commit":
-                raise RuntimeError("power cut")
-        with pytest.raises(RuntimeError):
-            p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), _fault=crash)
-        assert p.commitments() == []                         # ledger write rolled back
-        assert p.resolution()["c:m1"]["commitment_status"] == "pending"
-
-        r = p.run()
-        assert r.commitment == {"applied": 1}
-        assert p.model.calls.count(COMMIT_BODY) == 1         # second pass hit the cache
-        [cid] = p.commitments()
-        assert len(p.versions(cid)) == 1
-
     def test_crash_after_projection_enqueue_resubmits(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
 
@@ -578,6 +411,7 @@ class TestRecovery:
         with pytest.raises(RuntimeError):
             p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), _fault=crash)
         assert p.hindsight.retained == {}
+        p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
         r = p.run()
         assert r.projection["submitted"] >= 2 and "sig:c:m1" in p.hindsight.docs(p.bank)
         conn = connect(p.db)
@@ -587,8 +421,10 @@ class TestRecovery:
 
     def test_hindsight_outage_is_retried(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
+        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), projection=False)
+        p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
         p.hindsight.raise_on_retain = True
-        r1 = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
+        r1 = p.run()
         assert r1.status == "succeeded" and r1.projection["failed"] >= 1
         p.hindsight.raise_on_retain = False
         r2 = p.run()
@@ -605,13 +441,15 @@ class TestProjection:
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
               content("m2", sent=False, body=REQUEST_BODY, day=2),
               content("m3", sent=True, body=CONFIRM_BODY, day=3))
+        contact = p.contact("c:m1")
+        p.seed(event(contact, "m1", COMMIT_BODY, day=1), event(contact, "m2", REQUEST_BODY, day=2),
+               event(contact, "m3", CONFIRM_BODY, day=3))
+        p.run()
         [cid] = p.commitments()
         docs = p.hindsight.docs(p.bank)
-        contact = p.resolution()["c:m1"]["contact_id"]
 
         sig = docs["sig:c:m1"]
         assert sig["entities"] == [{"text": contact, "type": "person"}]
-        assert sig["metadata"]["commitment_id"] == cid
         assert sig["observation_scopes"] == [[f"ent:{contact}", "ym:*"], [f"ent:{contact}"]]
         assert sig["content"].startswith("Subject: Order\n\nYour order ORD-1")
         assert sig["strategy"] == "prose"
@@ -625,16 +463,6 @@ class TestProjection:
         assert "sig:c:m3" in v3["metadata"]["supporting_documents"]
         assert v3["entities"] == [{"text": contact, "type": "person"}]
 
-    def test_reprojected_when_commitment_link_appears(self, tmp_path) -> None:
-        p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), commitment=False)
-        first = p.hindsight.docs(p.bank)["sig:c:m1"]
-        assert "commitment_id" not in first["metadata"]
-        p.run()                                              # commitment stage now enabled
-        second = p.hindsight.docs(p.bank)["sig:c:m1"]
-        assert second["metadata"]["commitment_id"] == p.commitments()[0]
-        assert sum(1 for i in p.hindsight.retained[p.bank] if i["document_id"] == "sig:c:m1") == 2
-
     def test_unverified_identity_is_projected_without_link(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1, to="alice@x.com, bob@y.com"))
@@ -646,7 +474,7 @@ class TestProjection:
         r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
                   commitment=False, projection=False)
         assert r.commitment == {} and r.projection == {}
-        assert p.model.calls == [] and p.hindsight.retained == {}
+        assert p.hindsight.retained == {}
         assert p.resolution()["c:m1"]["commitment_status"] == "pending"
 
 
@@ -659,9 +487,12 @@ class TestIsolation:
         b.hindsight = a.hindsight                            # same Hindsight server
         a.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
         b.run(content("m1", sent=False, body=REQUEST_BODY, day=2))
+        a.seed(event(a.contact("c:m1"), "m1", COMMIT_BODY, day=1))
+        b.seed(event(b.contact("c:m1"), "m1", REQUEST_BODY, day=2))
+        a.run()
+        b.run()
         assert len(a.commitments()) == 1
         assert b.commitments() == []                          # no commitment to change in B
-        assert b.resolution()["c:m1"]["commitment_outcome"] == "ledger_unresolved"
         docs_a, docs_b = a.hindsight.docs(a.bank), a.hindsight.docs(b.bank)
         assert any(d.startswith("ledger:") for d in docs_a)
         assert not any(d.startswith("ledger:") for d in docs_b)

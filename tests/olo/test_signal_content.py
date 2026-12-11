@@ -3,23 +3,20 @@
 Signals here are built by the real Gmail adapters (``gmail_full``
 build_email_content_signal and ``gmail`` metadata conversion) from Gmail API
 message shapes, then prepared through olo.signal_content — the same path the
-extractor, the Hindsight item builder and the worker use.  No network.
+Hindsight item builder and the worker use.  No network.
 """
 from __future__ import annotations
 
 import base64
-import json
 from olo.store import connect as store_connect
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from olo import extractor
 from olo.adapters.contacts import IDENTITY_AMBIGUOUS, resolve_signal_identity
 from olo.adapters.gmail import GmailAdapter
 from olo.adapters.gmail_full import GMAIL_MSG_MEDIA_TYPE, build_email_content_signal
-from olo.extractor import ExtractionStatus, extract_prepared
 from olo.signal_content import (
     PREP_CONTENT_ERROR,
     PREP_MISSING_CONTENT,
@@ -144,8 +141,6 @@ class TestFailures:
         sig = _content_signal(sent=False, to=OWNER, frm="a@x.com", subject="S", plain="B")
         p = _prepare(sig, reader=lambda sha: None)
         assert p.status == PREP_MISSING_CONTENT and not p.ready
-        out = extract_prepared(p, SOURCE, model_fn=lambda q: 1 / 0)
-        assert out.status == ExtractionStatus.CONTENT_ERROR
 
     def test_corrupt_blob_is_an_explicit_failure(self) -> None:
         sig = _content_signal(sent=False, to=OWNER, frm="a@x.com", subject="S", plain="B")
@@ -157,8 +152,6 @@ class TestFailures:
         payload = {k: v for k, v in sig.payload.items() if k != "direction"}
         p = prepare_signal(sig.kind, payload, blob_reader=_reader(sig))
         assert p.status == PREP_NO_DIRECTION and p.actor_role is None
-        out = extract_prepared(p, SOURCE, model_fn=lambda q: 1 / 0)
-        assert out.status == ExtractionStatus.REJECTED
 
     def test_transcript_without_direction_is_not_trusted(self) -> None:
         p = prepare_signal("call.transcript", {"transcript": "Agent: delivery 2024-04-10."})
@@ -199,33 +192,6 @@ class TestSharedPath:
         payload = {"subject": "Delivery REF-1", "body": "Scheduled for 2024-03-15."}
         expected = "Subject: Delivery REF-1\n\nScheduled for 2024-03-15."
         assert prepare_signal("email.sent", payload).full_text == expected
-        assert extractor._signal_text("email.sent", payload) == expected
-
-    def test_extraction_from_gmail_content(self) -> None:
-        sig = _content_signal(sent=True, to="alice@x.com", frm=OWNER, subject="ORD-7",
-                              plain="Your delivery ORD-7 is confirmed for 2024-04-10.")
-        resp = json.dumps({
-            "event_type": "delivery", "action": "commit", "business_key": "ORD-7",
-            "confirmed_date": "2024-04-10", "proposed_date": None,
-            "prior_confirmed_date": None, "confidence": 0.9,
-            "supporting_passage": "Your delivery ORD-7 is confirmed for 2024-04-10",
-        })
-        out = extract_prepared(_prepare(sig), SOURCE, model_fn=lambda q: (resp, 10))
-        assert out.status == ExtractionStatus.EXTRACTED
-        assert out.result.actor_role == "business" and out.result.thread_id == "t1"
-
-    def test_quoted_customer_text_in_business_reply_is_rejected(self) -> None:
-        body = ("Thanks, checking.\n\nOn Mon, Alice <alice@x.com> wrote:\n"
-                "> Please deliver on 2024-04-10.")
-        sig = _content_signal(sent=True, to="alice@x.com", frm=OWNER, subject="Re", plain=body)
-        resp = json.dumps({
-            "event_type": "delivery", "action": "commit", "business_key": None,
-            "confirmed_date": "2024-04-10", "proposed_date": None,
-            "prior_confirmed_date": None, "confidence": 0.9,
-            "supporting_passage": "Please deliver on 2024-04-10.",
-        })
-        out = extract_prepared(_prepare(sig), SOURCE, model_fn=lambda q: (resp, 10))
-        assert out.status == ExtractionStatus.REJECTED
 
 
 # ── Worker entry point over the real store ────────────────────────────────────

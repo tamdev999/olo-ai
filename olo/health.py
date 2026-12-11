@@ -2,8 +2,8 @@
 
 The audit found that the worker reported silent success while the
 authoritative pipeline was degraded: budget stops, an unreachable or
-unprepared Hindsight, unavailable usage statistics, extraction failures and
-signals awaiting an operator never reached stdout or olo.db.
+unprepared Hindsight, unavailable usage statistics and signals awaiting an
+operator never reached stdout or olo.db.
 
 ``record_run`` stores each stage's outcome per source (``pipeline_health``:
 ingest, identity, commitment, projection, operator) on every run, so the
@@ -13,9 +13,8 @@ counts what is waiting at each stage, straight from the tables that own it.
 
 Degradation of a run is anything that stopped this run's processing short
 (a failed fetch, a stage error, a budget or statistics stop, failed or lost
-Hindsight work).  Items needing an operator — permanently failed
-extractions, unresolved ledger matches, ambiguous identities, documents out
-of retries — are counted separately; a run that adds new ones is reported as
+Hindsight work).  Items needing an operator — unresolved ledger matches,
+ambiguous identities, documents out of retries — are counted separately; a run that adds new ones is reported as
 not successful even if its own work completed.
 """
 from __future__ import annotations
@@ -39,8 +38,6 @@ PROJECTION_DEGRADED = (
     # Batch 4: the bank was lost and is being re-projected; a reconciliation failed.
     "bank_recreated", "reconcile_failed",
 )
-#: Commitment counters that mean extraction did not complete.
-COMMITMENT_DEGRADED = ("budget_exhausted", "model_error", "content_error")
 #: Ingest errors no retry will fix.
 _OPERATOR_ERRORS = (
     ("auth revoked or expired", "oauth: reconnect the Google account"),
@@ -91,7 +88,7 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
                identity: tuple[int, int, int], commitment_enabled: bool,
                commitment: dict, projection_enabled: bool, projection: dict,
                stage_errors: Optional[dict] = None, coverage: Optional[dict] = None,
-               max_attempts: int = 5) -> RunHealth:
+               ) -> RunHealth:
     """Persist this run's stage outcomes; return what made it not successful.
 
     ``coverage`` is the last batch's ``FetchBatch.coverage``: when the source
@@ -128,7 +125,7 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
             degraded.append(f"identity: {failed} signals failed resolution")
 
         for stage, enabled, counts, keys in (
-                ("commitment", commitment_enabled, commitment, COMMITMENT_DEGRADED),
+                ("commitment", commitment_enabled, commitment, ()),
                 ("projection", projection_enabled, projection, PROJECTION_DEGRADED)):
             if not enabled:
                 _upsert(conn, source, stage, now, "disabled", {}, None)
@@ -146,7 +143,7 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
 
         attention_total, attention_new = 0, 0
         if commitment_enabled or projection_enabled:
-            waiting = _operator_items(conn, max_attempts)
+            waiting = _operator_items(conn)
             attention_total = sum(waiting.values())
             prev = conn.execute(
                 "SELECT detail FROM pipeline_health WHERE source=? AND stage='operator'",
@@ -170,14 +167,11 @@ def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
         return 0                      # table not created yet on this database
 
 
-def _operator_items(conn: sqlite3.Connection, max_attempts: int) -> dict[str, int]:
+def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
     """Items no automatic retry will settle."""
     return {
         "identity_ambiguous": _scalar(
             conn, "SELECT COUNT(*) FROM signal_resolution WHERE identity_status='ambiguous'"),
-        "extraction_exhausted": _scalar(
-            conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='failed'"
-                  " AND commitment_attempts >= ?", (max_attempts,)),
         "ledger_unresolved": _scalar(
             conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='unresolved'"),
         "identifier_conflicts": _scalar(
@@ -195,7 +189,7 @@ def _operator_items(conn: sqlite3.Connection, max_attempts: int) -> dict[str, in
     }
 
 
-def backlog(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, Any]:
+def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
     """What is waiting at each stage, from the tables that own it."""
     def by(column: str) -> dict[str, int]:
         try:
@@ -207,9 +201,6 @@ def backlog(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, Any
     return {
         "identity": by("identity_status"),
         "commitment": by("commitment_status"),
-        "commitment_retrying": _scalar(
-            conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='failed'"
-                  " AND commitment_attempts < ?", (max_attempts,)),
         "projection_outbox": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT status, COUNT(*) FROM hindsight_projection GROUP BY status")},
         "operations_in_flight": _scalar(
@@ -219,7 +210,7 @@ def backlog(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, Any
             conn, "SELECT COUNT(*) FROM commitment_versions v WHERE v.is_confirmed=1 AND NOT EXISTS"
                   " (SELECT 1 FROM hindsight_projection p WHERE p.status='confirmed'"
                   "  AND p.signal_id = 'ledger:' || v.commitment_id || ':v' || v.version)"),
-        "operator": _operator_items(conn, max_attempts),
+        "operator": _operator_items(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # Open unresolved ledger events (olo.ledger): those waiting behind
@@ -234,35 +225,31 @@ def backlog(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, Any
         # attached to *conn*, how many operators there are is unknown, not zero.
         "operators": _count_or_none(
             conn, "SELECT COUNT(*) FROM opsec.operator_credentials WHERE revoked_at IS NULL"),
-        "processing": processing(conn, max_attempts=max_attempts),
+        "processing": processing(conn),
     }
 
 
-def processing(conn: sqlite3.Connection, *, max_attempts: int = 5) -> dict[str, dict[str, int]]:
+def processing(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
     """Every unfinished item, by what it waits for.
 
     ``incomplete`` settles on later runs by itself (pending, retrying, in
     flight); ``permanent`` never does until re-queued (``hermes olo retry``);
     ``awaiting_operator`` needs a decision (``hermes olo review`` / ``resolve``).
     """
-    op = _operator_items(conn, max_attempts)
+    op = _operator_items(conn)
     return {
         "incomplete": {
             "identity_pending": _scalar(
                 conn, "SELECT COUNT(*) FROM signal_resolution WHERE identity_status='pending'"),
             "commitment_pending": _scalar(
                 conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='pending'"),
-            "commitment_retrying": _scalar(
-                conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='failed'"
-                      " AND commitment_attempts < ?", (max_attempts,)),
             "projection_unconfirmed": _scalar(
                 conn, "SELECT COUNT(*) FROM hindsight_projection WHERE status != 'confirmed'")
             - op["projection_retries_exhausted"],
             "operations_in_flight": _scalar(
                 conn, "SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"),
         },
-        "permanent": {"extraction_exhausted": op["extraction_exhausted"],
-                      "projection_retries_exhausted": op["projection_retries_exhausted"]},
+        "permanent": {"projection_retries_exhausted": op["projection_retries_exhausted"]},
         "awaiting_operator": {k: op[k] for k in ("ledger_unresolved", "identity_ambiguous",
                                                   "identifier_conflicts")},
     }
@@ -295,7 +282,7 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
             d = json.loads(detail or "{}")
             incomplete = not (d.get("coverage") or {}).get("complete", True)
             what = (d.get("error") or ({"incomplete coverage": d["coverage"]} if incomplete else None)
-                    or _nonzero(d.get("counts") or {}, (*PROJECTION_DEGRADED, *COMMITMENT_DEGRADED))
+                    or _nonzero(d.get("counts") or {}, PROJECTION_DEGRADED)
                     or d)
             out.append(Condition("degraded", f"{source}/{stage}",
                                  f"{status} ({fails} consecutive): {str(what)[:200]}"))

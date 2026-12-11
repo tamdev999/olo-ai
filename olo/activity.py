@@ -10,26 +10,19 @@ state on disk and never writes.  Each line ends with the record it came from
   lane         what                                                read from
   ===========  ==================================================  ===========================
   GMAIL        ingestion runs that stored something or failed;     ledger ``audit_events``,
-               each customer email Olo read and what it made of it ``signal_resolution``
-  CALENDAR     Calendar sync; availability searches, chosen and    ledger ``audit_events``,
-               checked slots; real moves                           agent tool results,
+               emails whose sender matched no customer             ``signal_resolution``
+  CALENDAR     Calendar sync; real moves                           ledger ``audit_events``,
                                                                    executor ``events``
   LEDGER       commitment versions - the authoritative record      ledger
                                                                    ``commitment_versions``
-  AGENT        a turn starting and how it ended; the customer      ``agent_trigger.db``,
-               context it read                                     agent ``state.db`` messages
-  HINDSIGHT    recall the agent's context call actually made (or   agent ``state.db`` (the
-               that it was not consulted); memory updates, service context call's ``memory``),
-               restarts, health changes - derived, never           ledger ``hindsight_*``
-               authoritative
+  AGENT        a turn starting and how it ended; the tools it      ``agent_trigger.db``,
+               used                                                agent ``state.db`` messages
+  HINDSIGHT    memory updates, service restarts, health changes    ledger ``hindsight_*``
+               - derived, never authoritative
   EXECUTOR     proposals, claims, send attempts, failures,         executor ``events``
                reconciliation
   OPERATOR     approvals and rejections                            executor ``events``
   ===========  ==================================================  ===========================
-
-Hindsight is named only where a record shows it: the agent's ``olo_customer_context`` result
-carries ``memory.status`` - ``ok`` (recall ran), ``unavailable: ...`` (it failed; the agent got
-the ledger only) or ``not_configured`` (not consulted).
 
 Sanitised by construction: only identifiers, states, counts, times and Olo's own short
 reasons are taken from records; message subjects and bodies, names, recipients, memory
@@ -120,10 +113,6 @@ def clean(text: object, limit: int = MAX_TEXT) -> str:
 
 def _short(value: Optional[str], n: int = 8) -> str:
     return (value or "?")[:n]
-
-
-def _customer(contact_id: Optional[str]) -> str:
-    return f"customer {_short(contact_id, 10)}"
 
 
 def _appointment(commitment_id: Optional[str]) -> str:
@@ -237,8 +226,6 @@ def _audit_text(action: str, detail: dict, lane: Lane, failing: set, actor: str)
     return {
         "run.partial": f"{what} finished partially",
         "signal.conflict": f"{what}: a record changed after it was stored (kept the first)",
-        "extraction.rejected_requeued": "a rejected email was queued to be read again"
-                                        f" (extraction version {detail.get('extraction_version', '?')})",
         "ledger.calendar_slot_restored": f"{_appointment(detail.get('commitment_id'))}:"
                                          " Calendar slot restored in the ledger",
         "google.connected": "Google account connected",
@@ -260,33 +247,10 @@ def _audit(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -> list
     return out
 
 
-# ledger signal_resolution ─ what Olo made of each email
+# signal_resolution ─ an email whose sender matched no customer
 
-_OUTCOME = {
-    "applied": "recognised a request about {appt} and recorded it (ledger v{ver})",
-    "no_change": "nothing new for {appt}",
-    "no_commitment": "no appointment request in it",
-    "rejected": "not recorded: extraction rejected; waiting for operator review",
-    "ledger_unresolved": "not recorded: the ledger could not match it; waiting for review",
-    "ledger_invalid": "not recorded: the ledger refused it; waiting for review",
-    "stale_revision": "an older revision; skipped",
-}
-
-
-def _resolution_text(r: sqlite3.Row) -> Optional[str]:
-    who = (_customer(r["contact_id"]) if r["identity_status"] == "resolved"
-           else "an unverified sender")
-    msg = _message_ref(r["external_id"])
-    if r["identity_status"] != "resolved":
-        return f"email {msg} from {who}: no customer matched, nothing recorded"
-    if r["commitment_outcome"] == "calendar_authoritative":
-        return (f"email {msg} is Olo's own reply to {who}: Calendar stays authoritative,"
-                " nothing recorded")
-    template = _OUTCOME.get(r["commitment_outcome"] or "")
-    if template is None:
-        return None
-    return f"email {msg} from {who}: " + template.format(
-        appt=_appointment(r["commitment_id"]), ver=r["commitment_version"] or "?")
+def _resolution_text(r: sqlite3.Row) -> str:
+    return f"email {_message_ref(r['external_id'])} from an unverified sender: no customer matched"
 
 
 def _message_ref(external_id: Optional[str]) -> str:
@@ -298,22 +262,20 @@ def _message_ref(external_id: Optional[str]) -> str:
 def _resolutions(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -> list[Event]:
     out = []
     rows = conn.execute(
-        "SELECT r.signal_id, r.identity_status, r.contact_id, r.commitment_status,"
-        " r.commitment_id, r.commitment_version, r.commitment_outcome, r.updated_at,"
+        "SELECT r.signal_id, r.identity_status, r.updated_at,"
         " s.external_id FROM signal_resolution r JOIN signals s"
         "   ON s.external_id = r.signal_id AND s.source = r.source"
         " WHERE s.kind IN ('email.content', 'email.sent') AND r.updated_at >= ?"
-        " AND (r.commitment_status IN ('resolved', 'unresolved') OR r.identity_status = 'unresolved')"
+        " AND r.identity_status = 'unresolved'"
         " ORDER BY r.updated_at", (max(cur.mark, since or ""),)).fetchall()
     for r in rows:
         cur.mark = max(cur.mark, r["updated_at"])
-        key = (r["signal_id"], r["identity_status"], r["commitment_outcome"])
-        if key in cur.seen or r["commitment_outcome"] == "superseded":
+        key = (r["signal_id"], r["identity_status"])
+        if key in cur.seen:
             continue
         cur.seen.add(key)
-        text = _resolution_text(r)
-        if text:
-            out.append(Event(_instant(r["updated_at"]), Lane.GMAIL, text, f"signal:{r['signal_id']}"))
+        out.append(Event(_instant(r["updated_at"]), Lane.GMAIL, _resolution_text(r),
+                         f"signal:{r['signal_id']}"))
     return out
 
 
@@ -426,15 +388,10 @@ def _noun(action: dict) -> str:
 
 def _proposal(action: dict) -> tuple[Lane, str]:
     if _operation(action) == MOVE_OPERATION:
-        reply = (f" + confirmation reply {_short(action['confirmation'], 12)}, sent after the move"
-                 if action.get("confirmation") else "")
         to = action.get("to") or {}
         return Lane.EXECUTOR, (f"proposed: move {_appointment(action.get('commitment_id'))} to "
-                               f"{_slot(to.get('start'), to.get('end'))}{reply};"
+                               f"{_slot(to.get('start'), to.get('end'))};"
                                " waiting for operator approval")
-    if action.get("after"):
-        return Lane.EXECUTOR, (f"proposed: {_noun(action)} in the customer's thread, sent only"
-                               f" after {_short(action['after'], 12)}")
     return Lane.EXECUTOR, (f"proposed: {_noun(action)} for {_appointment(action.get('commitment_id'))};"
                            " waiting for operator approval")
 
@@ -452,21 +409,10 @@ def _executed(action: dict, detail: str) -> tuple[Lane, str]:
     return Lane.EXECUTOR, f"{op} done: {detail or 'created'}"
 
 
-def _slot_chosen(detail: str) -> tuple[Lane, str]:
-    """``<commitment>: <start>: <why>`` as the executor records it."""
-    commitment, _, rest = detail.partition(": ")
-    start, _, why = rest.partition(": ")
-    if not _instant(start):
-        return Lane.CALENDAR, f"slot chosen: {detail}"
-    return Lane.CALENDAR, f"slot chosen for {_appointment(commitment)}: {_slot(start)} ({why})"
-
-
 def _exec_line(event: str, detail: str, actor: str, action: dict) -> Optional[tuple[Lane, str]]:
     noun, who = _noun(action), actor or "operator"
     lines: dict[str, Callable[[], Optional[tuple[Lane, str]]]] = {
         "proposed": lambda: _proposal(action),
-        "slot_chosen": lambda: _slot_chosen(detail),
-        "availability_checked": lambda: (Lane.CALENDAR, f"availability re-checked before proposing: {detail}"),
         "approved": lambda: (Lane.OPERATOR, f"{who} approved the {noun} (approval {_short(detail, 12)})"),
         "rejected": lambda: (Lane.OPERATOR, f"{who} rejected the {noun}: {detail or 'no reason given'}"),
         "claimed": lambda: (Lane.EXECUTOR, f"{noun} claimed for execution"),
@@ -515,9 +461,7 @@ _ENDED = {"proposed": "proposed", "review": "needs review", "no_proposal": "prop
 
 
 def _trigger_text(event: str, key: str, detail: str) -> Optional[str]:
-    parts = key.split(":")
-    about = (f"{_appointment(parts[1])}, message gmail:{parts[-1]}" if parts[0] == "request"
-             and len(parts) >= 4 else f"message gmail:{parts[-1]}")
+    about = _short(key, 48)
     if event == "started":
         return f"turn started on its own for {about}"
     if event not in _ENDED:
@@ -526,8 +470,7 @@ def _trigger_text(event: str, key: str, detail: str) -> Optional[str]:
     if not isinstance(d, dict):
         return f"{about}: {_ENDED[event]}: {detail}"
     tools = ", ".join(d.get("tools") or []) or "none"
-    reqs = ", ".join(_short(i, 12) for i in d.get("request_ids") or []) or "none"
-    return (f"turn finished for {about}: {_ENDED[event]} ({d.get('reason', '')}); requests {reqs};"
+    return (f"turn finished for {about}: {_ENDED[event]} ({d.get('reason', '')});"
             f" tools {tools}; tokens {d.get('tokens', '?')}")
 
 
@@ -546,56 +489,6 @@ def _trigger_events(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]
 
 # agent state.db ─ the tool results the agent actually received
 
-def _context_lines(d: dict) -> list[tuple[Lane, str]]:
-    who = d.get("identity") or {}
-    if who.get("status") != "verified":
-        return [(Lane.AGENT, f"customer lookup: identity {who.get('status', '?')}; no customer data"
-                             " returned")]
-    cid = (d.get("customer") or {}).get("contact_id") or who.get("contact_id")
-    lines = [(Lane.AGENT, f"read {_customer(cid)}'s context: {len(d.get('current') or [])}"
-                          " commitment(s) from the ledger (authoritative)")]
-    memory = d.get("memory") or {}
-    status = str(memory.get("status") or "missing")
-    if status == "ok":
-        groups = {g: len(memory.get(g) or []) for g in
-                  ("supporting", "no_longer_true", "unconfirmed", "uncertain", "context")}
-        total = sum(groups.values())
-        detail = ", ".join(f"{n} {g.replace('_', ' ')}" for g, n in groups.items() if n)
-        lines.append((Lane.HINDSIGHT, f"recall for {_customer(cid)}: {total} memories"
-                                      + (f" ({detail})" if detail else "")
-                                      + "; supporting narrative only, checked against the ledger"))
-    elif status.startswith("unavailable"):
-        lines.append((Lane.HINDSIGHT, f"recall for {_customer(cid)} failed ({status});"
-                                      " the agent had the ledger only"))
-    else:
-        lines.append((Lane.HINDSIGHT, f"not consulted for {_customer(cid)} ({status})"))
-    return lines
-
-
-def _slot_lines(d: dict) -> list[tuple[Lane, str]]:
-    rules = d.get("rules") or {}
-    span = f"{d.get('first_day', '?')} to {d.get('last_day', '?')} ({rules.get('time_zone', '?')})"
-    slot = d.get("slot") or {}
-    if slot.get("start"):
-        return [(Lane.CALENDAR, f"agent searched availability {span}: earliest open slot "
-                                f"{_slot(slot.get('start'), slot.get('end'))}")]
-    return [(Lane.CALENDAR, f"agent searched availability {span}: no open slot")]
-
-
-def _proposal_result(d: dict) -> list[tuple[Lane, str]]:
-    if d.get("request_id"):
-        return []                       # the executor's own 'proposed' line covers it
-    return [(Lane.AGENT, f"proposal not accepted: {d.get('status', 'no request created')}")]
-
-
-_TOOLS: dict[str, Callable[[dict], list[tuple[Lane, str]]]] = {
-    "olo_customer_context": _context_lines,
-    "olo_reschedule_slot": _slot_lines,
-    "olo_propose_reply": _proposal_result,
-    "olo_propose_calendar_move": _proposal_result,
-    "olo_propose_reschedule": _proposal_result,
-}
-
 
 def _agent_tools(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -> list[Event]:
     since_epoch = _instant(since).timestamp() if since else None
@@ -607,19 +500,15 @@ def _agent_tools(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -
     for r in rows:
         cur.after = r["id"]
         name = r["tool_name"]
-        d = _json(r["content"])
-        if not isinstance(d, dict):
-            lines = [(Lane.AGENT, f"{name} returned an error")] if name in _TOOLS else []
-        else:
-            lines = _TOOLS.get(name, lambda _d: [(Lane.AGENT, f"used {name}")])(d)
-        out.extend(Event(_instant(r["timestamp"]), lane, text, f"agent.msg#{r['id']}")
-                   for lane, text in lines)
+        if isinstance(_json(r["content"]), dict):
+            out.append(Event(_instant(r["timestamp"]), Lane.AGENT, f"used {name}",
+                             f"agent.msg#{r['id']}"))
     return out
 
 
 SOURCES: tuple[_Source, ...] = (
     _Source("ledger", "ingestion and ledger audit", _audit),
-    _Source("ledger", "email handling", _resolutions),
+    _Source("ledger", "unverified senders", _resolutions),
     _Source("ledger", "commitment ledger", _versions),
     _Source("ledger", "Hindsight service", _hs_events),
     _Source("ledger", "Hindsight health", _hs_health),

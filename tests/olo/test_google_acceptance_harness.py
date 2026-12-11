@@ -4,7 +4,7 @@ scripts/olo/m3/google_acceptance is exercised against the loopback fake
 Google server: the preflight refuses anything but the dedicated, read-only,
 disposable setup; the recorder enforces its request budget and records
 response shapes without personal data; and every scenario ends as passed,
-failed, not_run or needs_approval — never a silent skip.
+failed, not_run or needs_identity — never a silent skip.
 """
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ class TestScenarios:
         out = run.sync(pf, max_requests=100, limit=5)
         assert out["requests"] <= 100
         run.record_action(pf, "G5", "moved to spam, then not spam")
-        code = run.check(pf, {"G5"}, "A")
+        code = run.check(pf, {"G5"})
         result = json.loads((evidence / "results.json").read_text(encoding="utf-8"))
         assert code == 0 and result["outcomes"][0]["status"] == "passed", result
         shapes = json.loads((evidence / "api_shapes.json").read_text(encoding="utf-8"))
@@ -176,12 +176,11 @@ class TestScenarios:
         pf = guard.run_preflight(env)
         run.sync(pf, max_requests=100, limit=5)
         run.record_action(pf, "C1", "created, but nothing arrived")
-        code = run.check(pf, None, "A")
+        code = run.check(pf, None)
         outcomes = {o["id"]: o["status"] for o in
                     json.loads((evidence / "results.json").read_text(encoding="utf-8"))["outcomes"]}
         assert set(outcomes) == {sc.id for sc in scenarios.SCENARIOS}
         assert outcomes["C1"] == "failed"                 # recorded, not hidden
-        assert outcomes["L2"] == "needs_approval"         # mode B only
         assert outcomes["G1"] == "not_run"                # its action is not recorded
         assert outcomes["C4"] == "needs_identity"         # no second identity: never passed
         assert code == 1                                  # any failure rejects the run

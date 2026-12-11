@@ -3,9 +3,8 @@
 Run by run_live.sh as olo_hs inside a private network namespace, with
 HERMES_HOME set to a disposable home that the real setup.sh prepared
 (provider none).  Every stage records what was verified against the real
-server and what (if anything) stayed simulated; the model is never called:
-the commitment stage gets a model function that refuses, and only Calendar
-data (structured documents) is projected.
+server and what (if anything) stayed simulated; no model is called: only
+Calendar data (structured documents) is projected.
 
 Usage: python driver.py --out evidence.json
 """
@@ -28,15 +27,6 @@ sys.path.insert(0, str(REPO))
 BIZ, BANK = "b5live", "olo-b5live"
 OWNER = "owner@b5live.example"
 ALICE, BOB = "alice@customer.example", "bob@other.example"
-
-
-class NoModel:
-    """The commitment stage's model: calendar commitments never call it."""
-    model_id = "refuses"
-    max_output_tokens = 1
-
-    def __call__(self, prompt):
-        raise RuntimeError("a model call was attempted; batch 5 live runs no inference")
 
 
 class Evidence:
@@ -167,7 +157,7 @@ def run(ev: Evidence, home: Path) -> int:
         last: dict = {}
         for _ in range(rounds):
             r = run_source(q, db_path=db_path(),
-                           commitment=CommitmentStageConfig(model_fn=NoModel()),
+                           commitment=CommitmentStageConfig(),
                            projection=ProjectionConfig(
                                client=client, bank_id=BANK,
                                usage_guard=UsageGuard(client, bank_id=BANK, budget_usd=0.01),
@@ -281,55 +271,15 @@ def run(ev: Evidence, home: Path) -> int:
     ev.stage("bank_loss_recovery", set(wanted()) <= set(held), "real delete_bank + rebuild",
              documents_before=count, documents_after=len(held), run=r)
 
-    # 11. The Hermes tool over real recall (plugin discovery + handle_function_call).
+    # 11. The installed schedule: `hermes olo setup --schedule`, then the
+    #     supervisor's cron job recovers a killed server via `hermes cron run`.
+    #     `hermes olo` needs the plugin enabled in this home.
     plugins = home / "plugins"
     plugins.mkdir(exist_ok=True)
     if not (plugins / "olo").exists():
         (plugins / "olo").symlink_to(REPO / "olo" / "hermes_plugin", target_is_directory=True)
-    (home / "config.yaml").write_text("plugins:\n  enabled:\n  - olo\n", encoding="utf-8")
-    import model_tools
-    brief = json.loads(model_tools.handle_function_call(
-        "olo_customer_context", {"customer": ALICE, "question": "site visit date"},
-        task_id="live", session_id="live"))
-    current = {c["key"]: c for c in brief.get("current", [])}
-    e1 = current.get("gcal:primary:e1", {})
-    groups = {g: [m["text"][:80] for m in brief["memory"][g]] for g in
-              ("supporting", "no_longer_true", "unconfirmed", "uncertain")}
-    ev.stage("tool_over_real_recall",
-             e1.get("date") == "2027-03-12" and brief["memory"]["status"] == "ok"
-             and any(t.startswith("SUPERSEDED") for t in groups["no_longer_true"])
-             and not any("bob" in json.dumps(brief).lower() for _ in [0]),
-             "real recall (local embeddings)", current=list(current), date=e1.get("date"),
-             start=e1.get("start"), memory_groups=groups)
-
-    # 12. A real Hermes agent turn (scripted loopback model, no inference).
-    from run_agent import AIAgent
-    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
-    script = [ToolCall("tool_call", {"calls": [{"name": "olo_customer_context",
-                                                "arguments": {"customer": ALICE}}]}),
-              Text("Your site visit is on 2027-03-12.")]
-    with FakeLLMServer(script) as srv:
-        write_hermes_home(home, srv.base_url, extra_config=(
-            "plugins:\n  enabled:\n  - olo\nupdates:\n  check: false\n"
-            "models_dev:\n  url: http://127.0.0.1:9/api.json\n"
-            "skills:\n  creation_nudge_interval: 0\nmemory:\n  nudge_interval: 0\n"))
-        agent = AIAgent(provider="custom", base_url=srv.base_url, api_key="sk-fake",
-                        model="fake-model", session_id="b5live", quiet_mode=True,
-                        platform="cli", skip_memory=True)
-        try:
-            result = agent.run_conversation("When is my site visit?", conversation_history=[],
-                                            task_id="live")
-        finally:
-            agent.close()
-        reqs = srv.main_requests()
-    tool_msgs = [m for m in reqs[1]["messages"] if m.get("role") == "tool"] if len(reqs) > 1 else []
-    ok = bool(tool_msgs) and "2027-03-12" in tool_msgs[0]["content"]
-    ev.stage("agent_turn", ok and result.get("final_response") == "Your site visit is on 2027-03-12.",
-             "real AIAgent loop + real Hindsight recall; model scripted (loopback, no inference)",
-             model_requests=len(reqs))
-
-    # 13. The installed schedule: `hermes olo setup --schedule`, then the
-    #     supervisor's cron job recovers a killed server via `hermes cron run`.
+    (home / "config.yaml").write_text("plugins:\n  enabled:\n  - olo\nupdates:\n  check: false\n",
+                                      encoding="utf-8")
     import subprocess
     hermes = str(Path(sys.executable).with_name("hermes"))
     env = {**os.environ, "HERMES_HOME": str(home), "PYTHONPATH": str(REPO)}

@@ -243,15 +243,15 @@ def test_status_reports_an_unrun_supervisor_only_once_it_is_scheduled(home: Path
     assert "[STALLED] hindsight: Hindsight supervisor job is scheduled but has never run" in stalled
 
 
-def test_a_no_model_installation_needs_no_key_and_runs(home: Path) -> None:
-    """--extract-max-calls 0 (calendar commitments only) installs with no
-    DeepSeek key anywhere, with bounded pages, and its cron job runs."""
+def test_a_commitments_installation_needs_no_key_and_runs(home: Path) -> None:
+    """Commitments (from Calendar only) install with no model key anywhere,
+    with bounded pages, and the cron job runs."""
     with FakeGoogleServer() as google:
         _save_creds(google, "acme", home)
         google.gmail.add_message("m1", labels=["SENT"], subject="hello", from_=google.email,
                                  to="Alice <alice@customer.test>")
         r = _run(["olo", "setup", "--source", "gmail", "--option", "account=acme",
-                  "--enable-commitments", "--extract-max-calls", "0", "--business-id", BIZ,
+                  "--enable-commitments", "--business-id", BIZ,
                   "--own-email", google.email, "--limit", "5", "--max-batches", "3",
                   "--schedule"], home)
         assert r.returncode == 0, r.stderr

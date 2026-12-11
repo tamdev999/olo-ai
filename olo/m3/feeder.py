@@ -23,25 +23,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from olo.projection import BANK_CONFIG_OVERRIDES as _BANK_CONFIG_OVERRIDES
+from olo.projection import PROSE_STRATEGY, STRUCTURED_STRATEGY
+
 
 class FeedError(Exception):
     """Raised when evidence is missing or corrupted in olo.db."""
 
 
-# ── Strategy name constants (C7: single-bank architecture) ───────────────────
-
-#: Named strategy for structured signals (invoice, calendar, Stripe, QBO).
-#: Maps to Hindsight extraction_mode="chunks" with enable_observations=False:
-#: zero LLM calls during extraction, no background consolidation.
-STRUCTURED_STRATEGY = "structured-no-llm"
-
-#: Prose signals (email, voice transcript) use the bank default extraction
-#: (concise mode = DeepSeek extraction).  Consolidation is triggered explicitly.
-#: Benchmark banks do not register it, so Hindsight 1.2.1 falls back to the
-#: bank default with a warning there (gate evidence is left as recorded);
-#: the production projection registers it explicitly with those same settings
-#: and refuses to submit an unregistered strategy (olo.projection.olo_strategies).
-PROSE_STRATEGY = "prose"
+# ── Strategy names (C7: single-bank architecture) ────────────────────────────
+# Defined by the production projection (olo.projection), which registers them.
 
 #: Source tags that identify prose signals (used for targeted consolidation).
 PROSE_SOURCES: frozenset = frozenset({"src:gmail_owner", "src:voice_fixture"})
@@ -50,19 +41,6 @@ PROSE_SOURCES: frozenset = frozenset({"src:gmail_owner", "src:voice_fixture"})
 #: Any other non-empty strategy string must be rejected before retain so it
 #: cannot silently fall back to default (DeepSeek) extraction.
 _KNOWN_STRATEGIES: frozenset = frozenset({STRUCTURED_STRATEGY, PROSE_STRATEGY})
-
-#: Bank config applied once after bank creation (PATCH /config).
-#: Sets up the ``structured-no-llm`` named strategy so structured signals get
-#: 0 LLM calls and are excluded from observation consolidation.
-#: Auto-consolidation remains enabled so prose items are consolidated normally.
-_BANK_CONFIG_OVERRIDES: dict = {
-    "retain_strategies": {
-        STRUCTURED_STRATEGY: {
-            "retain_extraction_mode": "chunks",
-            "enable_observations": False,
-        }
-    },
-}
 
 
 def validate_item_strategy(item: dict, bank_id: str) -> None:

@@ -56,7 +56,7 @@ LEDGER = """
 import json, sys
 from datetime import UTC, datetime
 from pathlib import Path
-from olo.draft_action import ledger_basis
+from olo.executor.ledger_view import ledger_basis
 from olo.ledger import LedgerEvent, apply_to_commitment, get_current_state
 from olo.store import connect
 conn = connect(Path(sys.argv[1]) / "olo" / "olo.db")

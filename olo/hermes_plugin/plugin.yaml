@@ -1,6 +1,4 @@
 name: olo
 version: 0.2.0
-description: "Olo AI business signal pipeline: `hermes olo` CLI and the read-only olo_customer_context tool (commitment ledger first; memories labelled, never authoritative)."
+description: "Olo AI business signal pipeline: the `hermes olo` CLI and the business-agent guard."
 author: "Olo AI"
-provides_tools:
-  - olo_customer_context

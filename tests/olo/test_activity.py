@@ -238,25 +238,18 @@ def test_a_flexible_reschedule_reads_as_it_happened(world) -> None:
     got = [(e.lane, e.text) for e in events]
     expected = [
         (Lane.GMAIL, "Gmail ingestion stored 2 new record(s)"),
-        (Lane.GMAIL, "email gmail:1a258a07f09bdf40 from customer cid_dc03e8: recognised a request"
-                     " about appointment 3e5c533c and recorded it (ledger v17)"),
         (Lane.LEDGER, "appointment 3e5c533c v17: customer asked to change (no new date named);"
                       " a request, not confirmed (from email)"),
-        (Lane.AGENT, "turn started on its own for appointment 3e5c533c, message gmail:1a258a07f09bdf40"),
-        (Lane.AGENT, "read customer cid_dc03e8's context: 1 commitment(s) from the ledger (authoritative)"),
-        (Lane.HINDSIGHT, "recall for customer cid_dc03e8: 13 memories (1 supporting, 7 no longer true,"
-                         " 5 uncertain); supporting narrative only, checked against the ledger"),
-        (Lane.CALENDAR, "agent searched availability 2026-12-14 to 2026-12-20 (America/New_York):"
-                        " earliest open slot Mon Dec 14 09:00-10:00"),
-        (Lane.CALENDAR, "slot chosen for appointment 3e5c533c: Mon Dec 14 09:00 (the earliest free slot)"),
-        (Lane.EXECUTOR, "proposed: move appointment 3e5c533c to Mon Dec 14 09:00-10:00 + confirmation"
-                        " reply req_432e4cfa, sent after the move; waiting for operator approval"
-                        " [req_dcd8d31e]"),
-        (Lane.EXECUTOR, "proposed: email reply in the customer's thread, sent only after"
-                        " req_dcd8d31e [req_432e4cfa]"),
-        (Lane.CALENDAR, "availability re-checked before proposing: free [req_dcd8d31e]"),
-        (Lane.AGENT, "turn finished for appointment 3e5c533c, message gmail:1a258a07f09bdf40: proposed"
-                     " (in the operator's queue); requests req_dcd8d31e; tools olo_customer_context,"
+        (Lane.AGENT, "turn started on its own for request:3e5c533c-c997-4b73-a899-3b573f1692dc:gma"),
+        (Lane.AGENT, "used olo_customer_context"),
+        (Lane.AGENT, "used olo_reschedule_slot"),
+        (Lane.EXECUTOR, "proposed: move appointment 3e5c533c to Mon Dec 14 09:00-10:00; waiting for"
+                        " operator approval [req_dcd8d31e]"),
+        (Lane.EXECUTOR, "proposed: email reply for appointment 3e5c533c; waiting for operator"
+                        " approval [req_432e4cfa]"),
+        (Lane.AGENT, "used olo_propose_reschedule"),
+        (Lane.AGENT, "turn finished for request:3e5c533c-c997-4b73-a899-3b573f1692dc:gma: proposed"
+                     " (in the operator's queue); tools olo_customer_context,"
                      " olo_reschedule_slot, olo_propose_reschedule; tokens 39307"),
         (Lane.OPERATOR, "dev-operator approved the Calendar move (approval 375757888888) [req_dcd8d31e]"),
         (Lane.OPERATOR, "dev-operator approved the email reply (approval 375757888888) [req_432e4cfa]"),
@@ -273,33 +266,12 @@ def test_a_flexible_reschedule_reads_as_it_happened(world) -> None:
         (Lane.EXECUTOR, "email reply dispatched to Google (gmail_send, attempt 2) [req_432e4cfa]"),
         (Lane.GMAIL, "email sent: Gmail accepted the send: message 1a258c615691a968 in thread"
                      " 1a258a07f09bdf40 [req_432e4cfa]"),
-        (Lane.GMAIL, "email gmail:1a258c615691a968 is Olo's own reply to customer cid_dc03e8: Calendar"
-                     " stays authoritative, nothing recorded"),
     ]
     assert got == expected
     assert [e.at for e in events] == sorted(e.at for e in events)
     refs = [e.ref for e in events]
-    assert refs[0].startswith("audit#") and refs[-1] == "signal:c:1a258c615691a968"
-    assert "ledger.version#2" in refs and "exec#1" in refs
-
-
-@pytest.mark.parametrize("status, expected", [
-    ("unavailable: URLError", "recall for customer cid_dc03e8 failed (unavailable: URLError);"
-                              " the agent had the ledger only"),
-    ("not_configured", "not consulted for customer cid_dc03e8 (not_configured)"),
-])
-def test_hindsight_is_named_only_as_the_context_record_shows(world, status, expected) -> None:
-    world.tool_result(1, "olo_customer_context", context(status))
-    hindsight = [e.text for e in Feed(world.paths, since=None).poll() if e.lane is Lane.HINDSIGHT]
-    assert hindsight == [expected]
-
-
-def test_no_context_call_means_no_hindsight_line(world) -> None:
-    world.trigger_event(1, "started", "pid 1; max_turns 6; turn_seconds 300")
-    world.tool_result(2, "olo_customer_context", {"identity": {"status": "disputed"}})
-    events = Feed(world.paths, since=None).poll()
-    assert [e.lane for e in events] == [Lane.AGENT, Lane.AGENT]
-    assert events[1].text == "customer lookup: identity disputed; no customer data returned"
+    assert refs[0].startswith("audit#") and refs[-1] == "exec#15"
+    assert "ledger.version#2" in refs and "exec#2" in refs
 
 
 def test_nothing_personal_or_secret_reaches_a_line(world) -> None:

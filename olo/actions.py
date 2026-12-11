@@ -1,24 +1,12 @@
-"""olo/actions.py — the business agent's side of the operator-approved actions (M4): propose and look.
+"""olo/actions.py — the business agent's side of the operator-approved actions (M4): look.
 
-Run as the business agent's OS user: by the agent's ``olo_propose_reply`` and
-``olo_propose_calendar_move`` tools and by ``hermes olo actions``.  Every request goes to the business's
-executor (``olo.executor``) over its business socket; the socket's path is
-recorded in ``<olo home>/executor.json`` by ``hermes olo actions connect``.
-Nothing here holds a credential, decides or writes a draft.
+Run as the business agent's OS user, by ``hermes olo actions``.  Every request goes to the
+business's executor (``olo.executor``) over its business socket; the socket's path is recorded
+in ``<olo home>/executor.json`` by ``hermes olo actions connect``.  Nothing here holds a
+credential, decides or writes anything.
 
-* ``propose``: a reply to a pending customer reschedule, or confirming one the
-  ledger shows carried out, naming only the commitment and the text.  The executor reads the recipient, customer,
-  thread and ledger fingerprint from the ledger itself; a newer proposal for
-  the same commitment supersedes one not yet approved.
-* ``propose_move``: moving the commitment's Calendar event to the slot its
-  customer asked for, naming only the commitment and, when the customer's
-  email gives no time with the date, the start time they asked for.  The
-  executor reads the event, where it is and the requested slot from the ledger.  Offered only
-  where the executor makes moves (``executor_operations``).
-* ``propose_reschedule``: that move and the reply confirming it, for one approval; the
-  executor sends the reply only once the move is made and the ledger shows it.  Offered
-  only where the executor makes moves and sends confirmations.
 * ``pending``, ``status``: what the executor holds, for this business.
+* ``executor_operations``: the operations the connected executor makes.
 
 Approval, rejection and execution are not available here: the executor
 accepts them only on its operator socket, from an operator's OS identity,
@@ -36,7 +24,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from olo.draft_action import business_id
+from olo.verified_reply import business_id
 from olo.executor.client import ExecutorUnavailable, request
 from olo.executor.protocol import OPERATION
 
@@ -48,9 +36,6 @@ __all__ = [
     "executor_socket",
     "open_ledger",
     "pending",
-    "propose",
-    "propose_move",
-    "propose_reschedule",
     "status",
 ]
 
@@ -150,63 +135,6 @@ def connect_executor(
     tmp.chmod(0o600)
     tmp.replace(path)
     return reply["requests"]
-
-
-def propose(
-    conn: sqlite3.Connection, commitment_id: str, *, subject: str, body: str
-) -> dict[str, Any]:
-    """Submit a draft reply to *commitment_id*'s pending customer reschedule for approval."""
-    return _call(
-        conn,
-        {
-            "op": "propose",
-            "commitment_id": commitment_id,
-            "subject": subject,
-            "body": body,
-        },
-    )
-
-
-def propose_move(
-    conn: sqlite3.Connection, commitment_id: str, *, start_time: str = ""
-) -> dict[str, Any]:
-    """Submit a move of *commitment_id*'s Calendar event to its customer's pending request."""
-    return _call(
-        conn,
-        {
-            "op": "propose_move",
-            "commitment_id": commitment_id,
-            "start_time": start_time,
-        },
-    )
-
-
-def reschedule_slot(conn: sqlite3.Connection, commitment_id: str) -> dict[str, Any]:
-    """The slot Olo would move *commitment_id*'s event to, for a customer who asked for a
-    period rather than a date, and why: read-only."""
-    return _call(conn, {"op": "reschedule_slot", "commitment_id": commitment_id})
-
-
-def propose_reschedule(
-    conn: sqlite3.Connection,
-    commitment_id: str,
-    *,
-    start_time: str = "",
-    subject: str,
-    body: str,
-) -> dict[str, Any]:
-    """Submit a move of *commitment_id*'s event to its customer's pending request, and the
-    reply confirming it, for one approval."""
-    return _call(
-        conn,
-        {
-            "op": "propose_reschedule",
-            "commitment_id": commitment_id,
-            "start_time": start_time,
-            "subject": subject,
-            "body": body,
-        },
-    )
 
 
 def pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:

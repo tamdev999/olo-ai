@@ -2,8 +2,7 @@
 
 The installed Olo profile's whole config is ``plugins: {enabled: [olo]}``, so
 its agent gets Hermes's default CLI tool surface.  Two of those tools recall
-commitment claims without passing through ``olo_customer_context`` and its
-ledger labels:
+commitment claims without passing through the ledger and its labels:
 
 * ``memory`` — a note saved in one session is injected into the system
   prompt of every later session (MEMORY.md), unlabelled;
@@ -123,7 +122,7 @@ def test_the_installed_profile_offers_recall_tools_that_the_olo_guard_now_refuse
     under this config, which is why setup also writes the profile restriction."""
     _profile(home)
     toolsets, names = _surface()
-    assert {"memory", "session_search", "olo", "terminal", "file", "code_execution"} <= toolsets
+    assert {"memory", "session_search", "terminal", "file", "code_execution"} <= toolsets
     assert "memory" in names
     assert turn.ledger_truth(home / "olo" / "olo.db")["ORD-3"]["status"] == "cancelled"
     with FakeLLMServer([REMEMBER, Text(STALE)], api_key="sk-offline") as a:
@@ -158,12 +157,11 @@ def _earlier_unrestricted_session(home: Path) -> None:
     db.close()
 
 
-def test_the_olo_profile_restriction_closes_both_paths_and_keeps_the_ledger_tool(home) -> None:
+def test_the_olo_profile_restriction_closes_both_paths(home) -> None:
     _profile(home, OLO_PROFILE_CONFIG)          # a process started with the restriction
     _earlier_unrestricted_session(home)
     toolsets, names = _surface()
     assert "memory" not in names and "session_search" not in toolsets
-    assert "olo" in toolsets
     # Not enforced by these settings (the documented trust boundary):
     assert {"terminal", "file", "code_execution"} <= toolsets
     with FakeLLMServer([SEARCH, Text("ok")], api_key="sk-offline") as c:

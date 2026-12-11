@@ -1,4 +1,4 @@
-"""The executor's wire protocol: ten closed request shapes, validated before anything else runs.
+"""The executor's wire protocol: closed request shapes, validated before anything else runs.
 
 One request per connection: a single JSON object of at most ``MAX_FRAME`` bytes,
 newline-terminated.  Each operation has an exact key set; unknown keys, wrong
@@ -7,15 +7,13 @@ refused.  Nothing in a request names a file, a command, code, a Gmail API
 method or a scope: the only effects an executor can have are the three operations
 below, on the content the operator approved.
 
-A proposal names only the commitment and the text (``propose``), or the commitment
-and, for a move, the start time the customer asked for when neither the ledger nor their
-email states one with the date (``propose_move``), or both a move and the reply confirming
-it, approved together (``propose_reschedule``).  Everything else in the
-action (business, customer, recipient, the ledger fingerprint and the
-``reply``: which customer message the draft answers, in which Gmail thread,
-with which ``In-Reply-To``/``References``, or an explicit new conversation)
-is read by the executor from the ledger itself and validated here (``draft``, ``move``)
-before it is recorded and hashed; an execution carries no ledger state at all.
+The requests are the operator's decisions (approve, reject, execute, reconcile, close)
+and the reads (status, pending); no request proposes an action.  An action's fields
+(business, customer, recipient, the ledger fingerprint and, for a reply, ``reply``: which
+customer message it answers, in which Gmail thread, with which ``In-Reply-To``/``References``,
+or an explicit new conversation) are read by the executor from the ledger itself and validated
+here (``draft``, ``move``, ``send_reply``) before they are recorded and hashed; an execution
+carries no ledger state at all.
 
 Stdlib only: the executor runs from a root-owned copy of the ``olo`` package
 with ``python -I``.
@@ -30,31 +28,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
-#: The only action this executor performs: a Gmail draft (never sent) replying to a
-#: customer's pending reschedule request.
+#: A Gmail draft (never sent) replying to a customer.
 OPERATION = "gmail.draft_reply"
-#: The second: move a Calendar event the business organises to the slot its customer asked for
-#: (ACTION_BOUNDARY §10).  Never sends mail.
+#: Move a Calendar event the business organises (ACTION_BOUNDARY §10).  Never sends mail.
 MOVE_OPERATION = "calendar.move_event"
 #: The schema of a move action.
 MOVE_SCHEMA_VERSION = 1
-#: The third: send the reply confirming a move, once the ledger shows the move made
-#: (ACTION_BOUNDARY §11).  Only ever approved together with its move.
+#: Send a reply to a customer once it is approved.
 SEND_OPERATION = "gmail.send_reply"
 SEND_SCHEMA_VERSION = 1
-#: Everything an approved reschedule (a move with its confirming reply) does, as the business
-#: agent is told it and as a reply promising more is refused (ACTION_BOUNDARY §11.1).
-RESCHEDULE_EFFECTS = (
-    "Approving it does exactly two things: Olo moves the event in the business's Calendar, and"
-    " Google notifies no one of it (sendUpdates=none); then Olo sends the customer this one"
-    " reply. Nothing else is sent or done: no invitation, calendar update, reminder, call, text"
-    " or other message, so the reply must promise none."
-)
 #: 2: the action carries ``reply`` (M4 batch 6).  Requests recorded with 1 stay readable.
 SCHEMA_VERSION = 2
 MAX_FRAME = 64 * 1024
-#: Most characters of the business agent's basis and rationale shown with a proposal.
-MAX_NOTE = 8000
 
 _BUSINESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CONTACT = re.compile(r"cid_[0-9a-f]{20,32}")
@@ -67,9 +52,6 @@ _OPERATOR = re.compile(r"[a-z0-9_.-]{1,64}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 _THREAD = re.compile(r"[0-9a-f]{0,32}")
 _GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")  # a Gmail message or thread id
-_GMAIL_DOC = re.compile(r"gmail:[0-9a-f]{1,32}")  # the ledger's id of a Gmail message
-#: The most appointments one clarification names.
-MAX_ASKED = 6
 #: A Gmail message or thread id: lowercase hex.
 GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
 #: An RFC 5322 msg-id as Olo accepts one: angle brackets around printable ASCII with one "@",
@@ -88,9 +70,6 @@ CALENDAR_ID = re.compile(r"[A-Za-z0-9._%+@-]{1,255}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
 #: An IANA time zone name, or none.
 _TIME_ZONE = re.compile(r"(?:[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2})?")
-#: A start time the customer named: 24-hour HH:MM, or none.
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_START_TIME = re.compile(r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?")
 
 
 def is_gmail_thread_id(value: str) -> bool:
@@ -190,16 +169,6 @@ class Draft:
         ).hexdigest()
 
 
-@dataclass(frozen=True)
-class Propose:
-    """A draft reply the business agent asks for; the executor fills in the rest from the ledger."""
-
-    business_id: str
-    commitment_id: str
-    subject: str
-    body: str
-
-
 def instant(value: Any) -> datetime | None:
     """An RFC 3339 date-time with an offset, as an aware datetime; else None."""
     if not isinstance(value, str) or "T" not in value:
@@ -225,7 +194,7 @@ class Slot:
 @dataclass(frozen=True)
 class Move:
     """What the operator approves for a move: which event, from where to where, and the ledger
-    state it was proposed on.  Everything is read from the ledger (``olo.calendar_action``)."""
+    state it was proposed on.  Everything is read from the ledger."""
 
     business_id: str
     contact_id: str
@@ -236,16 +205,12 @@ class Move:
     time_zone: str
     source: Slot
     to: Slot
-    #: The request sending the reply that confirms this move, approved with it ("" for none).
-    confirmation: str = ""
-    #: For a slot Olo chose within the period a customer asked for: the slot with the
-    #: business's buffers around it, which must still be free when the move is made.
+    #: The slot with the business's buffers around it, which must still be free, and allowed
+    #: by the business's scheduling rules, when the move is made (None: the slot alone).
     clear: Optional[Slot] = None
 
     def action(self, request_id: str) -> dict[str, Any]:
-        linked = {"confirmation": self.confirmation} if self.confirmation else {}
-        if self.clear is not None:
-            linked["clear"] = self.clear.as_dict()
+        linked = {"clear": self.clear.as_dict()} if self.clear is not None else {}
         return linked | {
             "schema": MOVE_SCHEMA_VERSION,
             "operation": MOVE_OPERATION,
@@ -268,50 +233,9 @@ class Move:
 
 
 @dataclass(frozen=True)
-class Send:
-    """The reply confirming a move, sent once the ledger shows the move made: a draft reply's
-    fields, the move request it follows (``after``), the customer request it answers (its
-    source document and the date it asked for) and the slot the ledger must then hold."""
-
-    draft: Draft
-    after: str
-    answers: str
-    asked: str
-    slot: Slot
-    #: "agent" when the business agent chose the slot among those Olo listed free
-    #: (``FindSlots``): the send then needs the ledger to show this request carried out at
-    #: this slot, not the date or period a grammar read from the request (context-first).
-    chosen: str = ""
-
-    @property
-    def business_id(self) -> str:
-        return self.draft.business_id
-
-    @property
-    def basis(self) -> str:
-        return self.draft.basis
-
-    def action(self, request_id: str) -> dict[str, Any]:
-        return self.draft.action(request_id) | {
-            "schema": SEND_SCHEMA_VERSION,
-            "operation": SEND_OPERATION,
-            "after": self.after,
-            "answers": self.answers,
-            "asked": self.asked,
-            "slot": self.slot.as_dict(),
-        } | ({"chosen": self.chosen} if self.chosen else {})
-
-    def action_hash(self, request_id: str) -> str:
-        return hashlib.sha256(
-            canonical_json(self.action(request_id)).encode("utf-8")
-        ).hexdigest()
-
-
-@dataclass(frozen=True)
 class SendReply:
-    """A reply Olo sends once it is approved, moving nothing (context-first: a clarification,
-    or an answer): a draft reply's fields and the customer email it answers.  Unlike ``Send``
-    it follows no move, so one approval of these bytes is the whole decision."""
+    """A reply Olo sends once it is approved: a draft reply's fields and the customer email it
+    answers.  One approval of these bytes is the whole decision."""
 
     draft: Draft
     answers: str
@@ -335,145 +259,6 @@ class SendReply:
         return hashlib.sha256(
             canonical_json(self.action(request_id)).encode("utf-8")
         ).hexdigest()
-
-
-@dataclass(frozen=True)
-class Clarify:
-    """A reply Olo sends once it is approved, asking which appointment the customer means: the
-    answer to an email the ledger recorded on none of the customer's appointments
-    (``email``, its ledger id), naming some of them (``appointments``).  Its ``basis``
-    fingerprints those appointments and the email's standing; it has no commitment."""
-
-    business_id: str
-    contact_id: str
-    email: str
-    appointments: tuple[str, ...]
-    basis: str
-    recipient: str
-    subject: str
-    body: str
-    reply: Reply
-
-    def action(self, request_id: str) -> dict[str, Any]:
-        return {
-            "schema": SEND_SCHEMA_VERSION,
-            "operation": SEND_OPERATION,
-            "request_id": request_id,
-            "business_id": self.business_id,
-            "contact_id": self.contact_id,
-            "email": self.email,
-            "appointments": list(self.appointments),
-            "basis": self.basis,
-            "recipient": self.recipient,
-            "subject": self.subject,
-            "body": self.body,
-            "thread_id": self.reply.thread_id,
-            "reply": self.reply.as_dict(),
-            "answers": self.email,
-        }
-
-    def action_hash(self, request_id: str) -> str:
-        return hashlib.sha256(
-            canonical_json(self.action(request_id)).encode("utf-8")
-        ).hexdigest()
-
-
-def pair_hash(move_hash: str, send_hash: str) -> str:
-    """What one approval of a reschedule binds: the move's action hash and its reply's."""
-    return hashlib.sha256(f"{move_hash}:{send_hash}".encode("ascii")).hexdigest()
-
-
-@dataclass(frozen=True)
-class ProposeReschedule:
-    """A move and the reply confirming it, for one approval: the move's start time as for
-    ``propose_move``, the reply's subject and body as for ``propose``."""
-
-    business_id: str
-    commitment_id: str
-    start_time: str
-    subject: str
-    body: str
-
-
-@dataclass(frozen=True)
-class RescheduleSlot:
-    """The business agent asks which slot Olo would move an appointment to, for a customer who
-    asked for a period ("next week") rather than a date: read-only, nothing is proposed."""
-
-    business_id: str
-    commitment_id: str
-
-
-@dataclass(frozen=True)
-class FindSlots:
-    """The business agent asks which slots, from *first_day* to *last_day* in the business's
-    time zone, the appointment could move to: free in Calendar now and allowed by the
-    business's scheduling rules, its current slot excluded.  Read-only (context-first)."""
-
-    business_id: str
-    commitment_id: str
-    first_day: str
-    last_day: str
-
-
-@dataclass(frozen=True)
-class BusinessRules:
-    """The business agent reads the scheduling rules the executor enforces.  Read-only."""
-
-    business_id: str
-
-
-@dataclass(frozen=True)
-class ProposeRescheduleTo:
-    """A move to the slot the business agent chose among those ``FindSlots`` listed, and the
-    reply confirming it, for one approval.  *note* is the agent's basis and rationale and the
-    critic's verdict, shown to the operator; it is not part of what is approved."""
-
-    business_id: str
-    commitment_id: str
-    start: str
-    subject: str
-    body: str
-    note: str
-
-
-@dataclass(frozen=True)
-class ProposeReplyNoted:
-    """A reply the context-first agent proposes (a clarification, or an answer that moves
-    nothing), filled in from the ledger as ``Propose`` is and recorded as a ``SendReply``: Olo
-    sends it once approved.  *note* is the agent's basis and rationale and the critic's
-    verdict, shown to the operator; it is not part of what is approved."""
-
-    business_id: str
-    commitment_id: str
-    subject: str
-    body: str
-    note: str
-
-
-@dataclass(frozen=True)
-class ProposeClarifyNoted:
-    """The context-first agent's question to a customer whose email the ledger recorded on
-    none of their appointments (*source_doc_id*): which of *appointments* they mean.  Recorded
-    as a ``Clarify`` the executor builds from the ledger; *note* as for ``ProposeReplyNoted``."""
-
-    business_id: str
-    contact_id: str
-    source_doc_id: str
-    appointments: tuple[str, ...]
-    subject: str
-    body: str
-    note: str
-
-
-@dataclass(frozen=True)
-class ProposeMove:
-    """A Calendar move the business agent asks for: the commitment, and the start time the
-    customer asked for when neither the ledger nor their email states one ("" otherwise)."""
-
-    business_id: str
-    commitment_id: str
-    start_time: str
 
 
 @dataclass(frozen=True)
@@ -554,16 +339,7 @@ class Pending:
 
 
 Request = (
-    Propose
-    | ProposeMove
-    | ProposeReschedule
-    | RescheduleSlot
-    | FindSlots
-    | BusinessRules
-    | ProposeRescheduleTo
-    | ProposeReplyNoted
-    | ProposeClarifyNoted
-    | Approve
+    Approve
     | Reject
     | Execute
     | Reconcile
@@ -597,15 +373,6 @@ def _body(value: Any) -> str:
     if _BODY_CONTROL.search(body):
         raise ProtocolError("body: control characters")
     return body
-
-
-def _propose(d: dict) -> Propose:
-    return Propose(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-    )
 
 
 def reply(d: Any) -> Reply:
@@ -672,9 +439,8 @@ def _slot(value: Any, what: str) -> Slot:
     )
 
 
-def move(d: dict, *, confirmation: str = "") -> Move:
-    """A move's fields (built by the executor from the ledger), validated; *confirmation* is
-    the request sending the reply approved with it."""
+def move(d: dict) -> Move:
+    """A move's fields (built by the executor from the ledger), validated."""
     source, to = _slot(d["from"], "from"), _slot(d["to"], "to")
     if (instant(source.start), instant(source.end)) == (
         instant(to.start),
@@ -697,124 +463,12 @@ def move(d: dict, *, confirmation: str = "") -> Move:
         time_zone=_text(d["time_zone"], "time_zone", _TIME_ZONE, max_len=64),
         source=source,
         to=to,
-        confirmation=_text(confirmation, "confirmation", _REQUEST)
-        if confirmation
-        else "",
-    )
-
-
-def send(d: dict, *, after: str) -> Send:
-    """The confirming reply's fields (built by the executor from the ledger), validated."""
-    chosen = d.get("chosen", "")
-    if chosen not in ("", "agent"):
-        raise ProtocolError("chosen must be '' or 'agent'")
-    return Send(
-        draft=draft(d),
-        after=_text(after, "after", _REQUEST),
-        answers=_text(d["answers"], "answers", max_len=200),
-        asked=_text(d["asked"], "asked", _DATE),
-        slot=_slot(d["slot"], "slot"),
-        chosen=chosen,
     )
 
 
 def send_reply(d: dict) -> SendReply:
-    """A standalone reply's fields (built by the executor from the ledger), validated."""
+    """A reply's fields (built by the executor from the ledger), validated."""
     return SendReply(draft=draft(d), answers=_text(d["answers"], "answers", max_len=200))
-
-
-def clarify(d: dict) -> Clarify:
-    """A clarification's fields (built by the executor from the ledger), validated."""
-    answer = reply(d["reply"])
-    if answer.mode != "thread":
-        raise ProtocolError("a clarification is sent only in the customer's own thread")
-    return Clarify(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
-        email=_text(d["email"], "email", _GMAIL_DOC),
-        appointments=_appointment_ids(d["appointments"]),
-        basis=_text(d["basis"], "basis", _HEX64),
-        recipient=_text(d["recipient"], "recipient", _EMAIL, max_len=254),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-        reply=answer,
-    )
-
-
-def _instant_text(value: Any, what: str) -> str:
-    text = _text(value, what, max_len=40)
-    if instant(text) is None:
-        raise ProtocolError(f"{what} must be an instant with its offset")
-    return text
-
-
-def _find_slots(d: dict) -> FindSlots:
-    return FindSlots(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        first_day=_text(d["first_day"], "first_day", _DATE),
-        last_day=_text(d["last_day"], "last_day", _DATE),
-    )
-
-
-def _propose_reply_noted(d: dict) -> ProposeReplyNoted:
-    return ProposeReplyNoted(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-        note=_text(d["note"], "note", max_len=MAX_NOTE),
-    )
-
-
-def _appointment_ids(value: Any) -> tuple[str, ...]:
-    if not isinstance(value, list) or not 2 <= len(value) <= MAX_ASKED:
-        raise ProtocolError(f"appointments: a list of 2 to {MAX_ASKED} commitment ids")
-    ids = tuple(_text(v, "appointments", _COMMITMENT) for v in value)
-    if len(set(ids)) != len(ids):
-        raise ProtocolError("appointments: each one once")
-    return ids
-
-
-def _propose_clarify_noted(d: dict) -> ProposeClarifyNoted:
-    return ProposeClarifyNoted(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        contact_id=_text(d["contact_id"], "contact_id", _CONTACT),
-        source_doc_id=_text(d["source_doc_id"], "source_doc_id", _GMAIL_DOC),
-        appointments=_appointment_ids(d["appointments"]),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-        note=_text(d["note"], "note", max_len=MAX_NOTE),
-    )
-
-
-def _propose_reschedule_to(d: dict) -> ProposeRescheduleTo:
-    return ProposeRescheduleTo(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        start=_instant_text(d["start"], "start"),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-        note=_text(d["note"], "note", max_len=MAX_NOTE),
-    )
-
-
-def _propose_reschedule(d: dict) -> ProposeReschedule:
-    return ProposeReschedule(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        start_time=_text(d["start_time"], "start_time", _START_TIME, max_len=5),
-        subject=_subject(d["subject"]),
-        body=_body(d["body"]),
-    )
-
-
-def _propose_move(d: dict) -> ProposeMove:
-    return ProposeMove(
-        business_id=_text(d["business_id"], "business_id", _BUSINESS),
-        commitment_id=_text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        start_time=_text(d["start_time"], "start_time", _START_TIME, max_len=5),
-    )
 
 
 def _approve(d: dict) -> Approve:
@@ -892,46 +546,6 @@ def _status(d: dict) -> Status:
 
 #: op -> (exact keys besides "op", parser)
 _SHAPES = {
-    "propose": (
-        frozenset({"business_id", "commitment_id", "subject", "body"}),
-        _propose,
-    ),
-    "propose_move": (
-        frozenset({"business_id", "commitment_id", "start_time"}),
-        _propose_move,
-    ),
-    "reschedule_slot": (
-        frozenset({"business_id", "commitment_id"}),
-        lambda d: RescheduleSlot(
-            _text(d["business_id"], "business_id", _BUSINESS),
-            _text(d["commitment_id"], "commitment_id", _COMMITMENT),
-        ),
-    ),
-    "propose_reschedule": (
-        frozenset({"business_id", "commitment_id", "start_time", "subject", "body"}),
-        _propose_reschedule,
-    ),
-    "find_slots": (
-        frozenset({"business_id", "commitment_id", "first_day", "last_day"}),
-        _find_slots,
-    ),
-    "business_rules": (
-        frozenset({"business_id"}),
-        lambda d: BusinessRules(_text(d["business_id"], "business_id", _BUSINESS)),
-    ),
-    "propose_reschedule_to": (
-        frozenset({"business_id", "commitment_id", "start", "subject", "body", "note"}),
-        _propose_reschedule_to,
-    ),
-    "propose_reply_noted": (
-        frozenset({"business_id", "commitment_id", "subject", "body", "note"}),
-        _propose_reply_noted,
-    ),
-    "propose_clarify_noted": (
-        frozenset({"business_id", "contact_id", "source_doc_id", "appointments", "subject",
-                   "body", "note"}),
-        _propose_clarify_noted,
-    ),
     "approve": (
         frozenset(
             {"business_id", "request_id", "action_hash", "operator", "passphrase"}

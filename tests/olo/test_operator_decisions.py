@@ -145,7 +145,7 @@ def test_a_revised_draft_or_a_new_address_needs_its_own_approval(
 
     revised = agent_proposes(rig, body=BODY + "\nP.S. Revised after you looked.")
     second = revised["request_id"]
-    assert revised["replaces"] == [first]
+    assert revised["superseded"] == [first]
     rc, out = rig.operator("approve", first, "--operator", OPERATOR, answer=PASSPHRASE)
     assert rc == 1 and "SUPERSEDED" in out and f"superseded by {second}" in out
     assert "Passphrase" not in out
@@ -155,7 +155,7 @@ def test_a_revised_draft_or_a_new_address_needs_its_own_approval(
     # The agent cannot choose a recipient: the executor takes it from the ledger.
     chosen = biz.agent_call(
         {
-            "op": "propose",
+            "op": "fixture_propose",
             "commitment_id": biz.ord2(),
             "subject": "Re",
             "body": "x",
@@ -174,7 +174,7 @@ def test_a_revised_draft_or_a_new_address_needs_its_own_approval(
     forced = _approve_raw(biz, second, _hash(biz, second))
     assert forced["code"] == "stale" and "verified address changed" in forced["error"]
     third = biz.agent_call(
-        {"op": "propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": BODY}
+        {"op": "fixture_propose", "commitment_id": biz.ord2(), "subject": SUBJECT, "body": BODY}
     )
     assert third["code"] == "ledger_refused", third
     assert "not from the customer's one verified address" in third["error"]

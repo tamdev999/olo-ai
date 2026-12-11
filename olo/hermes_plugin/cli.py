@@ -132,8 +132,7 @@ def _print_health(conn) -> None:
     b = backlog(conn)
     print("  Backlog:")
     print(f"    identity={_json.dumps(b['identity'], sort_keys=True)}")
-    print(f"    commitment={_json.dumps(b['commitment'], sort_keys=True)}"
-          f" retrying={b['commitment_retrying']}")
+    print(f"    commitment={_json.dumps(b['commitment'], sort_keys=True)}")
     print(f"    projection_outbox={_json.dumps(b['projection_outbox'], sort_keys=True)}"
           f" in_flight={b['operations_in_flight']} ledger_unprojected={b['ledger_unprojected']}")
     if b["mailbox_states"]:
@@ -193,8 +192,6 @@ def _cursor_phase_str(cursor: str) -> str:
 #: setup flag -> (runner flag, kind).  The runner accepts the same names.
 _S5_FLAGS: tuple[tuple[str, str], ...] = (
     ("business_id", "--business-id"), ("bank_id", "--bank-id"),
-    ("deepseek_key_file", "--deepseek-key-file"), ("deepseek_base_url", "--deepseek-base-url"),
-    ("extract_max_calls", "--extract-max-calls"), ("extract_max_tokens", "--extract-max-tokens"),
     ("projection_max_docs", "--projection-max-docs"),
     ("projection_max_prose_docs", "--projection-max-prose-docs"),
     ("projection_budget_usd", "--projection-budget-usd"),
@@ -225,13 +222,11 @@ def _s5_argv(args: argparse.Namespace, conn) -> list[str]:
         return []
     request = ActivationRequest(
         business_id=args.business_id, enable_commitments=enable_c, enable_projection=enable_p,
-        bank_id=args.bank_id, deepseek_key_file=args.deepseek_key_file,
-        extract_max_calls=args.extract_max_calls, extract_max_tokens=args.extract_max_tokens,
+        bank_id=args.bank_id,
         projection_max_docs=args.projection_max_docs,
         projection_max_prose_docs=args.projection_max_prose_docs,
         projection_budget_usd=args.projection_budget_usd,
         own_emails=tuple(args.own_email or ()), hindsight_registry=args.hindsight_registry,
-        deepseek_base_url=args.deepseek_base_url,
     )
     try:
         activate(request, conn, format_utc(utc_now()))
@@ -331,8 +326,8 @@ def _cmd_setup(args: argparse.Namespace) -> None:
     db = db_path()
     conn = connect(db)
     migrate(conn)
-    # Everything olo_customer_context reads exists before the first ingest run:
-    # contacts and identity conflicts, the ledger, the operator tables.
+    # The tables readers expect exist before the first ingest run: contacts and
+    # identity conflicts, the ledger, the operator tables.
     from olo.adapters.contacts import migrate_contacts
     from olo.operator import migrate as migrate_ledger_and_operator
     migrate_contacts(conn)
@@ -1012,8 +1007,7 @@ def _cmd_replay_invitations(args: argparse.Namespace) -> None:
     print(json.dumps({"source": source, "dry_run": args.dry_run, "run_id": report.run_id,
                       "candidates": report.candidates, "ingested": report.ingested,
                       "skipped": report.skipped, "inserted": report.inserted,
-                      "duplicates": report.duplicates, "linked": report.linked,
-                      "requeued": report.requeued}, indent=2))
+                      "duplicates": report.duplicates}, indent=2))
 
 
 def _cmd_purge_content(args: argparse.Namespace) -> None:
@@ -1125,15 +1119,11 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     s5 = setup_p.add_argument_group(
         "S5 stages (off by default; validated now and written into the shim)")
     s5.add_argument("--enable-commitments", action="store_true",
-                    help="Extract commitments into the ledger (DeepSeek)")
+                    help="Record Calendar provider records in the ledger")
     s5.add_argument("--enable-projection", action="store_true",
                     help="Project signals and ledger state into the business's Hindsight bank")
     s5.add_argument("--business-id")
     s5.add_argument("--bank-id")
-    s5.add_argument("--deepseek-key-file", help="Owner-only key file (the key is never copied)")
-    s5.add_argument("--deepseek-base-url")
-    s5.add_argument("--extract-max-calls", type=int)
-    s5.add_argument("--extract-max-tokens", type=int)
     s5.add_argument("--projection-max-docs", type=int)
     s5.add_argument("--projection-max-prose-docs", type=int)
     s5.add_argument("--projection-budget-usd", type=float)

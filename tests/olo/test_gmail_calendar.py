@@ -29,7 +29,6 @@ from olo.store import connect
 from tests.olo import gmail_fixtures as gf
 from tests.olo.fake_google import FakeGoogleServer
 from tests.olo.test_calendar_commitments import ALICE, OWNER, cancelled, event
-from tests.olo.test_s5_pipeline import Model, answer
 
 pytestmark = pytest.mark.not_integration
 
@@ -41,7 +40,7 @@ C4_UID = "c4meeting@google.com"
 class Biz:
     """One business: the fake Google account (mail and calendar) and its olo.db."""
 
-    def __init__(self, fake: FakeGoogleServer, tmp_path: Path, routes: dict | None = None) -> None:
+    def __init__(self, fake: FakeGoogleServer, tmp_path: Path) -> None:
         from olo.google.http import GoogleClient
         self.client = GoogleClient(fake.make_credentials("biz", gmail_readonly=True))
         self.client._access_token = fake.tokens.access_token
@@ -49,12 +48,11 @@ class Biz:
         self.gmail = GmailAdapter({"account": "biz"}, client=self.client)
         self.gcal = GcalAdapter({"account": "biz", "lookback_days": "30"}, client=self.client)
         self.db = tmp_path / "olo.db"
-        self.model = Model(dict(routes or {}))
         self.sync(self.gmail)                      # bootstrap: the history cursor
 
     def sync(self, adapter, **kw):
         r = run_source(adapter, db_path=self.db,
-                       commitment=CommitmentStageConfig(model_fn=self.model), **kw)
+                       commitment=CommitmentStageConfig(), **kw)
         assert r.status == "succeeded", r.error
         return r
 
@@ -134,40 +132,10 @@ def test_googles_attachment_backed_invitation_names_its_uid(tmp_path) -> None:
         assert cal["body"] == {"attachmentId": "att-cal", "size": len(ics)}   # no data added
 
 
-def test_the_uid_links_the_email_to_its_meeting_not_another_one_that_day(tmp_path) -> None:
-    """C4 and L1: the same customer, the same day.  Only the UID decides."""
-    text = "Alice updated the invitation: Site visit on 2027-01-15 is cancelled."
-    routes = {text: answer("cancel", "Site visit on 2027-01-15 is cancelled",
-                           event_type="meeting", prior="2027-01-15")}
-    with FakeGoogleServer(email=OWNER) as fake:
-        b = Biz(fake, tmp_path, routes)
-        accepted = dict(organiser_self=False, guests=((ALICE, "accepted"),),
-                        my_response="accepted")
-        b.calendar(event("c4", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
-                         iCalUID=C4_UID, **accepted),
-                   event("l1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
-                         iCalUID=UID, **accepted))
-        c4, l1 = (alias_target(connect(b.db), f"ical:{u}") for u in (C4_UID, UID))
-        assert c4 and l1 and c4 != l1
-        b.invite("m1", text, gf.google_ics(UID, method="CANCEL"))
-        [(outcome, cid, reason)] = b.rows(
-            "SELECT commitment_outcome, commitment_id, commitment_reason FROM signal_resolution"
-            " WHERE signal_id='c:m1'")
-        # Pre-M4 A1: the customer's request in an invitation email for a
-        # calendar event is recorded by that event's revisions, never twice;
-        # the UID still decides which meeting it belongs to.
-        assert (outcome, cid) == ("calendar_authoritative", l1)
-        assert "invitation email for a calendar event" in reason
-        assert b.rows("SELECT COUNT(*) FROM commitment_versions WHERE commitment_id=?",
-                      (c4,)) == [(1,)]                      # C4 untouched
-
-
 def test_an_invitation_alone_is_no_commitment_and_acceptance_and_cancellation_hit_it(tmp_path) -> None:
     text = "Alice has invited you to Site visit on 2027-01-15."
-    routes = {text: answer("request_change", "Site visit on 2027-01-15",
-                           event_type="meeting", proposed="2027-01-15")}
     with FakeGoogleServer(email=OWNER) as fake:
-        b = Biz(fake, tmp_path, routes)
+        b = Biz(fake, tmp_path)
         b.invite("m1", text, gf.google_ics(UID))
         assert b.prepared("m1").ical_uids == (UID,)
         assert b.rows("SELECT COUNT(*) FROM commitments") == [(0,)]

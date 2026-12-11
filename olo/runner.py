@@ -454,8 +454,8 @@ def run_source(
          contact creation for a single genuine counterparty.
 
     After ingestion (S5 part 2), both opt-in and under the same lease:
-      5. Commitment stage (``commitment``) — prepare → extract → ledger, with
-         the outcome persisted in signal_resolution (olo.commitments).
+      5. Commitment stage (``commitment``) — Calendar provider records into the
+         ledger, with the outcome persisted in signal_resolution (olo.commitments).
       6. Projection stage (``projection``) — verified signals and ledger
          state to Hindsight through the hindsight_projection outbox
          (olo.projection).
@@ -515,7 +515,6 @@ def run_source(
             ds["commitment"] = run_commitment_stage(
                 conn, source, commitment, clock,
                 renew=lambda: renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl),
-                _fault=_fault,
             )
         if projection is not None:
             from olo.projection import run_projection_stage
@@ -536,8 +535,7 @@ def run_source(
                 identity=(id_resolved, id_unresolved, id_failed),
                 commitment_enabled=commitment is not None, commitment=ds["commitment"],
                 projection_enabled=projection is not None, projection=ds["projection"],
-                stage_errors=ds["errors"], coverage=coverage,
-                max_attempts=getattr(commitment, "max_attempts", 5))
+                stage_errors=ds["errors"], coverage=coverage)
         except Exception as exc:
             print(f"olo: could not record pipeline health: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
@@ -617,18 +615,8 @@ def run_source(
             if _fault:
                 _fault("after_ingest")   # ingest committed; tracking rows not yet
 
-            # 3.5b Extract entity contacts from ingested signals (legacy enrichment).
-            # Best-effort: failure does not abort ingestion.
-            if batch.signals:
-                try:
-                    from olo.adapters.entity_extractor import upsert_entities
-                    upsert_entities(batch.signals, source, conn, clock=clock)
-                except Exception:
-                    pass  # entity extraction is enrichment, not critical path
-
             # 3.5c S2/S3: Signal resolution tracking — idempotent, never raises.
             # Stage 1 (ensure rows) and Stage 2 (identity+contact creation) run per batch.
-            # Stage 3 (commitment extraction) is deferred to S4.
             if batch.signals:
                 try:
                     from olo.signals import format_utc
@@ -777,16 +765,11 @@ def main(argv: list[str] | None = None) -> int:
     s5.add_argument("--enable-projection", action="store_true")
     s5.add_argument("--business-id")
     s5.add_argument("--bank-id")
-    s5.add_argument("--deepseek-key-file")
-    s5.add_argument("--extract-max-calls", type=int)
-    s5.add_argument("--extract-max-tokens", type=int)
     s5.add_argument("--projection-max-docs", type=int)
     s5.add_argument("--projection-max-prose-docs", type=int)
     s5.add_argument("--projection-budget-usd", type=float)
     s5.add_argument("--own-email", action="append", default=[])
     s5.add_argument("--hindsight-registry")
-    s5.add_argument("--deepseek-base-url",
-                    help="DeepSeek API base URL (https://api.deepseek.com/v1, or a loopback test server)")
     args = parser.parse_args(argv)
 
     # Parse options
@@ -810,15 +793,11 @@ def main(argv: list[str] | None = None) -> int:
         enable_commitments=args.enable_commitments,
         enable_projection=args.enable_projection,
         bank_id=args.bank_id,
-        deepseek_key_file=args.deepseek_key_file,
-        extract_max_calls=args.extract_max_calls,
-        extract_max_tokens=args.extract_max_tokens,
         projection_max_docs=args.projection_max_docs,
         projection_max_prose_docs=args.projection_max_prose_docs,
         projection_budget_usd=args.projection_budget_usd,
         own_emails=tuple(args.own_email),
         hindsight_registry=args.hindsight_registry,
-        deepseek_base_url=args.deepseek_base_url,
     )
     stages = None
     if request.enabled:

@@ -9,8 +9,10 @@ NULL.  The ledger now refuses a confirmed state from anywhere but the event itse
 commitment that is a calendar event, and ``restore_calendar_slot`` re-applies the event's
 latest revision, read live, to a commitment such a version already overrode, keeping history.
 
-The appointment and its move come through the real Calendar stage, the emails through the real
-Gmail commitment stage, into one olo.db; only the model's answers are scripted.
+The appointment and its move come through the real Calendar stage into olo.db.  No commitment is
+read from an email any more: the customer's request and the confirmation read back from Sent
+mail are the events the retired email extraction recorded (no key), applied to the appointment's
+commitment by authority, as an operator's link applies them (``ledger.apply_to_commitment``).
 """
 
 from __future__ import annotations
@@ -21,21 +23,14 @@ from datetime import UTC, datetime
 import pytest
 
 from olo import ledger
-from olo.adapters.gmail_full import build_email_content_signal
 from olo.calendar_commitments import SLOT_RESTORED, restore_calendar_slot
+from olo.ledger import LedgerEvent, OutcomeKind, get_all_versions, get_current_state
 from olo.store import connect
 from tests.olo.test_calendar_commitments import ALICE, calendar, event
-from tests.olo.test_live_reschedule_extraction import request
-from tests.olo.test_s5_pipeline import SOURCE, Pipeline, _raw, answer
 
 pytestmark = pytest.mark.not_integration
 
 APPOINTMENT = "joeapt"
-ASK = "Could we move my appointment from Monday, December 21 to Wednesday, December 23 at 10:00 AM?"
-CONFIRMS = ("Your appointment has been moved from Monday, December 21 to Wednesday, December 23"
-            " at 10:00 AM (Eastern Time).")
-REPLY = (f"Hi,\n\nThanks for the note — that's no problem. {CONFIRMS}\n\nEverything else"
-         " stays the same.\n\nBest regards,")
 AT_10_ON_23 = "2026-12-23T10:00:00-05:00"
 MOVED = "2026-12-07T08:07:31.944Z"
 
@@ -47,54 +42,66 @@ def appointment(day: str, updated: str) -> dict:
                  end={"dateTime": f"{day}T11:00:00-05:00", "timeZone": "America/New_York"})
 
 
-def message(msg_id: str, body: str, *, sent: bool, at: datetime, thread: str) -> object:
-    raw = _raw(msg_id, sent=sent, body=body, day=7, to=f"Sam <{ALICE}>",
-               subject=("Re: " if sent else "") + "Moving my appointment on December 21",
-               thread=thread)
-    raw["internalDate"] = str(int(at.timestamp() * 1000))
-    return build_email_content_signal(SOURCE, raw, "1")
+def email_event(contact: str, msg_id: str, *, at: datetime, **kw) -> LedgerEvent:
+    """The ledger event the email extraction recorded from message *msg_id* (thread ask1)."""
+    return LedgerEvent(event_type="meeting", contact_id=contact, business_key="",
+                       source_doc_id=f"gmail:{msg_id}",
+                       source_kind="email.content", occurred_at=at.isoformat(),
+                       thread_id="ask1", notes=f"sig:c:{msg_id}", **kw)
 
 
 class Business:
     """The appointment, the customer's request, and the business's move in Calendar."""
 
-    def __init__(self, cal, tmp_path) -> None:
+    def __init__(self, cal) -> None:
         self.cal = cal
         cal.put(appointment("2026-12-21", "2026-12-06T20:24:40.530Z"))
         cal.run()
         self.cid = cal.commitment(APPOINTMENT)
-        self.mail = Pipeline(tmp_path, routes={})
-        assert self.mail.db == cal.db
-        self.mail.model.routes["Hi, something has come up"] = request(
-            ASK.rstrip("?"), proposed="2026-12-23", prior="2026-12-21")
-        self.mail.run(message("ask1", f"Hi, something has come up on Monday. {ASK}\n\nThanks!",
-                              sent=False, at=datetime(2026, 12, 7, 3, 15, 53, tzinfo=UTC),
-                              thread="ask1"), projection=False)
+        [(self.contact,)] = cal.query("SELECT contact_id FROM commitments WHERE id=?", (self.cid,))
+        self.apply(email_event(self.contact, "ask1", at=datetime(2026, 12, 7, 3, 15, 53, tzinfo=UTC),
+                               actor_role="customer", action="request_change",
+                               proposed_date="2026-12-23", prior_confirmed_date="2026-12-21"))
         cal.put(appointment("2026-12-23", MOVED))          # the approved move
         cal.run()
 
-    def confirmation_sent(self) -> dict:
+    def apply(self, event: LedgerEvent) -> ledger.ApplyResult:
+        conn = connect(self.cal.db)
+        try:
+            result = ledger.apply_to_commitment(conn, event, self.cid,
+                                                recorded_at=event.occurred_at)
+            conn.commit()
+            return result
+        finally:
+            conn.close()
+
+    def confirmation_sent(self) -> ledger.ApplyResult:
         """Olo's own confirming reply, read back from the business's Sent mail."""
-        self.mail.model.routes["Thanks for the note"] = answer(
-            "confirm_change", CONFIRMS.rstrip("."), event_type="meeting",
-            confirmed="2025-12-23", prior="2025-12-21", confidence=0.95)
-        self.mail.run(message("sent1", REPLY, sent=True,
-                              at=datetime(2026, 12, 7, 8, 19, 52, tzinfo=UTC), thread="ask1"),
-                      projection=False)
-        return self.mail.resolution()["c:sent1"]
+        return self.apply(email_event(
+            self.contact, "sent1", at=datetime(2026, 12, 7, 8, 19, 52, tzinfo=UTC),
+            actor_role="business", action="confirm_change", confirmed_date="2026-12-23",
+            prior_confirmed_date="2026-12-21"))
 
     def state(self) -> dict:
-        return self.mail.state(self.cid)
+        conn = connect(self.cal.db)
+        try:
+            return get_current_state(conn, self.cid)
+        finally:
+            conn.close()
 
     def versions(self) -> list[tuple]:
-        return [(v["action"], v["confirmed_date"], v["confirmed_start"], v["source_kind"])
-                for v in self.mail.versions(self.cid)]
+        conn = connect(self.cal.db)
+        try:
+            return [(v["action"], v["confirmed_date"], v["confirmed_start"], v["source_kind"])
+                    for v in get_all_versions(conn, self.cid)]
+        finally:
+            conn.close()
 
 
 @pytest.fixture()
 def biz(tmp_path):
     with calendar(tmp_path) as cal:
-        yield Business(cal, tmp_path)
+        yield Business(cal)
 
 
 CALENDAR_23 = ("confirm_change", "2026-12-23", AT_10_ON_23, "calendar.event.changed")
@@ -103,9 +110,8 @@ CALENDAR_23 = ("confirm_change", "2026-12-23", AT_10_ON_23, "calendar.event.chan
 def test_olos_own_confirmation_email_never_replaces_the_calendar_slot(biz) -> None:
     assert biz.versions()[-1] == CALENDAR_23
     row = biz.confirmation_sent()
-    assert (row["commitment_status"], row["commitment_outcome"]) == (
-        "resolved", "calendar_authoritative")
-    assert row["commitment_id"] == biz.cid and row["commitment_version"] is None
+    assert row.outcome == OutcomeKind.CALENDAR_AUTHORITATIVE
+    assert row.commitment_id == biz.cid and row.version is None
     assert biz.versions()[-1] == CALENDAR_23                       # no v9
     state = biz.state()
     assert (state["status"], state["scheduled_date"], state["scheduled_start"]) == (
@@ -118,14 +124,14 @@ def corrupted(biz, monkeypatch):
     """The live v8 -> v9 failure, as the ledger wrote it before it refused such versions."""
     with monkeypatch.context() as before:
         before.setattr(ledger, "_calendar_held", lambda *a: None)
-        assert biz.confirmation_sent()["commitment_outcome"] == "applied"
+        assert biz.confirmation_sent().outcome == OutcomeKind.UPDATED
     assert biz.versions()[-1] == ("confirm_change", "2026-12-23", None, "email.content")
     assert biz.state()["scheduled_start"] is None
     return biz
 
 
 def restore(biz, live: dict, now: str = "2026-12-07T09:00:00Z") -> dict:
-    conn = connect(biz.mail.db)
+    conn = connect(biz.cal.db)
     try:
         return restore_calendar_slot(conn, biz.cid, live, now, actor="olo_hs")
     finally:
@@ -133,7 +139,7 @@ def restore(biz, live: dict, now: str = "2026-12-07T09:00:00Z") -> dict:
 
 
 def audit(biz) -> list[dict]:
-    conn = connect(biz.mail.db)
+    conn = connect(biz.cal.db)
     try:
         return [json.loads(r[0]) for r in conn.execute(
             "SELECT detail FROM audit_events WHERE action=? AND subject_id=?",

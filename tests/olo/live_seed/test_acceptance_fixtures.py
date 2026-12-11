@@ -120,9 +120,12 @@ class TestSeeding:
         # Gmail refuses a threadId on messages.import (live, 2026-11-28).
         with FakeGoogleServer(email=ACCOUNT) as google:
             s = _session(FakeWriteApi(google, ACCOUNT))
-            af.seed_phase(s, "B1", 1)
-            af.seed_phase(s, "B1", 2)
-            assert s.item("request")["thread"] == s.item("commit")["thread"]
+            af.seed_phase(s, "G1", 1)
+            s.received("answer", af.Mail(frm=f"Customer <{CUSTOMER}>", to=ACCOUNT,
+                                         subject="Re: " + af.tagged("G1", s.run_id, "order question"),
+                                         text="Thanks.", in_reply_to=s.item("reply")["msgid"]),
+                       thread_of="q")
+            assert s.item("answer")["thread"] == s.item("q")["thread"]
             assert len({m.thread_id for m in google.gmail.messages.values()}) == 1
 
     def test_a_received_reply_that_is_not_threaded_is_refused(self) -> None:
@@ -253,7 +256,7 @@ def _results(evidence: Path, run_id: str = "") -> dict:
 def test_seeded_gmail_scenarios_pass_through_olo(acceptance, sid) -> None:
     pf, s, evidence = acceptance
     _seed_all_phases(pf, s, sid)
-    run.check(pf, {sid}, "A")
+    run.check(pf, {sid})
     outcome = _results(evidence)[sid]
     assert outcome["status"] == "passed", outcome
     assert outcome["details"]["evidence"] == "api" and outcome["details"]["by"] == "seeder"
@@ -263,7 +266,7 @@ def test_seeded_gmail_scenarios_pass_through_olo(acceptance, sid) -> None:
 def test_simulated_scenarios_never_pass_as_real(acceptance, sid) -> None:
     pf, s, evidence = acceptance
     _seed_all_phases(pf, s, sid)
-    code = run.check(pf, {sid}, "A")
+    code = run.check(pf, {sid})
     outcome = _results(evidence)[sid]
     assert outcome["status"] == "passed_simulated", outcome
     assert code == 4                                     # accepted within scope, not accepted
@@ -273,10 +276,10 @@ def test_second_identity_scenarios_are_never_passed_on_seeded_data(acceptance) -
     pf, _, evidence = acceptance
     for sid in ("C4", "L1", "L3", "G2"):
         run.record_action(pf, sid, "seeder cannot produce this", by="seeder")
-    run.check(pf, {"C4", "L1", "L3", "G2"}, "A")
+    run.check(pf, {"C4", "L1", "L3", "G2"})
     assert {o["status"] for o in _results(evidence).values()} == {"needs_identity"}
     run.record_action(pf, "C4", "a genuine second account invited the business", by="real-identity")
-    run.check(pf, {"C4"}, "A")
+    run.check(pf, {"C4"})
     assert _results(evidence)["C4"]["status"] == "failed"   # evaluated now: no such data exists
 
 
@@ -302,12 +305,12 @@ def test_a_check_sees_only_its_own_run(acceptance) -> None:
     _seed_run(pf, s, "C3")
     diag = _other_run(s.api, evidence)
     _seed_run(pf, diag, "C3")
-    assert run.check(pf, {"C3"}, "A", run=s.run_id) in (0, 4)
+    assert run.check(pf, {"C3"}, run=s.run_id) in (0, 4)
     assert _results(evidence, s.run_id)["C3"]["details"]["outcomes"] == ["applied", "no_change"]
-    assert run.check(pf, {"C3"}, "A", run=diag.run_id) in (0, 4)
+    assert run.check(pf, {"C3"}, run=diag.run_id) in (0, 4)
     assert _results(evidence, diag.run_id)["C3"]["details"]["outcomes"] == ["applied", "no_change"]
     run.record_action(pf, "C3", "unscoped look", by="seeder")
-    run.check(pf, {"C3"}, "A")                       # unscoped: both runs' revisions
+    run.check(pf, {"C3"})                       # unscoped: both runs' revisions
     assert _results(evidence)["C3"]["details"]["outcomes"].count("applied") == 2
 
 
@@ -316,21 +319,21 @@ def test_a_verdict_is_not_rewritten_by_later_activity(acceptance) -> None:
     failed because later scenarios had added signals (live, 2026-11-27)."""
     pf, s, evidence = acceptance
     _seed_run(pf, s, "G8")
-    window = run.rerun(pf, mode="A", key_file=None, run=s.run_id)
-    run.check(pf, {"D1", "G8"}, "A", run=s.run_id)
+    window = run.rerun(pf, run=s.run_id)
+    run.check(pf, {"D1", "G8"}, run=s.run_id)
     first = _results(evidence, s.run_id)
     assert first["D1"]["status"] == "passed", first["D1"]
     assert first["D1"]["details"]["window"] == [window["max_signal_id_before"],
                                                 window["max_signal_id_after"]]
     for sid in ("G9", "C8"):                          # much later, unrelated ingestion
         _seed_run(pf, s, sid)
-    run.check(pf, None, "A", run=s.run_id)
+    run.check(pf, None, run=s.run_id)
     later = _results(evidence, s.run_id)
     for sid in ("D1", "G8"):
         assert later[sid]["status"] == first[sid]["status"]
         assert later[sid]["checked_at"] == first[sid]["checked_at"]      # the recorded verdict
     # Re-evaluated on request, D1 still judges only its own window.
-    run.check(pf, {"D1"}, "A", run=s.run_id, recheck=frozenset({"D1"}))
+    run.check(pf, {"D1"}, run=s.run_id, recheck=frozenset({"D1"}))
     assert _results(evidence, s.run_id)["D1"]["status"] == "passed"
     log = [json.loads(line) for line in (evidence / "verdicts.jsonl").read_text().splitlines()]
     assert [v["status"] for v in log if v["id"] == "D1"] == ["passed", "passed"]
@@ -339,17 +342,17 @@ def test_a_verdict_is_not_rewritten_by_later_activity(acceptance) -> None:
 def test_a_new_action_is_judged_afresh(acceptance) -> None:
     pf, s, evidence = acceptance
     run.record_action(pf, "C3", "nothing seeded yet", by="seeder", run=s.run_id)
-    run.check(pf, {"C3"}, "A", run=s.run_id)
+    run.check(pf, {"C3"}, run=s.run_id)
     assert _results(evidence, s.run_id)["C3"]["status"] == "failed"
     _seed_run(pf, s, "C3")                            # records a new action
-    run.check(pf, {"C3"}, "A", run=s.run_id)
+    run.check(pf, {"C3"}, run=s.run_id)
     assert _results(evidence, s.run_id)["C3"]["status"] == "passed"
 
 
 def test_d1_counts_duplicates_inside_its_window_only(acceptance) -> None:
     pf, s, evidence = acceptance
     _seed_run(pf, s, "G8")
-    run.rerun(pf, mode="A", key_file=None, run=s.run_id)
+    run.rerun(pf, run=s.run_id)
     conn = run._conn(pf)
     # A second copy of a message stored before the window, ingested inside it.
     row = conn.execute("SELECT source, kind, subject, payload, occurred_at FROM signals"
@@ -364,7 +367,7 @@ def test_d1_counts_duplicates_inside_its_window_only(acceptance) -> None:
     facts = json.loads((evidence / "facts.json").read_text())
     facts["runs"][s.run_id]["rerun"]["max_signal_id_after"] = lo + 1
     (evidence / "facts.json").write_text(json.dumps(facts))
-    run.check(pf, {"D1"}, "A", run=s.run_id)
+    run.check(pf, {"D1"}, run=s.run_id)
     d1 = _results(evidence, s.run_id)["D1"]
     assert row is not None and d1["status"] == "failed" and d1["details"]["duplicate_messages"] == 1
 
@@ -399,9 +402,9 @@ def test_a_run_scoped_check_never_overwrites_another_runs_report(acceptance) -> 
     pf, s, evidence = acceptance
     _seed_run(pf, s, "C3")
     run.record_action(pf, "C3", "unscoped", by="seeder")
-    run.check(pf, {"C3"}, "A")
+    run.check(pf, {"C3"})
     unscoped = (evidence / "results.json").read_bytes()
-    run.check(pf, {"C3"}, "A", run=s.run_id)
+    run.check(pf, {"C3"}, run=s.run_id)
     assert (evidence / "results.json").read_bytes() == unscoped
     assert (evidence / f"results_{s.run_id}.json").exists() and (evidence / f"results_{s.run_id}.md").exists()
     with pytest.raises(SystemExit):

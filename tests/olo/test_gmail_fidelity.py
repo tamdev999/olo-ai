@@ -8,8 +8,8 @@ Meaning: realistic Gmail API payloads (tests/olo/gmail_fixtures.py) render
 to the text a person reads — plain alternative preferred, charsets honoured,
 HTML stripped of head/style/script, attachments and attached messages left
 out — and authored text excludes Gmail / Outlook quoted history without
-truncating a legitimate line that begins with "From:".  The extractor and
-the Hindsight projection consume the same authored text.
+truncating a legitimate line that begins with "From:".  The Hindsight
+projection consumes that authored text.
 """
 from __future__ import annotations
 
@@ -139,8 +139,8 @@ class TestGmailTranscodedCharset:
         assert "OLO-ATTACHMENT-TEXT" not in p.full_text and "Ancien" not in p.full_text
 
     def test_every_text_path_agrees(self) -> None:
-        """Ingestion's text (olo.content.email_text) and the authored text the
-        extractor and Hindsight read decode the same way."""
+        """Ingestion's text (olo.content.email_text) and the authored text
+        Hindsight reads decode the same way."""
         from olo.content import email_text
         raw = _msg(_raw_part(self.LIVE, "iso-8859-1"))
         _, p = _prepare(raw)
@@ -229,14 +229,11 @@ class TestEvidence:
         assert "> Old date" in p.full_text and "Old date" not in p.authored_text
         assert p.authored_sha256 == hashlib.sha256(p.authored_text.encode()).hexdigest()
 
-    def test_extraction_and_projection_use_the_same_authored_text(self, tmp_path) -> None:
-        from tests.olo.test_s5_pipeline import Pipeline, answer
+    def test_projection_uses_the_authored_text(self, tmp_path) -> None:
+        from tests.olo.test_s5_pipeline import Pipeline
         reply = ("Could we move ORD-1 from 2024-04-10 to 2024-04-15?\n\n"
                  "On Mon, 1 Apr 2024, Owner wrote:\n> Your ORD-1 is confirmed for 2024-04-10.")
-        routes = {"Could we move ORD-1": answer("request_change",
-                                               "Could we move ORD-1 from 2024-04-10 to 2024-04-15",
-                                               key="ORD-1", proposed="2024-04-15", prior="2024-04-10")}
-        p = Pipeline(tmp_path, routes=routes)
+        p = Pipeline(tmp_path)
         raw = gf.raw_message("m2", gf.with_headers(gf.alternative(reply, "<p>x</p>"),
                                                    gf.message_headers(frm=ALICE, to=OWNER,
                                                                       subject="Re: ORD-1", msg_id="m2")),
@@ -340,29 +337,16 @@ class TestMailboxState:
         ], "t")
         assert state_of(conn, "gmail_biz", "m1") == "active"
 
-    def test_deleted_confirmation_keeps_the_ledger_and_is_marked_downstream(self, tmp_path) -> None:
-        from olo.current_state import customer_state, label_memories
-        from tests.olo.test_s5_pipeline import COMMIT_BODY, Pipeline, content
+    def test_deleted_confirmation_keeps_the_ledger(self, tmp_path) -> None:
+        from tests.olo.test_s5_pipeline import COMMIT_BODY, Pipeline, content, event
         p = Pipeline(tmp_path)
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
+        p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
         [cid] = p.commitments()
         p.run(NormalizedSignal(source="gmail_biz", external_id="h9:m1:deleted", kind="email.deleted",
                                occurred_at=datetime(2024, 3, 5, tzinfo=UTC), subject=None,
                                payload={"message_id": "m1", "thread_id": "t1", "history_id": "9"}))
         assert p.state(cid)["scheduled_date"] == "2024-04-10"     # not cancelled
-        conn = connect(p.db)
-        contact = conn.execute("SELECT contact_id FROM commitments").fetchone()[0]
-        [s] = customer_state(conn, contact)
-        from olo.current_state import signal_links, signal_messages
-        from olo.message_state import message_states
-        [m], _ = label_memories([{"type": "world", "text": "ORD-1 confirmed for 2024-04-10",
-                                  "document_id": "sig:c:m1", "tags": [f"ent:{contact}"]}],
-                                [s], f"ent:{contact}", links=signal_links(conn),
-                                messages=signal_messages(conn), mailbox=message_states(conn))
-        conn.close()
-        assert s.history[0]["evidence_state"] == "deleted" and s.current_date == "2024-04-10"
-        assert m.source_state == "deleted" and "not a retraction" in m.notes[-1]
-        assert m.label == "consistent"
 
     def test_metadata_copy_stops_waiting_when_the_message_was_deleted(self, tmp_path) -> None:
         from tests.olo.test_s5_pipeline import Pipeline, metadata

@@ -5,7 +5,7 @@ customer moved an appointment the business had accepted, Google reset the
 business's response to ``needsAction``.  Olo then kept reporting the old
 slot as the scheduled, confirmed appointment.  These tests drive the real
 path (fake Google Calendar API → run_source → identity → the deterministic
-calendar stage → ledger → customer brief and projection) with the probe's
+calendar stage → ledger → projection) with the probe's
 own sanitized revisions, then with offline variations of the same signal
 (time-only and same-slot changes, repeated moves, decline, cancellation),
 which test Olo's handling only: Google was observed resetting acceptance for
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import pytest
 
-from olo.agent_context import customer_brief
 from olo.calendar_commitments import decide, event_key
 from olo.ledger import (
     STATUS_CANCELLED,
@@ -42,17 +41,6 @@ def _versions(cal, cid: str) -> list[tuple]:
                  v["proposed_date"], v["proposed_start"]) for v in get_all_versions(conn, cid)]
     finally:
         conn.close()
-
-
-def _brief_entry(cal, cid: str) -> dict:
-    conn = connect(cal.db)
-    try:
-        [(contact,)] = conn.execute("SELECT contact_id FROM commitments WHERE id=?", (cid,)).fetchall()
-        brief = customer_brief(conn, contact)
-    finally:
-        conn.close()
-    [entry] = [c for c in brief["current"] if c["commitment_id"] == cid]
-    return entry
 
 
 def _probe_cid(cal) -> str:
@@ -95,13 +83,6 @@ class TestGenuineProbeSequence:
                 ("business", "commit", True, "2026-12-10", None, None),
                 ("customer", "request_change", False, None, "2026-12-11", "2026-12-11T16:00:00+00:00")]
 
-            entry = _brief_entry(cal, cid)
-            assert (entry["status"], entry["date"], entry["start"]) == (STATUS_RESCHEDULE_PENDING, None, None)
-            assert entry["previous_slot"]["date"] == "2026-12-10"
-            assert entry["previous_slot"]["in_force"] is False
-            assert entry["pending_request"] == {
-                "action": "request_change", "date": "2026-12-11", "start": "2026-12-11T16:00:00+00:00",
-                "by": "customer", "via": "calendar", "confirmed": False}
 
             cal.put(probe.REACCEPTED)                  # the business accepts the revision
             cal.run()
@@ -110,7 +91,6 @@ class TestGenuineProbeSequence:
                 STATUS_SCHEDULED, "2026-12-11", "2026-12-11T16:00:00+00:00")
             assert st["pending_action"] is None and st["withdrawn_date"] is None
             assert _versions(cal, cid)[-1] == ("business", "confirm_change", True, "2026-12-11", None, None)
-            assert "previous_slot" not in _brief_entry(cal, cid)
             assert [o for _, o in cal.outcomes()] == ["no_commitment", "applied", "applied", "applied"]
 
     def test_the_projected_current_version_says_it_is_not_in_force(self, tmp_path) -> None:
@@ -160,8 +140,6 @@ class TestOfflineVariations:
             assert st["status"] == STATUS_REACCEPTANCE_PENDING
             assert st["scheduled_date"] is None
             assert st["revision_date"] == st["withdrawn_date"] == "2026-12-10"
-            entry = _brief_entry(cal, cid)
-            assert entry["date"] is None and entry["previous_slot"]["in_force"] is False
             cal.put(probe.revision(probe.ACCEPTED, updated="2026-11-30T09:10:00.000Z",
                                    location="Their office", sequence=1))
             cal.run()
@@ -206,7 +184,6 @@ class TestOfflineVariations:
             assert (st["status"], st["scheduled_date"], st["prior_confirmed_date"]) == (
                 STATUS_CANCELLED, None, "2026-12-10")
             assert _versions(cal, cid)[-1][:3] == ("business", "cancel", True)
-            assert _brief_entry(cal, cid)["status"] == STATUS_CANCELLED
 
     def test_the_customer_deleting_it_is_the_customers_confirmed_cancellation(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -261,7 +238,7 @@ class TestRecoveryAndReplay:
                 from olo.runner import run_source
                 with pytest.raises(RuntimeError, match="worker killed"):
                     run_source(cal.adapter, db_path=cal.db,
-                               commitment=stage.CommitmentStageConfig(model_fn=cal.model))
+                               commitment=stage.CommitmentStageConfig())
             finally:
                 stage._record = real
             assert calls["n"] == 1
@@ -314,7 +291,8 @@ def test_an_email_change_request_never_withdraws_a_confirmed_slot(tmp_path) -> N
     conn = connect(tmp_path / "olo.db")
     try:
         migrate(conn)
-        common = dict(event_type="meeting", contact_id="cid_alice", business_key="", thread_id="t1")
+        common = dict(event_type="meeting", contact_id="cid_alice", business_key="MTG-1",
+                      thread_id="t1")
         r = apply_event(conn, LedgerEvent(**common, source_doc_id="gmail:m1", source_kind="email.content",
                                           occurred_at="2026-11-20T10:00:00+00:00", actor_role="business",
                                           action="commit", confirmed_date="2027-01-15"),
@@ -330,63 +308,3 @@ def test_an_email_change_request_never_withdraws_a_confirmed_slot(tmp_path) -> N
         assert st["withdrawn_date"] is None
     finally:
         conn.close()
-
-
-# ── An updated-invitation email and its calendar revision: one pending change ─
-
-UPDATED = "Updated invitation: Site visit moved to 2027-01-16 at 15:00."
-
-
-def _inbound_update(b, msg_id: str, day: int) -> None:
-    from datetime import UTC, datetime
-
-    from olo.adapters.gmail_full import build_email_content_signal
-    from olo.commitments import CommitmentStageConfig
-    from olo.runner import run_source
-    from tests.olo import gmail_fixtures as gf
-    from tests.olo.test_calendar_commitments import OWNER
-    from tests.olo.test_calendar_email_linking import UID
-    payload = gf.with_headers(gf.invitation(UPDATED, UID, start="20270116T200000Z"),
-                              gf.message_headers(frm=f"Alice <{ALICE}>", to=f"Owner <{OWNER}>",
-                                                 subject="Updated invitation: Site visit",
-                                                 msg_id=msg_id))
-    ms = str(int(datetime(2026, 11, day, 9, tzinfo=UTC).timestamp() * 1000))
-    raw = gf.raw_message(msg_id, payload, labels=["INBOX"], thread=f"t-{msg_id}", internal_ms=ms)
-    b.gmail.queue.append(build_email_content_signal("gmail_biz", raw, "1"))
-    assert run_source(b.gmail, db_path=b.db,
-                      commitment=CommitmentStageConfig(model_fn=b.model)).status == "succeeded"
-
-
-@pytest.mark.parametrize("email_first", [False, True])
-def test_an_updated_invitation_and_its_revision_are_one_pending_request(tmp_path, email_first) -> None:
-    from tests.olo.test_calendar_email_linking import UID, Business
-    from tests.olo.test_s5_pipeline import answer
-    b = Business(tmp_path)
-    b.model.routes[UPDATED] = answer("request_change", "Site visit moved to 2027-01-16",
-                                     event_type="meeting", proposed="2027-01-16")
-    b.calendar(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", iCalUID=UID,
-                     organiser_self=False, my_response="accepted"))
-    moved = event("e1", "2027-01-16", updated="2026-11-21T10:00:00.000Z", iCalUID=UID,
-                  organiser_self=False, my_response="needsAction", sequence=1)
-    if email_first:
-        _inbound_update(b, "m-upd", 21)
-        b.calendar(moved)
-    else:
-        b.calendar(moved)
-        _inbound_update(b, "m-upd", 22)
-    cid = b.only()
-    assert [v[:2] for v in b.versions(cid)] == [("calendar", "commit"), ("calendar", "request_change")]
-    assert b.outcome("email") == ["calendar_authoritative"]
-    assert UPDATED in b.model.calls                      # the email was read, not double-applied
-    st = b.state(cid)
-    assert (st["status"], st["revision_date"]) == (STATUS_RESCHEDULE_PENDING, "2027-01-16")
-    # Re-processing the email changes nothing (idempotent).
-    conn = connect(b.db)
-    try:
-        conn.execute("UPDATE signal_resolution SET commitment_status='pending'"
-                     " WHERE signal_id LIKE 'c:%'")
-        conn.commit()
-    finally:
-        conn.close()
-    _inbound_update(b, "m-upd2", 23)
-    assert len(b.versions(cid)) == 2

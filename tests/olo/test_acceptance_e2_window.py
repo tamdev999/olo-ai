@@ -11,6 +11,9 @@ Regressions:
   Mode A's intentionally disabled model.  Version 3 judges the scheduler by
   cron's own execution ledger, ties every ingest run to a scheduled fire and
   requires a mid-window canary ingested by a scheduled run.
+* X0.0 removed message extraction, so version 4 drops version 3's model
+  criterion (an exhausted extraction budget); the scheduler, polling, canary
+  and health criteria are unchanged.
 
 The jobs are installed with ``olo.hermes_plugin.schedule.ensure_job`` (what
 ``hermes olo setup --schedule`` calls), the ingest runs are the real worker's,
@@ -27,18 +30,30 @@ from pathlib import Path
 
 import pytest
 
+from olo.adapters import FetchBatch
 from olo.adapters.gmail_full import build_email_content_signal
 from olo.runner import run_source
 from olo.signals import format_utc
 from olo.store import connect
 from tests.olo import gmail_fixtures as gf
-from tests.olo.test_calendar_email_linking import Queue
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "olo" / "m3"))
 from google_acceptance import scenarios
 
 START = datetime(2026, 11, 27, 22, 30, tzinfo=UTC)
 EVERY = {"gmail": timedelta(minutes=5), "gcal": timedelta(minutes=15), "hindsight": timedelta(minutes=5)}
+
+
+class Queue:
+    """An adapter that hands the worker whatever was queued since its last fetch."""
+
+    def __init__(self, source: str) -> None:
+        self.source, self.queue, self.n = source, [], 0
+
+    def fetch(self, cursor, *, limit):
+        batch, self.queue = self.queue, []
+        self.n += 1
+        return FetchBatch(signals=batch, has_more=False, next_cursor=f"c{self.n}")
 
 
 class Installed:
@@ -68,7 +83,7 @@ class Installed:
             (uuid.uuid4().hex, self.jobs[kind], source, "p", 1, status, local.isoformat(),
              (local + timedelta(seconds=1)).isoformat(),
              None if status == "missed" else (local + timedelta(seconds=9)).isoformat(),
-             at.isoformat(), "degraded: commitment: {'budget_exhausted': 1}" if status == "failed" else None))
+             at.isoformat(), "worker exited with status 1" if status == "failed" else None))
         conn.commit()
         conn.close()
 
@@ -174,12 +189,12 @@ def test_a_scheduled_fire_that_never_polled_its_source_fails(installed) -> None:
     assert not ok and details["jobs"]["gcal"]["fires_without_a_run"] == 1
 
 
-def test_an_exhausted_model_budget_is_not_a_disabled_model(installed) -> None:
+def test_a_failed_scheduled_fire_fails(installed) -> None:
     installed.run(timedelta(hours=2))
     installed.fire("gmail", START + timedelta(minutes=90), status="failed")
     ok, details = _check(installed, AFTER_2H)
     assert not ok and details["jobs"]["gmail"]["scheduled_failed"] == 1
-    assert "budget_exhausted" in details["jobs"]["gmail"]["errors"][0]
+    assert "worker exited with status 1" in details["jobs"]["gmail"]["errors"][0]
 
 
 def test_a_missed_slot_fails(installed) -> None:
@@ -207,9 +222,9 @@ def test_a_verdict_under_an_older_criterion_is_not_reused(installed) -> None:
     installed.run(timedelta(minutes=35))
     now = START + timedelta(minutes=36)
     action = format_utc(START)
-    for version in (1, 2):
+    for version in (1, 2, 3):
         old = scenarios.Outcome("E2", "passed", {"conditions": []}, format_utc(now), action, version=version)
         out = _check(installed, now, frozen={"E2": old})
-        assert out.fresh and out.version == 3 and out.status == "failed"
-    current = scenarios.Outcome("E2", "failed", {}, format_utc(now), action, version=3)
+        assert out.fresh and out.version == 4 and out.status == "failed"
+    current = scenarios.Outcome("E2", "failed", {}, format_utc(now), action, version=4)
     assert _check(installed, now, frozen={"E2": current}) is current        # same criterion: reused

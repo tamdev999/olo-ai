@@ -684,7 +684,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:orig",
                 source_kind="email.sent",
                 occurred_at="2026-04-02T00:00:00+00:00",
@@ -702,7 +702,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:cust_cancel",
                 source_kind="call.transcript",
                 occurred_at="2026-04-05T00:00:00+00:00",
@@ -742,7 +742,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:orig",
                 source_kind="email.sent",
                 occurred_at="2026-04-02T00:00:00+00:00",
@@ -759,7 +759,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:biz_cancel",
                 source_kind="call.transcript",
                 occurred_at="2026-04-05T00:00:00+00:00",
@@ -794,7 +794,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:orig",
                 source_kind="email.sent",
                 occurred_at="2026-04-02T00:00:00+00:00",
@@ -811,7 +811,7 @@ class TestCustomerCancelFix:
             LedgerEvent(
                 event_type="delivery",
                 contact_id=ALICE,
-                business_key="",
+                business_key="ORD-1",
                 source_doc_id="sig:cust_cancel",
                 source_kind="call.transcript",
                 occurred_at="2026-04-05T00:00:00+00:00",

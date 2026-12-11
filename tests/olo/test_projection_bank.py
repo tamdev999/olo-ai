@@ -28,7 +28,7 @@ import pytest
 from olo.m3.hindsight.client import HindsightAPIError, HindsightUnavailable
 from olo.projection import BankNotPrepared, ProjectionLimits, prepare_bank
 from tests.olo.test_projection_guard import Clock, _ops, _outbox, _signals
-from tests.olo.test_s5_pipeline import COMMIT_BODY, Hindsight, Pipeline, content
+from tests.olo.test_s5_pipeline import COMMIT_BODY, Hindsight, Pipeline, content, event
 
 pytestmark = pytest.mark.not_integration
 
@@ -38,6 +38,13 @@ PROSE = "prose"
 #: Hindsight's resolved defaults, registered explicitly (S5 live finding B).
 PROSE_WANTED = {"retain_extraction_mode": "concise", "enable_observations": True}
 OLO = {STRUCTURED: WANTED, PROSE: PROSE_WANTED}
+
+
+def _committed(p: Pipeline, clock):
+    """m1 ingested, the commitment it stood for recorded, then the run that projects both."""
+    p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), projection=False, clock=clock)
+    p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
+    return p.run(clock=clock)
 
 
 @pytest.fixture()
@@ -59,7 +66,7 @@ def _offsets(submits: list[tuple[str, int]]) -> list[tuple[int, int]]:
 class TestBankPreparation:
     def test_new_bank_is_created_and_prepared_before_first_retain(self, tmp_path, clock) -> None:
         p = Pipeline(tmp_path)
-        r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), clock=clock)
+        r = _committed(p, clock)
         assert r.projection["bank_prepared"] == "created"
         assert p.bank in p.hindsight.retained
         assert any(d.startswith("ledger:") for d in p.hindsight.docs(p.bank))
@@ -148,7 +155,7 @@ class TestBankPreparation:
         operation_id (HTTP 400): prose signals and ledger-state documents go in
         separate submissions."""
         p = Pipeline(tmp_path)
-        r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), clock=clock)
+        r = _committed(p, clock)
         assert r.projection["failed"] == 0 and r.projection["submitted"] == 2
         assert set(_outbox(p).values()) == {"confirmed"}
         strategies = [{d["strategy"] for d in p.hindsight.retained[p.bank][i:i + n]}
@@ -198,7 +205,7 @@ class TestConsolidation:
 
     def test_consolidation_is_scoped_to_prose_only(self, tmp_path, clock) -> None:
         p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1), clock=clock)
+        _committed(p, clock)
         docs = p.hindsight.docs(p.bank)
         assert "olo:prose" in docs["sig:c:m1"]["tags"]
         ledger = [d for k, d in docs.items() if k.startswith("ledger:")]

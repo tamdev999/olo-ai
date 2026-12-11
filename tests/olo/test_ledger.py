@@ -7,12 +7,10 @@ all required variants:
   D1 — customer proposal never erases confirmed date
   D2 — confirm_change/request with no match → UNRESOLVED, not a fork
   Actor roles and actions
-  Thread-based linking
   Out-of-order arrivals
-  Missing prior date → UNRESOLVED (not a fork)
   Duplicate deliveries same date → UNRESOLVED
   Identity/business isolation (forged identity rejected at boundary)
-  Authorised resolution (DenyAll default; explicit authorization required)
+  Operator-token creation is DenyAll
   Deterministic replay
 
 All tests use injected events over in-memory SQLite — no LLM, no Hindsight.
@@ -26,7 +24,6 @@ import pytest
 from olo.ledger import (
     ACTIONS,
     ACTOR_ROLES,
-    AuthorizationError,
     LedgerEvent,
     OutcomeKind,
     apply_event,
@@ -35,7 +32,6 @@ from olo.ledger import (
     get_pending_proposal,
     migrate,
     replay_events,
-    resolve_unresolved_match,
 )
 
 # Isolate from global asyncio conftest (pure SQLite tests, no network/async)
@@ -64,7 +60,8 @@ def _ev(**kw) -> LedgerEvent:
     defaults: dict = dict(
         event_type="delivery",
         contact_id=ALICE,
-        business_key="",
+        # An event names its commitment by key (olo.ledger matches on business_key only).
+        business_key="ORD-APR",
         source_doc_id="sig:default",
         source_kind="email.sent",
         occurred_at="2026-04-02T00:00:00+00:00",
@@ -354,32 +351,6 @@ class TestD2NoForkOnMissingEvidence:
     with no matching commitment must return UNRESOLVED, not create a second
     commitment."""
 
-    def test_confirm_change_with_no_prior_date_unresolved(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Call transcript confirms Apr 8 but carries no prior date.
-        There IS one delivery commitment (Apr 4) but date evidence is missing.
-        D2: must stay UNRESOLVED, not fork a second commitment."""
-        apply_event(
-            db, _ev(source_doc_id="sig:orig", confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        result = apply_event(
-            db,
-            _ev(source_doc_id="sig:call_no_prior",
-                source_kind="call.transcript",
-                action="confirm_change",
-                confirmed_date="2026-04-08",
-                prior_confirmed_date=None),  # no prior date extracted
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert result.outcome == OutcomeKind.UNRESOLVED
-        assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 1
-
     def test_confirm_change_no_match_zero_commitments_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
@@ -582,101 +553,6 @@ class TestActorRolesAndActions:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Thread-based linking
-# ═══════════════════════════════════════════════════════════════════════════════
-
-class TestThreadLinking:
-    """Thread ID provides a strong linking anchor without business_key."""
-
-    def test_thread_links_email_to_transcript(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Email and transcript in the same thread link to one commitment."""
-        THREAD = "thread:order_april_2026"
-        r1 = apply_event(
-            db,
-            _ev(source_doc_id="sig:email",
-                action="commit", confirmed_date="2026-04-04",
-                thread_id=THREAD),
-            recorded_at=TS,
-        )
-        db.commit()
-        r2 = apply_event(
-            db,
-            _ev(source_doc_id="sig:transcript",
-                source_kind="call.transcript",
-                action="confirm_change",
-                confirmed_date="2026-04-08",
-                prior_confirmed_date="2026-04-04",
-                thread_id=THREAD),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r1.commitment_id == r2.commitment_id
-        assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 1
-
-    def test_different_threads_no_cross_link(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Two events with different threads do not link to each other."""
-        apply_event(
-            db, _ev(source_doc_id="sig:t1", action="commit",
-                    confirmed_date="2026-04-04", thread_id="thread:a"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Another event with a different thread and matching date:
-        # thread doesn't match → falls through to date matching → 1 date match → UPDATE
-        r2 = apply_event(
-            db, _ev(source_doc_id="sig:t2", action="confirm_change",
-                    confirmed_date="2026-04-08",
-                    prior_confirmed_date="2026-04-04",
-                    thread_id="thread:b"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Date match found (Apr 4 in history), so it links via date
-        assert r2.outcome == OutcomeKind.UPDATED
-
-    def test_thread_resolves_ambiguity_between_two_commitments(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """When two commitments have the same date but different threads,
-        thread anchors the update to the right one."""
-        # Two deliveries same date, different threads
-        apply_event(
-            db, _ev(source_doc_id="sig:order_a", business_key="ORD-A",
-                    confirmed_date="2026-04-04", thread_id="thread:a"),
-            recorded_at=TS,
-        )
-        r_b = apply_event(
-            db, _ev(source_doc_id="sig:order_b", business_key="ORD-B",
-                    confirmed_date="2026-04-04", thread_id="thread:b"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        # Transcript for thread:b (same date as both, but only matches ORD-B by thread)
-        r_trans = apply_event(
-            db,
-            _ev(source_doc_id="sig:trans_b",
-                source_kind="call.transcript",
-                action="confirm_change",
-                confirmed_date="2026-04-08",
-                prior_confirmed_date="2026-04-04",
-                thread_id="thread:b"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert r_trans.outcome == OutcomeKind.UPDATED
-        assert r_trans.commitment_id == r_b.commitment_id
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # Out-of-order arrival
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -739,7 +615,7 @@ class TestOutOfOrderArrival:
         self, db: sqlite3.Connection
     ) -> None:
         """When confirm_change arrives before the original commit, D2 fires.
-        Once the commit lands, resolution is DenyAll — state stays at Apr 04."""
+        Once the commit lands, the transcript stays unapplied — state stays at Apr 04."""
         # Transcript arrives first (out of order) with no prior commitment → D2
         r_trans = apply_event(
             db,
@@ -765,45 +641,10 @@ class TestOutOfOrderArrival:
         db.commit()
         assert r_email.outcome == OutcomeKind.CREATED
 
-        # Resolution attempt raises AuthorizationError (DenyAll)
-        from olo.adapters.contacts import OperatorToken as OT
-        with pytest.raises(AuthorizationError):
-            resolve_unresolved_match(
-                db, "sig:trans", r_email.commitment_id,
-                operator=OT(actor="test-operator"),
-            )
-        db.commit()
-
         # Delivery commitment shows only the email's confirmed date
         state = get_current_state(db, r_email.commitment_id)
         assert state["confirmed_date"] == "2026-04-04"  # transcript not applied
         assert state["version"] == 1
-
-    def test_missing_prior_date_unresolved_not_fork(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Call transcript arrives with no prior date and there is one commitment.
-        D2: must be UNRESOLVED (not create a second commitment)."""
-        apply_event(
-            db, _ev(source_doc_id="sig:orig", confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        db.commit()
-
-        result = apply_event(
-            db,
-            _ev(source_doc_id="sig:trans_no_prior",
-                source_kind="call.transcript",
-                action="confirm_change",
-                confirmed_date="2026-04-08",
-                prior_confirmed_date=None),  # extractor missed prior date
-            recorded_at=TS,
-        )
-        db.commit()
-
-        assert result.outcome == OutcomeKind.UNRESOLVED
-        # No fork: still exactly one commitment
-        assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 1
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -831,7 +672,7 @@ class TestDuplicateDeliveriesUnresolved:
 
         result = apply_event(
             db,
-            _ev(source_doc_id="sig:ambig",
+            _ev(source_doc_id="sig:ambig", business_key="",
                 source_kind="call.transcript",
                 action="confirm_change",
                 confirmed_date="2026-04-08",
@@ -929,131 +770,18 @@ class TestIdentityAndBusinessIsolation:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Authorised resolution of unresolved matches (DenyAll — always raises)
+# Operator tokens (DenyAll — always raises)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestAuthorisedResolution:
-    """Resolution is DenyAll until a trusted IAM/RBAC integration is wired.
-
-    No caller can currently authorize a commitment resolution by:
-    - supplying operator=None (raises AuthorizationError)
-    - supplying a plain string (wrong type → raises)
-    - constructing OperatorToken(actor=...) directly (DenyAll enforcement
-      inside resolve_unresolved_match, not in the token type)
-
-    create_operator_token() — the only legitimate path to an OperatorToken —
-    always raises IdentityResolutionError until IAM is wired.
-
-    Unresolved records must remain unchanged after every failed attempt.
-    """
-
-    def _make_unresolved(self, db: sqlite3.Connection):
-        """Return (source_doc_id, commitment_id) for an unresolved entry."""
-        apply_event(
-            db, _ev(source_doc_id="sig:orig", confirmed_date="2026-04-04"),
-            recorded_at=TS,
-        )
-        apply_event(
-            db,
-            _ev(source_doc_id="sig:unresolved",
-                source_kind="call.transcript",
-                action="confirm_change",
-                confirmed_date="2026-04-08",
-                prior_confirmed_date=None),
-            recorded_at=TS,
-        )
-        db.commit()
-        cmt_id = db.execute("SELECT id FROM commitments").fetchone()[0]
-        return "sig:unresolved", cmt_id
-
-    def test_none_operator_raises(self, db: sqlite3.Connection) -> None:
-        """operator=None raises AuthorizationError."""
-        source_doc_id, cmt_id = self._make_unresolved(db)
-        with pytest.raises(AuthorizationError):
-            resolve_unresolved_match(db, source_doc_id, cmt_id, operator=None)
-
-    def test_string_operator_raises(self, db: sqlite3.Connection) -> None:
-        """A plain string cannot authorize resolution — wrong type."""
-        source_doc_id, cmt_id = self._make_unresolved(db)
-        with pytest.raises((AuthorizationError, TypeError)):
-            resolve_unresolved_match(
-                db, source_doc_id, cmt_id,
-                operator="test-operator",  # type: ignore[arg-type]
-            )
-
-    def test_integer_operator_raises(self, db: sqlite3.Connection) -> None:
-        """Any non-OperatorToken type is rejected."""
-        source_doc_id, cmt_id = self._make_unresolved(db)
-        with pytest.raises((AuthorizationError, TypeError)):
-            resolve_unresolved_match(
-                db, source_doc_id, cmt_id,
-                operator=42,  # type: ignore[arg-type]
-            )
-
-    def test_direct_token_construction_cannot_authorize(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """OperatorToken(actor='...') constructed directly cannot authorize.
-
-        The DenyAll enforcement is in resolve_unresolved_match, not in the
-        token type.  Direct construction bypasses create_operator_token() but
-        cannot bypass the function-level DenyAll check.
-        """
-        from olo.adapters.contacts import OperatorToken as OT
-        source_doc_id, cmt_id = self._make_unresolved(db)
-        fake_token = OT(actor="operator")
-        with pytest.raises(AuthorizationError):
-            resolve_unresolved_match(
-                db, source_doc_id, cmt_id, operator=fake_token
-            )
+    """create_operator_token() — the only legitimate path to an OperatorToken —
+    always raises IdentityResolutionError until IAM is wired."""
 
     def test_create_operator_token_always_raises(self) -> None:
         """create_operator_token() always raises (DenyAll integration point)."""
         from olo.adapters.contacts import create_operator_token, IdentityResolutionError
         with pytest.raises(IdentityResolutionError):
             create_operator_token("anyone")
-
-    def test_unresolved_record_unchanged_after_every_forged_attempt(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Every forged attempt leaves the unresolved_matches row open."""
-        from olo.adapters.contacts import OperatorToken as OT
-        source_doc_id, cmt_id = self._make_unresolved(db)
-
-        for bad_op in [None, "fake", 42, OT(actor="forged")]:
-            try:
-                resolve_unresolved_match(
-                    db, source_doc_id, cmt_id,
-                    operator=bad_op,  # type: ignore[arg-type]
-                )
-            except (AuthorizationError, TypeError):
-                pass
-        db.commit()
-
-        row = db.execute(
-            "SELECT resolved_at FROM unresolved_matches WHERE source_doc_id=?",
-            (source_doc_id,),
-        ).fetchone()
-        assert row is not None
-        assert row[0] is None  # resolved_at must still be NULL
-
-    def test_commitment_state_unchanged_after_forged_resolution(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """Commitment keeps its confirmed date after every failed resolution."""
-        from olo.adapters.contacts import OperatorToken as OT
-        source_doc_id, cmt_id = self._make_unresolved(db)
-
-        try:
-            resolve_unresolved_match(
-                db, source_doc_id, cmt_id, operator=OT(actor="forged")
-            )
-        except AuthorizationError:
-            pass
-        db.commit()
-
-        state = get_current_state(db, cmt_id)
-        assert state["confirmed_date"] == "2026-04-04"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

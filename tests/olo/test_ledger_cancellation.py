@@ -1,9 +1,9 @@
 """tests/olo/test_ledger_cancellation.py — S4 cancellation contract (C1–C4).
 
-Contract (olo.ledger.cancellation_field_error, shared with olo.extractor):
+Contract (olo.ledger.cancellation_field_error):
   * the cancelled date belongs in prior_confirmed_date;
   * confirmed_date and proposed_date must be null for a cancellation;
-  * violations are rejected (INVALID / no extraction), never remapped.
+  * violations are rejected (INVALID), never remapped.
 
 Ledger state:
   * business cancel → status 'cancelled', no current scheduled date,
@@ -13,13 +13,10 @@ Ledger state:
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 
 import pytest
 
-from olo import extractor
-from olo.extractor import extract_commitment_update
 from olo.ledger import (
     STATUS_CANCELLED,
     STATUS_SCHEDULED,
@@ -100,9 +97,6 @@ class TestCancellationFieldRule:
             confirmed_date=None, proposed_date=None, prior_confirmed_date=bad,
         )
 
-    def test_extractor_uses_the_ledger_rule(self) -> None:
-        assert extractor.cancellation_field_error is cancellation_field_error
-
 
 # ── Ledger enforcement ────────────────────────────────────────────────────────
 
@@ -164,15 +158,6 @@ class TestCancellationState:
             ("cancel", None, "2026-04-10"),
         ]
 
-    def test_cancel_matches_by_prior_date_without_key(
-        self, db: sqlite3.Connection,
-    ) -> None:
-        res = apply_event(db, _ev(business_key=""), recorded_at=T0)
-        cid = res.commitment_id
-        res2 = apply_event(db, _cancel(business_key=""), recorded_at=T0)
-        assert res2.outcome == OutcomeKind.UPDATED and res2.commitment_id == cid
-        assert get_current_state(db, cid)["status"] == STATUS_CANCELLED
-
     def test_customer_cancel_stays_pending(self, db: sqlite3.Connection) -> None:
         cid = _commit(db)
         res = apply_event(
@@ -214,73 +199,3 @@ class TestCancellationState:
         assert [v["action"] for v in get_all_versions(db, cid)] == [
             "commit", "cancel", "commit",
         ]
-
-
-# ── Extractor enforcement ─────────────────────────────────────────────────────
-
-def _cancel_resp(**overrides) -> str:
-    data = {
-        "event_type": "delivery", "action": "cancel", "business_key": "REF-1",
-        "confirmed_date": None, "proposed_date": None,
-        "prior_confirmed_date": "2024-03-20",
-        "supporting_passage": "cancellation of your delivery REF-1 previously scheduled for 2024-03-20",
-        "confidence": 0.9,
-    }
-    data.update(overrides)
-    return json.dumps(data)
-
-
-_PAYLOAD = {
-    "subject": "Cancellation REF-1",
-    "body": "We have processed the cancellation of your delivery REF-1 "
-            "previously scheduled for 2024-03-20.",
-}
-
-
-def _extract(resp: str):
-    return extract_commitment_update(
-        "email.sent", _PAYLOAD, "gmail_biz", _model_fn=lambda p: (resp, 10),
-    )
-
-
-class TestExtractorCancellationContract:
-    def test_valid_cancellation_extracted(self) -> None:
-        res = _extract(_cancel_resp())
-        assert res is not None
-        assert res.action == "cancel"
-        assert res.prior_confirmed_date == "2024-03-20"
-        assert res.confirmed_date is None and res.proposed_date is None
-
-    @pytest.mark.parametrize("field", ["confirmed_date", "proposed_date"])
-    def test_forbidden_field_rejected_not_remapped(self, field: str) -> None:
-        assert _extract(_cancel_resp(**{field: "2024-03-20"})) is None
-        assert _extract(_cancel_resp(**{field: "2024-03-20",
-                                        "prior_confirmed_date": None})) is None
-
-    @pytest.mark.parametrize("bad", ["next week", "2024/03/20"])
-    def test_malformed_prior_date_rejected(self, bad: str) -> None:
-        assert _extract(_cancel_resp(prior_confirmed_date=bad)) is None
-
-    def test_non_cancel_actions_unaffected(self) -> None:
-        resp = _cancel_resp(action="commit", confirmed_date="2024-03-20",
-                            prior_confirmed_date=None)
-        res = _extract(resp)
-        assert res is not None and res.confirmed_date == "2024-03-20"
-
-    def test_extracted_business_cancel_applies_as_cancelled(
-        self, db: sqlite3.Connection,
-    ) -> None:
-        apply_event(db, _ev(business_key="REF-1", confirmed_date="2024-03-20"),
-                    recorded_at=T0)
-        res = _extract(_cancel_resp())
-        ev = LedgerEvent(
-            event_type=res.event_type, contact_id=ALICE,
-            business_key=res.business_key or "", source_doc_id="sig:x",
-            source_kind="email.sent", occurred_at="2026-04-03T00:00:00+00:00",
-            actor_role=res.actor_role, action=res.action,
-            confirmed_date=res.confirmed_date, proposed_date=res.proposed_date,
-            prior_confirmed_date=res.prior_confirmed_date,
-        )
-        out = apply_event(db, ev, recorded_at=T0)
-        assert out.outcome == OutcomeKind.UPDATED
-        assert get_current_state(db, out.commitment_id)["status"] == STATUS_CANCELLED

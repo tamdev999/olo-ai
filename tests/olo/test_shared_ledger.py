@@ -90,4 +90,3 @@ def test_a_linked_profile_is_a_business_profile_and_refuses_a_ledger_it_can_writ
     )
     blocked = business_agent_guard("read_file", {"path": str(owner / "olo" / "olo.db")})
     assert blocked and blocked["action"] == "block"
-    assert business_agent_guard("olo_customer_context") is None

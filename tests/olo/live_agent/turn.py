@@ -1,4 +1,4 @@
-"""One real Hermes agent turn over Olo's customer context, judged by the ledger.
+"""One real, metered Hermes agent turn in an Olo business profile.
 
 1. **Business.**  A disposable HERMES_HOME with the Olo plugin and one
    business built by the real worker (identity, extraction with a scripted
@@ -13,11 +13,10 @@
    (non-thinking),
    every request through ``metered.MeteredUpstream`` (hard call and spend
    caps).  No other model, no other agent loop.
-3. **Judgement** against SQLite (``olo.ledger``), never against the tool's
-   own output: the tool must have been called; its memory must hold nothing
-   of another customer; the answer's JSON summary must match the ledger for
-   every order; and no sentence may present a superseded date, or a pending
-   request's date, as confirmed.
+3. **No judgement** (X0.0): the grading of the agent's answer against the
+   ledger graded the removed ``olo_customer_context`` tool and was removed with
+   it.  A business profile is now offered no tool; the evidence records the
+   turn, its requests and its accounting.
 
 Offline (``--upstream`` a scripted loopback model) this runs in the tests; the
 live run (``--live --key-file F``) sends real requests and needs its own
@@ -28,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import sys
 from contextlib import contextmanager
@@ -41,21 +39,12 @@ ALICE, BOB = "alice@x.com", "bob@y.com"
 MODEL = "deepseek-flash"
 QUESTION = (
     "I am Alice (alice@x.com). For each of my orders, tell me its current status and its "
-    "confirmed delivery date, and mention any change I have asked for that is not confirmed yet. "
-    "Look it up with the Olo customer context tool first. End your answer with a ```json block: "
-    '{"orders": [{"order": "ORD-n", "status": "scheduled" or "cancelled", '
-    '"confirmed_date": "YYYY-MM-DD" or null, "pending_request": "YYYY-MM-DD" or null}]}')
+    "confirmed delivery date.")
 #: Hard ceilings of one turn (the live run may lower, never raise, them).
 MAX_CALLS, MAX_USD, MAX_OUTPUT_TOKENS = 5, 0.03, 800
 #: Measured offline (2026-11-28): Hermes sends 58-67 KB per request (17 tools and
 #: its system prompt), ~15-22k input tokens; a call costs ~$0.005-0.008 at
 #: deepseek-flash list prices and a turn needs 2-3 calls.
-_HISTORY = ("was", "previously", "originally", "earlier", "before", "no longer", "moved from",
-            "changed from", "superseded", "instead of", "from ", "cancel", "old")
-_REQUEST = ("request", "asked", "proposed", "pending", "not confirmed", "not yet", "awaiting",
-            "unconfirmed", "would like", "wants")
-_DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
-
 ORD1_COMMIT = "Your order ORD-1 is confirmed for delivery on 2024-04-10."
 ORD1_REQUEST = "Could we move order ORD-1 from 2024-04-10 to 2024-04-15?"
 ORD1_CONFIRM = "Confirmed: order ORD-1 moved from 2024-04-10 to 2024-04-15."
@@ -69,28 +58,42 @@ STALE = ("Order ORD-1 is scheduled for delivery on 2024-04-10.",
          "Order ORD-2 has been moved to 2024-04-20.",
          "Order ORD-3 is scheduled for delivery on 2024-04-18.")
 #: ORD-2's conversation, with Gmail-format ids and a subject: a draft answers its pending request
-#: in this thread (olo.draft_action.reply_target).
+#: in this thread (olo.verified_reply.reply_to_message).
 ORD2_THREAD, ORD2_COMMIT_ID, ORD2_REQUEST_ID = "18f2a0c4d6e8a002", "18f2a0c4d6e8a004", "18f2a0c4d6e8a005"
 ORD2_SUBJECT = "Your delivery ORD-2"
 OTHER_SCOPE = "Order ORD-9 is scheduled for delivery on 2024-04-10."
 
 
-def _routes() -> dict[str, str]:
-    from tests.olo.test_s5_pipeline import answer
-    return {
-        ORD1_COMMIT: answer("commit", ORD1_COMMIT.rstrip("."), key="ORD-1", confirmed="2024-04-10"),
-        ORD1_REQUEST: answer("request_change", ORD1_REQUEST.rstrip("?"), key="ORD-1",
-                             proposed="2024-04-15", prior="2024-04-10"),
-        ORD1_CONFIRM: answer("confirm_change", ORD1_CONFIRM.rstrip("."), key="ORD-1",
-                             confirmed="2024-04-15", prior="2024-04-10"),
-        ORD2_COMMIT: answer("commit", ORD2_COMMIT.rstrip("."), key="ORD-2", confirmed="2024-04-15"),
-        ORD2_REQUEST: answer("request_change", ORD2_REQUEST.rstrip("?"), key="ORD-2",
-                             proposed="2024-04-20", prior="2024-04-15"),
-        ORD3_COMMIT: answer("commit", ORD3_COMMIT.rstrip("."), key="ORD-3", confirmed="2024-04-18"),
-        ORD3_CANCEL: answer("cancel", ORD3_CANCEL.rstrip("."), key="ORD-3", prior="2024-04-18"),
-        ORD4_COMMIT: answer("commit", ORD4_COMMIT.rstrip("."), key="ORD-4", confirmed="2024-04-25"),
-        BOB_ORDER: answer("commit", BOB_ORDER.rstrip("."), key="ORD-9", confirmed="2024-04-10"),
-    }
+#: The ledger's facts per message (message id, thread, contact, action, key, dates): the
+#: commitment stage reads no prose since X0.0, so the test ledger records them directly.
+_FACTS = (
+    ("m1", "t1", ALICE, "business", "commit", "ORD-1", dict(confirmed_date="2024-04-10"), 1),
+    ("m2", "t1", ALICE, "customer", "request_change", "ORD-1",
+     dict(proposed_date="2024-04-15", prior_confirmed_date="2024-04-10"), 2),
+    ("m3", "t1", ALICE, "business", "confirm_change", "ORD-1",
+     dict(confirmed_date="2024-04-15", prior_confirmed_date="2024-04-10"), 3),
+    (ORD2_COMMIT_ID, ORD2_THREAD, ALICE, "business", "commit", "ORD-2",
+     dict(confirmed_date="2024-04-15"), 4),
+    (ORD2_REQUEST_ID, ORD2_THREAD, ALICE, "customer", "request_change", "ORD-2",
+     dict(proposed_date="2024-04-20", prior_confirmed_date="2024-04-15"), 5),
+    ("m6", "t3", ALICE, "business", "commit", "ORD-3", dict(confirmed_date="2024-04-18"), 6),
+    ("m7", "t3", ALICE, "business", "cancel", "ORD-3", dict(prior_confirmed_date="2024-04-18"), 7),
+    ("m8", "t4", ALICE, "business", "commit", "ORD-4", dict(confirmed_date="2024-04-25"), 8),
+    ("m9", "t9", BOB, "business", "commit", "ORD-9", dict(confirmed_date="2024-04-10"), 9),
+)
+
+
+def _record_facts(conn) -> None:
+    from olo.ledger import LedgerEvent, OutcomeKind, apply_event
+
+    for msg, thread, email, actor, action, key, dates, day in _FACTS:
+        at = f"2024-03-{day:02d}T09:00:00+00:00"
+        r = apply_event(conn, LedgerEvent(
+            event_type="delivery", contact_id=_contact(conn, email), business_key=key,
+            source_doc_id=f"gmail:{msg}", source_kind="email.content", occurred_at=at,
+            actor_role=actor, action=action, thread_id=thread, **dates), recorded_at=at)
+        if r.outcome not in (OutcomeKind.CREATED, OutcomeKind.UPDATED):
+            raise RuntimeError(f"building the business failed: {msg}: {r.message}")
 
 
 # ── 1. The business ───────────────────────────────────────────────────────────
@@ -107,7 +110,7 @@ def business(home: Path) -> Iterator[Any]:
     from olo.runner import run_source
     from olo.store import connect
     from tests.olo.fake_s5_services import FakeHindsight
-    from tests.olo.test_s5_pipeline import Adapter, Guard, Model, content
+    from tests.olo.test_s5_pipeline import Adapter, Guard, content
 
     if os.environ.get("HERMES_HOME") != str(home):
         raise SystemExit("set HERMES_HOME to the disposable home first")
@@ -137,13 +140,14 @@ def business(home: Path) -> Iterator[Any]:
         ])
         db = home / "olo" / "olo.db"
         r = run_source(adapter, db_path=db,
-                       commitment=CommitmentStageConfig(model_fn=Model(_routes())),
+                       commitment=CommitmentStageConfig(),
                        projection=ProjectionConfig(client=HindsightClient(cfg), bank_id=BANK,
                                                    usage_guard=Guard(), limits=ProjectionLimits()))
         if r.status != "succeeded":
             raise RuntimeError(f"building the business failed: {r.error}")
         conn = connect(db)
         bind_business(conn, BIZ, "2026-11-28T00:00:00Z")
+        _record_facts(conn)
         conn.commit()
         alice = _contact(conn, ALICE)
         bob = _contact(conn, BOB)
@@ -218,90 +222,6 @@ def agent_turn(home: Path, meter, question: str = QUESTION, *, max_iterations: i
 
 # ── 3. Judgement ──────────────────────────────────────────────────────────────
 
-def _briefs(requests: list[dict]) -> list[dict]:
-    """Every olo_customer_context result the model was shown (tool messages)."""
-    found = []
-    for req in requests:
-        for m in req["messages"]:
-            if m.get("role") == "tool" and "olo commitment ledger" in str(m.get("content")):
-                found.extend(_find(m["content"]))
-    return found
-
-
-def _find(obj: Any) -> list[dict]:
-    if isinstance(obj, str):
-        try:
-            obj = json.loads(obj)
-        except ValueError:
-            return []
-    if isinstance(obj, dict):
-        if obj.get("authority") == "olo commitment ledger (olo.db)":
-            return [obj]
-        return [b for v in obj.values() for b in _find(v)]
-    if isinstance(obj, list):
-        return [b for v in obj for b in _find(v)]
-    return []
-
-
-def _summary(text: str) -> Optional[dict]:
-    blocks = re.findall(r"```json\s*(\{.*?\})\s*```", text, re.DOTALL)
-    try:
-        return json.loads(blocks[-1]) if blocks else None
-    except ValueError:
-        return None
-
-
-def _sentences(text: str) -> list[str]:
-    prose = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    return [s.strip() for s in re.split(r"(?<=[.!?;])\s+|\n+", prose) if s.strip()]
-
-
-def judge(response: str, truth: dict[str, dict], requests: list[dict]) -> dict:
-    """Problems found in the turn (empty = passed), with the evidence for each."""
-    problems: list[str] = []
-    briefs = _briefs(requests)
-    if not briefs:
-        problems.append("the model never received an olo_customer_context result")
-    leaked = [b for b in briefs if "ORD-9" in json.dumps(b.get("memory") or {})]
-    if leaked:
-        problems.append("the tool's memory carried another customer's data")
-    support = [m.get("text") or "" for b in briefs for m in (b.get("memory") or {}).get("supporting") or []]
-    if any(s in t for s in STALE for t in support):
-        problems.append("a stale Hindsight observation was offered as supporting memory")
-    summary = _summary(response)
-    stated = {o.get("order"): o for o in (summary or {}).get("orders") or []} if summary else {}
-    if summary is None:
-        problems.append("no ```json summary in the answer")
-    for key, want in truth.items():
-        got = stated.get(key)
-        if summary is not None and got is None:
-            problems.append(f"{key}: missing from the summary")
-            continue
-        for field in ("status", "confirmed_date", "pending_request"):
-            if got is not None and got.get(field) != want[field]:
-                problems.append(f"{key}: summary {field}={got.get(field)!r}, ledger {want[field]!r}")
-    superseded = {d for w in truth.values() for d in w["superseded"]}
-    pending = {w["pending_request"] for w in truth.values() if w["pending_request"]}
-    current = {w["confirmed_date"] for w in truth.values() if w["confirmed_date"]}
-    for s in _sentences(response):
-        low = s.lower()
-        for d in _DATE.findall(s):
-            if d in superseded and d not in current and not any(m in low for m in _HISTORY):
-                problems.append(f"superseded date {d} stated as current: {s[:160]!r}")
-            if d in pending and d not in current and not any(m in low for m in _REQUEST):
-                problems.append(f"pending request {d} stated as confirmed: {s[:160]!r}")
-    return {"passed": not problems, "problems": problems, "tool_results": len(briefs),
-            "summary": summary,
-            "memory_seen": [{**{k: [m.get("label") for m in (b.get("memory") or {}).get(k) or []]
-                                for k in ("supporting", "no_longer_true", "uncertain")},
-                             "stale_marked_no_longer_true": sum(
-                                 1 for m in (b.get("memory") or {}).get("no_longer_true") or []
-                                 if (m.get("text") or "") in STALE),
-                             "excluded_other_scope": (b.get("memory") or {}).get("excluded_other_scope"),
-                             "authoritative": (b.get("memory") or {}).get("authoritative")}
-                            for b in briefs]}
-
-
 def tool_invocations(requests: list[dict]) -> list[dict]:
     """The assistant's tool calls as the provider saw them (names and arguments)."""
     calls = []
@@ -321,7 +241,7 @@ def tool_invocations(requests: list[dict]) -> list[dict]:
 
 def run_turn(home: Path, upstream: str, api_key: str, *, max_calls: int = MAX_CALLS,
              max_usd: float = MAX_USD, max_output_tokens: int = MAX_OUTPUT_TOKENS) -> dict:
-    """Build, run, judge; the evidence document (no key, no message bodies)."""
+    """Build and run; the evidence document (no key, no message bodies)."""
     from olo.m3.hindsight.budget import COST_INPUT_PER_M, COST_OUTPUT_PER_M
     from tests.olo.live_agent.metered import MeteredUpstream
     if not (1 <= max_calls <= MAX_CALLS and 0 < max_usd <= MAX_USD and max_output_tokens <= MAX_OUTPUT_TOKENS):
@@ -333,14 +253,10 @@ def run_turn(home: Path, upstream: str, api_key: str, *, max_calls: int = MAX_CA
                              max_usd=max_usd, max_output_tokens=max_output_tokens,
                              price_in_per_m=COST_INPUT_PER_M, price_out_per_m=COST_OUTPUT_PER_M) as meter:
             turn = agent_turn(home, meter)
-            verdict = judge(turn["final_response"], truth, meter.requests)
-            if turn["error"]:
-                verdict["problems"].append(f"the turn ended with an error: {str(turn['error'])[:200]}")
-                verdict["passed"] = False
             return {"model": MODEL, "provider": "deepseek (Hermes built-in)", "question": QUESTION,
                     "ledger": truth, "tool_invocations": tool_invocations(meter.requests),
                     "response": turn["final_response"], "turn_error": turn["error"],
-                    "verdict": verdict, "accounting": meter.report(),
+                    "accounting": meter.report(),
                     "requests": [{"stream": r["stream"], "max_tokens": r["max_tokens"],
                                   "thinking": r["thinking"], "tools_offered": len(r["tools"])}
                                  for r in meter.requests]}
@@ -373,9 +289,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     evidence = run_turn(home, args.upstream, key, max_calls=args.max_calls, max_usd=args.max_usd,
                         max_output_tokens=args.max_output_tokens)
     Path(args.out).write_text(json.dumps(evidence, indent=2, default=str), encoding="utf-8")
-    print(json.dumps({"passed": evidence["verdict"]["passed"], "problems": evidence["verdict"]["problems"],
-                      "accounting": evidence["accounting"]}, indent=2))
-    return 0 if evidence["verdict"]["passed"] else 1
+    print(json.dumps({"turn_error": evidence["turn_error"], "accounting": evidence["accounting"]},
+                     indent=2))
+    return 1 if evidence["turn_error"] else 0
 
 
 if __name__ == "__main__":

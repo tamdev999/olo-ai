@@ -411,13 +411,9 @@ hermes olo replay-invitations --source gmail_acme --max-messages 50
 ```
 
 A message that is gone, or that no longer matches the stored one, is skipped.
-A UID read late is then made to count, from olo.db alone (`linked` and
-`requeued` in the output): an email already applied to a commitment gives that
-commitment the UID directly (no re-extraction, no model call); an email left
-`ledger_unresolved` whose UID now names a commitment is re-queued; and a
-calendar revision left unresolved for want of that UID is re-queued and, once
-applied, closes its open unresolved entry (`resolved_by = evidence:applied`).
-Ledger versions stay idempotent and nothing is rewritten. A second run finds
+Replay stores the invitation's calendar parts and nothing more: since X0.0 no
+email is linked to a commitment and nothing is re-queued from it (commitments
+are not read from email). Nothing is rewritten. A second run finds
 nothing more to do, and a run interrupted after storing the parts is completed
 by the next one. Label changes, deletions and `email.calendar` records name no
 one: their identity is `skipped` (the message's own signal carries it), never
@@ -478,8 +474,8 @@ Olo's model:
   `reschedule_pending` with the original slot as history; accepted at its new
   slot is `confirm_change`; cancelled is `cancel`. A series that is not accepted
   covers nothing: its occurrences commit only if the business accepts them.
-* `olo_customer_context` expands the rule of the series' version in force at
-  read time, within `horizon_days` (default 14, at most 90; a tool argument).
+* `olo.series_state` expands the rule of the series' version in force at read
+  time, within a horizon (default 14 days, at most 90).
   Each occurrence is `in_force`, `pending`, `cancelled` or `unsettled` (Google
   changed it and the ledger has not applied that revision: never in force).
   `schedule.in_force` lists every slot in force in the horizon (one-off,

@@ -626,7 +626,7 @@ def test_a_subject_that_would_not_survive_as_approved_is_refused_at_proposal(
     approves it, never changed after."""
     p = world.call(
         {
-            "op": "propose",
+            "op": "fixture_propose",
             "commitment_id": world.commitments[0],
             "subject": subject,
             "body": BODY,
