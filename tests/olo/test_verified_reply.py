@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from olo.executor.ledger_view import ledger_basis
-from olo.ledger import LedgerEvent, apply_to_commitment, get_current_state
+from olo.ledger import LedgerEvent, OutcomeKind, apply_event, get_current_state
 from olo.store import connect
 from olo.verified_reply import DraftRefused, Mailbox, customer_email, reply_to_message
 from tests.olo.live_agent import turn
@@ -51,7 +51,7 @@ def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
     assert ledger_basis(ledger, cid) == before
     s = get_current_state(ledger, cid)
     now = datetime.now(UTC).isoformat()
-    apply_to_commitment(
+    applied = apply_event(
         ledger,
         LedgerEvent(
             event_type=s["event_type"],
@@ -65,9 +65,9 @@ def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
             confirmed_date=s["pending_proposed_date"],
             prior_confirmed_date=s["scheduled_date"],
         ),
-        cid,
         recorded_at=now,
     )
+    assert (applied.outcome, applied.commitment_id) == (OutcomeKind.UPDATED, cid)
     assert ledger_basis(ledger, cid) != before
 
 

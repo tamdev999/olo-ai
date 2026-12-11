@@ -2,7 +2,9 @@
 
 For every signal whose identity is verified, a Calendar event (calendar.event.changed /
 .cancelled) takes the deterministic path in olo.calendar_commitments — no model call — keyed by
-the event itself.  Nothing is inferred from prose into the ledger.
+the event itself.  So does a Calendar revision that names no counterparty (identity
+'unresolved'): it applies to the event's existing record with none (the provider-record rule).
+Nothing is inferred from prose into the ledger.
 
 A message (email, call transcript) is settled without a model: ``skipped``, with no outcome,
 so projection stops waiting for it.  The one structural case is a Gmail message ingested
@@ -26,14 +28,19 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
                                   but the content copy has not arrived yet
   (none)              skipped     a message: nothing is read from prose
   no_change           resolved    calendar revision leaves the meeting date as is
+  no_counterparty     skipped     calendar revision naming no counterparty, for an
+                                  event with no record
+  ledger_invalid      skipped     the ledger refused the revision (permanent; see
+                                  olo.health)
   stale_revision      skipped     calendar revision older than the one applied, or
                                   an occurrence revision not newer than the
                                   business's acceptance of its series
   (recurring_series)  skipped     before A2: a calendar series master; such
                                   rows are re-queued once (now a commitment)
 
-Only signals with ``identity_status='resolved'`` are processed: the ledger key is the
-canonical Rolodex contact, never a guess.
+Only signals with ``identity_status='resolved'`` are processed, and Calendar revisions with
+``'unresolved'`` (no counterparty): the counterparty is the canonical Rolodex contact or none,
+never a guess.
 """
 from __future__ import annotations
 
@@ -59,6 +66,10 @@ OUTCOME_AWAITING_CONTENT  = "awaiting_content"   # counted only; row stays pendi
 OUTCOME_CONTENT_UNAVAILABLE = "content_unavailable"  # deleted before content arrived
 
 _METADATA_EMAIL_KINDS: frozenset[str] = frozenset({"email.sent", "email.received"})
+
+#: The outcome a Calendar revision was left with, before X0.5, when its verified customer
+#: differed from its event's recorded one (stored data; nothing writes it now).
+_HELD_FOR_OPERATOR = "ledger_unresolved"
 
 
 @dataclass(frozen=True)
@@ -90,16 +101,20 @@ def reopen_calendar_signals(conn: sqlite3.Connection, source: str, now: str) -> 
     Until post-audit batch 3 calendar signals were tracked as 'skipped' and
     never processed; those rows (no outcome recorded) become pending once.
     Until A2 a recurring series master was skipped as 'recurring_series';
-    it is a commitment now, so those rows become pending once too.
+    it is a commitment now, so those rows become pending once too.  Until
+    X0.5 a revision whose verified customer differed from its event's
+    recorded one was held for an operator (_HELD_FOR_OPERATOR); the
+    provider-record rule applies it now, so those rows become pending once.
     """
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     conn.execute("BEGIN IMMEDIATE")
     n = conn.execute(
         "UPDATE signal_resolution SET commitment_status='pending', updated_at=?"
-        " WHERE source=? AND commitment_status='skipped'"
-        "   AND (commitment_outcome IS NULL OR commitment_outcome='recurring_series')"
+        " WHERE source=? AND ((commitment_status='skipped'"
+        "   AND (commitment_outcome IS NULL OR commitment_outcome='recurring_series'))"
+        "   OR (commitment_status='unresolved' AND commitment_outcome=?))"
         f"   AND signal_id IN (SELECT external_id FROM signals WHERE source=? AND kind IN ({marks}))",
-        (now, source, source, *sorted(CALENDAR_EVENT_KINDS))).rowcount
+        (now, source, _HELD_FOR_OPERATOR, source, *sorted(CALENDAR_EVENT_KINDS))).rowcount
     conn.execute("COMMIT")
     return n
 
@@ -107,16 +122,19 @@ def reopen_calendar_signals(conn: sqlite3.Connection, source: str, now: str) -> 
 def _candidates(conn: sqlite3.Connection, source: str) -> list[sqlite3.Row]:
     kinds = sorted(PROSE_KINDS | CALENDAR_EVENT_KINDS)
     marks = ",".join("?" * len(kinds))
+    cal = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     return conn.execute(
         "SELECT sr.signal_id, sr.contact_id, sr.commitment_attempts,"
         "       s.kind, s.payload"
         " FROM signal_resolution sr"
         " JOIN signals s ON s.external_id = sr.signal_id AND s.source = sr.source"
-        " WHERE sr.source = ? AND sr.identity_status = 'resolved'"
+        " WHERE sr.source = ?"
         f"   AND s.kind IN ({marks})"
+        f"   AND (sr.identity_status = 'resolved' OR (sr.identity_status = 'unresolved'"
+        f"        AND s.kind IN ({cal})))"
         "   AND sr.commitment_status IN ('pending', 'failed')"
         " ORDER BY s.occurred_at, s.id",
-        (source, *kinds),
+        (source, *kinds, *sorted(CALENDAR_EVENT_KINDS)),
     ).fetchall()
 
 
@@ -174,7 +192,7 @@ def run_commitment_stage(
         now = format_utc(clock())
 
         if kind in CALENDAR_EVENT_KINDS:
-            label = process_calendar_signal(conn, source, sid, row["contact_id"], kind,
+            label = process_calendar_signal(conn, source, sid, row["contact_id"] or "", kind,
                                             payload, now, _record)
             counts[label] = counts.get(label, 0) + 1
             continue

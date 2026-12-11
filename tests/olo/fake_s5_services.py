@@ -1,13 +1,11 @@
 """Loopback stand-ins for the paid services the S5 stages call, so the
 installed scheduler path can be tested end to end without network or cost.
 
-* ``FakeDeepSeek`` — an OpenAI-compatible ``/chat/completions`` endpoint
-  answering by prompt fragment, with usage, as DeepSeek does.
 * ``FakeHindsight`` — the Hindsight 1.2.1 HTTP surface Olo uses (version,
   bank config, retain, operations, consolidation, memory counts, LLM-trace
   stats, documents), enforcing the tenant key like the tenant extension.
 
-Both run on 127.0.0.1 on an ephemeral port and record every request.
+It runs on 127.0.0.1 on an ephemeral port and record every request.
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ import urllib.parse
 import uuid
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Optional
+from typing import Any
 
 
 class _Server:
@@ -58,41 +56,6 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
-
-
-# ── DeepSeek ──────────────────────────────────────────────────────────────────
-
-NOTHING = {"event_type": None, "action": None, "business_key": None, "confirmed_date": None,
-           "proposed_date": None, "prior_confirmed_date": None, "supporting_passage": None,
-           "confidence": 0.0}
-
-
-class _DeepSeekHandler(_Handler):
-    def do_POST(self) -> None:
-        fake: FakeDeepSeek = self.owner
-        body = self._body()
-        prompt = "\n".join(str(m.get("content")) for m in body.get("messages") or [])
-        fake.requests.append({k: v for k, v in body.items() if k != "messages"})
-        if fake.fail_status:
-            self._send({"error": {"message": "unavailable"}}, fake.fail_status)
-            return
-        reply = next((r for frag, r in fake.routes.items() if frag in prompt), NOTHING)
-        self._send({"id": "fake", "object": "chat.completion", "model": body.get("model"),
-                    "choices": [{"index": 0, "finish_reason": "stop",
-                                 "message": {"role": "assistant", "content": json.dumps(reply)}}],
-                    "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}})
-
-
-class FakeDeepSeek(_Server):
-    def __init__(self, routes: dict[str, dict]) -> None:
-        super().__init__(_DeepSeekHandler)
-        self.routes = routes
-        self.requests: list[dict] = []
-        self.fail_status: Optional[int] = None
-
-    @property
-    def base_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/v1"
 
 
 # ── Hindsight ─────────────────────────────────────────────────────────────────

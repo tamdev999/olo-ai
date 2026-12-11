@@ -226,7 +226,7 @@ def _run_identity_stage(
         create_verified_contact,
         resolve_signal_identity,
     )
-    from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact
+    from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact, is_deletion_stub
     from olo.signals import format_utc
     resolved = unresolved = failed = 0
     now_str = format_utc(clock())
@@ -263,9 +263,10 @@ def _run_identity_stage(
             ambiguous = True
             error_reason = identity.reason
         elif (identity is not None and identity.status == IDENTITY_NONE
-              and sig.kind in CALENDAR_EVENT_KINDS):
-            # A deleted event's stub names nobody; it belongs to the customer
-            # its earlier revisions were verified for (same provider record).
+              and sig.kind in CALENDAR_EVENT_KINDS and is_deletion_stub(sig.payload)):
+            # A deleted event's stub names nobody because Google omits its attendees; it
+            # belongs to the event's record (olo.calendar_commitments: the provider-record
+            # rule).  Any other revision naming nobody has no counterparty.
             contact_id, why = inherited_contact(conn, source, sig.payload)
             if why:
                 ambiguous, error_reason = True, why

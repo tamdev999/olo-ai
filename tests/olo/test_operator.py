@@ -3,6 +3,12 @@
 The authorized resolution path stands beside the DenyAll OperatorToken
 stubs, which stay DenyAll (tests/olo/m3/test_identity_safety_authz.py,
 tests/olo/test_ledger.py).
+
+X0.5: operator decisions on unresolved ledger events are removed (nothing in the ledger waits
+for a person, I13).  The grant tests that exercised them (forged, foreign, expired and revoked
+grants; a reason is required; review and resolve through the CLI) exercise the identity
+questions that remain, with the same assertions: nothing is decided, and the question stays
+open.
 """
 from __future__ import annotations
 
@@ -11,14 +17,13 @@ import sqlite3
 import pytest
 
 from olo.adapters.contacts import OperatorToken, create_operator_token
-from olo.ledger import AuthorizationError, LedgerEvent, apply_event
+from olo.ledger import AuthorizationError
 from olo.operator import (
     OperatorGrant,
     assign_signal_identity,
     authorize,
     enroll,
     migrate,
-    resolve_commitment,
     resolve_identifier,
     revoke,
 )
@@ -44,15 +49,28 @@ def decisions(db) -> list[tuple]:
         "SELECT actor, subject_kind, decision, result FROM operator_decisions ORDER BY id")]
 
 
-def unresolved_commit(db, doc="d2", contact="cid_alice") -> None:
-    """d1 records a commitment; *doc* names none (no key), so it stays unresolved."""
-    for d, key in (("d1", "ORD-1"), (doc, "")):
-        apply_event(db, LedgerEvent(
-            event_type="delivery", contact_id=contact, business_key=key, source_doc_id=d,
-            source_kind="email.content", occurred_at="2024-03-01T09:00:00+00:00",
-            actor_role="business", action="commit", confirmed_date="2024-04-10",
-            thread_id=f"t-{d}"), recorded_at=NOW)
+def identifier_conflict(db) -> None:
+    """shared@x.com belongs to cid_a; a second source claims it for cid_b."""
+    from olo.adapters.contacts import migrate_contacts
+    migrate_contacts(db)
+    db.executescript("""
+        INSERT INTO contacts (id, display_name, source, created_at, updated_at) VALUES
+          ('cid_a', 'A', 'crm', 'x', 'x'), ('cid_b', 'B', 'crm', 'x', 'x'), ('cid_c', 'C', 'crm', 'x', 'x');
+        INSERT INTO contact_identifiers (identifier_type, identifier_value, contact_id, source, verified_at)
+          VALUES ('email', 'shared@x.com', 'cid_a', 'crm', 'x');
+        INSERT INTO identifier_conflicts (identifier_type, identifier_value, existing_contact_id,
+          new_contact_id, source, detected_at) VALUES ('email', 'shared@x.com', 'cid_a', 'cid_b', 'crm2', 'x');
+    """)
     db.commit()
+
+
+def open_conflicts(db) -> int:
+    return db.execute("SELECT COUNT(*) FROM identifier_conflicts WHERE resolved_at IS NULL"
+                      ).fetchone()[0]
+
+
+def _decide(db, grant, now=NOW, reason="x"):
+    return resolve_identifier(db, grant, "email", "shared@x.com", "cid_b", reason=reason, now=now)
 
 
 class TestAuthorization:
@@ -84,23 +102,23 @@ class TestAuthorization:
         None, "ops", OperatorToken(actor="ops"), OperatorGrant("ops", "made-up", "made-up")])
     def test_forged_or_foreign_tokens_cannot_decide(self, db, forged) -> None:
         enroll(db, "ops", PASS, now=NOW)
-        unresolved_commit(db)
+        identifier_conflict(db)
         with pytest.raises(AuthorizationError):
-            resolve_commitment(db, forged, "d2", "dismiss", reason="x", now=NOW)
-        assert db.execute("SELECT COUNT(*) FROM unresolved_matches WHERE resolved_at IS NULL"
-                          ).fetchone()[0] == 1
+            _decide(db, forged)
+        assert open_conflicts(db) == 1
 
     def test_expired_and_revoked_grants_are_refused(self, db) -> None:
         enroll(db, "ops", PASS, now=NOW)
         g = authorize(db, "ops", PASS, now=NOW)
         enroll(db, "second", "another long passphrase", now=NOW, grant=g)
-        unresolved_commit(db)
+        identifier_conflict(db)
         with pytest.raises(AuthorizationError, match="expired"):
-            resolve_commitment(db, g, "d2", "dismiss", reason="x", now=LATER)
+            _decide(db, g, now=LATER)
         g2 = authorize(db, "second", "another long passphrase", now=NOW)
         revoke(db, g, "second", now=NOW, reason="left the company")
         with pytest.raises(AuthorizationError, match="revoked"):
-            resolve_commitment(db, g2, "d2", "dismiss", reason="x", now=NOW)
+            _decide(db, g2)
+        assert open_conflicts(db) == 1
 
     def test_the_audit_trail_is_append_only(self, db) -> None:
         enroll(db, "ops", PASS, now=NOW)
@@ -115,29 +133,13 @@ class TestAuthorization:
             create_operator_token("ops")
 
 
-class TestCommitmentDecisions:
-    def test_link_to_another_customers_commitment_is_refused_and_audited(self, db) -> None:
-        unresolved_commit(db, contact="cid_alice")
-        apply_event(db, LedgerEvent(
-            event_type="delivery", contact_id="cid_bob", business_key="ORD-B", source_doc_id="b1",
-            source_kind="email.content", occurred_at="2024-03-01T09:00:00+00:00",
-            actor_role="business", action="commit", confirmed_date="2024-04-10"), recorded_at=NOW)
-        db.commit()
-        bobs = db.execute("SELECT id FROM commitments WHERE contact_id='cid_bob'").fetchone()[0]
-        enroll(db, "ops", PASS, now=NOW)
-        res = resolve_commitment(db, authorize(db, "ops", PASS, now=NOW), "d2", "link",
-                                 target=bobs, reason="looks the same", now=NOW)
-        assert res.outcome == "refused"
-        assert "another customer" in decisions(db)[-1][3]
-        assert db.execute("SELECT COUNT(*) FROM unresolved_matches WHERE resolved_at IS NULL"
-                          ).fetchone()[0] == 1
-
+class TestDecisionsNeedAReason:
     def test_decisions_need_a_reason(self, db) -> None:
-        unresolved_commit(db)
+        identifier_conflict(db)
         enroll(db, "ops", PASS, now=NOW)
         with pytest.raises(ValueError):
-            resolve_commitment(db, authorize(db, "ops", PASS, now=NOW), "d2", "dismiss",
-                               reason="  ", now=NOW)
+            _decide(db, authorize(db, "ops", PASS, now=NOW), reason="  ")
+        assert open_conflicts(db) == 1
 
 
 class TestIdentityDecisions:
@@ -204,19 +206,20 @@ class TestCli:
         conn = connect(db)
         migrate_store(conn)
         migrate(conn)
-        unresolved_commit(conn)
+        identifier_conflict(conn)
         conn.close()
         answers = iter([PASS, PASS, PASS])
         monkeypatch.setattr(cli_operator, "_passphrase", lambda prompt: next(answers))
         self._cli("operator", "enroll", "--name", "ops")
         self._cli("review")
         out = capsys.readouterr().out
-        assert "Unresolved ledger events: 1" in out and "d2" in out
-        self._cli("resolve", "commitment", "d2", "--distinct", "--reason", "second delivery",
-                  "--operator", "ops")
-        assert "applied" in capsys.readouterr().out
+        assert "Identifier conflicts: 1" in out and "shared@x.com" in out
+        assert "ledger" not in out.lower()                  # X0.5: no ledger events wait
+        self._cli("resolve", "identifier", "--type", "email", "--value", "shared@x.com",
+                  "--contact", "cid_b", "--reason", "CRM owner", "--operator", "ops")
+        assert "shared@x.com" in capsys.readouterr().out
         self._cli("review")
-        assert "Unresolved ledger events: 0" in capsys.readouterr().out
+        assert "Identifier conflicts: 0" in capsys.readouterr().out
 
     def test_passphrases_are_never_read_from_a_pipe(self, monkeypatch) -> None:
         import io

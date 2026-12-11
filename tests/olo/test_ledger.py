@@ -5,10 +5,13 @@ all required variants:
 
   Full sequence (Apr 4 → proposed Apr 8 → reaffirmed Apr 4 → confirmed Apr 8)
   D1 — customer proposal never erases confirmed date
-  D2 — confirm_change/request with no match → UNRESOLVED, not a fork
+  D2 — confirm_change/request with no match → refused (INVALID), not a fork
   Actor roles and actions
   Out-of-order arrivals
-  Duplicate deliveries same date → UNRESOLVED
+  Duplicate deliveries same date → an update naming neither is refused
+
+X0.5: the unresolved-match queue is removed (I13, I15); what was queued UNRESOLVED is refused
+INVALID, and every no-fork, no-change and no-version assertion is kept.
   Identity/business isolation (forged identity rejected at boundary)
   Operator-token creation is DenyAll
   Deterministic replay
@@ -343,18 +346,18 @@ class TestD1ProposalNeverErasesConfirmedDate:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# D2 — Non-commit actions with no match → UNRESOLVED, not a fork
+# D2 — Non-commit actions with no match → refused (INVALID), not a fork
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestD2NoForkOnMissingEvidence:
     """D2 correctness: a confirm_change, reaffirm, request_change, or cancel
-    with no matching commitment must return UNRESOLVED, not create a second
+    with no matching commitment must be refused (INVALID), not create a second
     commitment."""
 
     def test_confirm_change_no_match_zero_commitments_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
-        """confirm_change with 0 existing commitments → UNRESOLVED (D2)."""
+        """confirm_change with 0 existing commitments → refused, INVALID (D2)."""
         result = apply_event(
             db,
             _ev(source_doc_id="sig:orphan",
@@ -365,13 +368,13 @@ class TestD2NoForkOnMissingEvidence:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
         assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 0
 
     def test_request_change_with_no_match_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
-        """Customer request with no matching commitment → UNRESOLVED (D2)."""
+        """Customer request with no matching commitment → refused, INVALID (D2)."""
         result = apply_event(
             db,
             _ev(source_doc_id="sig:req_no_match",
@@ -381,12 +384,12 @@ class TestD2NoForkOnMissingEvidence:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
 
     def test_reaffirm_with_no_match_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
-        """Business reaffirmation with no matching commitment → UNRESOLVED (D2)."""
+        """Business reaffirmation with no matching commitment → refused, INVALID (D2)."""
         result = apply_event(
             db,
             _ev(source_doc_id="sig:reaffirm_orphan",
@@ -397,12 +400,12 @@ class TestD2NoForkOnMissingEvidence:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
 
     def test_cancel_with_no_match_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
-        """Cancel with no matching commitment → UNRESOLVED (D2)."""
+        """Cancel with no matching commitment → refused, INVALID (D2)."""
         result = apply_event(
             db,
             _ev(source_doc_id="sig:cancel_orphan",
@@ -412,7 +415,7 @@ class TestD2NoForkOnMissingEvidence:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
 
     def test_only_commit_can_create(self, db: sqlite3.Connection) -> None:
         """Verify that only 'commit' creates a new commitment when no match."""
@@ -431,8 +434,8 @@ class TestD2NoForkOnMissingEvidence:
                 recorded_at=TS,
             )
             db.commit()
-            assert r.outcome == OutcomeKind.UNRESOLVED, (
-                f"action={action!r} with no match should be UNRESOLVED, got {r.outcome}"
+            assert r.outcome == OutcomeKind.INVALID, (
+                f"action={action!r} with no match should be refused (INVALID), got {r.outcome}"
             )
         assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 0
 
@@ -564,7 +567,7 @@ class TestOutOfOrderArrival:
 
         Uses action='commit' for the transcript so it can CREATE a commitment
         when no prior exists (out-of-order scenario). confirm_change with no
-        prior commitment would correctly go UNRESOLVED (tested separately in
+        prior commitment is correctly refused (tested separately in
         TestD2NoForkOnMissingEvidence).
         """
 
@@ -628,7 +631,7 @@ class TestOutOfOrderArrival:
             recorded_at=TS,
         )
         db.commit()
-        assert r_trans.outcome == OutcomeKind.UNRESOLVED  # D2: no commitment yet
+        assert r_trans.outcome == OutcomeKind.INVALID  # D2: no commitment yet
 
         # Email arrives next (the original commit)
         r_email = apply_event(
@@ -648,12 +651,12 @@ class TestOutOfOrderArrival:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Duplicate deliveries same date → UNRESOLVED
+# Duplicate deliveries same date → an update naming neither is refused
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestDuplicateDeliveriesUnresolved:
     """When two delivery commitments share the same date, an ambiguous update
-    must be left unresolved rather than applied to either."""
+    is applied to neither."""
 
     def test_two_same_date_commitments_ambiguous_update(
         self, db: sqlite3.Connection
@@ -681,7 +684,7 @@ class TestDuplicateDeliveriesUnresolved:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
         # Neither commitment was modified
         for key in ("ORD-A", "ORD-B"):
             row = db.execute(

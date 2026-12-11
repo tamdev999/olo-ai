@@ -57,7 +57,7 @@ import json, sys
 from datetime import UTC, datetime
 from pathlib import Path
 from olo.executor.ledger_view import ledger_basis
-from olo.ledger import LedgerEvent, apply_to_commitment, get_current_state
+from olo.ledger import LedgerEvent, apply_event, get_current_state
 from olo.store import connect
 conn = connect(Path(sys.argv[1]) / "olo" / "olo.db")
 cid = conn.execute("SELECT id FROM commitments WHERE business_key='ORD-2'").fetchone()[0]
@@ -70,7 +70,7 @@ elif sys.argv[2] == "confirm":
                      source_doc_id="sig:isolation-test", source_kind="email.sent", occurred_at=now,
                      actor_role="business", action="confirm_change", confirmed_date=s["pending_proposed_date"],
                      prior_confirmed_date=s["scheduled_date"])
-    print(json.dumps(apply_to_commitment(conn, ev, cid, recorded_at=now).outcome))
+    print(json.dumps(apply_event(conn, ev, recorded_at=now).outcome))
 elif sys.argv[2] == "revise":  # the customer asks again, for the date in argv[3]
     s = get_current_state(conn, cid)
     now = datetime.now(UTC).isoformat()
@@ -78,7 +78,7 @@ elif sys.argv[2] == "revise":  # the customer asks again, for the date in argv[3
                      source_doc_id=f"sig:isolation-ask-{sys.argv[3]}", source_kind="email.received",
                      occurred_at=now, actor_role="customer", action="request_change",
                      proposed_date=sys.argv[3], prior_confirmed_date=s["scheduled_date"])
-    print(json.dumps(apply_to_commitment(conn, ev, cid, recorded_at=now).outcome))
+    print(json.dumps(apply_event(conn, ev, recorded_at=now).outcome))
 """
 
 #: What a process of the business agent's user tries against the ledger (argv: olo.db).

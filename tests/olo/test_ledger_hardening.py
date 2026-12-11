@@ -11,6 +11,11 @@ Regression tests for the reproduced audit cases (baseline 7e0a56d324):
 
 Plus: ambiguity stays unresolved, impossible dates are rejected, and replay
 stays idempotent under the stricter matcher.
+
+X0.5: the unresolved-match queue is removed (the ledger matches by key or provider alias only,
+I15, and nothing waits for a person, I13).  An event that used to be queued UNRESOLVED is now
+refused INVALID; every assertion that it forks nothing, changes nothing and writes no version
+is kept, and "it was queued" became "it wrote nothing".
 """
 from __future__ import annotations
 
@@ -62,9 +67,8 @@ def _count(db: sqlite3.Connection, table: str) -> int:
     return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
-def _unresolved_sources(db: sqlite3.Connection) -> set[str]:
-    return {r[0] for r in db.execute(
-        "SELECT source_doc_id FROM unresolved_matches WHERE resolved_at IS NULL")}
+def _version_sources(db: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in db.execute("SELECT source_doc_id FROM commitment_versions")}
 
 
 # ── L1: unknown key must not claim an unrelated unnamed commitment ────────────
@@ -76,7 +80,7 @@ class TestL1UnknownKeyCommit:
                                   action="confirm_change", confirmed_date="2026-04-15",
                                   prior_confirmed_date="2026-04-10", occurred_at=_later(1)),
                           recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert len(get_all_versions(db, a.commitment_id)) == 1
 
 
@@ -88,9 +92,9 @@ class TestL2L3NoEvidence:
         res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-9",
                                   action="cancel", confirmed_date=None,
                                   occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert get_current_state(db, first.commitment_id)["status"] == STATUS_SCHEDULED
-        assert "d2" in _unresolved_sources(db)
+        assert "d2" not in _version_sources(db)
 
     @pytest.mark.parametrize("actor,action", [
         ("business", "cancel"), ("customer", "cancel"), ("customer", "request_change"),
@@ -103,7 +107,7 @@ class TestL2L3NoEvidence:
         res = apply_event(db, _ev(source_doc_id="d2", actor_role=actor, action=action,
                                   confirmed_date=None, occurred_at=_later(1), **extra),
                           recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert len(get_all_versions(db, first.commitment_id)) == 1
 
     def test_dateless_reaffirm_is_invalid(self, db) -> None:
@@ -121,7 +125,7 @@ class TestL4Reaffirm:
         res = apply_event(db, _ev(source_doc_id="d2", business_key="ORD-1", action="reaffirm",
                                   confirmed_date="2026-06-30", occurred_at=_later(1)),
                           recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert get_current_state(db, first.commitment_id)["scheduled_date"] == "2026-04-10"
         assert len(get_all_versions(db, first.commitment_id)) == 1
 
@@ -133,7 +137,7 @@ class TestL4Reaffirm:
         res = apply_event(db, _ev(source_doc_id="d3", action="reaffirm",
                                   confirmed_date="2026-04-10", occurred_at=_later(2)),
                           recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert get_current_state(db, first.commitment_id)["scheduled_date"] == "2026-04-20"
 
     def test_reaffirm_of_cancelled_commitment_is_unresolved(self, db) -> None:
@@ -143,7 +147,7 @@ class TestL4Reaffirm:
                             occurred_at=_later(1)), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d3", business_key="ORD-1", action="reaffirm",
                                   occurred_at=_later(2)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert get_current_state(db, first.commitment_id)["status"] == STATUS_CANCELLED
 
     def test_matching_reaffirm_is_applied(self, db) -> None:
@@ -160,7 +164,7 @@ class TestL5SameDateCommit:
     def test_second_same_date_commit_is_unresolved_not_merged(self, db) -> None:
         first = apply_event(db, _ev(business_key="ORD-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
         assert _count(db, "commitments") == 1
         assert len(get_all_versions(db, first.commitment_id)) == 1
 
@@ -168,7 +172,7 @@ class TestL5SameDateCommit:
         apply_event(db, _ev(thread_id="t-1"), recorded_at=T)
         res = apply_event(db, _ev(source_doc_id="d2", thread_id="t-2",
                                   occurred_at=_later(1)), recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
 
 # ── L6: binding actions need a valid confirmed date ───────────────────────────
 
@@ -211,7 +215,7 @@ class TestPreservedGuarantees:
         res = apply_event(db, _ev(source_doc_id="d3", action="cancel", confirmed_date=None,
                                   prior_confirmed_date="2026-04-10", occurred_at=_later(1)),
                           recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        assert res.outcome == OutcomeKind.INVALID
 
     def test_replay_is_idempotent(self) -> None:
         events = [
@@ -238,8 +242,12 @@ class TestPreservedGuarantees:
         assert _count(db, "commitment_versions") == before
 
     def test_other_customer_never_matched(self, db) -> None:
-        apply_event(db, _ev(contact_id="cid_a"), recorded_at=T)
-        res = apply_event(db, _ev(contact_id="cid_b", source_doc_id="d2", action="cancel",
-                                  confirmed_date=None, prior_confirmed_date="2026-04-10"),
-                          recorded_at=T)
-        assert res.outcome == OutcomeKind.UNRESOLVED
+        first = apply_event(db, _ev(contact_id="cid_a", business_key="ORD-1"), recorded_at=T)
+        for key in ("", "ORD-1"):   # X0.5: also by the other customer's own key
+            res = apply_event(db, _ev(contact_id="cid_b", source_doc_id=f"d2{key}",
+                                      business_key=key, action="cancel", confirmed_date=None,
+                                      prior_confirmed_date="2026-04-10"),
+                              recorded_at=T)
+            assert res.outcome == OutcomeKind.INVALID
+        assert get_current_state(db, first.commitment_id)["status"] == STATUS_SCHEDULED
+        assert len(get_all_versions(db, first.commitment_id)) == 1

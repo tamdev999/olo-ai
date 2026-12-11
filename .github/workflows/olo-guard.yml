@@ -34,6 +34,12 @@ jobs:
       - name: Run core-diff guard
         run: bash scripts/olo/check_core_diff.sh
 
+      - name: Check invariant I1 (wording allowlist)
+        run: python scripts/olo/check_wording.py
+
+      - name: Check removed components have not returned
+        run: python scripts/olo/check_removed.py
+
       - name: Build test environment
         run: python -m pm.build_env --source . --out .venv-test --group dev --group test
 

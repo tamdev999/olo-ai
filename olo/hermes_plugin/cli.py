@@ -141,8 +141,8 @@ def _print_health(conn) -> None:
     print(f"    incomplete={_json.dumps({k: v for k, v in proc['incomplete'].items() if v}, sort_keys=True)}"
           f" permanent={_json.dumps({k: v for k, v in proc['permanent'].items() if v}, sort_keys=True)}"
           + (" (hermes olo retry)" if any(proc["permanent"].values()) else ""))
-    if b["unresolved_ledger"]["open"]:
-        print(f"    unresolved_ledger={_json.dumps(b['unresolved_ledger'], sort_keys=True)}"
+    if any(proc["awaiting_operator"].values()):
+        print(f"    awaiting_operator={_json.dumps(proc['awaiting_operator'], sort_keys=True)}"
               f" operators={'unknown' if b['operators'] is None else b['operators']}"
               " (review: hermes olo review)")
     from olo.hindsight_service import service_status

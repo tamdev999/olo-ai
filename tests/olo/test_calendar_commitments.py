@@ -297,23 +297,151 @@ class TestCalendarPipeline:
             [(n,)] = cal.query("SELECT COUNT(*) FROM signals WHERE kind='calendar.event.changed'")
             assert n == 2
 
-    def test_a_changed_customer_is_unresolved_not_a_second_commitment(self, tmp_path) -> None:
+    # ── X0.5: one provider record per key; the counterparty is a versioned attribute ──
+
+    def _contacts(self, cal, cid: str) -> list[tuple]:
+        conn = connect(cal.db)
+        try:
+            return [(v["action"], v["contact_id"]) for v in get_all_versions(conn, cid)]
+        finally:
+            conn.close()
+
+    def _contact_of(self, cal, email: str) -> str:
+        [(cid,)] = cal.query("SELECT DISTINCT contact_id FROM contact_identifiers"
+                             " WHERE identifier_type='email' AND identifier_value=?", (email,))
+        return cid
+
+    def test_a_changed_customer_is_reassigned_on_the_one_record(self, tmp_path) -> None:
+        from olo.executor.ledger_view import ledger_basis
+        from olo.health import backlog, processing
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
+            cid = cal.commitment("e1")
+            alice = self._contact_of(cal, ALICE)
+            conn = connect(cal.db)
+            before = ledger_basis(conn, cid)
+            conn.close()
             cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
+            carol = self._contact_of(cal, CAROL)
+            assert alice != carol
+            # Exactly one record for the provider key; the current counterparty is Carol.
             assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
-            [(reason,)] = cal.query("SELECT reason FROM unresolved_matches WHERE resolved_at IS NULL")
-            assert "customer changed" in reason
-            # The next revision for the new customer waits behind that decision.
+            assert cal.query("SELECT contact_id FROM commitments WHERE id=?", (cid,)) == [(carol,)]
+            # Alice stays in its history; the reassignment is a new version.
+            assert self._contacts(cal, cid) == [("commit", alice), ("reassign", carol)]
+            state = cal.state(cid)
+            assert state["contact_id"] == carol and state["scheduled_date"] == "2027-01-15"
+            conn = connect(cal.db)
+            try:
+                assert ledger_basis(conn, cid) != before     # a proposal on v1 is refused
+                waiting = processing(conn)["awaiting_operator"]
+                unprojected = backlog(conn)["ledger_unprojected"]
+            finally:
+                conn.close()
+            assert waiting == {"identity_ambiguous": 0, "identifier_conflicts": 0}
+            # The change is a memory in both customers' timelines; v1 stays Alice's.
+            docs = cal.hindsight.docs("olo-biz")
+            moved = docs[f"ledger:{cid}:v2"]
+            assert moved["metadata"]["kind"] == "ledger.counterparty"
+            assert {f"ent:{alice}", f"ent:{carol}"} <= set(moved["tags"])
+            assert f"ent:{alice}" in docs[f"ledger:{cid}:v1"]["tags"]
+            assert f"ent:{carol}" not in docs[f"ledger:{cid}:v1"]["tags"]
+            assert unprojected == 0
+            # The next revision for the new customer applies as usual, to the same record.
             cal.put(event("e1", "2027-01-17", updated="2026-11-22T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
             assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
-            assert [o for _, o in cal.outcomes()] == [
-                "applied", "ledger_unresolved", "ledger_unresolved"]
+            assert cal.versions(cid)[-1] == ("confirm_change", "2027-01-17", "2027-01-15")
+            assert self._contacts(cal, cid)[-1] == ("confirm_change", carol)
+            assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
+            assert cal.query("SELECT name FROM sqlite_master WHERE name='unresolved_matches'") == []
+
+    def test_reassignment_and_reschedule_in_one_revision(self, tmp_path) -> None:
+        with calendar(tmp_path) as cal:
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(event("e1", "2027-01-18", updated="2026-11-21T10:00:00.000Z",
+                          guests=((BOB, "accepted"),)))
+            cal.run()
+            bob = self._contact_of(cal, BOB)
+            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign",
+                                                                 "confirm_change"]
+            assert self._contacts(cal, cid)[-1] == ("confirm_change", bob)
+            assert cal.state(cid)["scheduled_date"] == "2027-01-18"
+
+    def test_a_replayed_revision_reassigns_once(self, tmp_path) -> None:
+        with calendar(tmp_path) as cal:
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
+                          guests=((CAROL, "accepted"),)))
+            cal.run()
+            cal.fake.calendar.expire_next_sync = True
+            cal.run()                           # 410 → full resync delivers it again
+            cal.run()
+            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
+
+    def test_a_deletion_stub_after_reassignment_cancels_for_the_current_customer(
+            self, tmp_path) -> None:
+        with calendar(tmp_path) as cal:
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
+                          guests=((CAROL, "accepted"),)))
+            cal.run()
+            carol = self._contact_of(cal, CAROL)
+            # Google's stub for a deleted event names no attendee.
+            cal.put(cancelled("e1", updated="2026-11-22T10:00:00.000Z"))
+            cal.run()
+            assert cal.state(cid)["status"] == STATUS_CANCELLED
+            assert self._contacts(cal, cid) == [
+                ("commit", self._contact_of(cal, ALICE)), ("reassign", carol), ("cancel", carol)]
+            assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
+
+    def test_a_stub_left_without_a_customer_still_cancels_for_the_records(self, tmp_path) -> None:
+        """A deletion stub whose identity stayed unresolved (before X0.5 a stub could not
+        inherit when it arrived) never reassigns the record to no counterparty."""
+        with calendar(tmp_path) as cal:
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(cancelled("e1", updated="2026-11-22T10:00:00.000Z"))
+            run_source(cal.adapter, db_path=cal.db)          # ingest only
+            conn = connect(cal.db)
+            n = conn.execute("UPDATE signal_resolution SET identity_status='unresolved',"
+                             " contact_id=NULL WHERE commitment_status='pending'").rowcount
+            conn.commit()
+            assert n == 1
+            conn.close()
+            cal.run()
+            alice = self._contact_of(cal, ALICE)
+            assert self._contacts(cal, cid) == [("commit", alice), ("cancel", alice)]
+            assert cal.state(cid)["status"] == STATUS_CANCELLED
+
+    def test_an_event_naming_no_customer(self, tmp_path) -> None:
+        """A new event with no counterparty is not recorded; an existing record whose event
+        drops its customer is reassigned to none, keeping the earlier customer in history."""
+        with calendar(tmp_path) as cal:
+            cal.put(event("n1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", guests=()))
+            cal.run()
+            assert cal.query("SELECT COUNT(*) FROM commitments") == [(0,)]
+            assert [o for _, o in cal.outcomes()] == ["no_counterparty"]
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z", guests=()))
+            cal.run()
+            assert cal.query("SELECT contact_id FROM commitments WHERE id=?", (cid,)) == [("",)]
+            assert self._contacts(cal, cid) == [
+                ("commit", self._contact_of(cal, ALICE)), ("reassign", None)]
+            assert cal.state(cid)["contact_id"] is None
 
     def test_an_invitation_binds_only_once_accepted(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -341,6 +469,47 @@ class TestCalendarPipeline:
             cal.run()
             assert cal.versions(cal.commitment("e1")) == [("commit", "2027-01-15", None)]
 
+
+    def test_revisions_held_for_an_operator_before_x05_are_applied_once(self, tmp_path) -> None:
+        """Until X0.5 a revision whose verified customer changed was held ('unresolved',
+        'ledger_unresolved').  Such calendar rows are re-queued once and reassigned; a held
+        row of any other kind is left exactly as it is."""
+        with calendar(tmp_path) as cal:
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+            cal.run()
+            cid = cal.commitment("e1")
+            cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
+                          guests=((CAROL, "accepted"),)))
+            run_source(cal.adapter, db_path=cal.db)          # ingest only
+            conn = connect(cal.db)
+            [held] = [r[0] for r in conn.execute(
+                "SELECT sr.signal_id FROM signal_resolution sr JOIN signals s"
+                " ON s.external_id=sr.signal_id AND s.source=sr.source"
+                " WHERE sr.commitment_status='pending'")]
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(signals)")
+                    if r[1] not in ("id",)]
+            sel = ",".join("'email-held'" if c == "external_id" else
+                           "'email.content'" if c == "kind" else c for c in cols)
+            conn.execute(f"INSERT INTO signals ({','.join(cols)}) SELECT {sel} FROM signals"
+                         " WHERE external_id=?", (held,))
+            rcols = [r[1] for r in conn.execute("PRAGMA table_info(signal_resolution)")]
+            rsel = ",".join("'email-held'" if c == "signal_id" else c for c in rcols)
+            conn.execute(f"INSERT INTO signal_resolution ({','.join(rcols)}) SELECT {rsel}"
+                         " FROM signal_resolution WHERE signal_id=?", (held,))
+            conn.execute("UPDATE signal_resolution SET commitment_status='unresolved',"
+                         " commitment_outcome='ledger_unresolved' WHERE signal_id IN (?, ?)",
+                         (held, "email-held"))
+            conn.commit()
+            conn.close()
+            cal.run()
+            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
+            assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
+                             " WHERE signal_id=?", (held,)) == [("resolved", "applied")]
+            assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
+                             " WHERE signal_id='email-held'") == [
+                ("unresolved", "ledger_unresolved")]
+            cal.run()
+            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
 
 # ── Recurring occurrences share the series' iCalUID (live Google, 2026-11-27) ─
 

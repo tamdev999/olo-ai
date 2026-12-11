@@ -7,16 +7,30 @@ Design constraints:
   - Current state = latest *confirmed* version (D1 fix): a customer's
     pending proposal never overwrites the confirmed date.  Proposals are
     tracked separately and returned by get_pending_proposal().
-  - Non-commit actions with no matching commitment return UNRESOLVED (D2 fix):
-    a confirm_change, reaffirm, or request_change whose evidence doesn't match
-    any existing commitment stays unresolved rather than forking a new record.
+  - Non-commit actions with no matching commitment are refused (D2 fix):
+    a confirm_change, reaffirm, request_change or cancel whose key names no
+    recorded commitment returns INVALID and writes nothing; it never forks a
+    new record.
   - Deterministic: same event sequence → identical database state.
   - Business isolation: event_type is a first-class key; delivery ≠ meeting.
   - Customer isolation: contact_id must be a canonical cid_... identifier.
   - An event names its commitment by key (business key, or a provider key
     and its aliases); nothing is inferred from a date or a thread.  An event
-    that names no recorded commitment stays unresolved for an operator
-    (olo.operator), unless it is a 'commit', which creates one.
+    that names no recorded commitment is refused, unless it is a 'commit',
+    which creates one.  Nothing is queued for a person.
+
+Provider records (a calendar event: a provider key, PROVIDER_KEY_PREFIX).  A
+record's identity is its provider key alone: one record per key, enforced by
+the unique index ``uk_provider_record``.  The counterparty is a versioned
+attribute: every version carries the counterparty (``commitment_versions.
+contact_id``) it was recorded for, and ``commitments.contact_id`` is the
+record's current one ('' when the provider names none).  A change of verified
+counterparty is one new version written by ``reassign`` (action 'reassign',
+actor 'provider'), which states the new counterparty and changes nothing
+else: it never merges or edits contacts, aliases stay with the record, and
+earlier versions keep the counterparty they had.  The record's version
+increases, so anything based on the earlier version is stale.  A 'reassign'
+version is history: the state readers below skip it.
 
 Actor roles and actions:
   actor_role: 'business' | 'customer'
@@ -55,7 +69,6 @@ their key to name an existing commitment.
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import re
 import sqlite3
 import uuid
@@ -70,6 +83,11 @@ ACTOR_ROLES:           frozenset[str] = frozenset({"business", "customer"})
 ACTIONS:               frozenset[str] = frozenset({
     "commit", "reaffirm", "request_change", "confirm_change", "cancel",
 })
+
+#: The version ``reassign`` writes: a provider record's counterparty changed.  Not a
+#: LedgerEvent action (it changes no state); written by ``reassign`` only, as the provider's.
+REASSIGN_ACTION: str = "reassign"
+PROVIDER_ACTOR: str = "provider"
 
 #: Only 'commit' creates a new commitment record when no match is found.
 CREATE_ACTIONS: frozenset[str] = frozenset({"commit"})
@@ -249,38 +267,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_commitment_version
 
 CREATE UNIQUE INDEX IF NOT EXISTS uk_commitment_source
     ON commitment_versions (commitment_id, source_doc_id);
-
-CREATE TABLE IF NOT EXISTS unresolved_matches (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    source_doc_id   TEXT NOT NULL,
-    contact_id      TEXT NOT NULL,
-    event_type      TEXT NOT NULL,
-    candidate_ids   TEXT NOT NULL,  -- JSON array; empty [] for D2 zero-match case
-    event_json      TEXT NOT NULL,  -- Full LedgerEvent as JSON (for replay/resolution)
-    recorded_at     TEXT NOT NULL,
-    resolved_at     TEXT,           -- NULL until resolved
-    resolved_by     TEXT,           -- authorized_by token when resolved
-    resolved_to     TEXT,           -- commitment_id the event was applied to
-    reason          TEXT NOT NULL DEFAULT '',   -- why it could not be applied
-    -- JSON array: source_doc_ids of open unresolved commitments this event may
-    -- belong to; it is retried when each of them is resolved.
-    blocked_by      TEXT NOT NULL DEFAULT '[]',
-    decision_id     INTEGER         -- operator_decisions.id that settled it
-);
-
--- Idempotency: each source_doc_id appears at most once in the unresolved table
-CREATE UNIQUE INDEX IF NOT EXISTS uk_unresolved_source
-    ON unresolved_matches (source_doc_id)
-    WHERE resolved_at IS NULL;
 """
-
-#: Columns added to unresolved_matches after S5 (post-audit batch 3).
-_UNRESOLVED_ADDED = (
-    ("reason", "TEXT NOT NULL DEFAULT ''"),
-    ("blocked_by", "TEXT NOT NULL DEFAULT '[]'"),
-    ("decision_id", "INTEGER"),
-)
-
 
 #: Other identities of one commitment (post-audit batch 4).  A provider key
 #: (``gcal:<calendar>:<event>``) or an iCalendar UID (``ical:<uid>``, carried
@@ -302,24 +289,59 @@ CREATE TABLE IF NOT EXISTS commitment_aliases (
 """
 
 
+class LedgerIntegrityError(RuntimeError):
+    """The stored ledger breaks a rule the schema now enforces; nothing was changed."""
+
+
 def migrate(conn: sqlite3.Connection) -> None:
-    """Create ledger tables if they do not exist.  Idempotent."""
+    """Create ledger tables if they do not exist.  Idempotent.
+
+    A database written before the provider-record rule keeps every row: each
+    existing version takes the counterparty of its commitment (the only one it
+    could have had), and ``uk_provider_record`` is created only when no two
+    commitments hold the same provider key.  If two do, LedgerIntegrityError
+    names them and nothing is changed: which record a provider key denotes is
+    not decided here.  Tables of earlier designs that this module no longer
+    defines are left as they are, unread: their rows are history.
+    """
     conn.executescript(_SCHEMA_DDL)
     conn.executescript(_ALIASES_DDL)
-    have = {r[1] for r in conn.execute("PRAGMA table_info(unresolved_matches)")}
-    for name, decl in _UNRESOLVED_ADDED:
-        if name not in have:
-            conn.execute(f"ALTER TABLE unresolved_matches ADD COLUMN {name} {decl}")
-    if "confirmed_start" not in {r[1] for r in conn.execute("PRAGMA table_info(commitment_versions)")}:
+    shared = conn.execute(
+        "SELECT business_key, GROUP_CONCAT(id, ', ') FROM commitments WHERE substr(business_key, 1, ?)=?"
+        " GROUP BY business_key HAVING COUNT(*) > 1 ORDER BY business_key",
+        (len(PROVIDER_KEY_PREFIX), PROVIDER_KEY_PREFIX)).fetchall()
+    if shared:
+        raise LedgerIntegrityError(
+            "one provider key names several commitments: "
+            + "; ".join(f"{key}: {ids}" for key, ids in shared))
+    # One unit: a column added without its backfill would leave history with no counterparty.
+    conn.execute("SAVEPOINT ledger_migrate")
+    try:
+        _migrate_columns(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uk_provider_record ON commitments (business_key)"
+            f" WHERE substr(business_key, 1, {len(PROVIDER_KEY_PREFIX)}) = '{PROVIDER_KEY_PREFIX}'")
+    except BaseException:
+        conn.execute("ROLLBACK TO ledger_migrate")
+        conn.execute("RELEASE ledger_migrate")
+        raise
+    conn.execute("RELEASE ledger_migrate")
+    conn.commit()
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(commitment_versions)")}
+    if "confirmed_start" not in columns:
         # Batch 4: the confirmed start time of a dated version (calendar).
         conn.execute("ALTER TABLE commitment_versions ADD COLUMN confirmed_start TEXT")
-    if "proposed_start" not in {r[1] for r in conn.execute("PRAGMA table_info(commitment_versions)")}:
+    if "proposed_start" not in columns:
         # Pre-M4: the start time of a calendar revision awaiting acceptance.
         conn.execute("ALTER TABLE commitment_versions ADD COLUMN proposed_start TEXT")
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS ix_unresolved_open"
-        " ON unresolved_matches (contact_id, event_type) WHERE resolved_at IS NULL")
-    conn.commit()
+    if "contact_id" not in columns:
+        # X0.5: the counterparty each version was recorded for.
+        conn.execute("ALTER TABLE commitment_versions ADD COLUMN contact_id TEXT")
+        conn.execute("UPDATE commitment_versions SET contact_id = (SELECT c.contact_id FROM"
+                     " commitments c WHERE c.id = commitment_versions.commitment_id)")
 
 
 def alias_target(conn: sqlite3.Connection, alias: str) -> Optional[str]:
@@ -352,7 +374,9 @@ class LedgerEvent:
 
     Attributes:
         event_type:           'delivery' or 'meeting'.
-        contact_id:           Canonical cid_... identifier from the CRM.
+        contact_id:           Canonical cid_... identifier from the CRM; '' only for
+                              a provider record whose provider names no
+                              counterparty.
         business_key:         Specific identifier such as an order ID.
                               '' when unknown.
         source_doc_id:        document_id of the source Hindsight item.
@@ -403,9 +427,7 @@ class OutcomeKind(str, Enum):
     CREATED     = "created"    # new commitment created; version 1 written
     UPDATED     = "updated"    # new version appended to existing commitment
     UNCHANGED   = "unchanged"  # source_doc_id already applied — idempotent
-    UNRESOLVED  = "unresolved" # multiple candidates or no match for a non-commit action
-    INVALID     = "invalid"    # validation error; event NOT applied
-    RESOLVED    = "resolved"   # unresolved match linked via authorized resolution
+    INVALID     = "invalid"    # refused (validation, or no record for a non-commit); NOT applied
     #: a confirmed state from any source but the calendar event itself, for a commitment
     #: that is a calendar event: NOT applied (the event's own revisions record its slot)
     CALENDAR_AUTHORITATIVE = "calendar_authoritative"
@@ -432,7 +454,8 @@ def _validate(event: LedgerEvent) -> Optional[str]:
             f"event_type must be one of {sorted(SUPPORTED_EVENT_TYPES)!r}, "
             f"got {event.event_type!r}"
         )
-    if not event.contact_id.startswith(_CID_PREFIX):
+    if not event.contact_id.startswith(_CID_PREFIX) and not (
+            event.contact_id == "" and is_provider_key(event.business_key)):
         return (
             f"contact_id must start with {_CID_PREFIX!r} (canonical CRM identifier); "
             f"got {event.contact_id!r}. "
@@ -495,7 +518,14 @@ def _validate(event: LedgerEvent) -> Optional[str]:
         )
         if cancel_err:
             return cancel_err
-    return _start_error(event)
+    start_err = _start_error(event)
+    if start_err:
+        return start_err
+    # Last, so a malformed event is reported by its field: the ledger matches by key or
+    # provider alias only (I15), and an event naming no commitment applies to none.
+    if not event.business_key:
+        return f"action={event.action!r} names no commitment (no business_key)"
+    return None
 
 
 def _start_error(event: LedgerEvent) -> Optional[str]:
@@ -520,46 +550,34 @@ def _start_error(event: LedgerEvent) -> Optional[str]:
 
 # ── Matching ──────────────────────────────────────────────────────────────────
 
-#: What linked an event to its candidates (_find_matches): its key, or nothing.
-EVIDENCE_KEY, EVIDENCE_NONE = "key", "none"
+def _record_for(conn: sqlite3.Connection, event: LedgerEvent) -> Optional[str]:
+    """The commitment *event*'s key names, or None.
 
-
-def _find_matches(
-    conn: sqlite3.Connection, event: LedgerEvent,
-) -> tuple[list[str], Optional[str], str]:
-    """Return ``(candidate_ids, unresolved_reason, evidence)`` for this event.
-
-    An event names its commitment by key: the customer's commitment of that type with exactly
-    that ``business_key``, or, for a provider key (a calendar event), the commitment holding it
-    as an alias.  Nothing else — a date, a thread, the customer's only appointment — links an
-    event to a commitment.  A 'commit' naming no recorded commitment creates one; any other
-    action stays unresolved.
-
-    ``unresolved_reason`` is set when the event must stay UNRESOLVED even though no candidate
-    was returned (so 'commit' must not create either).
+    A provider key names one record whatever its counterparty: the record holding it as its
+    key, else the one holding it as an alias.  Any other key names the customer's commitment
+    of that type with exactly that key.  Nothing else (a date, a thread, the customer's only
+    appointment) links an event to a commitment.
     """
-    if not event.business_key:
-        return [], (f"action={event.action!r} names no commitment (no business_key)"
-                    ), EVIDENCE_NONE
-    exact = conn.execute(
-        "SELECT id FROM commitments"
-        " WHERE contact_id=? AND event_type=? AND business_key=?",
-        (event.contact_id, event.event_type, event.business_key),
-    ).fetchall()
-    if exact:
-        return [r[0] for r in exact], None, EVIDENCE_KEY
     if is_provider_key(event.business_key):
+        row = conn.execute("SELECT id FROM commitments WHERE event_type=? AND business_key=?",
+                           (event.event_type, event.business_key)).fetchone()
+        if row:
+            return row[0]
         aliased = alias_target(conn, event.business_key)
-        if aliased and conn.execute(
-                "SELECT 1 FROM commitments WHERE id=? AND contact_id=? AND event_type=?",
-                (aliased, event.contact_id, event.event_type)).fetchone():
-            return [aliased], None, EVIDENCE_KEY
-    if event.action == "commit":
-        return [], None, EVIDENCE_NONE
-    return [], (
-        f"action={event.action!r} for {event.business_key} has no commitment "
-        "recorded for that key"
-    ), EVIDENCE_NONE
+        if aliased and conn.execute("SELECT 1 FROM commitments WHERE id=? AND event_type=?",
+                                    (aliased, event.event_type)).fetchone():
+            return aliased
+        return None
+    row = conn.execute(
+        "SELECT id FROM commitments WHERE contact_id=? AND event_type=? AND business_key=?",
+        (event.contact_id, event.event_type, event.business_key)).fetchone()
+    return row[0] if row else None
+
+
+def counterparty(conn: sqlite3.Connection, commitment_id: str) -> str:
+    """The record's current counterparty ('' when its provider names none)."""
+    row = conn.execute("SELECT contact_id FROM commitments WHERE id=?", (commitment_id,)).fetchone()
+    return row[0] if row else ""
 
 
 def calendar_identified(conn: sqlite3.Connection, commitment_id: str) -> bool:
@@ -571,61 +589,24 @@ def calendar_identified(conn: sqlite3.Connection, commitment_id: str) -> bool:
                         (commitment_id, f"{PROVIDER_KEY_PREFIX}%")).fetchone() is not None
 
 
-def _open_commits(conn: sqlite3.Connection, event: LedgerEvent) -> list[tuple[str, dict]]:
-    """Open unresolved 'commit' events of this customer and type (not *event*).
-
-    Each is a commitment whose identity an operator has not settled yet; it
-    has no commitments row, so the matcher cannot see it on its own.
-    """
-    rows = conn.execute(
-        "SELECT source_doc_id, event_json FROM unresolved_matches"
-        " WHERE contact_id=? AND event_type=? AND resolved_at IS NULL AND source_doc_id != ?"
-        " ORDER BY id",
-        (event.contact_id, event.event_type, event.source_doc_id),
-    ).fetchall()
-    out = []
-    for doc, raw in rows:
-        stored = json.loads(raw)
-        if stored.get("action") == "commit":
-            out.append((doc, stored))
-    return out
-
-
-def waiting_on(conn: sqlite3.Connection, event: LedgerEvent) -> list[str]:
-    """Open unresolved commitments *event* belongs to or competes with (no
-    recorded commitment matched it): it must wait for their decision."""
-    return _blocking_commits(conn, event, EVIDENCE_NONE)
-
-
-def _blocking_commits(conn: sqlite3.Connection, event: LedgerEvent, evidence: str) -> list[str]:
-    """Open unresolved commitments *event* belongs to (their source_doc_ids): an event whose
-    key names no recorded commitment but an open one with the same key waits for that
-    commitment's resolution.  A key match to a recorded commitment is decisive."""
-    if evidence == EVIDENCE_KEY or not event.business_key:
-        return []
-    return [doc for doc, other in _open_commits(conn, event)
-            if other.get("business_key") == event.business_key]
-
-
 def _applied_anywhere(
     conn: sqlite3.Connection, event: LedgerEvent,
 ) -> Optional[tuple[str, int]]:
     """Return (commitment_id, version) if this source already applied here.
 
-    Scoped to the event's customer and type (and key, when keyed) so replay
-    is idempotent even when the matcher would now treat it differently.
+    Scoped to the event's customer, type and key so replay is idempotent.  A provider
+    revision's source doc is unique to it: it is found on whichever record holds it (by key or
+    alias), whatever that record's counterparty is now.
     """
     sql = (
         "SELECT cv.commitment_id, cv.version FROM commitment_versions cv"
         " JOIN commitments c ON c.id = cv.commitment_id"
-        " WHERE cv.source_doc_id=? AND c.contact_id=? AND c.event_type=?"
+        " WHERE cv.source_doc_id=? AND c.event_type=?"
     )
-    params: list = [event.source_doc_id, event.contact_id, event.event_type]
-    # A provider revision's source doc is unique to it, and it may live on a
-    # commitment it names only through an alias.
-    if event.business_key and not is_provider_key(event.business_key):
-        sql += " AND c.business_key=?"
-        params.append(event.business_key)
+    params: list = [event.source_doc_id, event.event_type]
+    if not is_provider_key(event.business_key):
+        sql += " AND c.contact_id=? AND c.business_key=?"
+        params += [event.contact_id, event.business_key]
     row = conn.execute(sql + " ORDER BY cv.commitment_id LIMIT 1", params).fetchone()
     return (row[0], row[1]) if row else None
 
@@ -642,21 +623,22 @@ _VERSION_COLUMNS = (
     "version, actor_role, action, confirmed_date,"
     " prior_confirmed_date, proposed_date, is_confirmed,"
     " thread_id, source_doc_id, source_kind,"
-    " occurred_at, recorded_at, notes, confirmed_start, proposed_start"
+    " occurred_at, recorded_at, notes, confirmed_start, proposed_start, contact_id"
 )
 
 
 def _latest_version(
     conn: sqlite3.Connection, commitment_id: str, *, confirmed: bool,
 ) -> Optional[tuple]:
-    """Latest confirmed (or pending) version by UTC instant, then version.
+    """Latest confirmed (or pending) version by UTC instant, then version; a 'reassign'
+    version states a counterparty, not a state, and is never it.
 
     Columns follow _VERSION_COLUMNS (occurred_at at index 10).
     """
     rows = conn.execute(
         f"SELECT {_VERSION_COLUMNS} FROM commitment_versions"
-        " WHERE commitment_id=? AND is_confirmed=?",
-        (commitment_id, 1 if confirmed else 0),
+        " WHERE commitment_id=? AND is_confirmed=? AND action != ?",
+        (commitment_id, 1 if confirmed else 0, REASSIGN_ACTION),
     ).fetchall()
     if not rows:
         return None
@@ -747,8 +729,8 @@ def _write_version(
         " (commitment_id, version, actor_role, action,"
         "  confirmed_date, prior_confirmed_date, proposed_date,"
         "  is_confirmed, thread_id, source_doc_id, source_kind,"
-        "  occurred_at, recorded_at, notes, confirmed_start, proposed_start)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "  occurred_at, recorded_at, notes, confirmed_start, proposed_start, contact_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             commitment_id, version,
             event.actor_role, event.action,
@@ -764,59 +746,7 @@ def _write_version(
             event.notes,
             event.confirmed_start,
             event.proposed_start,
-        ),
-    )
-
-
-def event_from_json(raw: str) -> LedgerEvent:
-    """The LedgerEvent stored in ``unresolved_matches.event_json``."""
-    return LedgerEvent(**json.loads(raw))
-
-
-def record_unresolved(
-    conn: sqlite3.Connection,
-    event: LedgerEvent,
-    candidate_ids: list[str],
-    recorded_at: str,
-    reason: str,
-    blocked_by: tuple[str, ...] | list[str] = (),
-) -> None:
-    event_json = json.dumps({
-        "event_type":           event.event_type,
-        "contact_id":           event.contact_id,
-        "business_key":         event.business_key,
-        "source_doc_id":        event.source_doc_id,
-        "source_kind":          event.source_kind,
-        "occurred_at":          event.occurred_at,
-        "actor_role":           event.actor_role,
-        "action":               event.action,
-        "proposed_date":        event.proposed_date,
-        "confirmed_date":       event.confirmed_date,
-        "prior_confirmed_date": event.prior_confirmed_date,
-        "thread_id":            event.thread_id,
-        "notes":                event.notes,
-        "confirmed_start":      event.confirmed_start,
-        "proposed_start":       event.proposed_start,
-    }, default=str)
-    # One open row per source_doc_id: a retry keeps the original event and
-    # recorded_at, and refreshes only why it is still unresolved.
-    conn.execute(
-        "INSERT INTO unresolved_matches"
-        " (source_doc_id, contact_id, event_type, candidate_ids,"
-        "  event_json, recorded_at, reason, blocked_by)"
-        " VALUES (?,?,?,?,?,?,?,?)"
-        " ON CONFLICT(source_doc_id) WHERE resolved_at IS NULL DO UPDATE SET"
-        "  candidate_ids=excluded.candidate_ids, reason=excluded.reason,"
-        "  blocked_by=excluded.blocked_by",
-        (
-            event.source_doc_id,
-            event.contact_id,
-            event.event_type,
-            json.dumps(sorted(candidate_ids)),
-            event_json,
-            recorded_at,
-            reason[:500],
-            json.dumps(sorted(blocked_by)),
+            event.contact_id or None,
         ),
     )
 
@@ -841,11 +771,10 @@ def apply_event(
                      Defaults to the current UTC time when None.
 
     Returns:
-        ApplyResult.  INVALID and UNRESOLVED outcomes do not write any
-        commitment or version row (UNRESOLVED is recorded in unresolved_matches).
+        ApplyResult.  An INVALID outcome writes nothing.
 
     D1 guarantee: proposals (is_confirmed=0) never overwrite the confirmed state.
-    D2 guarantee: non-commit actions with no match return UNRESOLVED, not CREATED.
+    D2 guarantee: a non-commit action naming no recorded commitment is refused, never CREATED.
     """
     if recorded_at is None:
         from datetime import datetime, timezone
@@ -863,67 +792,32 @@ def apply_event(
             "source_doc_id already applied to this commitment",
         )
 
-    matches, unresolved_reason, evidence = _find_matches(conn, event)
-    blockers = _blocking_commits(conn, event, evidence)
-
-    def unresolved(reason: str) -> ApplyResult:
-        if blockers:
-            reason = (f"{reason}; may belong to {len(blockers)} commitment(s) awaiting "
-                      f"an operator ({', '.join(blockers)})")
-        record_unresolved(conn, event, matches, recorded_at, reason, blockers)
-        return ApplyResult(OutcomeKind.UNRESOLVED, None, None, reason)
-
-    if unresolved_reason is not None:
-        return unresolved(unresolved_reason)
-
-    if blockers:
-        # An open (unresolved) commitment is as plausible a target as any
-        # recorded one: never apply the event, or create beside it, by guess.
-        return unresolved(
-            "an earlier commitment this event may refer to is still unresolved"
-            if not matches else
-            f"{len(matches)} recorded and {len(blockers)} unresolved candidate commitments")
-
-    if len(matches) > 1:
-        return unresolved(f"{len(matches)} commitments hold key {event.business_key!r}")
-
-    if len(matches) == 0:
+    commitment_id = _record_for(conn, event)
+    if commitment_id is None:
         if event.action not in CREATE_ACTIONS:
-            # D2 fix: a change/update/request with no match stays unresolved.
-            # Never fork a second commitment just because evidence is missing.
-            return unresolved(
-                f"action={event.action!r} requires an existing commitment "
-                f"(business_key={event.business_key!r}); "
-                "no matching commitment found — cannot create without 'commit'",
-            )
-        # Only 'commit' creates a new commitment record
+            # D2: never fork a second commitment because the key names none.
+            return ApplyResult(
+                OutcomeKind.INVALID, None, None,
+                f"action={event.action!r} for {event.business_key} requires a recorded "
+                "commitment; only 'commit' creates one")
         commitment_id = _create_commitment(conn, event, recorded_at)
         _write_version(conn, commitment_id, 1, event, recorded_at)
         return ApplyResult(OutcomeKind.CREATED, commitment_id, 1, "commitment created")
 
-    # Exactly one match
-    commitment_id = matches[0]
-    existing = _applied_version(conn, commitment_id, event.source_doc_id)
-    if existing is not None:
+    current = counterparty(conn, commitment_id)
+    if current != event.contact_id:
+        # A change of counterparty is its own version (reassign), never implied by another.
         return ApplyResult(
-            OutcomeKind.UNCHANGED,
-            commitment_id,
-            existing,
-            "source_doc_id already applied to this commitment",
-        )
+            OutcomeKind.INVALID, None, None,
+            f"{event.business_key} is recorded for counterparty {current or 'none'}, not "
+            f"{event.contact_id or 'none'}; a change of counterparty is recorded by reassign")
     # A reaffirm restates the current confirmed date; it can never change it (L4).
-    if event.action == "reaffirm":
-        current = _current_scheduled_date(conn, commitment_id)
-        if current != event.confirmed_date:
-            record_unresolved(
-                conn, event, [commitment_id], recorded_at,
-                f"reaffirm date {event.confirmed_date} does not equal the current "
-                f"confirmed date {current!r}; a reaffirm cannot change the date")
-            return ApplyResult(
-                OutcomeKind.UNRESOLVED, None, None,
-                f"reaffirm date {event.confirmed_date} does not equal the current "
-                f"confirmed date {current!r}; a reaffirm cannot change the date",
-            )
+    if (event.action == "reaffirm"
+            and _current_scheduled_date(conn, commitment_id) != event.confirmed_date):
+        return ApplyResult(
+            OutcomeKind.INVALID, None, None,
+            f"reaffirm date {event.confirmed_date} does not equal the current confirmed date "
+            f"{_current_scheduled_date(conn, commitment_id)!r}; a reaffirm cannot change the date")
     return _append(conn, commitment_id, event, recorded_at)
 
 
@@ -952,89 +846,53 @@ def _append(conn: sqlite3.Connection, commitment_id: str, event: LedgerEvent,
     return ApplyResult(OutcomeKind.UPDATED, commitment_id, version, outcome_msg)
 
 
-def apply_to_commitment(
+def reassign(
     conn: sqlite3.Connection,
-    event: LedgerEvent,
-    target_commitment_id: Optional[str],
+    commitment_id: str,
+    contact_id: str,
     *,
+    source_doc_id: str,
+    source_kind: str,
+    occurred_at: str,
     recorded_at: str,
+    notes: str = "",
 ) -> ApplyResult:
-    """Apply *event* to a commitment chosen by authority, not by the matcher.
-
-    Two callers: olo.operator, after it has verified an operator grant (this
-    function is the ledger half, not the authorization), and the alias path,
-    when the event carries an identifier the commitment already holds (a
-    calendar event's provider key or iCalendar UID).  ``target_commitment_id``
-    None means "a distinct new commitment" and is allowed for 'commit'
-    events only.  The ledger rules still hold: the event must validate, the
-    target must be the same customer and type with a compatible key, and a
-    reaffirm cannot change the date.  Does not commit the connection.
+    """Record that a provider record's verified counterparty is now *contact_id* ('' for
+    none): one new version (action 'reassign', actor 'provider') carrying it, and the
+    record's current counterparty set to it.  Earlier versions keep theirs; no contact or
+    alias is touched.  UNCHANGED when *source_doc_id* is already recorded or the counterparty
+    is already *contact_id*.  Does not commit the connection.
     """
-    err = _validate(event)
-    if err:
-        return ApplyResult(OutcomeKind.INVALID, None, None, err)
-    applied = _applied_anywhere(conn, event)
-    if applied is not None:
-        return ApplyResult(OutcomeKind.UNCHANGED, applied[0], applied[1],
-                           "source_doc_id already applied to this commitment")
-    if target_commitment_id is None:
-        if event.action not in CREATE_ACTIONS:
-            return ApplyResult(OutcomeKind.INVALID, None, None,
-                               f"only a 'commit' can become a new commitment (got {event.action!r})")
-        if event.business_key and conn.execute(
-                "SELECT 1 FROM commitments WHERE contact_id=? AND event_type=? AND business_key=?",
-                (event.contact_id, event.event_type, event.business_key)).fetchone():
-            return ApplyResult(OutcomeKind.INVALID, None, None,
-                               f"a commitment with key {event.business_key!r} already exists")
-        commitment_id = _create_commitment(conn, event, recorded_at)
-        _write_version(conn, commitment_id, 1, event, recorded_at)
-        return ApplyResult(OutcomeKind.CREATED, commitment_id, 1, "distinct commitment created")
-    row = conn.execute(
-        "SELECT contact_id, event_type, business_key FROM commitments WHERE id=?",
-        (target_commitment_id,)).fetchone()
+    row = conn.execute("SELECT business_key, contact_id FROM commitments WHERE id=?",
+                       (commitment_id,)).fetchone()
     if row is None:
+        return ApplyResult(OutcomeKind.INVALID, None, None, f"commitment {commitment_id!r} not found")
+    if not calendar_identified(conn, commitment_id):
         return ApplyResult(OutcomeKind.INVALID, None, None,
-                           f"commitment {target_commitment_id!r} not found")
-    if (row[0], row[1]) != (event.contact_id, event.event_type):
+                           "only a provider record's counterparty is a versioned attribute")
+    if contact_id and not contact_id.startswith(_CID_PREFIX):
         return ApplyResult(OutcomeKind.INVALID, None, None,
-                           "the target commitment belongs to another customer or event type")
-    if (event.business_key and row[2] and row[2] != event.business_key
-            and not is_provider_key(event.business_key) and not is_provider_key(row[2])):
+                           f"contact_id must start with {_CID_PREFIX!r} (got {contact_id!r})")
+    if source_kind not in PROVIDER_SOURCE_KINDS or utc_instant(occurred_at) is None:
         return ApplyResult(OutcomeKind.INVALID, None, None,
-                           f"the target is commitment {row[2]!r}; the event names {event.business_key!r}")
-    if event.action == "reaffirm" and _current_scheduled_date(conn, target_commitment_id) != event.confirmed_date:
-        return ApplyResult(OutcomeKind.INVALID, None, None,
-                           "a reaffirm cannot change the target's confirmed date")
-    return _append(conn, target_commitment_id, event, recorded_at)
-
-
-def settle_unresolved(conn: sqlite3.Connection, source_doc_id: str, commitment_id: str,
-                      recorded_at: str, basis: str) -> int:
-    """Close the open unresolved event of *source_doc_id* once it has been
-    applied to *commitment_id* on authoritative evidence that arrived later
-    (an invitation UID linking it).  ``resolved_by`` records the evidence
-    (``evidence:<basis>``), never an operator.  Does not commit."""
-    return conn.execute(
-        "UPDATE unresolved_matches SET resolved_at=?, resolved_by=?, resolved_to=?"
-        " WHERE source_doc_id=? AND resolved_at IS NULL",
-        (recorded_at, f"evidence:{basis}", commitment_id, source_doc_id)).rowcount
-
-
-def open_unresolved(conn: sqlite3.Connection) -> list[dict]:
-    """Every open unresolved event, oldest first, for review and status."""
-    rows = conn.execute(
-        "SELECT id, source_doc_id, contact_id, event_type, candidate_ids, event_json,"
-        "       recorded_at, reason, blocked_by"
-        " FROM unresolved_matches WHERE resolved_at IS NULL ORDER BY id").fetchall()
-    return [
-        {"id": r[0], "source_doc_id": r[1], "contact_id": r[2], "event_type": r[3],
-         "candidate_ids": json.loads(r[4]), "event": json.loads(r[5]),
-         "recorded_at": r[6], "reason": r[7], "blocked_by": json.loads(r[8] or "[]")}
-        for r in rows
-    ]
-
-
-# ── Authorized resolution of unresolved matches ───────────────────────────────
+                           "a reassignment cites a provider revision with an offset timestamp")
+    existing = _applied_version(conn, commitment_id, source_doc_id)
+    if existing is not None:
+        return ApplyResult(OutcomeKind.UNCHANGED, commitment_id, existing,
+                           "source_doc_id already applied to this commitment")
+    if row[1] == contact_id:
+        return ApplyResult(OutcomeKind.UNCHANGED, commitment_id, None, "counterparty unchanged")
+    version = _next_version(conn, commitment_id)
+    conn.execute(
+        "INSERT INTO commitment_versions"
+        " (commitment_id, version, actor_role, action, is_confirmed, thread_id, source_doc_id,"
+        "  source_kind, occurred_at, recorded_at, notes, contact_id)"
+        " VALUES (?,?,?,?,0,?,?,?,?,?,?,?)",
+        (commitment_id, version, PROVIDER_ACTOR, REASSIGN_ACTION, row[0], source_doc_id,
+         source_kind, occurred_at, recorded_at, notes, contact_id or None))
+    conn.execute("UPDATE commitments SET contact_id=? WHERE id=?", (contact_id, commitment_id))
+    return ApplyResult(OutcomeKind.UPDATED, commitment_id, version,
+                       f"counterparty {row[1] or 'none'} -> {contact_id or 'none'}")
 
 
 # ── Read helpers ──────────────────────────────────────────────────────────────
@@ -1111,7 +969,8 @@ def get_current_state(
 
     return {
         "id":             row[0],
-        "contact_id":     row[1],
+        # The record's current counterparty (None when its provider names none)
+        "contact_id":     row[1] or None,
         "event_type":     row[2],
         "business_key":   row[3],
         "created_at":     row[4],
@@ -1212,7 +1071,7 @@ def get_all_versions(
         "SELECT version, actor_role, action, confirmed_date,"
         "       prior_confirmed_date, proposed_date, is_confirmed,"
         "       thread_id, source_doc_id, source_kind,"
-        "       occurred_at, recorded_at, notes, confirmed_start, proposed_start"
+        "       occurred_at, recorded_at, notes, confirmed_start, proposed_start, contact_id"
         " FROM commitment_versions"
         " WHERE commitment_id=?"
         " ORDER BY version ASC",
@@ -1235,6 +1094,7 @@ def get_all_versions(
             "notes":                r[12],
             "confirmed_start":      r[13],
             "proposed_start":       r[14],
+            "contact_id":           r[15],
         }
         for r in rows
     ]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text
 from tests.olo.live_agent import turn
 from tests.olo.live_agent.metered import MeteredUpstream
 
@@ -29,9 +29,6 @@ ORD-4 is scheduled for 2024-04-25.
  {"order": "ORD-3", "status": "cancelled", "confirmed_date": null, "pending_request": null},
  {"order": "ORD-4", "status": "scheduled", "confirmed_date": "2024-04-25", "pending_request": null}]}
 ```"""
-LOOKUP = ToolCall("tool_call", {"calls": [{"name": "olo_customer_context",
-                                           "arguments": {"customer": turn.ALICE,
-                                                         "question": "orders and delivery dates"}}]})
 
 
 @pytest.fixture()
@@ -68,10 +65,30 @@ def test_the_ledger_truth_has_every_kind_of_commitment(home) -> None:
                   "superseded": []}}
 
 
-def test_the_call_cap_is_hard(home) -> None:
-    evidence, srv = _run(home, [LOOKUP, Text(GOOD)], max_calls=1)
-    acct = evidence["accounting"]
-    assert acct["forwarded_calls"] == 1 and len(srv.main_requests()) == 1    # nothing past the cap
+def _post(base_url: str) -> int:
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(base_url + "/chat/completions", method="POST",
+                                 data=json.dumps({"model": turn.MODEL, "messages": []}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def test_the_call_cap_is_hard() -> None:
+    """X0.5: the turn used to reach the cap through a scripted call to the removed
+    olo_customer_context tool.  The cap is exercised on the meter itself, which every
+    request of a turn goes through: nothing past it is forwarded."""
+    with FakeLLMServer([Text(GOOD), Text(GOOD)], api_key=KEY) as srv, MeteredUpstream(
+            srv.base_url, api_key=KEY, model=turn.MODEL, max_calls=1, max_usd=1.0,
+            max_output_tokens=800, price_in_per_m=0.3, price_out_per_m=1.2) as meter:
+        assert _post(meter.base_url) == 200
+        assert _post(meter.base_url) != 200
+        acct = meter.report()
+    assert acct["forwarded_calls"] == 1 and len(srv.requests) == 1    # nothing past the cap
     assert acct["refused_calls"] >= 1
 
 

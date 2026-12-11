@@ -1,0 +1,716 @@
+# Olo — Definitive Architectural Specification
+
+Dec 11, 2026 · @Matt
+
+This document is the single source of truth for Olo's architecture and its development roadmap. It replaces the architectural investigation, the native-foundation investigation and every amendment made in conversation. Implementation prompts and audits work from this document alone.
+
+## 1. Product vision and governing principles
+
+Olo is a promptless autonomous operating system for small businesses. It continuously observes business activity, understands the business and its relationships, discovers work on its own, prepares the appropriate action, obtains approval, executes, and verifies the outcome.
+
+The owner never has to tell Olo that something needs doing. Olo should know what has happened, what is happening, what the business has promised, what remains outstanding and what should happen next.
+
+Appointment rescheduling is a proof of concept for a generic architecture. Olo is not scheduling software, and no part of the architecture may take its shape from that one capability.
+
+### Technical foundations
+
+| Foundation | Role |
+| --- | --- |
+| Hermes | Agent runtime and orchestration: scheduling, agent execution, model access, tools, skills, profiles, hooks, gateways |
+| Hindsight | Persistent memory and its intelligence: retention, retrieval, entity relationships, temporal understanding, consolidation, reflection |
+| TypeSafe's Jev | Inexpensive structured decisions: whether work exists, how signals relate, what is urgent. An intentional architectural component |
+| A generative model | Contextual reasoning, language understanding, writing and preparation. DeepSeek is the current choice for cost and performance. Nothing in the architecture depends on which model it is |
+
+Olo extends Hermes and Hindsight. It is not an application that merely calls them, and it does not modify the Hermes core.
+
+### Governing principles
+
+1. **Models determine meaning.** Relevance, intent, correlation and business judgement belong to Jev and the generative model.
+2. **Code maintains facts and guarantees.** Collection, storage, retrieval, validation, permissions, approval and execution are deterministic.
+3. **No semantic gates in code.** No code interprets natural language, routes by wording, or selects an action. No capability has its own reasoning pipeline.
+4. **Extend before building.** A native Hermes or Hindsight capability is used when it satisfies Olo's requirements. A custom component needs a stated, concrete requirement the native one cannot meet. Olo is not forced into an upstream abstraction that does not fit.
+5. **Authority is explicit.** Every piece of information has one authoritative home and a known provenance. Derived knowledge never overwrites an authoritative fact.
+6. **One writer.** The worker is the only writer of Olo's authoritative database.
+7. **Approval is intentional.** Nothing acts on the outside world without an approval. A test approver exists so the whole pipeline can run unattended in development; it does not remove the gate.
+8. **Human intervention is exceptional.** Ambiguity is resolved from context or by asking the counterparty. Work reaches the owner only for approval, for a reasoned handoff, for identity or missing configuration, or for an uncertain execution.
+9. **Olo serves the whole business.** Customers, prospects, suppliers, employees and automated senders are all counterparties whose activity can be work.
+10. **Simplest architecture that satisfies the requirements.** No reviewer models, redundant memory systems or speculative abstractions.
+
+## 2. Target architecture and operating flow
+
+Olo is one loop: observe, decide whether there is work, prepare it, get approval, act, and learn the outcome by observing again.
+
+1. **Collect.** Adapters, run by Hermes cron, turn provider changes into signals and store the originals. Provider-authoritative state is recorded as it is.
+2. **Identify.** Each signal is resolved to a counterparty in the rolodex from verified identifiers.
+3. **Canonicalize and gather.** Code reduces raw records to canonical signals and gathers candidates for each: the counterparty's open and recently finished work items, open commitments, same-thread history and linked provider records. It interprets nothing.
+4. **Decide attention.** Jev answers a small fixed set of typed questions: is this work, which existing work item does it concern, how urgent is it, and does a business-side message make a promise.
+5. **Resolve uncertainty.** Anything Jev is not confident about goes to one generative triage call. Nothing uncertain is dismissed.
+6. **Prepare.** A preparation agent, bound to one work item, reads context through generic tools, reasons, and ends in exactly one outcome: a proposal, a clarifying message, a handoff, a wait, or a reasoned finding that nothing is needed.
+7. **Approve.** Proposals wait in the executor's queue for an approver: the owner, an operator, or in testing the policy approver.
+8. **Execute and verify.** The executor performs exactly what was approved, once, and confirms the result against the provider.
+9. **Return.** The outcome comes back through collection as new signals, is matched to its work item, and is retained in memory.
+
+A clock makes time itself a source of signals, so work that exists because nothing happened is discovered the same way.
+
+&#91;embedded content: Olo operating flow · 10 components over the four memory layers\]
+
+The loop closes on the left: what the executor does comes back as signals, so every outcome is observed, matched to its work item and remembered. Models appear at three points only, and none of them can act.
+
+### Trust boundaries
+
+Four OS identities, each with one job. They exist today and are retained.
+
+| Identity | Does | Writes | Reads |
+| --- | --- | --- | --- |
+| Worker | Collection, identity, canonical signals, Jev, triage, commitments, work items, clock, memory projection | Olo's authoritative database; both Hindsight banks | Providers, read-only; the agent's outcome store; the executor's status |
+| Preparation agent | Preparation turns | Its own run and outcome store; proposals to the executor's socket | The authoritative database, read-only |
+| Executor | Validation, approval enforcement, external writes, verification | Its own store; the providers, after approval | The authoritative database, read-only |
+| Approver | Approves or rejects | Decisions to the executor's socket | The executor's queue |
+
+Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage and by the preparation agent. None of the three can act: Jev and triage only decide attention, and the agent only proposes.
+
+## 3. Component responsibilities and decision boundaries
+
+### Components
+
+| Component | Kind | Responsibility |
+| --- | --- | --- |
+| Adapters | Code, per integration | Fetch provider changes; emit signals; store originals; state each record's provider ID, counterparty identifiers and any provider-given times |
+| Identity | Code | Resolve signals to rolodex contacts; create contacts for new counterparties; keep automated senders out of the rolodex |
+| Provider recorders | Code | Keep provider-keyed records and their versions, deterministically |
+| Signal contract | Code | Produce one canonical signal per real event; recognise Olo's own effects; ensure each signal is processed once |
+| Candidate gatherer | Code | Retrieve, by hard keys only, what a decision might need |
+| Jev | TypeSafe model | Typed attention decisions with probabilities |
+| Generative triage | Generative model, one call | Decide what Jev could not; write a work item's statement; decide merges |
+| Commitment writer | Generative model, one call | Turn a business-side promise into a typed create, update, fulfil or withdraw request |
+| Work items | Data | The unit that is discovered, prepared, approved and closed |
+| Clock | Code | Emit a due signal when a recorded time passes with nothing changed |
+| Dispatcher | Code | Start one preparation turn per work item, with claims and budgets |
+| Preparation agent | Generative model with tools, in Hermes | Understand the work in context and end in one outcome |
+| Action registry | Code | Declare each action type: arguments, preconditions, placeholders, risk, executor handler |
+| Executor | Code | Validate, queue, enforce approval, execute once, verify, reconcile |
+| Approvers | Person or policy process | Decide |
+| Memory projection | Code | Retain documents into Hindsight with scope, tags and provenance |
+| Hindsight | Foundation | Retrieval, consolidation, mental models |
+
+### Who decides what
+
+| Decision | Owner |
+| --- | --- |
+| Which counterparty a signal belongs to | Code, from verified identifiers |
+| Whether records are the same real event | Code, by provider IDs |
+| Whether a signal is work | Jev; the generative model when Jev is unsure |
+| Whether a signal belongs to existing work | Jev; the generative model when Jev is unsure |
+| Whether a business message makes a promise, and what it is | Jev gates; the generative model writes |
+| What a counterparty wants and which record it concerns | Preparation agent |
+| Which permitted option to choose; whether to act, ask, wait or hand off | Preparation agent |
+| Whether a referenced record is real, owned, current, and the option permitted | Code |
+| Whether elapsed time or a due date has passed | Code |
+| Whether an action may happen | Approver |
+| Whether it happened | Executor, against the provider |
+
+No component reviews another model's reasoning. Whether one is ever needed is decided by evaluation evidence, not by design.
+
+## 4. Hermes and Hindsight extension boundaries
+
+Olo uses native capabilities wherever they meet its requirements. Each custom component below names the requirement the native alternative does not meet.
+
+### Used natively
+
+| Need | Native capability | How Olo uses it |
+| --- | --- | --- |
+| Scheduled, model-free jobs | Hermes cron no-agent jobs | Collection, discovery passes, the clock scan, memory projection |
+| An agent with its own configuration | Hermes profiles | The preparation agent's profile |
+| A fixed tool surface | `agent.disabled_toolsets`, enforced at every entry point | Only Olo's tools are offered to the preparation agent |
+| A block at tool dispatch | The `pre_tool_call` plugin hook | Defence in depth behind the tool surface |
+| Tools and commands | The Hermes plugin interface | Olo is a Hermes plugin: its tools, CLI and schedules register through it |
+| One unattended agent turn | `hermes chat -q` | The dispatcher's turn launch |
+| The agent's model | Hermes model-provider configuration per profile | The preparation agent runs on whatever model its profile names |
+| Retention, retrieval, entity graph, temporal search | Hindsight retain and recall | All derived memory |
+| Consolidation into durable knowledge | Hindsight observations | Enabled on both banks |
+| Standing syntheses of what Olo knows | Hindsight mental models | Business memory, defined in section 5 |
+
+### Custom, with the requirement that justifies it
+
+| Olo component | Native alternative | Requirement the alternative does not meet |
+| --- | --- | --- |
+| Work items in the authoritative database | Hermes Kanban tasks | Kanban's board is writable by every worker and assumes one user owns all profiles. Olo requires a single writer, an agent with no write path to work state, and a versioned record the executor can check read-only |
+| Olo's dispatcher | Kanban's dispatcher | Kanban workers automatically receive board tools, including one that fetches URLs, and its worker protocol assumes a workspace and a terminal. The preparation agent has a fixed tool surface and neither. Kanban also runs board, dispatcher and workers as one OS user |
+| Worker-side memory projection | The official Hindsight plugin for Hermes | The plugin is conversation memory driven by an agent session: it retains turns and prefetches recall. Olo's memory is written by a scheduled worker from business records, one document per signal and record, with stable IDs, scope and provenance |
+| The agent's scoped recall tool | The plugin's recall and reflect tools | The plugin cannot bind recall to one counterparty per run, returns unlabelled text, and gives the agent a retain tool. Olo requires run-bound scope, a provenance label on every item, and no agent write path |
+| Owner-stated facts and enforced configuration | Hindsight mental models | Mental-model content is generated by reflect and cannot hold a statement verbatim. Authoritative statements need exact storage |
+| OS-identity separation and identity-checked sockets | Hermes profile isolation | Hermes isolates by configuration within one OS user. Olo requires that the process reading untrusted text cannot write authoritative state or reach credentials |
+| The Jev client | None | Jev is not a Hermes provider; it is a typed-decision API |
+
+Three patterns are adopted from Kanban's design without adopting Kanban: an idempotency key on creation, one record per attempt, and separate accounting for rate-limited runs.
+
+### To be decided by verification
+
+| Question | Native candidate | Rule until verified |
+| --- | --- | --- |
+| Worker-side generative calls | Hermes `ctx.llm`, which offers structured output validated against a schema, host-owned credentials, a provider allowlist and a registrable task that can be routed to a chosen model | The target is `ctx.llm`. Nothing in the baseline makes a worker-side generative call, so the unused DeepSeek module is removed in X0.5. The first such call is built in X2, once `ctx.llm` is shown to work from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist. If it does not, a small provider-neutral client is written in X2 |
+| Capability playbooks | Hermes skills | The target is a Hermes skill per capability. The preparation profile currently disables skills. Playbooks stay as files owned by each capability until read-only skill loading is shown to work without exposing skill-management tools |
+| Olo's HTTP wrapper for Hindsight | The official `hindsight-client` library | Replace only if the library keeps the loopback-only, no-redirect guarantees. Not required for any milestone |
+
+All worker-side generative calls go through one seam, so the first answer changes one module and nothing else. No provider-specific name may appear outside that module.
+
+### Reserved for the owner-facing surface
+
+Kanban cards with gateway notifications, and the official Hindsight plugin in a trusted owner profile, are the native candidates for how the owner later sees handoffs, approvals and conversation with Olo. They sit on the owner's side of the trust boundary, where a single-user model is correct. They are outside this roadmap.
+
+## 5. Memory architecture and information authority
+
+Olo has four logical information layers. They are responsibilities, not four engines: authoritative records live in Olo's database, and Hindsight provides the intelligence over them.
+
+| Layer | Holds | Authoritative store | Hindsight's part |
+| --- | --- | --- | --- |
+| Rolodex | Persistent identities and relationships of every counterparty, under stable IDs | Olo's database | Entity relationships in recall |
+| Interaction ledger | The complete history per counterparty: interactions, provider records, commitments, work items, outcomes | Olo's database, read as one timeline | Temporal and semantic recall over the same history |
+| Base layer | Complete original source data: full emails, events, documents | Olo's content store, immutable and hash-verified | Retains documents derived from it, each linked back |
+| Business vault | What the business is and how it operates: owner-stated facts, enforced configuration, operating context, learned experience | Olo's database and the executor's configuration for the authoritative parts | The business bank for learned experience |
+
+### Classes of information and their authority
+
+Seven classes of information must never be conflated. Each has one writer and one authority.
+
+| Class | What it is | Authority | Written by | May it authorize an action? |
+| --- | --- | --- | --- | --- |
+| Provider state | What exists in Gmail, Calendar and later providers | The provider | Adapters, deterministically | It is the fact actions are checked against |
+| Enforced configuration | Rules code enforces: time zone, hours, notice periods, caps, approval policy | The owner | An owner-approved change | Yes; it is the rule |
+| Owner-stated facts | Services, policies, tone, standing answers, persona, as the owner stated them, verbatim | The owner | The owner, or a draft the owner approves; with source, author, approver, time | No; they inform reasoning and may be stated to counterparties |
+| Business commitments | What the business has promised a counterparty | Derived; never presented as provider state | The worker, from a generative call over business-side messages, with the source attached | No |
+| Interaction history | What was communicated and done | The original signals | Adapters | No |
+| Work items | What Olo needs to do | Olo | The worker, from Jev and triage decisions and from collected outcomes | No |
+| Learned business knowledge | What Olo has observed about how the business and its counterparties behave | None; advisory | Hindsight, by consolidation and reflection over retained documents | No; it may only inform a choice among permitted options |
+
+### Commitments
+
+A commitment is a lightweight record: the counterparty, what was promised in free text, an optional due time, a status of open, fulfilled or withdrawn, the handle of the message it came from, and derived provenance. There are no fields per kind of promise. A correction is a new version; nothing is overwritten. The clock fires on the due time, so an unkept promise becomes work.
+
+### Provider records
+
+A provider record mirrors something that exists in a provider, such as a Calendar event. The provider is its authority, so Olo records what the provider says and never queues it for a person.
+
+- **One record per provider key.** A record's identity is its provider key alone. Two records for the same provider object cannot exist.
+- **The counterparty is a versioned attribute.** Each version carries the counterparty resolved from the provider's verified identifiers at that time.
+- **Reassignment is a new version.** When a revision's verified counterparty differs from the record's current one, code applies the revision to the same record as a new version carrying the new counterparty. It does not create a second record, skip the revision, or ask an operator.
+- **History is preserved.** Earlier versions keep the counterparty they had. The previous counterparty's timeline shows the record up to the reassignment, and the reassignment itself.
+- **Identity is untouched.** Reassignment never merges or edits contacts. Aliases such as an iCalendar UID belong to the record and stay with it. A revision with several plausible counterparties follows the existing ambiguous-identity rule; one with none is recorded with no counterparty.
+- **Freshness follows.** The record's version increases, so any proposal whose basis includes that record is refused, whichever counterparty it was prepared for.
+
+### Hindsight: two banks
+
+| Bank | Contains | Retained from | Never contains |
+| --- | --- | --- | --- |
+| Counterparty bank | What each counterparty said and what happened with them, tagged by counterparty | Canonical signals, provider records, commitments, outcomes | Anything presented as business policy |
+| Business bank | How the business operates and what Olo has learned | Owner-stated facts, enforced configuration as documents, and outcome records: action type, approver decision and reason, de-identified and rendered by code | Counterparty-authored text |
+
+A document derived from counterparty-authored text can never target the business bank, and nothing in the business bank identifies a counterparty, because the business bank is recalled in every counterparty's run. The projection fails closed on any attempt.
+
+### What reaches the business bank
+
+Every outcome is retained twice, in two forms, because the two banks are recalled in different places.
+
+|  | Counterparty bank | Business bank |
+| --- | --- | --- |
+| Form | The full record with identity: what was proposed, the decision, the owner's reason in the owner's words, what followed | A de-identified statement rendered by code from a fixed vocabulary and the action's declared outcome facets |
+| Example | The owner rejected moving this customer's consultation to Thursday at 8:00 am, with the reason they gave | A proposed calendar move to a weekday 8:00 am slot was rejected by the owner |
+| Recalled in | That counterparty's runs only | Every run |
+
+Three kinds of experience contribute.
+
+- **Executed outcomes.** The action type, its outcome facets and the verified result.
+- **Owner feedback.** The decision (approved, approved after edit, rejected, expired) goes to both banks. The owner's free-text reason is about one work item, so it goes to the counterparty bank only, with owner provenance. Guidance meant for the whole business is entered as an owner-stated fact, which is the explicit route into the vault.
+- **Counterparty corrections.** Never their text. A correction is recognised structurally: an executed action on a record is followed, in the same work item and after a counterparty signal, by another executed action on that record. The business bank records that the first action was amended after the counterparty responded.
+
+No model writes a business-bank outcome statement, because a model summarising one case could carry its details into every other. Code renders them; Hindsight consolidates them into observations and mental models. Olo writes no learning code.
+
+### Business memory is foundational
+
+The business bank is populated from the first memory milestone, not when a feature asks for it. From that milestone:
+
+- Owner-stated facts and configuration are projected into the business bank as they change.
+- Every executed outcome and approver decision is retained, in the two forms described above.
+- Consolidation is on, so Hindsight forms observations from that history.
+- A small set of mental models is defined over the business bank, starting with how the business operates and how the owner has responded to proposals, each refreshed after consolidation.
+- The preparation agent can recall from the business bank, labelled as learned knowledge.
+
+Olo writes no code that detects, scores or learns patterns. Features that act on learned patterns, such as earned autonomy, are deferred; the memory they need is not.
+
+### Two retrieval paths
+
+| Path | How | Property | Use |
+| --- | --- | --- | --- |
+| Exact | Counterparty ID, then the timeline, then any original by handle | Complete and deterministic | Anything the agent states as fact or acts on must be reachable this way |
+| Semantic | Hindsight recall, scoped by code to the run's counterparty or to the business bank | Probabilistic; can miss | Finding what the agent did not know to ask for |
+
+### Rules
+
+- **Provenance is recorded, not inferred.** Every fact and every recalled item carries one of owner-stated, counterparty-stated, provider state, derived, or learned, set by code from where it came from.
+- **Derived memory flows one way.** Nothing in Hindsight writes back into the four layers. A learned pattern becomes a fact or a rule only through an owner-approved change.
+- **Every derived memory links to its source** by the handle of the original.
+- **One copy of each rule.** The agent reads the same configuration the executor enforces.
+- **Olo builds no embedding, reranking, consolidation or memory-learning system.** Those are Hindsight's.
+- **Isolation.** Each business has its own database, content store, executor and pair of banks.
+- **Encryption at rest** is a product requirement that is not yet met. It is deferred during local development and covers the database, the content store and Hindsight's storage. Data sent to model providers is a separate exposure with its own decision.
+
+## 6. Work discovery
+
+Discovery turns everything Olo observes into work items, or into a recorded decision that no work exists. It runs in the worker.
+
+### Canonical signals
+
+Code prepares a canonical signal before any model sees anything. These are rules about records, never judgements about content.
+
+- **One event, one signal.** A message's metadata record and its content record are one canonical signal. Auxiliary record kinds, such as label changes and deletions, are not presented for decision.
+- **Olo's own effects are recognised.** A sent reply or provider change made by the executor is matched by provider ID to its work item. It records the outcome and is checked for promises. It does not open new work.
+- **Business-side activity is visible.** Messages the business sends by hand and changes it makes directly in a provider are signals like any other.
+- **Automated senders** get no rolodex contact. Their messages are signals with no counterparty.
+- **Ambiguous identity.** The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled.
+- **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry.
+
+### Candidate gathering
+
+For each canonical signal, code retrieves by hard keys only: the signal's authored text and sender; the counterparty's one-line summary; work items that are open, plus those finished within a configurable window (30 days by default) or in the same thread; open commitments; earlier messages in the same thread; provider records linked by ID; the business profile; and every relevant time fact computed and stated in words. Sharing a counterparty or a thread makes something a candidate. It never decides that two things are the same matter.
+
+### Jev
+
+Jev is TypeSafe AI's decision model. It evaluates typed questions against a supplied state and returns structured answers with probabilities. It does not generate text or explain itself.
+
+| Property | Documented value | Consequence |
+| --- | --- | --- |
+| Primitives | Choice, Score, Noul (a 0 to 1 truth value), Box for images | Jev answers; it never writes |
+| Batching | Several questions per request, each evaluated in isolation on the same state | One call per signal |
+| Context | 64k tokens per request, 32k per question | State is small and selected by code |
+| Price | $0.042 per million input tokens; output free | Every signal can be judged |
+| Weaknesses | Literal reading; dates treated as text; counting, arithmetic, multi-step inference; accuracy falls with irrelevant state; injected content can sway it; Choice favours the first option | Code states time facts in words; questions are plain and positive; one Noul per candidate, not one Choice; uncertainty goes to the generative model |
+| Calibration | Trained to be calibrated across groups; thresholds to be tested on one's own data | Thresholds are set on an Olo calibration set |
+
+The model is pinned to a named version, `jev-1.14.0` at the time of writing, never to a moving alias.
+
+**The questions.** Four, generic, and none names a capability, a topic or a kind of sender.
+
+| Question | Primitive | Used for |
+| --- | --- | --- |
+| This requires the business to act or reply | Noul | Whether work exists |
+| This concerns the same matter as the stated work item | Noul, one per candidate | Attach to existing work, reopen finished work, or open new |
+| How urgent this is | Score | Ordering the queue |
+| The business makes a promise in this message | Noul, business-side messages only | Gating the commitment writer |
+
+**Jev receives exact retrieval only.** No Hindsight recall is added to its state, because unrelated text lowers its accuracy. If evaluation shows Jev missing work that needs history to recognise, retrieval for Jev is revisited; deep memory is a core property of Olo, and this is a starting point, not a limit.
+
+**Thresholds and uncertainty.**
+
+- A high probability opens or attaches work. A low one dismisses. Everything between goes to generative triage.
+- Dismissal needs much stronger evidence than opening.
+- Jev alone never dismisses a signal from a counterparty with open work or commitments, or one in an active thread. Those go to triage.
+- The promise question uses the same three bands.
+- Every dismissal is recorded with its probability, is recoverable, and is sampled in audits.
+- Dismissal stays disabled until thresholds are calibrated. If Jev is unavailable, triage decides.
+- A Jev decision only authorizes preparation. An injected message can at worst cause one wasted turn.
+
+### Generative triage
+
+One structured generative call, in the worker, for what Jev could not settle: whether an uncertain signal is work, which of several matching items it belongs to, and whether two items are one matter. It also writes the one-line statement of each new work item, since Jev cannot write. It has no tools and proposes nothing.
+
+### The commitment writer
+
+One structured generative call, in the worker, over business-side messages that pass the promise question: messages the business sent by hand, and Olo's own approved replies. It is shown the counterparty's open commitments, so it updates or fulfils an existing promise where one matches, and returns a typed create, update, fulfil or withdraw request. Code validates the counterparty, the source and the status change, and writes a new version. The preparation agent has no tool that writes a commitment.
+
+### Work items
+
+A work item is the unit of work: an ID, the counterparty if any, its attached signals, a status, a version, and a one-line statement. Statuses are `open`, `preparing`, `awaiting_approval`, `awaiting_counterparty`, `handed_off`, `done` and `dismissed`.
+
+| Event | Effect |
+| --- | --- |
+| A signal attaches | The version increases at once. A waiting proposal is superseded. A proposal from a turn in flight fails the executor's basis check, and the item is queued again when that turn ends |
+| The business acts by hand | The signal attaches, supersedes any waiting proposal, and triage decides whether the item is now done or awaiting the counterparty |
+| A proposal is rejected | The item returns to `open` with the approver's reason in context. After a configurable number of rejections, two by default, it is handed off |
+| An approval expires | The item returns to preparation |
+| Execution is uncertain | The item is held as `handed_off` until reconciled |
+| Two items are one matter | One survives, the other closes as merged into it, both versions increase |
+| A signal arrives on a finished item | It reopens with its history intact |
+| Preparation finds nothing is needed | It closes as `dismissed`, with the reason |
+
+One preparation turn runs per work item at a time.
+
+### The clock
+
+Some work exists because nothing happened: an unanswered message, an unpaid invoice, a promise past its date. Any record or work item may carry a time to look again. It comes from a provider-stated time, from a wait the preparation agent requests, or from a default the owner states. One scheduled scan finds what is due and unchanged and emits a due signal, which goes through the same contract, candidates and Jev questions as any other. No code defines what overdue or unanswered means for a business.
+
+## 7. Preparation, approval, execution and verification
+
+### Preparation
+
+There is one preparation architecture for every kind of work. The dispatcher starts a single unattended Hermes turn for a work item; the agent's tools are bound by code to that work item and its counterparty.
+
+**Tools, in three groups.**
+
+| Group | Tools | Notes |
+| --- | --- | --- |
+| Generic context | The work item and its signals; the counterparty's profile, open records, commitments and timeline; any original in full by handle; scoped recall from the counterparty bank and the business bank; owner-stated facts and enforced rules by handle | The same for every capability. No capability-specific context builder exists |
+| Capability | Read tools contributed by an integration, such as a search for free calendar slots | Each returns facts as handles |
+| Outcome | Submit a proposal; or record a handoff, a wait, or a finding that nothing is needed | A turn ends in exactly one outcome |
+
+**Grounding.** Every fact a tool returns is a handle issued for that run. The agent selects facts; it does not author them. It never types a timestamp, a provider ID or a recipient into an action. Every claim about what a counterparty said carries a verbatim quote, which code checks against the original. Times are always presented in the business's local time zone, with the weekday, rendered by code.
+
+**The prompt** has a fixed core with no capability words: how to ground, how to weigh readings, when to act, ask, wait or hand off, and how to write as this business. Each capability contributes a prose playbook.
+
+**Judgement is guided, not coded.** The agent lists the plausible readings of a request and what each would lead to. If one action is right under all of them, it acts. If they diverge, it resolves the difference from memory or the vault where it can, and otherwise asks the counterparty with a concrete offer. How readily the business wants Olo to choose on a counterparty's behalf is stated in the vault, not in code.
+
+**Turn outcomes.**
+
+| Outcome | Meaning | Recorded by |
+| --- | --- | --- |
+| Proposal | Actions for approval, which may be only a message to the counterparty | The executor |
+| Handoff | The owner must decide, with the agent's reason | The agent's outcome store |
+| Wait | Look again at a stated time if nothing changes | The agent's outcome store |
+| Nothing needed | The work item is not work after all, with the reason | The agent's outcome store |
+| Failure | The turn did not complete | The dispatcher |
+
+The worker collects outcomes from the agent's store the way it collects provider changes, validates each (known work item, current version, bounded wait) and applies the status change. The agent never writes the authoritative database.
+
+### Run isolation
+
+A preparation turn's tools execute inside Hermes, in a different process from the dispatcher that started the turn. The binding between a turn and its work item therefore crosses a process boundary, and the model must have no influence over it.
+
+| # | Requirement |
+| --- | --- |
+| R1 | A tool resolves its work item and counterparty from a binding set by code for that turn, never from a model-supplied argument |
+| R2 | A tool call with no active binding is refused |
+| R3 | A binding that cannot be read or is ambiguous refuses every call |
+| R4 | A binding lasts as long as the turn can still execute tools, even if the process that launched it has died |
+| R5 | No two turns share a binding, and a new turn does not start under a stale one |
+
+**Mechanism.** The preferred mechanism is native: Hermes carries a session identity with every tool dispatch, so the dispatcher records which run a session belongs to and each tool handler resolves the run from the session Hermes supplies. That gives each turn its own binding with no global lock. If Hermes does not expose the session to plugin tool handlers on the unattended turn path, or the dispatcher cannot know the session before the first tool call, the fallback is a work-item-keyed scope shared between the two processes, with a lock, an expiry and a fail-closed read.
+
+This is built in X3, with one regression test per requirement, written against the requirements and not the mechanism. The earlier appointment-bound scope module is not restored.
+
+### The proposal
+
+A proposal has three parts.
+
+- **Actions.** A list of typed actions from the registry, with arguments given as handles. The only free text is the body of a message.
+- **Basis.** The facts relied on, each tied to a verbatim quote, a rule or fact handle, or a labelled memory item. Code verifies that each cited item exists. It does not scan prose for uncited claims.
+- **Rationale.** Prose for the approver. Nothing parses it.
+
+Facts that depend on the action, such as a new time, appear in message bodies as placeholders that code fills. The approver sees the message exactly as it will be sent.
+
+### The action registry
+
+Each action type is a declaration.
+
+| Declares | Purpose |
+| --- | --- |
+| Arguments | Handles, and the few values code needs |
+| Preconditions | Checks against provider state and enforced configuration |
+| Placeholders | Facts code can render into a message |
+| Risk class | Reversibility and exposure; read by approval policy |
+| Executor handler | The write, with at-most-once semantics |
+| Verification | How code confirms the provider reached the approved state |
+
+Each declaration also names its outcome facets: the non-identifying facts about an action that code may record in the business bank. Validation iterates over declarations. A rejected proposal returns to the agent as a fact ("that slot is no longer free") within a bounded retry budget. Only code checks send a proposal back.
+
+A message to a verified counterparty message is the universal action. In the initial proofs of concept it replies in an existing thread to a single recipient; anything else hands off. That is a temporary limit of the proofs, not an architectural constraint.
+
+### Approval
+
+Prepared work queues in the executor. Each proposal is recorded with a hash and with its basis: the work item's version and the versions of the provider records it references. An approver approves that hash.
+
+- **Approvers are enrolled identities.** The owner and operators are approvers. The policy approver is one more: a process that approves and triggers execution under a stated policy, and is recorded as such.
+- **For testing,** the policy approver approves everything, on a test executor only, and can be switched off. With it off, every proposal waits for a person.
+- **A stale proposal cannot execute.** If the work item or a referenced record has changed since the proposal was made, the executor refuses it even if approved.
+
+### Execution and verification
+
+The executor is the only component that writes to a provider. It performs exactly the approved action, at most once. It confirms the outcome against the provider's own state before any dependent step, such as sending a confirmation only after the change it confirms is observed. If an outcome cannot be determined, it stops for a person and never retries blindly.
+
+These guarantees exist today and are preserved: identity-checked sockets, approval by hash, the basis check, at-most-once effects and reconciliation.
+
+### Returning the outcome
+
+Executed effects come back through collection as signals and are matched to their work item. The worker also reads proposal states from a read-only executor status operation: awaiting approval, approved, rejected with reason, expired, executed, reconciliation required. It records them on the work item and the timeline, and retains them into memory as section 5 describes.
+
+## 8. Integration extensibility
+
+Adding an integration or a capability adds parts in six known places and nothing anywhere else.
+
+| A capability adds | What it is |
+| --- | --- |
+| An adapter | Provider changes as signals, with provider IDs, counterparty identifiers and provider-given times |
+| A provider record type | Provider-keyed, versioned, deterministic |
+| Read tools | Facts returned as handles |
+| Action declarations | With preconditions, placeholders, risk class, executor handler and verification |
+| Enforced configuration keys | The hard limits its preconditions read |
+| A playbook | Prose on how this business handles this kind of work |
+
+A capability must not add or change any of the following: the signal contract, candidate gathering, Jev's questions, triage, the work-item model, the dispatcher, the preparation loop, the core prompt, the proposal format, the validation core, approval, or the memory layers.
+
+**The extensibility test.** A test adds a dummy action type with a declaration and a playbook only. If anything outside the six places must change, the boundary has been drawn wrongly.
+
+The per-integration cost on the discovery side is the adapter alone. Discovery, correlation, context and routing are shared.
+
+## 9. Architectural invariants and acceptance criteria
+
+### Invariants
+
+Each invariant applies from the milestone in which the component it constrains exists. No milestone builds a later component in order to demonstrate a later invariant. Before its milestone, an invariant requires only that nothing built contradicts it. Each can be checked from the code or by a test.
+
+| # | Invariant | Applies from | How it is checked |
+| --- | --- | --- | --- |
+| I1 | No code inspects natural-language wording to route, reject, interpret or select an action | X0.5 | Every regular expression and keyword list in Olo is on a short allowlist of technical uses (identifiers, MIME, quoted-history removal); a build check fails on any other |
+| I2 | No stage before Jev can mark a canonical signal as finished | X2 | Trace each signal kind from storage to the Jev call |
+| I3 | Nothing uncertain is dismissed | X2 | Every dismissal has a recorded probability beyond the calibrated threshold; none exists before calibration |
+| I4 | The worker is the only writer of the authoritative database | X0.5 | File ownership and the executor's start-up refusal; no write call in agent or executor code |
+| I5 | The preparation agent has no write path except proposals and its own outcome store | X0.5 | The measured tool surface equals the declared one on every platform. At X0.5 the declared surface is empty |
+| I6 | Tools return only the run's counterparty's records and business information | X3 | Tests with injected instructions retrieve nothing else |
+| I7 | Counterparty-authored text and counterparty-identifying detail cannot carry owner provenance or reach the business bank | X1 | The projection refuses it; a test attempts it |
+| I8 | Nothing in Hindsight writes to an authoritative store | X0.5 | No such call exists |
+| I9 | No external write happens without an approval of the exact proposal, at most once, on a current basis | X0.5 | The executor's existing tests, with every assertion kept |
+| I10 | No capability-specific logic exists outside a capability's six places | X3 | Capability words are absent from the shared modules and the core prompt; the extensibility test passes |
+| I11 | No provider-specific name for the generative model appears outside the model-access seam | X2 | Search |
+| I12 | The Hermes core is unmodified | X0.5 | The existing core-diff check |
+| I13 | Work reaches a person only as an approval, a reasoned handoff, an identity or configuration question, or an uncertain execution | X0.5 | Open items waiting on a person are enumerated by category; no other category is reported |
+| I14 | A tool call resolves its work item from a binding set by code for that turn, and is refused without one | X3 | One regression test per run-isolation requirement in section 7 |
+| I15 | There is exactly one provider record per provider key; a change of counterparty is a version of it | X0.5 | A uniqueness constraint, and tests that reassign an event |
+
+### Acceptance criteria for the completed architecture
+
+Measured by independent evaluation on held-out material the implementer has not seen, several runs per case, reported per category. Thresholds marked "to set" are fixed from the first measured baseline, before the evaluation they govern.
+
+| Area | Criterion |
+| --- | --- |
+| Reach | 100% of canonical signals and clock firings receive a recorded decision |
+| Jev discovery | Miss rate and false-work rate reported at the chosen thresholds, including cold signals (new enquiries, automated notices, terse requests) and cases that need history to recognise. Target miss rate: to set |
+| Correlation | A reply to a clarification attaches to its work item, including a reply that names no date; a finished item reopens; two items on one matter merge |
+| Preparation | On held-out requests: correct action, appropriate clarification, or reasoned handoff. Rates reported; target: to set. A false-positive work item ends as "nothing needed", not as a proposal |
+| Grounding | Zero accepted proposals reference a foreign, stale or fabricated handle, or an unverifiable quote |
+| Commitments | A promise in a business-side message becomes one commitment linked to its source; a repeated promise does not duplicate; a kept promise is marked fulfilled |
+| Time-based work | An unanswered thread and a record past its provider-stated time each produce exactly one due signal and one decision |
+| Execution | A proposal on a superseded or merged work item cannot execute. Every executed action names its approver |
+| Memory | The exact path returns the needed item in 100% of test questions with known answers. The semantic path's miss rate is reported |
+| Extensibility | A dummy action type is added with a declaration and a playbook only |
+| Proofs of concept | Gmail correspondence and Calendar rescheduling work end to end through the generic architecture, with no code for either outside their six places |
+| Manual intervention | Handoff rate reported; every handoff carries a reason written by the agent |
+
+Calibration material and independent evaluation material are always separate. Nothing is tuned on a held-out set.
+
+## 10. Development roadmap
+
+Seven milestones take Olo from the current cut to the complete generic architecture with its two proofs of concept. Every earlier roadmap is superseded. Each milestone ends in one checkpoint, and the next does not start until that checkpoint passes.
+
+| Milestone | Delivers | Depends on | Checkpoint, by the auditor |
+| --- | --- | --- | --- |
+| X0 | Initial architectural cut | Nothing | Audited; approved through X0.5 |
+| X0.5 | Clean, audited development baseline | X0 | Audit and alignment review |
+| X1 | Memory foundation and information authority | X0.5 | Audit and alignment review |
+| X2 | Work discovery | X1 | Audit and alignment review |
+| X3 | Generic preparation and the action registry | X2 | Audit and alignment review |
+| X4 | Approval, execution and verified outcomes | X3 | Audit and alignment review, with the execution boundary in depth |
+| X5 | Gmail and Calendar proofs of concept; acceptance | X4 | Full audit and held-out evaluation |
+
+The auditor conducts every independent implementation audit and every architectural alignment review, against this document, reading the code and the diff. The architect designs the architecture and resolves architectural questions the audits raise; the architect does not audit implementation. There are no other review procedures. The implementer tests functionally throughout and reports behaviour on labelled material, not test counts alone.
+
+Rules for every milestone: the Hermes core is untouched; each invariant in section 9 holds from the milestone it applies from; nothing outside the milestone's scope is built, including later components built early to demonstrate a later invariant; no production deployment, credential administration or provider verification work is undertaken.
+
+### X0: Initial architectural cut
+
+**Status: implemented on branch `X0` at commit `976efe0e75`; audited; not approved.**
+
+|  |  |
+| --- | --- |
+| Objective | Remove the rescheduling-shaped architecture so the generic one can be built on what remains |
+| Audit | The auditor's adversarial audit of `976efe0e75` against `c0df854a81` (175 files changed, 2,733 lines added, 25,888 removed) found the cut largely clean and failed it on two defects |
+| Confirmed removed | The extractor, the phrase grammar, the context builders, the lexical reply checks, the context-first prompt, proposal, tools and critic, every agent tool, nine legacy executor operations, earliest-slot selection, the offers tables, prose matching and legacy routing |
+| Confirmed intact | Approval by hash, the freshness check, conflict checks, expiry, at-most-once effects and reconciliation. Test fixture operations are confined to tests. The Hermes core is unchanged. Ingestion, identity, storage, Calendar records and projection pass their suites |
+| Blocking defect 1 | The unresolved-match table, its writers, `resolve_commitment`, the `resolve commitment` command and their health reporting remain live |
+| Blocking defect 2 | Nine HTML quote-stripping regression tests for retained code were deleted with an unrelated test file |
+| Other findings | `agent_scope.py` was removed although not listed. A plugin-registration test was deleted, not updated. The README still frames the product as a zero-LLM pipeline. Two later-milestone changes landed early. Appointment-shaped columns remain in the trigger, run store and actions CLI |
+| Approval | Not separate. X0 is approved when X0.5 passes |
+
+Both defects and the other findings are resolved in X0.5, as specified below.
+
+### X0.5: Foundation realignment and remediation
+
+|  |  |
+| --- | --- |
+| Objective | A clean, independently audited baseline from which all later development proceeds |
+| Scope | Remediation of the X0 cut per the auditor's findings, and three verification experiments. No new architectural component |
+| Provider-record remediation | Apply the provider-record rule of section 5: one record per provider key, with a change of verified counterparty applied as a new version of the same record and the earlier association kept in history. Then remove what that rule makes unnecessary: the unresolved-match table and its migrations, `record_unresolved`, `settle_unresolved`, `open_unresolved`, `waiting_on`, the unreachable prose branches of `apply_event`, the `ledger_unresolved` outcome, `resolve_commitment` and its replay, the `resolve commitment` command, and their entries in review and health reporting |
+| Remove | `deepseek.py` and its tests, which have no caller. The scripted call to a deleted tool in the live-agent tests. The retired product framing in `docs/olo/README.md`. Any other residual reference to a removed component |
+| Restore | The nine HTML quote-stripping regression tests, asserting directly on the authored text that `prepare_signal` returns. An assertion that the plugin registers no agent tools and only its guard hook |
+| Retain | Everything section 4 lists as retained. The executor's guarantees and every assertion in their tests. The two changes X0 made early: messaging decoupled from Calendar configuration, and projection decoupled from the feeder. The unused Calendar availability primitives, which X5 needs |
+| Not restored | `agent_scope.py`. Its requirement is specified in section 7 and built in X3, keyed to work items |
+| Carried forward by name | Appointment-shaped columns and states in the trigger, the run store and the actions CLI, re-keyed to work items in X2 to X4. The benchmark-era entity extractor, kept only for migration and benchmark scripts until X1 |
+| Introduce | Two build checks: the wording check for invariant I1, and a check that removed components have not returned. This document, committed as the governing specification |
+| Verification experiments | Three isolated experiments that change no product code, with results recorded in section 11: `ctx.llm` from the worker's scheduled command path; the Jev API against its documented limits, billing, batching and isolation; read-only loading of a Hermes skill in the preparation profile |
+| Excluded | Any new architectural component, and any later component built early to demonstrate a later invariant |
+| Acceptance | The tree imports cleanly, apart from the pre-existing vendored reference file. The retained suite passes with the executor's approval, expiry, conflict, at-most-once and reconciliation assertions unchanged. The invariants that apply at X0.5 hold: I1, I4, I5, I8, I9, I12, I13 and I15. For a Calendar event whose verified counterparty changes: exactly one record exists for its provider key, the earlier counterparty remains in its history, the record's version increases so a proposal based on the earlier version is refused, and nothing waits for an operator. No reference to the unresolved-match machinery remains. The nine restored tests pass. Collection, identity, storage and provider records run on fixtures |
+| Checkpoint | Audit and alignment review by the auditor. The baseline is tagged |
+
+This is the complete X0.5 inventory. It consists of the auditor's findings, the provider-record rule that resolves the first of them, and the three approved experiments, whose answers fix design details of X2 and X3.
+
+### X1: Memory foundation
+
+|  |  |
+| --- | --- |
+| Objective | The four information layers and the authority rules of section 5, usable by everything built after |
+| Introduce | The counterparty timeline and read-by-handle. The commitments record with versioning and validation. Owner-stated facts with provenance. The business profile, including the time zone, independent of any capability's configuration. The second Hindsight bank with its bindings, and a projection that fails closed. Provenance labels on every recalled item. Projection of owner-stated facts and configuration into the business bank; the outcome-record pipeline; consolidation; the initial mental models. Scoped recall functions for both banks. A recall measurement harness |
+| Extend | The projection, to build its documents from canonical contacts inside Olo |
+| Remove | The benchmark-era entity enrichment and feeder coupling in production paths |
+| Retain | The rolodex, content store, provider recorders, projection outbox and reconciliation |
+| Depends on | X0.5 |
+| Excluded | Jev, work items, agent tools, the commitment writer, features that consume learned patterns, encryption |
+| Acceptance | The exact path answers 100% of known-answer questions. Any timeline entry opens its original. Invariant I7 is demonstrated by a test that attempts to break it. Business-local time is available with no capability configured. Owner-stated facts appear in the business bank, a mental model refreshes after consolidation on the deployed Hindsight version, and nothing in the business bank identifies a counterparty. The semantic path's miss rate is measured |
+| Checkpoint | Audit and alignment review by the auditor |
+
+### X2: Work discovery
+
+|  |  |
+| --- | --- |
+| Objective | Every observed event and elapsed time becomes a work item or a recorded decision that none exists |
+| Introduce | The canonical signal contract and processed-signal record. Candidate gathering. The Jev client, pinned, with an endpoint allowlist, key file, and call and token budgets. The four questions. A calibration set that includes cold signals, kept separate from all held-out material. Generative triage and the commitment writer through the model-access seam. Work items with the full lifecycle. The clock. The dispatcher's claim and queue |
+| Extend | `agent_trigger.py`, reduced to claim-once, budgets and queueing. Health and activity reporting, to show work items and the four justified owner categories |
+| Remove | What remains of legacy routing and prose-commitment handling. Automated-sender detection as a filter on work; it keeps its role in the rolodex only |
+| Depends on | X1; the X0.5 verification results for `ctx.llm` and Jev |
+| Excluded | Preparation, proposals, execution, any capability logic, Hindsight recall in Jev's state, additional Jev questions |
+| Acceptance | 100% of canonical signals and clock firings receive a recorded decision. Dismissal is disabled until thresholds are calibrated and documented. Miss and false-work rates are reported on labelled material including cold signals. On fixtures: a reply attaches to its item, a finished item reopens, two items merge, Olo's own sent reply opens no work, a retry after a crash creates no duplicate. A business-side promise yields one commitment and a repeat does not duplicate it. An unanswered thread yields exactly one due signal |
+| Checkpoint | Audit and alignment review by the auditor |
+
+### X3: Generic preparation and the action registry
+
+|  |  |
+| --- | --- |
+| Objective | One preparation architecture that takes any work item to a validated outcome |
+| Introduce | The generic context tools. The core prompt and the playbook mechanism, as Hermes skills if verified and files otherwise. The action registry and validation core. The proposal format. The five turn outcomes, the agent's outcome store, and the worker's collection of it. Turn launch bound to a work item, with run isolation as section 7 requires and one regression test per requirement. The generic message action's declaration |
+| Extend | The run and handle store. The preparation profile's declared tool surface |
+| Retain | Handle mechanics, quote verification, code-rendered local times |
+| Depends on | X2 |
+| Excluded | Executor changes; proposals are validated and captured but not executed. Capability tools and playbooks beyond what the extensibility test needs |
+| Acceptance | A counterparty question yields a message proposal or a reasoned handoff. A false-positive work item ends as nothing needed. No accepted proposal references a foreign, stale or fabricated handle or an unverifiable quote. The dummy-action test passes. Invariants I5, I6, I10 and I14 are demonstrated. Preparation outcomes are measured on labelled material |
+| Checkpoint | Audit and alignment review by the auditor |
+
+### X4: Approval, execution and verified outcomes
+
+|  |  |
+| --- | --- |
+| Objective | Approved proposals execute through the existing controlled boundary, and their outcomes return to memory and discovery |
+| Introduce | One registry-dispatched propose operation. A read-only status operation for the worker. The policy approver, which approves and triggers execution, switchable, on a test executor only. Matching of Olo's own effects to work items. Outcome recording on the timeline and retention into both banks |
+| Extend | The executor's subject and basis, keyed by work item and version plus the versions of referenced provider records. Executor configuration, so messaging and time zone do not require a particular capability |
+| Remove | Legacy executor operations |
+| Retain | Identity-checked sockets, approval by hash, the basis check, at-most-once effects, reconciliation, and every assertion in their tests |
+| Depends on | X3 |
+| Excluded | Messages to several recipients or in new threads; earned autonomy; any owner-facing front end |
+| Acceptance | A proposal travels queue, approval, execution, verified outcome and work item `done`, with the approver recorded. A proposal on a superseded or merged work item cannot execute. With the policy approver off, nothing executes. The outcome appears on the timeline and as a business-bank record with no counterparty identifiers |
+| Checkpoint | Audit and alignment review by the auditor, with the approval and execution boundary in depth |
+
+### X5: Proofs of concept and acceptance
+
+|  |  |
+| --- | --- |
+| Objective | Demonstrate the generic architecture end to end with two capabilities, and accept it |
+| Introduce | Gmail correspondence: answering questions from the vault, clarifications, follow-ups, and time-based follow-up. Calendar rescheduling: a playbook, a free-slot read tool, a move action declaration, and verification from the provider record |
+| Depends on | X4 |
+| Excluded | Any other Calendar action, any other integration, production deployment |
+| Acceptance | Every criterion in section 9, measured by the auditor on held-out material. The pipeline runs unattended on test accounts with the policy approver on. No code for either capability exists outside its six places |
+| Checkpoint | Full audit and held-out evaluation by the auditor |
+
+Completion of X5 completes the generic architecture. What follows is not planned here.
+
+## 11. Verified findings, assumptions, decisions and deferrals
+
+### Verified by reading code or documentation
+
+Nothing below was established by running anything.
+
+| Finding | Source |
+| --- | --- |
+| Before the cut, deterministic code decided which messages mattered, which record a message concerned and whether its wording was acceptable, ahead of any reasoning. Thirteen such judgements were inventoried and independently confirmed | `olo/m4-context-first` at `c0df854a81`; the auditor's independent inspection |
+| Collection, storage, identity, provider recording, the run and handle store, and the executor's approval and at-most-once core are generic and reusable | Same |
+| The authoritative database is writable only by the worker's identity; the executor's store is readable only by the executor | Same; confirmed by the auditor |
+| Hermes Kanban is a single-user task board whose workers automatically receive board tools | Hermes documentation and tool gating in the repository |
+| The Hermes memory-provider interface is driven by agent sessions; Olo's preparation profile switches it off | `agent/memory_provider.py`, `olo/agent_profile.py` |
+| The official Hindsight plugin, version 2.0.0, retains conversation turns, recalls before each turn, scopes by session-derived placeholders, and requires `hindsight-client` 0.10.1 or later | The plugin's README and manifest at commit `33f51b2` of `vectorize-io/hindsight` |
+| Hermes `ctx.llm` offers plain and schema-validated calls with host-owned credentials and a provider allowlist | Hermes developer documentation in the repository |
+| Hindsight 1.2 mental models are generated by reflect from a source query, can be scoped by tags and refreshed after consolidation, and have no documented way to set content verbatim | [Hindsight 1.2 documentation](https://hindsight.ai/oss/1.2/developer/api/mental-models) |
+| Jev's primitives, context limits, price and documented weaknesses, as stated in section 6 | [TypeSafe documentation](https://docs.typesafe.ai/models.md), read from stored copies |
+| The X0 branch's removed and added modules, as stated in section 10 | File lists and search at `976efe0e75` |
+
+The auditor's findings on X0 were established differently: by independent inspection of the diff and by running the retained test suites at `976efe0e75`. They include the two reachable paths that still write unresolved matches, both arising from a Calendar event whose verified counterparty changes; that every other branch writing them is unreachable. Separately, the architect read in the repository that Hermes's tool dispatch function carries session, turn and task identities; whether they reach Olo's handlers is assumption A8.
+
+### Verified by running: the X0.5 experiments
+
+Three isolated experiments, run on 2026-12-11 against branch `X0` at `976efe0e75` with test data, disposable Hermes homes and loopback or synthetic inputs. None changed product code, the production tool surface or a trust boundary. A verdict here records what was observed. It does not by itself choose an assumption's "if false" path: those choices are listed under outstanding decisions.
+
+**A1, `ctx.llm` from the worker's scheduled command path: partially verified.**
+
+| Property | Observed |
+| --- | --- |
+| Scheduled path | A Hermes cron no-agent job running Olo's real shim preamble (`olo.hermes_plugin.schedule.shim_source`, job created with `ensure_job`) completed under `hermes cron run` (`last_status: ok`). Inside it, the same `PluginLlm` facade that `ctx.llm` returns, bound to plugin id `olo`, completed calls |
+| Worker identity | Every call ran as a disposable non-root user (uid 988) owning the disposable `HERMES_HOME`. The host injected the configured key; the probe never handled it |
+| Structured output | `complete_structured` with a JSON schema accepted a valid answer and rejected an invalid one (`'maybe' is not one of ['ok', 'no']`). Validation runs only when `jsonschema` is installed (`agent/plugin_llm.py`); it was |
+| Provider allowlist | An override to a listed provider succeeded. Overrides to unlisted providers were refused before any request left the process (`PluginLlmTrustError`; the second loopback server received nothing). A control run with both providers listed reached the second server once |
+| Not as assumed | (a) A no-agent shim is a separate process that never receives a `ctx`: reaching the facade needed either private plugin-manager internals and a hand-built `PluginContext`, or constructing `PluginLlm` directly, which its docstring discourages. (b) The plugin id is self-asserted: `PluginLlm(plugin_id="olo")` received olo's trust with the plugin neither installed nor enabled, and the trust configuration is writable by the same uid. (c) Budgets: `max_tokens` was silently not forwarded on an OpenAI-compatible `custom` endpoint (`agent/auxiliary_client.py::_forwards_max_tokens`); `timeout=2` is per attempt with retries (9.2 s observed); there is no spend, rate or token budget in `PluginLlm`. (d) The allowlist constrains explicit `provider=` overrides only; a call without one goes to the profile's default provider whatever the list says |
+| Limitations | Loopback model only; manual `hermes cron run`, not a scheduler tick; a copied, byte-identical interpreter for the non-root user; not run from the root-owned install under `olo-boot` |
+
+**A2, Jev against its documentation (pinned `jev-1.14.0`): partially verified.**
+
+| Property | Observed |
+| --- | --- |
+| Pinning | `jev-1.14.0` is accepted and echoed in every answer; `jev-latest` and `jev-preview` answer as `jev-1.14.0`; unknown versions are refused (`400 Unknown model`), never substituted. `GET /v1/models` lists only the aliases, as documented |
+| Limits | Verified. Per question: 33,004 billable input tokens accepted, one more filler line refused. Per request: 65,774 accepted, the next line refused. Every over-limit request, including one over-limit question inside a batch, was refused whole with `400 max_tokens_exceeded`, which does not say which limit; the long-context header lifted the per-question limit. The thresholds fit 32,768 and 65,536 tokens of content plus a fixed overhead of roughly 250 tokens (an inference) |
+| Batching | Verified. Noul, Score and Choice questions in one request return answers keyed by name in the documented shapes, with one `usage` per request; the state is counted once per request whatever the number of questions (13 questions: 635 tokens batched, 4,535 sent singly) |
+| Question isolation | Verified for the probes run. Thirteen questions, three repeats each, batched and alone, agreed within run-to-run noise (largest difference 0.04). Two leak probes with strong positive controls showed a sibling question's text is not visible (code word 0.01 to 0.02 against 0.99 with the word in the state; a fact 0.29 to 0.31 against 0.97 to 0.98). A cross-question injection probe was inconclusive: its control barely moved |
+| Billing | Partially verified. The API reports only `usage: {input_tokens, output_tokens}`, deterministically. The charged price, whether output tokens are free and whether refused requests are billed cannot be observed from the API (console or invoice needed). A minimal request is about 275 billable tokens, against the documentation's example of 120. Estimated spend for the experiment: about $0.05 (151 calls) |
+| Latency | Small requests, one question or twelve: median 0.10 s, maximum 0.12 s. A 65k-token request: median 0.49 s, maximum 0.52 s. No 429, 529 or timeout in 151 calls. The specification sets no latency threshold |
+| Also observed | Answers vary by up to 0.05 between identical requests. One probe of Choice option order showed no first-option bias |
+| Limitations | One client location, about ten minutes, no rate limit reached; synthetic data; isolation is a finite probe set, not a proof; no console or invoice access |
+
+**A3, a Hermes skill loaded read-only in the preparation profile: verified for a per-launch or per-job reference, falsified for profile configuration.**
+
+| Mechanism | Observed in the restricted business profile (`hermes olo setup`, restriction unchanged) |
+| --- | --- |
+| `hermes chat -q … -s <skill>` | The whole SKILL.md reached the system message. No request carried a `tools` key. The model's scripted `skill_manage` edit and create calls were refused ("does not exist"); the skill's files were unchanged and no new skill appeared. `hermes olo agent-profile` passed before and after |
+| `/<skill>` as the message, and a cron agent job's `skills` field | The skill reached the user message; no tools offered; the cron job's `skill_manage` attempt refused |
+| `skills.auto_load` in `config.yaml` | Nothing reached the model: Hermes drops auto-loaded skills unless a skills tool is offered (`agent/system_prompt.py`). Enabling the `skills` toolset to make it work offers `skill_manage`, `skill_view` and `skills_list`, and `hermes olo agent-profile` then fails |
+| Limitations | Loopback model only. `skill_view` and `skills_list` attempts were not exercised in this run (they were not offered; `tests/olo/test_business_agent_profile.py` refuses `skill_view`). Hermes records skill usage when a skill loads, and the curator, bundled skills and `/<skill>` messages from a chat user were not examined. Channel-bound skills, Kanban workers, webhooks, the TUI and ACP were not exercised. The injected block names the skill's directory and the terminal tool, which the agent does not have |
+
+### Assumptions requiring functional verification
+
+| # | Assumption | Verified in | If false |
+| --- | --- | --- | --- |
+| A1 | `ctx.llm` is reachable from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist | X0.5 | A small provider-neutral client is written in X2, behind the same seam |
+| A2 | Jev's live behaviour matches its documentation for limits, billing, batching and question isolation, at acceptable latency | X0.5 | Question design or batching is adjusted before X2 |
+| A3 | A Hermes skill can be loaded read-only in the preparation profile without exposing skill-management tools | X0.5 | Playbooks stay as files owned by each capability |
+| A4 | The deployed Hindsight version supports a second bank and mental models as documented | X1 | Business memory uses consolidation and recall only until it does |
+| A5 | Jev thresholds exist at which dismissal is safe on Olo's own material | X2 | Dismissal stays disabled and triage decides |
+| A6 | Exact retrieval alone gives Jev enough context to recognise work | X2 and X5 evaluation | Retrieval for Jev is extended |
+| A7 | The preparation agent, with full context and no reviewer, meets the acceptance targets | X3 and X5 evaluation | A reviewer is designed from the evidence |
+| A8 | Hermes supplies its session identity to Olo's tool handlers on the unattended turn path, and the dispatcher can bind a run to that session before the first tool call | X3 | The work-item-keyed shared scope described in section 7 is built instead |
+
+Not required by any milestone, and so not scheduled: whether the official Hindsight client library can replace Olo's HTTP wrapper, and whether Kanban's tools can be denied selectively.
+
+### Outstanding decisions
+
+| Decision | Needed by | Owner |
+| --- | --- | --- |
+| Numeric acceptance targets marked "to set" in section 9 | After the first measured baselines in X2 and X3 | Product owner, from the architect's proposal |
+| Whether a rolodex contact carries a role, and who sets it | X1 | Architect |
+| Who counts as the owner for provenance: one verified identity or the enrolled approvers | X1 | Product owner |
+| Whether sending counterparty content to two outside model providers is acceptable, and on what terms | Before any non-test data is used | Product owner |
+| Whether Olo is English-only by intent | Before X5 evaluation material is written | Product owner |
+| Whether A1's partial result (no supported `ctx` in a scheduled shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only) takes A1's "if false" path | X2 | Architect |
+| How a capability's skill is referenced, since only a per-launch or per-job reference loads it in the restricted profile | X3 | Architect |
+| Whether Jev's unobservable billing terms (charged price, output tokens, refused requests) need confirming from the console or invoice | Before X2 relies on cost | Product owner |
+
+### Explicitly deferred
+
+- Encryption at rest. An unmet product requirement.
+- Any reviewer model.
+- Earned autonomy and automatic approval as a product feature.
+- The owner-facing front end, including Kanban, gateways and the Hindsight plugin in an owner profile.
+- Messages to several recipients or in new threads.
+- Calendar actions other than rescheduling.
+- Further integrations, including Stripe and QuickBooks.
+- Hindsight recall in Jev's state, further Jev questions, and capability ordering.
+- Production deployment, provider verification and credential administration.

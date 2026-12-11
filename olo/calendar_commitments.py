@@ -108,9 +108,22 @@ Ordering.  Revisions apply in Google's ``updated`` order: an older revision
 arriving after a newer one (a full resync after an expired sync token,
 reordered pages) is stale and never rolls the ledger back.
 
-Customer.  The commitment belongs to the event's single verified customer
-(identity stage).  A revision whose customer differs from the commitment's
-stays unresolved for an operator; it never becomes a second commitment.
+Counterparty (the provider-record rule).  The event is one record whatever
+its customer: its identity is its provider key alone.  The counterparty is a
+versioned attribute, the event's single verified customer (identity stage) at
+each revision.  A newer revision whose verified counterparty differs from the
+record's current one is applied to the same record: first a 'reassign'
+version naming the new counterparty (olo.ledger.reassign), then the
+revision's own step, if any, for that counterparty.  Nothing is skipped and
+nothing waits for an operator; earlier versions keep the counterparty they
+had, and the record's version increases, so anything based on the earlier
+version is stale.  A revision with several plausible counterparties is
+'ambiguous' in the identity stage and is not applied until that is settled.
+A revision naming no counterparty is applied to the event's existing record
+with none; an event that has no record and names no counterparty is not
+recorded (``no_counterparty``).  A deletion stub names nobody because Google
+omits its attendees, not because the event has none: the identity stage gives
+it the record's current counterparty (``inherited_contact``).
 
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records ledger versions and outcomes.
@@ -136,12 +149,11 @@ from olo.ledger import (
     alias_target,
     apply_event,
     calendar_identified,
+    counterparty,
     get_all_versions,
     get_current_state,
-    record_unresolved,
-    settle_unresolved,
+    reassign,
     utc_instant,
-    waiting_on,
 )
 from olo.signals import format_utc
 
@@ -151,6 +163,8 @@ __all__ = [
     "Step",
     "decide",
     "event_key",
+    "inherited_contact",
+    "is_deletion_stub",
     "last_revision",
     "process_calendar_signal",
     "read_revision",
@@ -173,7 +187,7 @@ OUTCOME_NO_COMMITMENT = "no_commitment"
 OUTCOME_NO_INPUT = "no_input"
 OUTCOME_STALE = "stale_revision"
 OUTCOME_RECURRING_SERIES = "recurring_series"
-OUTCOME_LEDGER_UNRESOLVED = "ledger_unresolved"
+OUTCOME_NO_COUNTERPARTY = "no_counterparty"
 OUTCOME_LEDGER_INVALID = "ledger_invalid"
 
 #: outcome → commitment_status
@@ -184,15 +198,16 @@ STATUS_OF: dict[str, str] = {
     OUTCOME_NO_INPUT: "skipped",
     OUTCOME_STALE: "skipped",
     OUTCOME_RECURRING_SERIES: "skipped",
-    OUTCOME_LEDGER_UNRESOLVED: "unresolved",
-    OUTCOME_LEDGER_INVALID: "unresolved",
+    OUTCOME_NO_COUNTERPARTY: "skipped",
+    # The ledger refused the revision (malformed provider data): never retried by itself;
+    # olo.health counts it as permanent, re-queued with `hermes olo retry`.
+    OUTCOME_LEDGER_INVALID: "skipped",
 }
 
 _LEDGER_OUTCOME: dict[OutcomeKind, str] = {
     OutcomeKind.CREATED: OUTCOME_APPLIED,
     OutcomeKind.UPDATED: OUTCOME_APPLIED,
     OutcomeKind.UNCHANGED: OUTCOME_APPLIED,
-    OutcomeKind.UNRESOLVED: OUTCOME_LEDGER_UNRESOLVED,
     OutcomeKind.INVALID: OUTCOME_LEDGER_INVALID,
 }
 
@@ -526,21 +541,18 @@ def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_
     ).rowcount
 
 
-def _owners(conn: sqlite3.Connection, rev: Revision) -> list[tuple[str, str, str]]:
-    """(commitment, customer, basis) of every commitment holding this event's
-    identity: its provider key as name or alias, or — for a single,
-    non-recurring event only — its iCalendar UID."""
-    out = [(r[0], r[1], "provider_key") for r in conn.execute(
-        "SELECT id, contact_id FROM commitments WHERE event_type='meeting' AND business_key=?",
-        (rev.key,))]
-    for alias, basis in ((rev.key, "provider_key"),
-                         (f"ical:{rev.link_uid}" if rev.link_uid else "", "ical_uid")):
+def _record_of(conn: sqlite3.Connection, rev: Revision) -> Optional[str]:
+    """The record holding this event's identity, whatever its counterparty: its provider key
+    as name or alias, else — for a single, non-recurring event only — its iCalendar UID."""
+    row = conn.execute("SELECT id FROM commitments WHERE event_type='meeting' AND business_key=?",
+                       (rev.key,)).fetchone()
+    if row:
+        return row[0]
+    for alias in (rev.key, f"ical:{rev.link_uid}" if rev.link_uid else ""):
         target = alias_target(conn, alias) if alias else None
-        if target and all(target != o[0] for o in out):
-            row = conn.execute("SELECT contact_id FROM commitments WHERE id=?", (target,)).fetchone()
-            if row:
-                out.append((target, row[0], basis))
-    return out
+        if target:
+            return target
+    return None
 
 
 def _named(conn: sqlite3.Connection, commitment_id: str) -> str:
@@ -548,20 +560,35 @@ def _named(conn: sqlite3.Connection, commitment_id: str) -> str:
     return row[0] if row else ""
 
 
+def is_deletion_stub(payload: dict) -> bool:
+    """The revision is Google's deletion stub: cancelled, naming no organiser."""
+    return payload.get("status") == "cancelled" and not payload.get("organizer_email")
+
+
 def inherited_contact(conn: sqlite3.Connection, source: str, payload: dict) -> tuple[str, str]:
-    """``(contact_id, ambiguity_reason)`` from earlier revisions of the event.
+    """``(contact_id, ambiguity_reason)`` of a deletion stub, from the event's record.
 
     Google returns a deleted event to incremental sync as a stub (id, status,
     updated) with no organiser or attendees, so the identity stage finds no
     counterparty in it.  The event id is the provider's own record identity:
-    the stub belongs to whichever customer that event's earlier revisions
-    were verified for — or, for an occurrence of a recurring series, the
-    series'.  Two different customers there is ambiguous; none leaves the
-    stub unresolved (there is nothing of theirs to cancel).
+    the stub belongs to the record's current counterparty — or, for an
+    occurrence with no record of its own, its series record's.  With no record,
+    the customer the event's earlier revisions were verified for; two different
+    customers there is ambiguous; none leaves the stub unresolved (there is
+    nothing of theirs to cancel).
     """
     event_id, calendar_id = payload.get("event_id"), payload.get("calendar_id")
     if not event_id:
         return "", ""
+    for eid in dict.fromkeys((event_id, payload.get("recurring_event_id") or event_id)):
+        key = event_key(str(calendar_id or ""), str(eid))
+        row = conn.execute("SELECT contact_id FROM commitments WHERE event_type='meeting'"
+                           " AND business_key=?", (key,)).fetchone()
+        target = alias_target(conn, key) if row is None else None
+        if target:
+            row = conn.execute("SELECT contact_id FROM commitments WHERE id=?", (target,)).fetchone()
+        if row is not None:
+            return row[0], ""
     ids = sorted({event_id, payload.get("recurring_event_id") or event_id})
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     contacts = sorted({r[0] for r in conn.execute(
@@ -651,8 +678,6 @@ def _cover_occurrence(conn: sqlite3.Connection, rev: Revision, contact_id: str,
             f"newer than the business's acceptance in force "
             f"({cover.acceptance['source_doc_id']}); a later revision of the occurrence decides it")
     event = _covered_commit(rev, cover, contact_id)
-    if waiting_on(conn, event):
-        return None, None
     applied = apply_event(conn, event, recorded_at=now)
     if applied.outcome != OutcomeKind.CREATED or not applied.commitment_id:
         return None, None
@@ -685,6 +710,7 @@ def process_calendar_signal(
 ) -> str:
     """Apply one verified calendar signal to the ledger; return its outcome.
 
+    ``contact_id`` is the revision's verified counterparty, '' when it names none.
     ``record(conn, source, signal_id, status, outcome, reason, now, *,
     commitment_id, version, attempted)`` persists the outcome; it runs in
     the same transaction as the ledger write.
@@ -697,76 +723,8 @@ def process_calendar_signal(
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        owners = _owners(conn, rev)
-        mine = next((o[0] for o in owners if o[1] == contact_id), None)
-        others = sorted({o[1] for o in owners if o[1] != contact_id})
-        # The commitment holds this event only through an alias (its iCalendar UID):
-        # apply to it directly, and let the event's own key name it too (a deletion
-        # stub carries no UID).
-        linked = mine is not None and _named(conn, mine) != rev.key
-        if linked:
-            add_alias(conn, rev.key, mine, "provider_key", rev.doc_id, now)
-        early: Optional[Step] = None
-        covered = False
-        if mine is None and not others and rev.series_key:
-            mine, early = _cover_occurrence(conn, rev, contact_id, now)
-            covered = mine is not None
-        step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
-        commitment_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
-        version: Optional[int] = None
-        reason = step.reason
-        outcome = step.outcome
-        if covered:
-            reason = (f"the business's acceptance of series {rev.series_key} covered the "
-                      f"occurrence's original slot {rev.original_start} (recorded as v1); {reason}")
-            if step.outcome == OUTCOME_NO_CHANGE:
-                outcome, version = OUTCOME_APPLIED, 1
-        if step.action is not None:
-            event = LedgerEvent(
-                event_type="meeting", contact_id=contact_id, business_key=rev.key,
-                source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
-                actor_role=step.actor, action=step.action,
-                confirmed_date=step.confirmed_date,
-                prior_confirmed_date=step.prior_confirmed_date,
-                proposed_date=step.proposed_date,
-                thread_id=rev.key, notes=f"sig:{signal_id}",
-                confirmed_start=step.confirmed_start,
-                proposed_start=step.proposed_start,
-            )
-            waits = waiting_on(conn, event) if mine is None else []
-            if waits:
-                # An earlier revision of this event is still undecided.
-                reason = (f"an earlier revision of {rev.key} awaits an operator "
-                          f"({', '.join(waits)})")
-                record_unresolved(conn, event, [], now, reason, waits)
-                outcome = OUTCOME_LEDGER_UNRESOLVED
-            elif others and mine is None:
-                # The event's customer changed: an operator decides whether it
-                # is a new commitment for this customer; never a silent fork.
-                reason = (f"calendar event {rev.key} is recorded for another customer "
-                          f"({', '.join(others)}); its customer changed")
-                record_unresolved(conn, event, [], now, reason)
-                outcome = OUTCOME_LEDGER_UNRESOLVED
-            else:
-                # A linked commitment now holds the key as an alias, which
-                # the matcher resolves exactly like a name.
-                applied = apply_event(conn, event, recorded_at=now)
-                outcome = _LEDGER_OUTCOME[applied.outcome]
-                reason = f"{step.reason}; {applied.outcome.value}: {applied.message}"
-                commitment_id, version = applied.commitment_id, applied.version
-                if commitment_id and outcome == OUTCOME_APPLIED:
-                    settle_unresolved(conn, rev.doc_id, commitment_id, now, "applied")
-                if commitment_id and rev.link_uid and outcome == OUTCOME_APPLIED:
-                    if not add_alias(conn, f"ical:{rev.link_uid}", commitment_id, "ical_uid",
-                                     rev.doc_id, now):
-                        reason += "; invitation UID already names another commitment"
-                if (commitment_id and rev.series_key and rev.original_start
-                        and outcome == OUTCOME_APPLIED):
-                    add_alias(conn, f"series:{rev.series_key}@{rev.original_start}",
-                              commitment_id, OCCURRENCE_BASIS, rev.doc_id, now)
-                if commitment_id and rev.series and outcome == OUTCOME_APPLIED:
-                    reason += _series_applied(conn, rev, step, commitment_id, payload,
-                                              contact_id, now)
+        outcome, reason, commitment_id, version = _apply_revision(
+            conn, rev, signal_id, contact_id, kind, payload, now)
         record(conn, source, signal_id, STATUS_OF[outcome], outcome, reason, now,
                commitment_id=commitment_id, version=version, attempted=False)
         conn.execute("COMMIT")
@@ -774,6 +732,78 @@ def process_calendar_signal(
         conn.execute("ROLLBACK")
         raise
     return outcome
+
+
+def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, contact_id: str,
+                    kind: str, payload: dict,
+                    now: str) -> tuple[str, str, Optional[str], Optional[int]]:
+    """``(outcome, reason, commitment, version)`` of one revision, written (no commit)."""
+    mine = _record_of(conn, rev)
+    if mine is not None and is_deletion_stub(payload):
+        # A stub names nobody because Google omits its attendees: it acts for the record's
+        # current counterparty, never as a change of counterparty (a stub held 'unresolved'
+        # before X0.5 reaches here with none).
+        contact_id = counterparty(conn, mine)
+    if mine is None and not contact_id:
+        return (OUTCOME_NO_COUNTERPARTY, f"calendar event {rev.key} names no counterparty and "
+                "has no record", None, None)
+    # The record holds this event only through an alias (its iCalendar UID): apply to it
+    # directly, and let the event's own key name it too (a deletion stub carries no UID).
+    if mine is not None and _named(conn, mine) != rev.key:
+        add_alias(conn, rev.key, mine, "provider_key", rev.doc_id, now)
+    early: Optional[Step] = None
+    covered = False
+    if mine is None and rev.series_key:
+        mine, early = _cover_occurrence(conn, rev, contact_id, now)
+        covered = mine is not None
+    step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
+    commitment_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
+    version: Optional[int] = None
+    reason, outcome = step.reason, step.outcome
+    if covered:
+        reason = (f"the business's acceptance of series {rev.series_key} covered the "
+                  f"occurrence's original slot {rev.original_start} (recorded as v1); {reason}")
+        if step.outcome == OUTCOME_NO_CHANGE:
+            outcome, version = OUTCOME_APPLIED, 1
+    if (mine is not None and step.outcome not in (OUTCOME_STALE, OUTCOME_NO_INPUT)
+            and counterparty(conn, mine) != contact_id):
+        moved = reassign(conn, mine, contact_id, source_doc_id=f"{rev.doc_id}#counterparty",
+                         source_kind=kind, occurred_at=rev.updated or "", recorded_at=now,
+                         notes=f"sig:{signal_id}")
+        if moved.outcome == OutcomeKind.INVALID:
+            return OUTCOME_LEDGER_INVALID, f"{step.reason}; reassign: {moved.message}", None, None
+        commitment_id, version = mine, moved.version
+        reason = f"{moved.message} (v{moved.version}); {reason}"
+        if step.outcome in (OUTCOME_NO_CHANGE, OUTCOME_NO_COMMITMENT):
+            outcome = OUTCOME_APPLIED
+    if step.action is None:
+        return outcome, reason, commitment_id, version
+    event = LedgerEvent(
+        event_type="meeting", contact_id=contact_id, business_key=rev.key,
+        source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
+        actor_role=step.actor, action=step.action,
+        confirmed_date=step.confirmed_date,
+        prior_confirmed_date=step.prior_confirmed_date,
+        proposed_date=step.proposed_date,
+        thread_id=rev.key, notes=f"sig:{signal_id}",
+        confirmed_start=step.confirmed_start,
+        proposed_start=step.proposed_start,
+    )
+    # A linked record now holds the key as an alias, which the ledger resolves like a name.
+    applied = apply_event(conn, event, recorded_at=now)
+    outcome = _LEDGER_OUTCOME[applied.outcome]
+    reason = f"{reason}; {applied.outcome.value}: {applied.message}"
+    commitment_id, version = applied.commitment_id, applied.version
+    if commitment_id and outcome == OUTCOME_APPLIED:
+        if rev.link_uid and not add_alias(conn, f"ical:{rev.link_uid}", commitment_id,
+                                          "ical_uid", rev.doc_id, now):
+            reason += "; invitation UID already names another commitment"
+        if rev.series_key and rev.original_start:
+            add_alias(conn, f"series:{rev.series_key}@{rev.original_start}",
+                      commitment_id, OCCURRENCE_BASIS, rev.doc_id, now)
+        if rev.series:
+            reason += _series_applied(conn, rev, step, commitment_id, payload, contact_id, now)
+    return outcome, reason, commitment_id, version
 
 
 #: ``audit_events.action`` of a confirmed slot re-applied from the event's own revision.

@@ -164,7 +164,9 @@ def test_permanent_failures_stay_visible_until_requeued(tmp_path) -> None:
     assert set(p.hindsight.docs(BANK)) >= _desired(p)
 
 
-def test_unresolved_and_ambiguous_work_is_reported_as_awaiting_an_operator(tmp_path) -> None:
+def test_only_ambiguous_identity_awaits_an_operator(tmp_path) -> None:
+    """X0.5: an event whose verified customer changed is reassigned on its one record (I15)
+    and waits for nobody (I13); an email naming two customers is still an identity question."""
     from datetime import UTC, datetime
     from olo.adapters.gcal import _event_to_signal
     from tests.olo import test_calendar_commitments as gcal
@@ -181,8 +183,10 @@ def test_unresolved_and_ambiguous_work_is_reported_as_awaiting_an_operator(tmp_p
                   to="Alice <alice@x.com>, Bob <bob@y.com>"))         # two customers
     conn = connect(p.db)
     waiting = processing(conn)["awaiting_operator"]
+    records = conn.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
     conn.close()
-    assert waiting["ledger_unresolved"] == 1 and waiting["identity_ambiguous"] == 1
+    assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 0}
+    assert records == 1
 
 
 def test_reconciliation_reads_only_this_business_bank(tmp_path) -> None:

@@ -11,13 +11,18 @@ latest revision, read live, to a commitment such a version already overrode, kee
 
 The appointment and its move come through the real Calendar stage into olo.db.  No commitment is
 read from an email any more: the customer's request and the confirmation read back from Sent
-mail are the events the retired email extraction recorded (no key), applied to the appointment's
-commitment by authority, as an operator's link applies them (``ledger.apply_to_commitment``).
+mail are the events the retired email extraction recorded (no key).  X0.5 removed the operator
+link (``apply_to_commitment``) that once applied such an event to the appointment: through
+``apply_event`` an email event cannot reach a provider record at all (it names no key, and a
+provider key is carried by calendar events only), and the ledger's write step, which every path
+goes through, still refuses it (``CALENDAR_AUTHORITATIVE``).  The v8 -> v9 history that
+``restore_calendar_slot`` repairs is written as the ledger wrote it before that guard existed.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -66,10 +71,19 @@ class Business:
         cal.run()
 
     def apply(self, event: LedgerEvent) -> ledger.ApplyResult:
+        """The event on the appointment's record, through the ledger's write step."""
         conn = connect(self.cal.db)
         try:
-            result = ledger.apply_to_commitment(conn, event, self.cid,
-                                                recorded_at=event.occurred_at)
+            result = ledger._append(conn, self.cid, event, event.occurred_at)
+            conn.commit()
+            return result
+        finally:
+            conn.close()
+
+    def apply_event(self, event: LedgerEvent) -> ledger.ApplyResult:
+        conn = connect(self.cal.db)
+        try:
+            result = ledger.apply_event(conn, event, recorded_at=event.occurred_at)
             conn.commit()
             return result
         finally:
@@ -108,6 +122,14 @@ CALENDAR_23 = ("confirm_change", "2026-12-23", AT_10_ON_23, "calendar.event.chan
 
 
 def test_olos_own_confirmation_email_never_replaces_the_calendar_slot(biz) -> None:
+    assert biz.versions()[-1] == CALENDAR_23
+    [(key,)] = biz.cal.query("SELECT business_key FROM commitments WHERE id=?", (biz.cid,))
+    sent = email_event(biz.contact, "sent1", at=datetime(2026, 12, 7, 8, 19, 52, tzinfo=UTC),
+                       actor_role="business", action="confirm_change",
+                       confirmed_date="2026-12-23", prior_confirmed_date="2026-12-21")
+    for named in (sent, replace(sent, business_key=key)):     # no key, or the provider key
+        refused = biz.apply_event(named)
+        assert refused.outcome == OutcomeKind.INVALID and refused.version is None
     assert biz.versions()[-1] == CALENDAR_23
     row = biz.confirmation_sent()
     assert row.outcome == OutcomeKind.CALENDAR_AUTHORITATIVE

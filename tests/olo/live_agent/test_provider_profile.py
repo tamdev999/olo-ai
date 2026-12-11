@@ -26,7 +26,7 @@ import hermes_yaml as yaml
 
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text
 from tests.olo.live_agent import turn
-from tests.olo.live_agent.test_agent_turn import GOOD, LOOKUP
+from tests.olo.live_agent.test_agent_turn import GOOD
 
 OFFLINE_KEY = "sk-offline"  # what turn.main sends without --live
 # The child: a loopback-only network guard, then the live CLI path unchanged.
@@ -67,7 +67,7 @@ def test_the_live_path_sends_non_thinking_deepseek_flash_within_its_caps(
     env["PYTHONPATH"] = os.pathsep.join(
         [str(turn.REPO)] + [p for p in [env.get("PYTHONPATH")] if p]
     )
-    with FakeLLMServer([LOOKUP, Text(GOOD)], api_key=OFFLINE_KEY) as srv:
+    with FakeLLMServer([Text(GOOD)], api_key=OFFLINE_KEY) as srv:
         proc = subprocess.run(
             [
                 sys.executable,
@@ -98,8 +98,9 @@ def test_the_live_path_sends_non_thinking_deepseek_flash_within_its_caps(
     assert child["profile"] == "DeepSeekProfile"
     assert Path(child["profiles_dir"]) == turn.REPO / "plugins" / "model-providers"
 
-    # exactly the two scripted replies were asked for: no retry, no auxiliary call
-    assert [r["kind"] for r in reached] == ["main", "main"]
+    # exactly the one scripted reply was asked for: no retry, no auxiliary call (X0.5: the
+    # script's first reply, a call to the removed olo_customer_context tool, is gone)
+    assert [r["kind"] for r in reached] == ["main"]
     for request in reached:
         body = request["body"]
         assert body["model"] == turn.MODEL
@@ -109,10 +110,10 @@ def test_the_live_path_sends_non_thinking_deepseek_flash_within_its_caps(
 
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert evidence["model"] == turn.MODEL
-    assert [r["thinking"] for r in evidence["requests"]] == [{"type": "disabled"}] * 2
+    assert [r["thinking"] for r in evidence["requests"]] == [{"type": "disabled"}]
     acct = evidence["accounting"]
-    assert acct["forwarded_calls"] == 2 and acct["refused_calls"] == 0
-    assert [r["status"] for r in acct["per_request"]] == [200, 200]
+    assert acct["forwarded_calls"] == 1 and acct["refused_calls"] == 0
+    assert [r["status"] for r in acct["per_request"]] == [200]
     assert acct["caps"] == {
         "calls": turn.MAX_CALLS,
         "usd": turn.MAX_USD,

@@ -1,0 +1,55 @@
+# Invariant I1 allowlist (scripts/olo/check_wording.py): every regular expression and every
+# case-normalised keyword test in olo/, with its technical purpose.  Reviewed at X0.5.
+# path | scope | kind | count | category | purpose
+olo/activation.py | <module> | regex | 1 | identifier | business id syntax
+olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
+olo/activity.py | _duration | regex | 1 | format | the --since duration argument (15m, 2h, 1d)
+olo/adapters/entity_extractor.py | extract_entities | normalised-text | 3 | carried-forward | email addresses lower-cased for entity ids; benchmark-era extractor kept for migration and benchmarks until X1
+olo/adapters/gcal.py | <module> | regex | 1 | identifier | source alias syntax
+olo/adapters/gcal.py | _is_system_calendar | normalised-text | 1 | identifier | Google's generated calendar ids (holidays, birthdays) by domain
+olo/adapters/gcal.py | _truncate | regex | 1 | format | whitespace collapsed before truncating a stored summary
+olo/adapters/gmail.py | <module> | regex | 1 | identifier | source alias syntax
+olo/adapters/gmail.py | _decode_header_value | regex | 1 | format | whitespace collapsed in a decoded RFC 2047 header
+olo/adapters/gmail_calendar.py | <module> | regex | 1 | mime | iCalendar line unfolding (RFC 5545 3.1)
+olo/adapters/gmail_calendar.py | _is_calendar | normalised-text | 1 | mime | text/calendar part type and .ics filename
+olo/adapters/gmail_calendar.py | _kept_inline | normalised-text | 1 | mime | text/* part type
+olo/adapters/gmail_calendar.py | calendar_parts.walk | normalised-text | 1 | mime | multipart/* part type
+olo/adapters/gmail_full.py | _split_refs | regex | 1 | identifier | Message-ID tokens in References and In-Reply-To
+olo/adapters/gmail_full.py | build_email_content_signal | regex | 1 | format | whitespace collapsed in the stored subject
+olo/content.py | _HTMLTextExtractor.get_text | regex | 2 | format | whitespace and blank lines collapsed after HTML-to-text
+olo/content.py | _walk_parts | regex | 1 | mime | charset parameter of a Content-Type header
+olo/context_first/render.py | <module> | regex | 1 | format | {{placeholder}} template syntax
+olo/executor/gmail_drafts.py | <module> | regex | 1 | identifier | Gmail draft id syntax
+olo/executor/google_api.py | <module> | regex | 1 | identifier | loopback test API base URL
+olo/executor/install.py | _boot | regex | 2 | format | values substituted into the generated boot script
+olo/executor/protocol.py | <module> | regex | 18 | identifier | request, business, commitment, operator, hash, address and timestamp syntax of the executor protocol
+olo/executor/scheduling.py | <module> | regex | 1 | format | HH:MM business-hours configuration
+olo/google/credentials.py | <module> | regex | 2 | identifier | account name and API base host syntax
+olo/google/http.py | GoogleClient._check_status | regex | 1 | identifier | Gmail messages API path in a 404
+olo/google/http.py | _redact | regex | 3 | redaction | OAuth tokens removed from logged responses
+olo/hermes_plugin/cli.py | <module> | regex | 3 | identifier | source, option key and alias syntax of CLI arguments
+olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
+olo/m3/benchmark_eval_v2_1.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
+olo/m3/benchmark_eval_v2_1.py | build_labels | regex | 1 | carried-forward | M3 benchmark: question ids; benchmark scripts only
+olo/m3/benchmark_eval_v2_2.py | _entity_id_from_qid | regex | 1 | carried-forward | M3 benchmark: entity id inside a question id; benchmark scripts only
+olo/m3/benchmark_eval_v2_2.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
+olo/m3/benchmark_v2.py | _invoice_questions | normalised-text | 2 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
+olo/m3/benchmark_v2.py | _relationship_questions | normalised-text | 3 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject and body words; imported by no product module
+olo/m3/benchmark_v3.py | _relationship_questions | normalised-text | 1 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
+olo/m3/feeder.py | build_signal_item | normalised-text | 2 | identifier | source tag (stripe, qbo) of an M3 feeder item
+olo/m3/model_benchmark.py | _find_pid_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
+olo/m3/model_benchmark.py | _kill_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
+olo/m3/model_benchmark.py | _measure_pss | regex | 2 | carried-forward | M3 benchmark harness: smaps_rollup fields
+olo/m3/pg0_lifecycle.py | _find_live_pg_pids_under | normalised-text | 2 | identifier | postgres process names and stderr of the bundled database
+olo/m3/synthetic/generator.py | _extract_temporal_ym | regex | 1 | carried-forward | M3 synthetic corpus generator: year-month in generated text
+olo/quotes.py | <module> | regex | 1 | format | whitespace in quoted-text comparison
+olo/recurrence.py | <module> | regex | 1 | format | RRULE NAME=VALUE parts (RFC 5545)
+olo/recurrence.py | Series.ends | normalised-text | 1 | format | RRULE part names
+olo/recurrence.py | _bounded | normalised-text | 1 | format | RRULE part names
+olo/recurrence.py | _bounded | regex | 1 | format | RRULE property name
+olo/recurrence.py | _unsupported_line | regex | 1 | format | recurrence property name
+olo/signal_content.py | <module> | regex | 13 | quoted-history | charset, HTML structure and the quote markers of mail clients that start quoted earlier messages
+olo/signal_content.py | _html_to_text | regex | 2 | format | blank lines collapsed after HTML-to-text
+olo/signal_content.py | _is_attachment | normalised-text | 1 | mime | Content-Disposition attachment
+olo/signals.py | <module> | regex | 2 | identifier | source and kind syntax
+olo/verified_reply.py | <module> | regex | 1 | identifier | Re:/Fwd: reply-subject prefixes (RFC 5322 3.6.5 convention) when threading a reply

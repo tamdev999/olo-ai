@@ -230,3 +230,74 @@ class TestStoredSignals:
         conn = store_connect(db)
         assert load_prepared_signal(conn, "gmail_other", sig.external_id).status \
             == PREP_MISSING_CONTENT
+
+
+# ── Quoted history in HTML replies (independent audits V7 and N7) ─────────────
+# Restored in X0.5: these cases ran through the extractor before X0.0 and were deleted with
+# it.  The protection they cover lives here, in what prepare_signal returns as the author's
+# own text: a customer's words quoted in the business's reply are never the business's.
+
+CONFIRM = "Confirmed ORD-9 for 2026-07-01"
+
+
+def _sent_html(html: str):
+    return _content_signal(sent=True, to="Alice <alice@customer.test>", frm=OWNER,
+                           subject="Re: ORD-9", html=html)
+
+
+class TestQuotedHistoryInHtml:
+    @pytest.mark.parametrize(
+        "html",
+        [
+            # V7, Neon's reproduction: a nested quote with the customer's words after the inner one.
+            "Thanks, checking now.<blockquote>On Mon Alice wrote:<blockquote>prev</blockquote>"
+            f"{CONFIRM}.</blockquote>",
+            # Three levels deep.
+            "Thanks.<blockquote>Alice wrote:<blockquote>x<blockquote>y</blockquote>z</blockquote>"
+            f"{CONFIRM}.</blockquote>",
+            # A stray close tag inside the quoted customer message ends no quote.
+            f"Thanks.<blockquote>Alice wrote:<br>see below</blockquote></blockquote>{CONFIRM}.",
+            # Upper case, attributes, a Gmail container holding a nested quote.
+            f'Thanks.<BLOCKQUOTE style="x"><div>a</div><blockquote>b</blockquote>{CONFIRM}.'
+            "</BLOCKQUOTE>",
+            '<div dir="ltr">Thanks.</div><div class="gmail_quote"><blockquote class="gmail_quote">'
+            f"<blockquote>b</blockquote>{CONFIRM}.</blockquote></div>",
+            # N7: quote containers with unquoted or spaced attribute values.
+            f"Thanks, checking.<div id=divRplyFwdMsg>Alice wrote: {CONFIRM}.</div>",
+            f"Thanks.<div class=gmail_quote>On Mon Alice wrote: {CONFIRM}.</div>",
+            f"Thanks.<div ID = 'appendonsend'></div><div>Alice: {CONFIRM}.</div>",
+            f'Thanks.<hr><div id=divRplyFwdMsg dir="ltr"><b>From:</b> Alice</div>'
+            f"<div>{CONFIRM}.</div>",
+            # Outlook desktop (Word HTML): no container, a header block in the text.
+            '<div class=WordSection1><p class=MsoNormal>Thanks.</p><div style="border:none;'
+            'border-top:solid #E1E1E1 1.0pt"><p class=MsoNormal><b>From:</b> Alice Smith '
+            "&lt;alice@customer.test&gt;<br><b>Sent:</b> Monday, June 15, 2026 9:00 AM<br>"
+            "<b>To:</b> Owner<br><b>Subject:</b> ORD-9</p></div>"
+            f"<p class=MsoNormal>{CONFIRM}.</p></div>",
+        ],
+    )
+    def test_quoted_customer_text_is_never_the_authors(self, html: str) -> None:
+        p = _prepare(_sent_html(html))
+        assert p.status == PREP_READY and p.actor_role == "business"
+        assert "Thanks" in p.authored_text
+        assert CONFIRM not in p.authored_text
+        assert CONFIRM in p.full_text                    # the evidence is kept
+
+    def test_the_text_above_the_quote_is_authored(self) -> None:
+        p = _prepare(_sent_html(
+            f"<div>{CONFIRM}.</div><blockquote>Alice wrote:<blockquote>can you do July?"
+            "</blockquote>please confirm</blockquote>"))
+        assert CONFIRM in p.authored_text
+        assert "July" not in p.authored_text and "please confirm" not in p.authored_text
+
+    def test_the_text_above_an_unquoted_outlook_container_is_authored(self) -> None:
+        p = _prepare(_sent_html(
+            f"<div>{CONFIRM}.</div><div id=divRplyFwdMsg>Alice wrote: can you do July?</div>"))
+        assert CONFIRM in p.authored_text
+        assert "July" not in p.authored_text
+
+    def test_text_written_below_a_quote_is_not_taken_as_authored(self) -> None:
+        """The cost of not pairing quote tags: an inline reply under the quote loses
+        authorship, never the other way round."""
+        p = _prepare(_sent_html(f"<blockquote>Alice wrote: can you do July?</blockquote>{CONFIRM}."))
+        assert CONFIRM not in p.authored_text

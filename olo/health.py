@@ -13,9 +13,10 @@ counts what is waiting at each stage, straight from the tables that own it.
 
 Degradation of a run is anything that stopped this run's processing short
 (a failed fetch, a stage error, a budget or statistics stop, failed or lost
-Hindsight work).  Items needing an operator — unresolved ledger matches,
-ambiguous identities, documents out of retries — are counted separately; a run that adds new ones is reported as
-not successful even if its own work completed.
+Hindsight work).  Items needing an operator — identity questions (ambiguous
+identities, conflicted identifiers) and documents out of retries — are
+counted separately; a run that adds new ones is reported as not successful
+even if its own work completed.
 """
 from __future__ import annotations
 
@@ -172,8 +173,6 @@ def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
     return {
         "identity_ambiguous": _scalar(
             conn, "SELECT COUNT(*) FROM signal_resolution WHERE identity_status='ambiguous'"),
-        "ledger_unresolved": _scalar(
-            conn, "SELECT COUNT(*) FROM signal_resolution WHERE commitment_status='unresolved'"),
         "identifier_conflicts": _scalar(
             conn, "SELECT COUNT(DISTINCT identifier_type || ':' || identifier_value)"
                   " FROM identifier_conflicts WHERE resolved_contact_id IS NULL"),
@@ -207,20 +206,13 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
             conn, "SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"),
         "ledger_versions": _scalar(conn, "SELECT COUNT(*) FROM commitment_versions"),
         "ledger_unprojected": _scalar(
-            conn, "SELECT COUNT(*) FROM commitment_versions v WHERE v.is_confirmed=1 AND NOT EXISTS"
+            conn, "SELECT COUNT(*) FROM commitment_versions v WHERE ((v.is_confirmed=1"
+                  " AND v.contact_id IS NOT NULL) OR v.action='reassign') AND NOT EXISTS"
                   " (SELECT 1 FROM hindsight_projection p WHERE p.status='confirmed'"
                   "  AND p.signal_id = 'ledger:' || v.commitment_id || ':v' || v.version)"),
         "operator": _operator_items(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
-        # Open unresolved ledger events (olo.ledger): those waiting behind
-        # another unresolved commitment are retried when it is decided.
-        "unresolved_ledger": {
-            "open": _scalar(conn, "SELECT COUNT(*) FROM unresolved_matches WHERE resolved_at IS NULL"),
-            "waiting_behind_another": _scalar(
-                conn, "SELECT COUNT(*) FROM unresolved_matches"
-                      " WHERE resolved_at IS NULL AND blocked_by != '[]'"),
-        },
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
         # attached to *conn*, how many operators there are is unknown, not zero.
         "operators": _count_or_none(
@@ -249,9 +241,15 @@ def processing(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
             "operations_in_flight": _scalar(
                 conn, "SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"),
         },
-        "permanent": {"projection_retries_exhausted": op["projection_retries_exhausted"]},
-        "awaiting_operator": {k: op[k] for k in ("ledger_unresolved", "identity_ambiguous",
-                                                  "identifier_conflicts")},
+        "permanent": {
+            "projection_retries_exhausted": op["projection_retries_exhausted"],
+            # A provider revision the ledger refused (olo.calendar_commitments).
+            "ledger_invalid": _scalar(
+                conn, "SELECT COUNT(*) FROM signal_resolution"
+                      " WHERE commitment_outcome='ledger_invalid' AND commitment_status='skipped'"),
+        },
+        # Work waiting on a person: identity questions only (I13).
+        "awaiting_operator": {k: op[k] for k in ("identity_ambiguous", "identifier_conflicts")},
     }
 
 

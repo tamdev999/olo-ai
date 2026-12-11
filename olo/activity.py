@@ -285,6 +285,8 @@ def _version_text(r: sqlite3.Row) -> str:
     head = f"{_appointment(r['commitment_id'])} v{r['version']}: "
     origin = "from Calendar" if (r["source_kind"] or "").startswith("calendar") else "from email"
     when = r["confirmed_start"] or r["confirmed_date"]
+    if r["action"] == "reassign":
+        return head + f"the event's counterparty is now {r['contact_id'] or 'none'} ({origin})"
     if r["is_confirmed"]:
         return head + f"{r['action']} by the {r['actor_role']}: in force for {when} ({origin})"
     asked = r["proposed_start"] or r["proposed_date"]

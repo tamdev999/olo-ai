@@ -1,8 +1,13 @@
-# Olo AI — M1 Developer Guide
+# Olo AI — Developer Guide
 
-Olo AI is a business-focused extension of Hermes Agent. Milestone 1 (M1)
-delivers a zero-LLM business signal pipeline: signals are ingested from
-configurable adapters on a cron schedule without calling any language model.
+Olo AI is a business-focused extension of Hermes Agent and Hindsight. What Olo is,
+how it is built and the order in which it is built are set by the governing
+specification, [`SPECIFICATION.md`](SPECIFICATION.md); where an older document in
+this folder differs, the specification wins.
+
+This guide covers the foundation every later milestone builds on: signal
+collection from configurable adapters on a cron schedule, storage, the run store
+and the commands below.
 
 ---
 

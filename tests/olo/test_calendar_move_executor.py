@@ -25,7 +25,7 @@ from olo.executor.calendar_move import SCOPE
 from olo.ledger import get_current_state
 from tests.olo import executor_fixture
 from tests.olo.fake_calendar import FakeCalendarServer
-from tests.olo.test_calendar_commitments import ALICE, OWNER, calendar, event
+from tests.olo.test_calendar_commitments import ALICE, CAROL, OWNER, calendar, event
 from tests.olo.test_s5_pipeline import SOURCE
 
 pytestmark = pytest.mark.platforms("linux")
@@ -259,6 +259,35 @@ def test_an_event_moved_and_ingested_after_approval_is_stale_before_any_call(
     stale = world.execute(p["request_id"])
     assert stale.get("code") == "stale", stale
     assert world.gcal.calls == proposed
+
+
+def test_an_approved_move_on_a_superseded_record_is_refused_before_any_call(
+    world,
+) -> None:
+    """X0.5, the provider-record rule: the event's verified customer changes after approval.
+    The one record for the event is reassigned through a new version, so the approval, made on
+    the earlier version, is refused before Calendar is read or written."""
+    p = world.propose()
+    assert world.approve(p)["ok"]
+    world.cal.put(
+        event(
+            APPOINTMENT,
+            "2026-12-15",
+            updated="2026-12-05T02:00:00.000Z",
+            guests=((CAROL, "needsAction"),),
+            summary="Joe Apt",
+        )
+    )
+    world.cal.run()
+    assert world.cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
+    assert [a for a, in world.cal.query(
+        "SELECT action FROM commitment_versions WHERE commitment_id=? ORDER BY version",
+        (world.commitment,))] == ["commit", "reassign"]
+    proposed = list(world.gcal.calls)
+    stale = world.execute(p["request_id"])
+    assert not stale["ok"] and stale.get("code") == "stale", stale
+    assert world.gcal.calls == proposed and world.gcal.count("PATCH") == 0
+    assert _instants(world.at()) == _instants(FROM)
 
 
 # ── who may approve it ───────────────────────────────────────────────────────

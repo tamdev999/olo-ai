@@ -384,12 +384,13 @@ class TestU6Idempotency:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# U7 — Multiple matches → unresolved
+# U7 — Multiple matches → refused
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestU7MultipleMatchesUnresolved:
     """U7: When a no-evidence event matches two or more commitments, the
-    outcome is UNRESOLVED and no version is written."""
+    outcome is a refusal and no version is written.  X0.5: the refusal is INVALID (the
+    unresolved-match queue is removed; the ledger matches by key or provider alias only)."""
 
     def test_two_commitments_gives_unresolved(
         self, db: sqlite3.Connection
@@ -420,7 +421,7 @@ class TestU7MultipleMatchesUnresolved:
             recorded_at=TS,
         )
         db.commit()
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
         assert result.commitment_id is None
 
     def test_unresolved_does_not_write_version(
@@ -583,7 +584,7 @@ class TestU10CrossChannelLinking:
     """U10: Opus acceptance scenarios for cross-channel events.
 
     A delivery and a meeting never share a commitment, and an event naming no
-    key is left unresolved rather than applied to a same-date commitment.
+    key is refused rather than applied to a same-date commitment.
     """
 
     # ── Scenario 2: same customer, same dates, delivery ≠ meeting ─────────────
@@ -616,13 +617,13 @@ class TestU10CrossChannelLinking:
         assert del_state["event_type"] == "delivery"
         assert mtg_state["event_type"] == "meeting"
 
-    # ── Scenario 4: two plausible matches left unresolved ─────────────────────
+    # ── Scenario 4: two plausible matches, both refused ───────────────────────
 
     def test_two_same_date_deliveries_unresolved(
         self, db: sqlite3.Connection
     ) -> None:
         """Two deliveries for the same date (different named keys) + a no-key
-        transcript with prior=Apr04 → UNRESOLVED (can't tell which one)."""
+        transcript with prior=Apr04 → refused, INVALID (names neither)."""
         apply_event(
             db, _ev(source_doc_id="sig:order_a", business_key="ORD-A",
                     confirmed_date="2026-04-04"),
@@ -645,7 +646,7 @@ class TestU10CrossChannelLinking:
         )
         db.commit()
 
-        assert result.outcome == OutcomeKind.UNRESOLVED
+        assert result.outcome == OutcomeKind.INVALID
         # Neither existing commitment was modified
         for key in ("ORD-A", "ORD-B"):
             row = db.execute(

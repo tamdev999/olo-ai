@@ -381,6 +381,7 @@ LEDGER_RENDER_VERSION = "2"
 def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
     from olo.ledger import (
         CANCEL_ACTION,
+        REASSIGN_ACTION,
         STATUS_CANCELLED,
         STATUS_SCHEDULED,
         WITHDRAWN_STATUSES,
@@ -399,12 +400,14 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
     series = series_commitments(conn)
     items: list[dict] = []
     for c in commitments:
-        cid, contact, event_type, key = c[0], c[1], c[2], c[3]
+        cid, event_type, key = c[0], c[2], c[3]
+        # Each version is the memory of the counterparty it was recorded for; a provider
+        # record's change of counterparty (olo.ledger.reassign) is a document of its own.
         versions = conn.execute(
             "SELECT version, action, actor_role, confirmed_date, prior_confirmed_date,"
-            "       occurred_at, source_doc_id, notes, confirmed_start"
-            " FROM commitment_versions WHERE commitment_id=? AND is_confirmed=1",
-            (cid,),
+            "       occurred_at, source_doc_id, notes, confirmed_start, contact_id"
+            " FROM commitment_versions WHERE commitment_id=? AND (is_confirmed=1 OR action=?)",
+            (cid, REASSIGN_ACTION),
         ).fetchall()
         if not versions:
             continue
@@ -424,8 +427,17 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
         )
         ordered = sorted(versions, key=lambda v: (utc_instant(v[5]) or _EARLIEST, v[0]))
         previous = None
+        held = ""
         for v in ordered:
-            version, action, actor, confirmed, prior, occurred, doc, notes, start = tuple(v)
+            version, action, actor, confirmed, prior, occurred, doc, notes, start, holder = tuple(v)
+            contact, held, was = holder or "", holder or "", held
+            if action == REASSIGN_ACTION:
+                items.append(_reassignment_document(
+                    cid, event_type, key, (version, occurred, doc, notes), (was, contact),
+                    f"version {current_version}: {current_line}"))
+                continue
+            if not contact:
+                continue                # a version with no counterparty is no one's memory
             cancelled = action == CANCEL_ACTION
             status = STATUS_CANCELLED if cancelled else STATUS_SCHEDULED
             date = None if cancelled else confirmed
@@ -487,6 +499,44 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
             })
             previous = (version, action, actor, confirmed)
     return items
+
+
+def _reassignment_document(cid: str, event_type: str, key: str, version: tuple,
+                           holders: tuple[str, str], current: str) -> dict:
+    """The memory of a provider record's change of counterparty: in the timeline of the
+    counterparty it had and of the one it has now (neither, when it names none)."""
+    number, occurred, doc, notes = version
+    was, now = holders
+    content = (
+        f"COUNTERPARTY CHANGED: version {number} of commitment {cid} records that the "
+        f"calendar event's verified counterparty changed from {was or 'none'} to "
+        f"{now or 'none'} at {occurred}; the provider (Google Calendar) says so.\n"
+        f"Commitment ledger state (authoritative record: olo.db).\n"
+        f"Commitment {cid} · {event_type} · key {key or 'none'}.  The change itself sets no "
+        f"date or time; current confirmed state ({current}).\n"
+        f"Supporting documents: {', '.join(d for d in (notes, doc) if d) or 'none'}."
+    )
+    parties = [p for p in dict.fromkeys((was, now)) if p]
+    tags = [f"ent:{p}" for p in parties]
+    return {
+        "content": content,
+        "timestamp": occurred,
+        "document_id": f"ledger:{cid}:v{number}",
+        "entities": [{"text": p, "type": "person"} for p in parties],
+        "resolve_entities": False,
+        "tags": [*tags, _ym_tag(occurred), "kind:ledger.counterparty"],
+        "observation_scopes": [scope for t in tags for scope in ([t, "ym:*"], [t])],
+        "metadata": {
+            "kind": "ledger.counterparty",
+            "commitment_id": cid,
+            "version": str(number),
+            "previous_counterparty": was,
+            "counterparty": now,
+            "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "render_version": LEDGER_RENDER_VERSION,
+        },
+        "strategy": STRUCTURED_STRATEGY,
+    }
 
 
 def desired_documents(

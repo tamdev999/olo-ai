@@ -1,9 +1,8 @@
 """olo/operator.py — authorized operator decisions on what Olo will not guess.
 
-Olo leaves three things for a person: a ledger event with no unique,
-evidenced commitment (``unresolved_matches``), a signal with more than one
-plausible customer (``identity_status='ambiguous'``) and an identifier two
-contacts claim (``identifier_conflicts``).  Until post-audit batch 3 the only
+Olo leaves two kinds of identity question for a person: a signal with more
+than one plausible customer (``identity_status='ambiguous'``) and an
+identifier two contacts claim (``identifier_conflicts``).  Until post-audit batch 3 the only
 resolution entry points were DenyAll stubs taking an ``OperatorToken`` anyone
 could construct; the one left (olo.adapters.contacts) stays DenyAll.  This
 module is the concrete, authorized mechanism.
@@ -28,15 +27,6 @@ OS account, who can edit olo.db directly.
 Audit.  Every decision, every refusal and every failed authorization is a
 row in ``operator_decisions``, append-only (SQLite triggers reject UPDATE and
 DELETE), written in the same transaction as its effect.
-
-Decisions on an unresolved ledger event (``resolve_commitment``):
-  link      apply it to an existing commitment of the same customer and type
-  distinct  record it as a new commitment ('commit' events only)
-  dismiss   settle it with no ledger change (the evidence stays)
-The ledger's own rules still apply (olo.ledger.apply_to_commitment).
-Events that waited behind the decided one (``blocked_by``) are then
-re-applied through the normal matcher; whatever is still ambiguous stays
-unresolved.
 """
 from __future__ import annotations
 
@@ -51,28 +41,17 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 
-from olo.ledger import (
-    AuthorizationError,
-    OutcomeKind,
-    add_alias,
-    apply_event,
-    apply_to_commitment,
-    event_from_json,
-    is_provider_key,
-    utc_instant,
-)
+from olo.ledger import AuthorizationError, utc_instant
 from olo.ledger import migrate as migrate_ledger
 
 __all__ = [
     "GRANT_TTL",
     "OperatorGrant",
-    "Resolution",
     "assign_signal_identity",
     "authorize",
     "enroll",
     "migrate",
     "operators",
-    "resolve_commitment",
     "resolve_identifier",
     "revoke",
 ]
@@ -113,7 +92,8 @@ CREATE TABLE IF NOT EXISTS operator_decisions (
     decided_at   TEXT NOT NULL,
     actor        TEXT NOT NULL,
     grant_id     TEXT NOT NULL DEFAULT '',
-    subject_kind TEXT NOT NULL,   -- operator | commitment_match | signal_identity | identifier
+    subject_kind TEXT NOT NULL,   -- operator | signal_identity | identifier (rows from before
+                                  -- X0.5 may hold another kind; they are history)
     subject      TEXT NOT NULL,
     decision     TEXT NOT NULL,
     target       TEXT NOT NULL DEFAULT '',
@@ -259,15 +239,6 @@ class OperatorGrant:
     secret: str = field(repr=False)
 
 
-@dataclass(frozen=True)
-class Resolution:
-    decision_id: int
-    outcome: str                     # applied | dismissed | refused
-    commitment_id: Optional[str]
-    message: str
-    replayed: tuple[str, ...] = ()   # blocked events applied afterwards
-
-
 def _hash(passphrase: str, salt: bytes, iterations: int) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iterations)
 
@@ -391,109 +362,6 @@ def authorize(conn: sqlite3.Connection, actor: str, passphrase: str, *, now: str
         conn.execute("ROLLBACK")
         raise
     return grant
-
-
-# ── Ledger: unresolved events ─────────────────────────────────────────────────
-
-_DECISIONS = ("link", "distinct", "dismiss")
-_SETTLED = (OutcomeKind.CREATED, OutcomeKind.UPDATED, OutcomeKind.UNCHANGED)
-
-
-def _settle_signal(conn: sqlite3.Connection, notes: str, outcome: str, reason: str,
-                   commitment_id: Optional[str], version: Optional[int], now: str) -> None:
-    """Move the event's signal (``notes`` = ``sig:<id>``) out of 'unresolved'."""
-    if not notes.startswith("sig:"):
-        return
-    conn.execute(
-        "UPDATE signal_resolution SET commitment_status='resolved', commitment_outcome=?,"
-        " commitment_reason=?, commitment_id=?, commitment_version=?, updated_at=?"
-        " WHERE signal_id=? AND commitment_status='unresolved'",
-        (outcome, reason[:500], commitment_id, version, now, notes[4:]))
-
-
-def _replay_blocked(conn: sqlite3.Connection, decided: str, decision_id: int,
-                    now: str) -> list[str]:
-    """Re-apply events that waited behind *decided*, cascading; return them."""
-    replayed: list[str] = []
-    frontier = [decided]
-    while frontier:
-        doc = frontier.pop(0)
-        rows = conn.execute(
-            "SELECT u.id, u.source_doc_id, u.event_json FROM unresolved_matches u"
-            " WHERE u.resolved_at IS NULL AND EXISTS"
-            "  (SELECT 1 FROM json_each(u.blocked_by) WHERE json_each.value = ?)"
-            " ORDER BY u.id", (doc,)).fetchall()
-        for row_id, source_doc_id, raw in rows:
-            event = event_from_json(raw)
-            result = apply_event(conn, event, recorded_at=now)
-            held = result.outcome == OutcomeKind.CALENDAR_AUTHORITATIVE
-            if result.outcome not in _SETTLED and not held:
-                continue                  # still ambiguous: its row was refreshed
-            conn.execute(
-                "UPDATE unresolved_matches SET resolved_at=?, resolved_by=?, resolved_to=?,"
-                " decision_id=? WHERE id=?",
-                (now, f"replay:{decision_id}", result.commitment_id, decision_id, row_id))
-            _settle_signal(conn, event.notes, result.outcome.value if held else "applied",
-                           f"{'settled' if held else 'applied'} after operator decision"
-                           f" {decision_id}: {result.message}",
-                           result.commitment_id, result.version, now)
-            replayed.append(source_doc_id)
-            frontier.append(source_doc_id)
-    return replayed
-
-
-def resolve_commitment(conn: sqlite3.Connection, grant: OperatorGrant, source_doc_id: str,
-                       decision: str, *, reason: str, now: str,
-                       target: Optional[str] = None) -> Resolution:
-    """Decide an open unresolved ledger event (see the module docstring)."""
-    migrate(conn)
-    if decision not in _DECISIONS:
-        raise ValueError(f"decision must be one of {_DECISIONS}")
-    if not reason.strip():
-        raise ValueError("a reason is required")
-    if (decision == "link") != (target is not None):
-        raise ValueError("'link' needs a target commitment; 'distinct' and 'dismiss' take none")
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        g = _verify(conn, grant, now)
-        row = conn.execute(
-            "SELECT id, event_json FROM unresolved_matches"
-            " WHERE source_doc_id=? AND resolved_at IS NULL", (source_doc_id,)).fetchone()
-        if row is None:
-            raise LookupError(f"no open unresolved event {source_doc_id!r}")
-        event = event_from_json(row[1])
-        commitment_id: Optional[str] = None
-        version: Optional[int] = None
-        if decision == "dismiss":
-            outcome, message = "dismissed", "dismissed; no ledger change"
-        else:
-            applied = apply_to_commitment(conn, event, target, recorded_at=now)
-            if applied.outcome not in _SETTLED:
-                did = _audit(conn, now, g.actor, g.grant_id, "commitment_match", source_doc_id,
-                             decision, target or "", reason, f"refused: {applied.message}")
-                conn.execute("COMMIT")
-                return Resolution(did, "refused", None, applied.message)
-            outcome, message = "applied", applied.message
-            commitment_id, version = applied.commitment_id, applied.version
-            if decision == "link" and is_provider_key(event.business_key):
-                # The linked calendar event's later revisions find it by key.
-                add_alias(conn, event.business_key, commitment_id, "operator", source_doc_id, now)
-        did = _audit(conn, now, g.actor, g.grant_id, "commitment_match", source_doc_id,
-                     decision, target or commitment_id or "", reason, f"{outcome}: {message}")
-        conn.execute(
-            "UPDATE unresolved_matches SET resolved_at=?, resolved_by=?, resolved_to=?,"
-            " decision_id=? WHERE id=?",
-            (now, g.actor, commitment_id or "", did, row[0]))
-        _settle_signal(conn, event.notes, f"operator_{decision}",
-                       f"operator {g.actor} ({decision}, decision {did}): {reason}",
-                       commitment_id, version, now)
-        replayed = _replay_blocked(conn, source_doc_id, did, now)
-        conn.execute("COMMIT")
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    return Resolution(did, outcome, commitment_id, message, tuple(replayed))
 
 
 # ── Identity ──────────────────────────────────────────────────────────────────

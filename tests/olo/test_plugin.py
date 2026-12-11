@@ -75,6 +75,37 @@ def test_plugin_disabled_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     pmod._reset_plugin_managers_for_tests()
 
 
+def test_plugin_registers_no_agent_tool_and_only_the_guard_hook(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Since X0.0 the olo plugin offers the agent no tool (its declared surface is empty,
+    invariant I5) and registers one hook, the business-agent guard at ``pre_tool_call``."""
+    home = tmp_path / "hermes_home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _install_plugin_symlink(home, _repo_root())
+    _write_enabled_config(home, ["olo"])
+
+    import hermes_cli.plugins as pmod
+    from olo.agent_profile import ALLOWED_TOOLS, business_agent_guard
+    pmod._reset_plugin_managers_for_tests()
+    try:
+        mgr = pmod.PluginManager()
+        mgr.discover_and_load()
+        olo = mgr._plugins["olo"]
+        assert olo.enabled and olo.error is None
+        assert olo.tools_registered == []                # no agent tool from olo
+        assert not {t for t in mgr._plugin_tool_names if "olo" in t.lower()}
+        assert olo.hooks_registered == ["pre_tool_call"]
+        assert ALLOWED_TOOLS == frozenset()
+        olo_hooks = sorted(
+            (name, cb.__qualname__) for name, callbacks in mgr._hooks.items()
+            for cb in callbacks if (getattr(cb, "__module__", "") or "").startswith("olo"))
+        assert olo_hooks == [("pre_tool_call", business_agent_guard.__qualname__)]
+        assert business_agent_guard in mgr._hooks["pre_tool_call"]
+    finally:
+        pmod._reset_plugin_managers_for_tests()
+
+
 def test_plugin_enabled_runs_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With plugins.enabled containing 'olo', hermes olo status exits 0."""
     home = tmp_path / "hermes_home"
