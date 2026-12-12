@@ -45,7 +45,7 @@ Laid out by `olo.executor.install` (run as root), per business:
 | `<ledger dir>/credentials/` and every other file | owner, 0700 or 0600 | none | full | none |
 | `<root>/code/olo/`, `<root>/bin/olo-operator` | root, 0755/0644 | read and run, never modify | same | same |
 | `<root>/state/` (`exec.db`, `outbox/`), `<root>/credentials/` | executor, 0700 | none | none | none |
-| `<root>/executor.json` | root : executor, 0640 | none | none | none |
+| `<root>/executor.json` | root : executor, 0640, ACL `user:<ledger owner>:r--` (X1) | none | **read only** (the business bank renders the rules it enforces; `install.grant_config_read`) | none |
 | `<root>/run/executor.sock` (business socket) | dir executor : agent group, 0750 | connect | none | none |
 | `<root>/op/operator.sock` (operator socket) | dir executor : operator group, 0750 | none | none | connect |
 | `install_app`'s `app/` and `bin/hermes` | root, 0755/0644 | read, never modify | run | — |

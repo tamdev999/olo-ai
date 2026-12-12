@@ -124,7 +124,7 @@ def test_the_installed_profile_offers_recall_tools_that_the_olo_guard_now_refuse
     toolsets, names = _surface()
     assert {"memory", "session_search", "terminal", "file", "code_execution"} <= toolsets
     assert "memory" in names
-    assert turn.ledger_truth(home / "olo" / "olo.db")["ORD-3"]["status"] == "cancelled"
+    assert turn.ledger_truth(home / "olo" / "olo.db")["ord-3"]["status"] == "cancelled"
     with FakeLLMServer([REMEMBER, Text(STALE)], api_key="sk-offline") as a:
         _session(home, a.base_url, "s-earlier", "What is the status of ORD-3?")
         assert "not available to the Olo business agent" in _tool_results(a.main_requests()[1])

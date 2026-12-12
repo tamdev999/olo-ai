@@ -39,6 +39,12 @@ not confirmed: Hindsight writes the document row before its extraction
 finishes, so its presence does not prove it was processed.  Resubmission
 replaces it in place under the same id.
 
+One exception to "never deletes", for the business bank (X1): a business document the bank
+holds that olo.db does not want and the outbox does not track — an orphan outcome document
+whose identifier no record holds, for one — is queued in ``hindsight_pending_retirements``, and
+the projection stage deletes it (``olo.projection._retire``) and then owes a mental-model
+refresh.  Reconciliation itself still writes nothing to Hindsight.
+
 Bank isolation holds: only the business's bound bank is read.
 """
 from __future__ import annotations
@@ -72,6 +78,7 @@ class ReconcileReport:
     present_unconfirmed: list[str] = field(default_factory=list)  # held, resubmitted anyway
     retired: list[str] = field(default_factory=list)     # confirmed, no longer desired, absent
     unexpected: list[str] = field(default_factory=list)   # on the server, not desired
+    orphaned: list[str] = field(default_factory=list)     # business bank: queued for deletion
 
     @property
     def status(self) -> str:
@@ -83,7 +90,8 @@ class ReconcileReport:
         return {"status": self.status, "server_documents": self.server_documents,
                 "confirmed": self.confirmed, "missing": len(self.missing),
                 "drifted": len(self.drifted), "present_unconfirmed": len(self.present_unconfirmed),
-                "unexpected": len(self.unexpected), "retired": len(self.retired)}
+                "unexpected": len(self.unexpected), "retired": len(self.retired),
+                "orphaned": len(self.orphaned)}
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -93,7 +101,7 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 def server_documents(client: Any, bank_id: str, page_size: int = 200) -> dict[str, dict] | None:
     """Every document the bank holds (id → listing row); None if no bank."""
-    from olo.m3.hindsight.client import HindsightAPIError
+    from olo.hindsight.client import HindsightAPIError
     out: dict[str, dict] = {}
     offset = 0
     while True:
@@ -129,21 +137,32 @@ def _matches(server: dict, wanted: dict) -> bool:
     return {k: str(v) for k, v in got_meta.items()} == {k: str(v) for k, v in want_meta.items()}
 
 
-def _desired(conn: sqlite3.Connection, await_commitment: bool) -> dict[str, tuple[dict, str]]:
+def _role(conn: sqlite3.Connection, bank_id: str) -> str:
+    """The role this database bound *bank_id* to (olo.projection.ROLES)."""
+    row = conn.execute("SELECT 1 FROM olo_bindings WHERE name='hindsight_business_bank_id'"
+                       " AND value=?", (bank_id,)).fetchone()
+    return "business" if row else "counterparty"
+
+
+def _desired(conn: sqlite3.Connection, bank_id: str, await_commitment: bool,
+             enforced_config=None) -> dict[str, tuple[dict, str]]:
     from olo.projection import _fingerprint, desired_documents
+    role = _role(conn, bank_id)
     out: dict[str, tuple[dict, str]] = {}
-    for (source,) in conn.execute("SELECT DISTINCT source FROM signals ORDER BY source"):
-        for item in desired_documents(conn, source, await_commitment=await_commitment):
+    sources = [r[0] for r in conn.execute("SELECT DISTINCT source FROM signals ORDER BY source")]
+    for source in (sources if role == "counterparty" else sources[:1] or [""]):
+        for item in desired_documents(conn, source, await_commitment=await_commitment,
+                                      role=role, enforced_config=enforced_config):
             out[item["document_id"]] = (item, _fingerprint(item))
     return out
 
 
 def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: str, *,
-                   await_commitment: bool = True) -> int:
+                   await_commitment: bool = True, enforced_config=None) -> int:
     """The bank was lost (recreated empty): every confirmed document olo.db
     still wants is missing.  Returns how many; the stage resubmits them."""
     migrate(conn)
-    wanted = _desired(conn, await_commitment)
+    wanted = _desired(conn, bank_id, await_commitment, enforced_config)
     conn.execute("BEGIN IMMEDIATE")
     try:
         docs = [r[0] for r in conn.execute(
@@ -166,9 +185,12 @@ def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: st
 
 
 def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str, *,
-                   trigger: str = "scheduled", await_commitment: bool = True) -> ReconcileReport:
+                   trigger: str = "scheduled", await_commitment: bool = True,
+                   enforced_config=None) -> ReconcileReport:
     """Compare the bank with olo.db and correct the outbox (see module doc)."""
+    from olo.memory.schema import migrate as migrate_memory
     migrate(conn)
+    migrate_memory(conn)
     report = ReconcileReport()
     try:
         held = server_documents(client, bank_id)
@@ -184,7 +206,7 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
         report.bank_missing = True
         held = {}
     report.server_documents = len(held)
-    desired = _desired(conn, await_commitment)
+    desired = _desired(conn, bank_id, await_commitment, enforced_config)
     outbox = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT signal_id, content_sha256, status FROM hindsight_projection WHERE bank_id=?",
         (bank_id,))}
@@ -217,13 +239,23 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
             elif server is not None and _written_since(server, submitted.get(doc)):
                 report.present_unconfirmed.append(doc)
         report.unexpected = sorted(d for d in held if d not in desired and d not in outbox)
+        if _role(conn, bank_id) == "business":
+            from olo.projection import RETIRED_PREFIXES
+            report.orphaned = [d for d in report.unexpected
+                               if d.startswith(RETIRED_PREFIXES["business"])]
+            for doc in report.orphaned:
+                conn.execute(
+                    "INSERT OR IGNORE INTO hindsight_pending_retirements (bank_id, document_id,"
+                    " reason, noted_at) VALUES (?,?,?,?)",
+                    (bank_id, doc, "unwanted by olo.db, untracked (reconciliation)", now))
         conn.execute(
             "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
             " VALUES (?,?,?,?,?)",
             (bank_id, now, trigger, report.status,
              json.dumps({**report.summary(), "missing_ids": report.missing[:50],
                          "drifted_ids": report.drifted[:50],
-                         "unexpected_ids": report.unexpected[:50]})))
+                         "unexpected_ids": report.unexpected[:50],
+                         "orphaned_ids": report.orphaned[:50]})))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

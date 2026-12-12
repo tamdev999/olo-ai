@@ -5,8 +5,9 @@ The M3 ledger owner's home as the read-only inventory found it (runbook §1): th
 the home, not shared; the empty legacy operator tables an older Olo created, so the scrub is
 still due; Google read credentials and a Gmail checkpoint in ``olo/``; the Olo plugin linked
 into the checkout every WSL user can write (``/mnt/c``); ingestion shims written from that
-checkout.  Built from sanitized fixtures (``tests.olo.live_agent.turn``: Alice's ORD-2 has a
-pending reschedule in a Gmail thread of the business mailbox), with a loopback Google fake
+checkout.  Built from sanitized fixtures (``tests.olo.live_agent.turn``: Alice's ord-2 Calendar event
+awaits the business's response, and her email about it is in a Gmail thread of the business
+mailbox), with a loopback Google fake
 serving that mailbox and its calendar.
 
 The runbook's steps run in order, each as the identity that runs it in production: backup,
@@ -78,8 +79,8 @@ assert GMAIL == MAILBOX[1]
 AUTHORITATIVE = (
     "contacts",
     "contact_identifiers",
-    "commitments",
-    "commitment_versions",
+    "provider_records",
+    "provider_record_versions",
     "signals",
     "sync_checkpoints",
     "gmail_message_state",
@@ -537,7 +538,7 @@ def test_rollback_restores_the_home_as_the_backup_holds_it(host: Host) -> None:
     assert _tool("restore", host.backup, restored) == (0, {"ok": True, "problems": []})
     assert host.digests(restored / "olo" / "olo.db") == host.before
     live = host.digests(biz.ledger)
-    assert live["commitment_versions"][0] == host.before["commitment_versions"][0] + 1
+    assert live["provider_record_versions"][0] == host.before["provider_record_versions"][0] + 1
     assert (restored / "olo").is_dir() and not (restored / "olo").is_symlink()
     assert os.readlink(restored / "plugins" / "olo") == str(
         host.checkout / "olo" / "hermes_plugin"

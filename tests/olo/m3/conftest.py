@@ -27,7 +27,7 @@ def _m3_server_stabilize(request):
         return
 
     try:
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+        from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 
         cfg = HindsightConfig.from_env()
         client = HindsightClient(cfg)

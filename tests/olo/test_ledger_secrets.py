@@ -102,7 +102,7 @@ READ = """
 import json, sqlite3, sys
 try:
     c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
-    print(json.dumps(c.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]))
+    print(json.dumps(c.execute("SELECT COUNT(*) FROM provider_records").fetchone()[0]))
 except sqlite3.Error as exc:
     print(json.dumps(f"{type(exc).__name__}: {exc}"))
 """
@@ -112,7 +112,7 @@ HOLD = """
 import sqlite3, sys
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, isolation_level=None)
 c.execute("BEGIN")
-c.execute("SELECT COUNT(*) FROM commitments").fetchone()
+c.execute("SELECT COUNT(*) FROM provider_records").fetchone()
 print("held", flush=True)
 sys.stdin.read()
 c.execute("COMMIT")
@@ -150,7 +150,7 @@ for suffix in ("-wal", "-shm"):
 os.umask(int(sys.argv[2], 8))
 from olo.store import connect
 conn = connect(db)
-conn.execute("SELECT COUNT(*) FROM commitments").fetchone()
+conn.execute("SELECT COUNT(*) FROM provider_records").fetchone()
 print(json.dumps({s: oct(os.stat(f"{db}{s}").st_mode & 0o777) for s in ("", "-wal", "-shm")}))
 """
 

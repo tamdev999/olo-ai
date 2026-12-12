@@ -6,7 +6,7 @@ os.environ.setdefault('HINDSIGHT_HOST', '127.0.0.1')
 os.environ.setdefault('HINDSIGHT_PORT', '18800')
 os.environ.setdefault('HINDSIGHT_BANK_ID', 'main-v1-granite')
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+from olo.hindsight.client import HindsightClient, HindsightConfig
 from olo.m3.synthetic.generator import ENTITIES
 
 cfg = HindsightConfig.from_env()

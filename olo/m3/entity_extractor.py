@@ -1,4 +1,4 @@
-﻿"""olo/adapters/entity_extractor.py â€” Extract entity contacts from signal payloads.
+﻿"""olo/m3/entity_extractor.py â€” Extract entity contacts from signal payloads.
 
 Populates the ``entity_metadata`` table from Gmail, Calendar, Stripe and QBO
 source signals as they are ingested.  Called by the runner after each
@@ -389,6 +389,31 @@ def resolve_primary_entity_id(signal: NormalizedSignal) -> str:
 # Batch extraction + SQLite upsert
 # ---------------------------------------------------------------------------
 
+#: The benchmark feeder's entity registry (M3.0 P3), created by this extractor where it writes;
+#: the production store (olo.store) does not create it.
+ENTITY_METADATA_DDL = (
+    """CREATE TABLE IF NOT EXISTS entity_metadata (
+    id            INTEGER PRIMARY KEY,
+    source        TEXT NOT NULL,
+    entity_id     TEXT NOT NULL,
+    display_name  TEXT NOT NULL DEFAULT '',
+    company       TEXT NOT NULL DEFAULT '',
+    source_kind   TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    UNIQUE (source, entity_id)
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_entity_source ON entity_metadata(source)",
+)
+
+
+def ensure_entity_metadata(conn: sqlite3.Connection) -> None:
+    """Create the benchmark entity registry if it is missing (idempotent)."""
+    for ddl in ENTITY_METADATA_DDL:
+        conn.execute(ddl)
+    conn.commit()
+
+
 def upsert_entities(
     signals: tuple[NormalizedSignal, ...],
     source: str,
@@ -426,6 +451,7 @@ def upsert_entities(
     if not deduped:
         return 0
 
+    ensure_entity_metadata(conn)
     conn.execute("BEGIN IMMEDIATE")
     upserted = 0
     try:

@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from olo.m3.hindsight.client import HindsightConfig
+from olo.hindsight.client import HindsightConfig
 
 pytestmark = pytest.mark.not_integration
 

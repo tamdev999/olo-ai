@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, '/mnt/c/oloai')
 
 from olo.m3.benchmark_v2 import build_benchmark_v2, get_benchmark_v2_hash, _compute_v2_hash
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient, HindsightConfig, HindsightAPIError, HindsightUnavailable
 )
 
@@ -164,7 +164,7 @@ def _check_no_pending_operations(
     Requests for >100 return HTTP 422.  ``_OPS_PAGE_SIZE = 100`` is the
     correct upper bound.
     """
-    from olo.m3.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
+    from olo.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
 
     offset = 0
     total_seen = 0

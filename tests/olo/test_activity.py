@@ -67,8 +67,9 @@ class World:
                             " VALUES (?,?,?,?,?)", ("r1", "gmail_livetest", "host", iso(0), "succeeded"))
         self.ledger.execute("INSERT INTO contacts (id, display_name, source, created_at, updated_at)"
                             " VALUES (?,?,?,?,?)", (CID, PERSONAL[0], "gmail", iso(-900), iso(-900)))
-        self.ledger.execute("INSERT INTO commitments (id, contact_id, event_type, business_key,"
-                            " created_at) VALUES (?,?,?,?,?)", (APPT, CID, "meeting", "k", iso(-900)))
+        self.ledger.execute("INSERT INTO provider_records (id, provider_key, record_type, contact_id,"
+                            " created_at) VALUES (?,?,?,?,?)",
+                            (APPT, f"gcal:{PERSONAL[2]}:ev1", "calendar.event", CID, iso(-900)))
         self.ledger.commit()
 
     def close(self) -> None:
@@ -101,16 +102,16 @@ class World:
              f"passage: {PERSONAL[4]}", outcome, iso(minutes), iso(minutes), iso(minutes)))
         self.ledger.commit()
 
-    def version(self, minutes: float, version: int, *, confirmed: bool, start: str | None = None,
-                source_kind: str = "email.content") -> None:
+    def version(self, minutes: float, version: int, change: str, start: str) -> None:
+        """One provider revision of the appointment's Calendar event (olo.ledger's columns)."""
+        from olo.ledger import IN_FORCE_CHANGES
         self.ledger.execute(
-            "INSERT INTO commitment_versions (commitment_id, version, actor_role, action,"
-            " confirmed_date, proposed_date, is_confirmed, source_kind, occurred_at, recorded_at,"
-            " notes, confirmed_start, source_doc_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (APPT, version, "business" if confirmed else "customer",
-             "confirm_change" if confirmed else "request_change",
-             start[:10] if start else None, None, int(confirmed), source_kind, iso(minutes),
-             iso(minutes), "sig:x", start, f"doc:{version}"))
+            "INSERT INTO provider_record_versions (record_id, version, change, slot_date,"
+            " slot_start, in_force, organizer, contact_id, source_doc_id, source_kind,"
+            " occurred_at, recorded_at, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (APPT, version, change, start[:10], start, int(change in IN_FORCE_CHANGES),
+             "counterparty", CID, f"doc:{version}", "calendar.event.changed", iso(minutes),
+             iso(minutes), "sig:x"))
         self.ledger.commit()
 
     def hindsight_event(self, minutes: float, event: str, detail: str) -> None:
@@ -185,7 +186,7 @@ def flexible_reschedule(w: World) -> None:
     w.audit(5.0, "runner:gmail_livetest", "run.started", {"run_id": "r1"})
     w.audit(5.02, "runner:gmail_livetest", "batch.committed", {"inserted": 2, "run_id": "r1"})
     w.email(5.03, 640, "1a258a07f09bdf40", "applied")
-    w.version(5.04, 17, confirmed=False)
+    w.version(5.04, 17, "response_awaited", "2026-12-10T09:00:00-05:00")
     w.trigger_event(7.5, "started", "pid 1201871; max_turns 6; turn_seconds 300")
     w.tool_result(7.6, "olo_customer_context", context("ok", supporting=1, no_longer_true=7, uncertain=5))
     w.tool_result(7.7, "olo_reschedule_slot", {
@@ -210,8 +211,7 @@ def flexible_reschedule(w: World) -> None:
     w.exec_event(8.575, MOVE, "dispatched", "gcal, attempt 1")
     w.exec_event(8.58, MOVE, "draft_created", f"gcal:{PERSONAL[2]}:ev1")
     w.exec_event(8.59, MOVE, "executed", "created")
-    w.version(9.0, 18, confirmed=True, start="2026-12-14T09:00:00-05:00",
-              source_kind="calendar.event.changed")
+    w.version(9.0, 18, "rescheduled", "2026-12-14T09:00:00-05:00")
     w.exec_event(9.2, REPLY, "claimed")
     w.exec_event(9.21, REPLY, "dispatched", "gmail_send, attempt 1")
     w.exec_event(9.22, REPLY, "not_created", "Gmail: could not connect: OSError")
@@ -238,8 +238,8 @@ def test_a_flexible_reschedule_reads_as_it_happened(world) -> None:
     got = [(e.lane, e.text) for e in events]
     expected = [
         (Lane.GMAIL, "Gmail ingestion stored 2 new record(s)"),
-        (Lane.LEDGER, "appointment 3e5c533c v17: customer asked to change (no new date named);"
-                      " a request, not confirmed (from email)"),
+        (Lane.LEDGER, "appointment 3e5c533c v17: response_awaited at 2026-12-10T09:00:00-05:00;"
+                      " not in force (Calendar)"),
         (Lane.AGENT, "turn started on its own for request:3e5c533c-c997-4b73-a899-3b573f1692dc:gma"),
         (Lane.AGENT, "used olo_customer_context"),
         (Lane.AGENT, "used olo_reschedule_slot"),
@@ -257,8 +257,8 @@ def test_a_flexible_reschedule_reads_as_it_happened(world) -> None:
         (Lane.EXECUTOR, "Calendar move dispatched to Google (gcal, attempt 1) [req_dcd8d31e]"),
         (Lane.CALENDAR, "Calendar event moved: appointment 3e5c533c now Mon Dec 14 09:00-10:00"
                         " (Google accepted) [req_dcd8d31e]"),
-        (Lane.LEDGER, "appointment 3e5c533c v18: confirm_change by the business: in force for"
-                      " 2026-12-14T09:00:00-05:00 (from Calendar)"),
+        (Lane.LEDGER, "appointment 3e5c533c v18: rescheduled: in force for"
+                      " 2026-12-14T09:00:00-05:00 (Calendar)"),
         (Lane.EXECUTOR, "email reply claimed for execution [req_432e4cfa]"),
         (Lane.EXECUTOR, "email reply dispatched to Google (gmail_send, attempt 1) [req_432e4cfa]"),
         (Lane.GMAIL, "email reply failed before reaching Google (Gmail: could not connect: OSError);"

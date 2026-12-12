@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
 from olo.m3.feeder import _cancel_outstanding_operations, FeedError, _UNGUARDED
 
 
@@ -68,8 +68,8 @@ class TestCancelOperation:
 
     def test_cancel_pending_op_calls_delete(self) -> None:
         """cancel_operation issues a DELETE request."""
-        from olo.m3.hindsight.client import _request
-        with patch("olo.m3.hindsight.client._request", return_value={"status": "cancelling"}) as mock_req:
+        from olo.hindsight.client import _request
+        with patch("olo.hindsight.client._request", return_value={"status": "cancelling"}) as mock_req:
             client = _make_client()
             result = client.cancel_operation("op-abc123", bank_id="test-bank")
         # Verify DELETE was used
@@ -81,18 +81,18 @@ class TestCancelOperation:
 
     def test_cancel_nonexistent_op_returns_not_found(self) -> None:
         """404 from server is handled gracefully (op already terminal)."""
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         err = HindsightAPIError("Not found", status_code=404)
-        with patch("olo.m3.hindsight.client._request", side_effect=err):
+        with patch("olo.hindsight.client._request", side_effect=err):
             client = _make_client()
             result = client.cancel_operation("nonexistent-op", bank_id="test-bank")
         assert result.get("status") == "not_found"
 
     def test_cancel_server_error_propagates(self) -> None:
         """5xx from server propagates as HindsightAPIError."""
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         err = HindsightAPIError("Internal server error", status_code=500)
-        with patch("olo.m3.hindsight.client._request", side_effect=err):
+        with patch("olo.hindsight.client._request", side_effect=err):
             client = _make_client()
             with pytest.raises(HindsightAPIError):
                 client.cancel_operation("op-fail", bank_id="test-bank")
@@ -288,7 +288,7 @@ class TestBatchRetainCancelOnAbort:
     def test_budget_exceeded_triggers_cancel(self) -> None:
         """BudgetExceededError triggers cancellation of outstanding ops."""
         from olo.m3.feeder import batch_retain_to_hindsight
-        from olo.m3.hindsight.budget import BudgetExceededError, TokenSnapshot
+        from olo.hindsight.budget import BudgetExceededError, TokenSnapshot
 
         client = self._make_retain_client(
             wait_return={"status": "completed"}
@@ -323,7 +323,7 @@ class TestDeployRetryLogging:
     def test_deploy_logs_retry_limits(self, capsys) -> None:
         """Deploy output includes the effective LLM retry configuration."""
         from olo.m3.deploy_granite import deploy
-        from olo.m3.hindsight.budget import StatsUnavailableError
+        from olo.hindsight.budget import StatsUnavailableError
 
         mock_guard = MagicMock()
         mock_guard.snapshot.return_value = MagicMock()
@@ -345,7 +345,7 @@ class TestDeployRetryLogging:
                                   "strategy": "structured-no-llm"}]), \
              patch("olo.m3.deploy_granite.prepare_hindsight_bank", return_value=True), \
              patch("olo.m3.feeder.batch_retain_to_hindsight", side_effect=mock_batch_retain), \
-             patch("olo.m3.hindsight.budget.UsageGuard", return_value=mock_guard), \
+             patch("olo.hindsight.budget.UsageGuard", return_value=mock_guard), \
              patch("pathlib.Path.exists", return_value=True):
             deploy(bank_id="test", host="127.0.0.1", port=19999)
 
@@ -401,7 +401,7 @@ class TestCancelLiveOps:
     """Live cancellation tests against the pinned Hindsight server."""
 
     def _client(self) -> HindsightClient:
-        from olo.m3.hindsight.client import HindsightUnavailable
+        from olo.hindsight.client import HindsightUnavailable
         cfg = HindsightConfig.from_env()
         client = HindsightClient(cfg)
         try:

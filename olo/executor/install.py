@@ -26,7 +26,16 @@ root and its owner.
     <root>/credentials/              exec 0700             the future Gmail write credential
     <root>/run/                      exec:<agent gid> 0750       the business agent's socket
     <root>/op/                       exec:<operator group> 0750  the operators' socket
-    <root>/executor.json             root:exec 0640        configuration
+    <root>/executor.json             root:exec 0640        configuration; the ledger owner may
+                                     + user:<owner>:r--    read it (ACL), nothing more
+
+The executor's configuration holds no secret (paths, uids, the mailbox and calendar it acts
+on, the approval lifetime, the scheduling rules), and the business bank renders the rules it
+enforces (olo.memory.vault.enforced_configuration), so the ledger owner reads that one file in
+place (``grant_config_read``, X1 remediation B4): a POSIX ACL entry gives that user read and
+nothing else.  Root stays its only writer, the mode and group are unchanged, no group
+membership changes, and ``credentials/``, ``state/`` and both sockets stay closed to it.  A
+filesystem without ACLs refuses (the write raises) rather than open the file to everyone.
 
 ``install_app`` puts a root-owned copy of a checkout's runtime (``app``, a link
 into ``releases``), the same ``bin/olo-boot.py`` and ``bin/python3``, and a
@@ -56,6 +65,7 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -512,7 +522,61 @@ def provision(
         encoding="utf-8",
     )
     _own(cfg, 0, ex.pw_gid, 0o640)
+    grant_config_read(cfg, ledger)
     return cfg
+
+
+#: The POSIX access ACL as Linux stores it (linux/posix_acl_xattr.h): a version, then
+#: (tag, permissions, id) entries ordered by tag, then id.
+_ACL_XATTR = "system.posix_acl_access"
+_ACL_VERSION = 2
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = (
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
+_ACL_UNDEFINED_ID = 0xFFFFFFFF
+_R, _W = 4, 2
+
+
+def grant_config_read(cfg: Path, ledger: Path) -> None:
+    """Let the ledger owner (the worker) read the executor's configuration *cfg*, and nothing
+    more: owner root read-write, the named user read, the group (the executor) read, others
+    nothing.  Run as root; idempotent."""
+    if os.geteuid() != 0:
+        raise PermissionError("changing the executor's configuration needs root")
+    reader = ledger.stat().st_uid
+    st = cfg.stat()
+    if st.st_uid != 0 or stat.S_IMODE(st.st_mode) & 0o022:
+        raise ValueError(f"{cfg} must be root's and writable by root alone")
+    if reader == 0:
+        raise ValueError("the ledger owner is not root")
+    entries = [(_ACL_USER_OBJ, _R | _W, _ACL_UNDEFINED_ID), (_ACL_USER, _R, reader),
+               (_ACL_GROUP_OBJ, _R, _ACL_UNDEFINED_ID), (_ACL_MASK, _R, _ACL_UNDEFINED_ID),
+               (_ACL_OTHER, 0, _ACL_UNDEFINED_ID)]
+    os.setxattr(cfg, _ACL_XATTR, struct.pack("<I", _ACL_VERSION)
+                + b"".join(struct.pack("<HHI", *e) for e in entries))
+    if config_acl(cfg) != {"users": {reader: "r"}, "groups": {}, "mask": "r", "other": ""}:
+        raise RuntimeError(f"{cfg}: the access list did not take effect")
+
+
+def config_acl(cfg: Path) -> dict:
+    """The named entries of *cfg*'s access ACL ({} entries when it has none)."""
+    def perms(p: int) -> str:
+        return ("r" if p & _R else "") + ("w" if p & _W else "") + ("x" if p & 1 else "")
+    try:
+        raw = os.getxattr(cfg, _ACL_XATTR)
+    except OSError:
+        return {"users": {}, "groups": {}, "mask": None, "other": None}
+    out: dict = {"users": {}, "groups": {}, "mask": None, "other": None}
+    for i in range(4, len(raw), 8):
+        tag, perm, ident = struct.unpack("<HHI", raw[i:i + 8])
+        if tag == _ACL_USER:
+            out["users"][ident] = perms(perm)
+        elif tag == _ACL_GROUP:
+            out["groups"][ident] = perms(perm)
+        elif tag == _ACL_MASK:
+            out["mask"] = perms(perm)
+        elif tag == _ACL_OTHER:
+            out["other"] = perms(perm)
+    return out
 
 
 def runtime_entries(source: Path) -> list[Path]:

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 def _latest_version(conn: sqlite3.Connection, commitment_id: str) -> Optional[int]:
     return conn.execute(
-        "SELECT MAX(version) FROM commitment_versions WHERE commitment_id=?",
+        "SELECT MAX(version) FROM provider_record_versions WHERE record_id=?",
         (commitment_id,),
     ).fetchone()[0]
 
@@ -83,10 +83,10 @@ def _commitment(conn: sqlite3.Connection, commitment_id: str) -> Optional[dict[s
         recipient = None
     return {
         "customer": state["contact_id"],
-        "commitment": state["business_key"] or commitment_id,
-        "type": state["event_type"],
+        "commitment": state["provider_key"] or commitment_id,
+        "type": state["record_type"],
         "status": state["status"],
-        "in_force": state["scheduled_date"] or state["withdrawn_date"],
+        "in_force": state["scheduled_date"] or state["held_date"],
         "confirmed_version": state["version"],
         "latest_version": _latest_version(conn, commitment_id),
         "basis": ledger_basis(conn, commitment_id),

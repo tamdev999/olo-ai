@@ -61,7 +61,7 @@ BODY = "Sure, the 12th works."
 class GmailWorld(World):
     """``World`` with its executor configured for the Gmail writer against the fake."""
 
-    def __init__(self, tmp: Path, api: str, token: str, keys=("ORD-1",)) -> None:
+    def __init__(self, tmp: Path, api: str, token: str, keys=("ord-1",)) -> None:
         super().__init__(tmp, keys)
         self.credential = tmp / "credentials" / "gmail_compose.json"
         self.credential.parent.mkdir(mode=0o700)
@@ -713,7 +713,7 @@ def test_a_draft_recorded_for_another_request_is_never_this_ones_by_its_content(
     """Two requests with the same text: the first's draft, recorded for it, is never adopted
     for the second, whose create's answer was lost before it made anything."""
     gmail.rewrite_message_id = True
-    world = GmailWorld(tmp_path, gmail.api, gmail.token(), keys=("ORD-1", "ORD-2"))
+    world = GmailWorld(tmp_path, gmail.api, gmail.token(), keys=("ord-1", "ord-2"))
     first, _ = world.approved(0)
     assert world.execute(first)["ok"]
     [made] = gmail.drafts

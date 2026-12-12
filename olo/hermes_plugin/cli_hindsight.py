@@ -3,9 +3,13 @@
 ``hindsight configure|start|stop|status|supervise|reconcile`` drive
 olo.hindsight_service and olo.hindsight_reconcile for this profile's
 business.  ``supervise`` runs one pass (for cron, every minute) or
-``--loop``.  ``retry`` re-queues work that stopped retrying (olo.requeue); its
-``--calendar-slot`` re-applies a calendar commitment's latest revision, read live first
-(olo.calendar_commitments.restore_calendar_slot).
+``--loop``.  ``retry`` re-queues work that stopped retrying (olo.requeue).
+
+``status``, ``reconcile`` and ``retry`` cover both of the business's banks — the counterparty
+bank (``hindsight_bank_id``) and the business bank (``hindsight_business_bank_id``) — each
+through its own binding, or one with ``--bank``.  A role this database has not bound is
+skipped.  ``outcome`` resolves a business-bank outcome identifier to its record and source
+(olo.memory.outcomes.resolve_business_outcome), for the operator only.
 """
 from __future__ import annotations
 
@@ -47,6 +51,43 @@ def _bound(conn, name: str) -> str:
     return row[0]
 
 
+_ROLES = {"counterparty": "hindsight_bank_id", "business": "hindsight_business_bank_id"}
+
+
+def _banks(conn, which: str, *, required: bool = True) -> dict[str, str]:
+    """The bound bank of each role *which* selects ("all": every bound role); with *required*,
+    none bound is an error (status reports it instead)."""
+    roles = list(_ROLES) if which == "all" else [which]
+    out = {}
+    for role in roles:
+        row = conn.execute("SELECT value FROM olo_bindings WHERE name=?",
+                           (_ROLES[role],)).fetchone()
+        if row is not None:
+            out[role] = row[0]
+    if not out and required:
+        raise SystemExit(f"olo: this database has no bank bound for {which} (run `hermes olo "
+                         "setup` with --enable-projection first)")
+    return out
+
+
+def _business_state(conn, bank_id: str) -> dict:
+    from olo.memory.schema import migrate as migrate_memory
+    migrate_memory(conn)
+    due = conn.execute("SELECT since, reason, requested_at, requests, last_error FROM"
+                       " hindsight_refresh_due WHERE bank_id=?", (bank_id,)).fetchone()
+    return {
+        "held": [{"document_id": r[0], "version": r[1], "reason": r[2], "held_at": r[3]}
+                 for r in conn.execute("SELECT document_id, version, reason, held_at FROM"
+                                       " business_bank_holds ORDER BY document_id")],
+        "pending_retirements": conn.execute(
+            "SELECT COUNT(*) FROM hindsight_pending_retirements WHERE bank_id=?",
+            (bank_id,)).fetchone()[0],
+        "mental_model_refresh_owed": None if due is None else {
+            "since": due[0], "reason": due[1], "requested_at": due[2], "requests": due[3],
+            "last_error": due[4]},
+    }
+
+
 def _cmd_configure(args: argparse.Namespace) -> None:
     from hermes_constants import get_hermes_home
     from olo.hindsight_service import configure
@@ -81,6 +122,12 @@ def _cmd_status(args: argparse.Namespace) -> None:
     spec = _spec(conn)
     out["probe"] = probe(spec).status
     out["last_reconciliation"] = last_reconciliation(conn, spec.bank_id)
+    banks = {}
+    for role, bank in _banks(conn, args.bank, required=False).items():
+        banks[role] = {"bank_id": bank, "last_reconciliation": last_reconciliation(conn, bank)}
+        if role == "business":
+            banks[role].update(_business_state(conn, bank))
+    out["banks"] = banks
     print(json.dumps(out, indent=2, sort_keys=True, default=str))
 
 
@@ -100,60 +147,49 @@ def _cmd_supervise(args: argparse.Namespace) -> None:
 def _cmd_reconcile(args: argparse.Namespace) -> None:
     from hermes_constants import get_hermes_home
     from olo.hindsight_reconcile import reconcile_bank
-    from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+    from olo.hindsight.client import HindsightClient, HindsightConfig
+    from pathlib import Path
     conn = _conn()
     business = _bound(conn, "business_id")
     cfg = HindsightConfig.for_business(
         business, registry_path=str(get_hermes_home() / "hindsight_port_registry.json"))
-    report = reconcile_bank(conn, HindsightClient(cfg), _bound(conn, "hindsight_bank_id"),
-                            _now(), trigger="operator")
-    print(json.dumps(report.summary(), indent=2, sort_keys=True))
-    if report.missing or report.drifted:
-        print("Unconfirmed documents are resubmitted by the next projection run.")
-
-
-def _restore_calendar_slot(conn, commitment_id: str, now: str) -> None:
-    """Read the event from Calendar now (the source's read-only grant), then re-apply the
-    ledger's latest revision of it if that is still the live one."""
-    import getpass
-    import urllib.parse
-    from olo.calendar_commitments import last_revision, restore_calendar_slot
-    from olo.google.credentials import load_credentials
-    from olo.google.http import GoogleClient
-    try:
-        source, _kind, _signal, payload = last_revision(conn, commitment_id)
-    except ValueError as exc:
-        raise SystemExit(f"olo: not restored: {exc}") from None
-    if not source.startswith("gcal_"):
-        raise SystemExit(f"olo: not restored: {source} is not a Google Calendar source")
-    path = "/calendars/{}/events/{}".format(
-        *(urllib.parse.quote(str(payload.get(k) or ""), safe="")
-          for k in ("calendar_id", "event_id")))
-    live = GoogleClient(load_credentials(source[len("gcal_"):])).get_json("calendar", path, [])
-    try:
-        done = restore_calendar_slot(conn, commitment_id, dict(live), now,
-                                     actor=getpass.getuser())
-    except ValueError as exc:
-        raise SystemExit(f"olo: not restored: {exc}") from None
-    old, slot = done["replaced"], done["slot"]
-    print(f"restored commitment {commitment_id} as v{done['version']} ({done['action']}):"
-          f" {slot['date']} {slot['start'] or '(all day)'}, from Calendar revision"
-          f" {done['revision']} (live: {done['live_updated']}); it supersedes"
-          f" v{old['version']} from {old['source_kind']} {old['source_doc_id']}, kept in"
-          " history; recorded in audit_events")
+    client = HindsightClient(cfg)
+    summaries, redo = {}, False
+    for role, bank in _banks(conn, args.bank).items():
+        report = reconcile_bank(
+            conn, client, bank, _now(), trigger="operator",
+            enforced_config=Path(args.enforced_config) if (
+                role == "business" and args.enforced_config) else None)
+        summaries[role] = report.summary()
+        redo = redo or bool(report.missing or report.drifted or report.orphaned)
+    print(json.dumps(summaries, indent=2, sort_keys=True))
+    if redo:
+        print("The next projection run resubmits unconfirmed documents and deletes orphaned"
+              " ones.")
 
 
 def _cmd_retry(args: argparse.Namespace) -> None:
     from olo.requeue import requeue_projection
-    if not (args.projection or args.calendar_slot):
-        raise SystemExit("olo: choose --projection and/or --calendar-slot COMMITMENT_ID")
+    if not args.projection:
+        raise SystemExit("olo: choose --projection")
     conn = _conn()
-    now = _now()
-    if args.calendar_slot:
-        _restore_calendar_slot(conn, args.calendar_slot, now)
-    if args.projection:
-        n = requeue_projection(conn, _bound(conn, "hindsight_bank_id"), now)
-        print(f"re-queued {n} document(s) out of retain attempts")
+    for role, bank in _banks(conn, args.bank).items():
+        n = requeue_projection(conn, bank, _now())
+        print(f"{role} bank: re-queued {n} document(s) out of retain attempts")
+
+
+def _cmd_outcome(args: argparse.Namespace) -> None:
+    from olo.memory.outcomes import BUSINESS_PREFIX, resolve_business_outcome
+    from olo.memory.schema import migrate as migrate_memory
+    conn = _conn()
+    migrate_memory(conn)
+    ref = args.document_id.removeprefix(BUSINESS_PREFIX)
+    found = resolve_business_outcome(conn, ref)
+    if found is None:
+        raise SystemExit("olo: no outcome record holds this business-bank identifier")
+    print(json.dumps({"outcome_id": found.id, "counterparty": found.contact_id,
+                      "source": found.source_handle, "decided_at": found.decided_at},
+                     indent=2, sort_keys=True))
 
 
 def register(subs) -> None:
@@ -172,19 +208,28 @@ def register(subs) -> None:
                             " (the supervisor leaves it stopped)")
     sp.add_argument("--reason", default="operator")
     sp.set_defaults(func=_cmd_stop)
-    hs_subs.add_parser("status", help="Supervisor state, probe and last reconciliation"
-                       ).set_defaults(func=_cmd_status)
+    bank_help = "which bank (default: every bank this database has bound)"
+    st = hs_subs.add_parser("status", help="Supervisor state, probe, and each bank's last"
+                            " reconciliation (the business bank's holds and owed refresh)")
+    st.add_argument("--bank", choices=("all", *_ROLES), default="all", help=bank_help)
+    st.set_defaults(func=_cmd_status)
     sv = hs_subs.add_parser("supervise", help="One supervision pass (or --loop)")
     sv.add_argument("--loop", action="store_true")
     sv.add_argument("--interval", type=float, default=30.0)
     sv.set_defaults(func=_cmd_supervise)
-    hs_subs.add_parser("reconcile", help="Compare the bank with olo.db now"
-                       ).set_defaults(func=_cmd_reconcile)
+    rc = hs_subs.add_parser("reconcile", help="Compare each bank with olo.db now")
+    rc.add_argument("--bank", choices=("all", *_ROLES), default="all", help=bank_help)
+    rc.add_argument("--enforced-config",
+                    help="the executor's configuration file the business bank renders")
+    rc.set_defaults(func=_cmd_reconcile)
+    oc = hs_subs.add_parser("outcome", help="Resolve a business-bank outcome identifier to its"
+                            " record and source (operator only)")
+    oc.add_argument("document_id", help="bizoutcome:<identifier>, or the identifier alone")
+    oc.set_defaults(func=_cmd_outcome)
 
     rt = subs.add_parser("retry", help="Re-queue work that stopped retrying")
     rt.add_argument("--projection", action="store_true", help="documents out of retain attempts")
-    rt.add_argument("--calendar-slot", metavar="COMMITMENT_ID",
-                    help="re-apply a calendar commitment's latest Calendar revision when a"
-                    " version from elsewhere replaced its slot (read from Calendar first)")
+    rt.add_argument("--bank", choices=("all", *_ROLES), default="all",
+                    help="which bank (default: every bank this database has bound)")
     rt.set_defaults(func=_cmd_retry)
 

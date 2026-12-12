@@ -26,7 +26,7 @@ from pathlib import Path
 # Allow running from repo root
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 from olo.m3.synthetic.generator import (
     ENTITIES,
     build_labelled_questions,
@@ -81,7 +81,7 @@ def load_timeline(client: HindsightClient, dry_run: bool = False) -> list[dict]:
                 ) from _gl_e
 
     # Step B: verify LLM tracing and take initial snapshot
-    from olo.m3.hindsight.budget import (
+    from olo.hindsight.budget import (
         UsageGuard, StatsUnavailableError as _GateSUA, BudgetExceededError,
     )
     _gate_guard = UsageGuard(client, bank_id=client._cfg.bank_id, budget_usd=8.0)

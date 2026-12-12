@@ -15,7 +15,7 @@ echo "=== Load test: probe health/live while DeepSeek consolidation runs ==="
 python3 - <<'PYEOF'
 import sys, uuid, time
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+from olo.hindsight.client import HindsightClient, HindsightConfig
 from olo.m3.feeder import STRUCTURED_STRATEGY
 cfg = HindsightConfig.from_env()
 client = HindsightClient(cfg)
@@ -61,7 +61,7 @@ scratch=$(cat /tmp/loadtest_bank.txt 2>/dev/null || true)
 if [ -n "$scratch" ]; then
     python3 -c "
 import sys; sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+from olo.hindsight.client import HindsightClient, HindsightConfig
 c = HindsightClient(HindsightConfig.from_env())
 try: c.delete_bank('$scratch')
 except: pass

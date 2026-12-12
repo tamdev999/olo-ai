@@ -56,14 +56,14 @@ class MoveWorld:
             )
         )
         cal.run()
-        self.commitment = cal.commitment(APPOINTMENT)
+        self.record_id = cal.record(APPOINTMENT)
         conn = sqlite3.connect(cal.db, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute(
             "INSERT INTO olo_bindings VALUES ('business_id', ?, '2026-12-01T00:00:00Z')",
             (BIZ,),
         )
-        key = get_current_state(conn, self.commitment)["business_key"]
+        key = get_current_state(conn, self.record_id)["provider_key"]
         conn.close()
         self.calendar_id = key.removeprefix("gcal:").rpartition(":")[0]
         gcal.put(self.calendar_id, APPOINTMENT, *FROM, time_zone=ZONE)
@@ -140,7 +140,7 @@ class MoveWorld:
         return self.call(
             {
                 "op": "fixture_propose_move",
-                "commitment_id": self.commitment,
+                "commitment_id": self.record_id,
                 "to": to,
                 "clear": clear,
             },
@@ -279,10 +279,10 @@ def test_an_approved_move_on_a_superseded_record_is_refused_before_any_call(
         )
     )
     world.cal.run()
-    assert world.cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
+    assert world.cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
     assert [a for a, in world.cal.query(
-        "SELECT action FROM commitment_versions WHERE commitment_id=? ORDER BY version",
-        (world.commitment,))] == ["commit", "reassign"]
+        "SELECT change FROM provider_record_versions WHERE record_id=? ORDER BY version",
+        (world.record_id,))] == ["scheduled", "counterparty_changed"]
     proposed = list(world.gcal.calls)
     stale = world.execute(p["request_id"])
     assert not stale["ok"] and stale.get("code") == "stale", stale

@@ -486,6 +486,8 @@ def run_source(
         own_identifiers_of,
     )
     migrate_contacts(conn)
+    from olo.memory.schema import migrate as migrate_memory
+    migrate_memory(conn)
     identifier_map: dict = {}
 
     # 2. Acquire lease
@@ -522,6 +524,10 @@ def run_source(
             ds["stage"] = "projection"
             renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl)
             ds["projection"] = run_projection_stage(conn, source, projection, clock, _fault=_fault)
+            if projection.business is not None:
+                renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl)
+                ds["projection"]["business_bank"] = run_projection_stage(
+                    conn, source, projection.business, clock, _fault=_fault)
         ds["stage"] = None
         return ds["commitment"], ds["projection"]
 
@@ -771,6 +777,8 @@ def main(argv: list[str] | None = None) -> int:
     s5.add_argument("--projection-budget-usd", type=float)
     s5.add_argument("--own-email", action="append", default=[])
     s5.add_argument("--hindsight-registry")
+    s5.add_argument("--business-bank-id")
+    s5.add_argument("--enforced-config")
     args = parser.parse_args(argv)
 
     # Parse options
@@ -799,6 +807,8 @@ def main(argv: list[str] | None = None) -> int:
         projection_budget_usd=args.projection_budget_usd,
         own_emails=tuple(args.own_email),
         hindsight_registry=args.hindsight_registry,
+        business_bank_id=args.business_bank_id,
+        enforced_config=args.enforced_config,
     )
     stages = None
     if request.enabled:

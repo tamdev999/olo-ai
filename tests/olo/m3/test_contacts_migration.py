@@ -41,8 +41,8 @@ from olo.adapters.contacts import (
     populate_contacts_from_crm,
     load_contact_index,
 )
-from olo.adapters.entity_extractor import entity_id_from_email
-from olo.adapters.contacts_migration import (
+from olo.m3.entity_extractor import entity_id_from_email
+from olo.m3.contacts_migration import (
     LegacyMigrationAmbiguous,
     LegacyMigrationError,
     detect_legacy_format,
@@ -289,7 +289,7 @@ class TestAliasStep:
         hdocs = [_hindsight_doc("sig:ent1", ent_id)]
         run_id = _run_id()
 
-        import olo.adapters.contacts_migration as _m
+        import olo.m3.contacts_migration as _m
         orig = _m._build_entity_email_map
 
         def mock_map(_conn):
@@ -421,7 +421,7 @@ class TestRetainStep:
             retained_calls.append(op_id)
 
         # Monkeypatch _commit_doc_state to raise on the first 'retained' transition
-        import olo.adapters.contacts_migration as _m
+        import olo.m3.contacts_migration as _m
         original_commit = _m._commit_doc_state
         commit_calls = [0]
 
@@ -493,7 +493,7 @@ class TestRetainStep:
         plan_identity_migration(run_id, conn, CRM_CONTACTS, hdocs, is_dry_run=False)
         step_alias(run_id, conn)
 
-        import olo.adapters.contacts_migration as _m
+        import olo.m3.contacts_migration as _m
         original_commit = _m._commit_doc_state
         commit_blocked = [False]
 

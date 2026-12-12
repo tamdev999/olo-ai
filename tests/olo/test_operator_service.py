@@ -49,7 +49,8 @@ pytestmark = [pytest.mark.platforms("linux"), NEEDS_SYSTEMD]
 
 #: A pass of the real worker over a fake mailbox, as the ledger owner, from the root-owned
 #: install (argv: olo.db, the checkout: appended last, for the test's fake mailbox).  The
-#: commitment stage reads no prose since X0.0, so the business's confirmation the pass ingests is
+#: commitment stage reads no prose since X0.0, so the business's acceptance of ord-2's new slot
+#: that the confirmation email accompanied (a new provider revision of its Calendar event) is
 #: recorded by the ledger owner in the same process, from the same install.
 INGEST = """
 import json, sys
@@ -57,7 +58,7 @@ from pathlib import Path
 sys.path.append(sys.argv[2])
 import hermes_cli, olo.ledger, olo.runner, olo.store
 from olo.commitments import CommitmentStageConfig
-from olo.ledger import LedgerEvent, apply_event
+from olo.ledger import ProviderRevision, record
 from olo.runner import run_source
 from olo.store import connect
 from tests.olo.test_s5_pipeline import Adapter, content
@@ -67,13 +68,14 @@ adapter = Adapter()
 adapter.queue.append(content("m10", sent=True, body=body, day=10, thread=thread))
 r = run_source(adapter, db_path=Path(sys.argv[1]), commitment=CommitmentStageConfig())
 conn = connect(Path(sys.argv[1]))
-contact = conn.execute("SELECT contact_id FROM commitments WHERE business_key='ORD-2'").fetchone()[0]
+key = "gcal:owner@biz.example:ord-2"
+contact = conn.execute("SELECT contact_id FROM provider_records WHERE provider_key=?",
+                       (key,)).fetchone()[0]
 at = "2024-03-10T09:00:00+00:00"
-applied = apply_event(conn, LedgerEvent(
-    event_type="delivery", contact_id=contact, business_key="ORD-2", source_doc_id="gmail:m10",
-    source_kind="email.content", occurred_at=at, actor_role="business", action="confirm_change",
-    confirmed_date="2024-04-20", prior_confirmed_date="2024-04-15", thread_id=thread),
-    recorded_at=at)
+applied = record(conn, ProviderRevision(
+    provider_key=key, contact_id=contact, change="rescheduled", source_doc_id=f"{key}@{at}",
+    source_kind="calendar.event.changed", occurred_at=at, slot_date="2024-04-20",
+    organizer="business", notes="sig:c:m10"), recorded_at=at)
 conn.commit()
 conn.close()
 print(json.dumps({"status": r.status, "error": r.error, "applied": applied.outcome.value,
@@ -496,7 +498,7 @@ def test_the_ledger_owner_ingests_from_a_root_owned_install_and_the_executor_see
     assert status.returncode == 0, status.stdout + status.stderr
 
     # A proposal, approved; then the ledger owner's pass over its mailbox, and its record of
-    # the business's confirmation of ORD-2.
+    # the business's acceptance of ord-2's new slot.
     rid = agent_proposes(rig)["request_id"]
     assert biz.operator_call(
         {

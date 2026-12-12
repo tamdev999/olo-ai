@@ -9,11 +9,11 @@ proposal for the same commitment, the writer's own checks, the action hash):
 
     fixture_propose       a ``gmail.draft_reply`` for a commitment: the subject and body from
                           the caller, everything else from the ledger (the customer's verified
-                          address, the ledger fingerprint and, when the commitment's latest
-                          customer version came from the business's Gmail, a reply in that
-                          message's thread, ``olo.verified_reply``)
+                          address, the ledger fingerprint and, when the counterparty's latest
+                          email came through the business's Gmail, a reply in that message's
+                          thread, ``olo.verified_reply``)
     fixture_propose_send  a ``gmail.send_reply``: the same reply, and the customer email it answers
-                          (the source of the version the reply answers), sent by the executor
+                          (the counterparty's latest received email), sent by the executor
                           itself once approved (``Executor.advance``)
     fixture_propose_move  a ``calendar.move_event`` of a commitment's Calendar event to the slot
                           the caller names (and the span kept clear around it), the event and
@@ -91,13 +91,15 @@ def _state(conn: sqlite3.Connection, commitment_id: str) -> dict[str, Any]:
 
 
 def _customer_doc(conn: sqlite3.Connection, state: dict[str, Any]) -> str:
-    """The source of the customer's pending version, else of the latest version."""
-    if state.get("pending_actor_role") == "customer" and state.get("pending_source_doc_id"):
-        return str(state["pending_source_doc_id"])
+    """The counterparty's latest email received through the business's Gmail
+    (``gmail:<message id>``), which the reply answers; "" when there is none."""
     row = conn.execute(
-        "SELECT source_doc_id FROM commitment_versions WHERE commitment_id=?"
-        " ORDER BY version DESC LIMIT 1", (state["commitment_id"],)).fetchone()
-    return row[0] if row else ""
+        "SELECT json_extract(s.payload, '$.message_id') FROM signals s JOIN signal_resolution sr"
+        "  ON sr.signal_id = s.external_id AND sr.source = s.source"
+        " WHERE sr.contact_id=? AND s.kind='email.content'"
+        "   AND COALESCE(json_extract(s.payload, '$.direction'), 'received')='received'"
+        " ORDER BY s.occurred_at DESC, s.id DESC LIMIT 1", (state["contact_id"],)).fetchone()
+    return f"gmail:{row[0]}" if row and row[0] else ""
 
 
 def draft_fields(conn: sqlite3.Connection, req: FixturePropose, mailbox) -> dict[str, Any]:
@@ -149,7 +151,7 @@ def _event_revision(conn: sqlite3.Connection, business_key: str) -> tuple[str, s
 def move_fields(conn: sqlite3.Connection, req: FixtureProposeMove, time_zone: str
                 ) -> dict[str, Any]:
     state = _state(conn, req.commitment_id)
-    calendar_id, event_id, payload = _event_revision(conn, state["business_key"] or "")
+    calendar_id, event_id, payload = _event_revision(conn, state["provider_key"] or "")
     return {
         "business_id": business_id(conn),
         "contact_id": state["contact_id"],

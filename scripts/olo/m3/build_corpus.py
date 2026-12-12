@@ -95,7 +95,7 @@ def build_corpus(
         get_benchmark_hash,
     )
     from olo.m3.feeder import populate_olo_db, build_hindsight_items
-    from olo.adapters.entity_extractor import entity_id_from_email
+    from olo.m3.entity_extractor import entity_id_from_email
 
     db_dir.mkdir(parents=True, exist_ok=True)
     db_path = db_dir / "olo.db"

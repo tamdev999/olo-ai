@@ -64,7 +64,7 @@ def test_a_lost_bank_is_rebuilt_from_sqlite_without_duplicates(tmp_path) -> None
     before = set(p.hindsight.docs(BANK))
     originals = {d: dict(i) for d, i in p.hindsight.docs(BANK).items()}
     assert before == _desired(p)
-    versions = _rows(p, "SELECT COUNT(*) FROM commitment_versions")
+    versions = _rows(p, "SELECT COUNT(*) FROM provider_record_versions")
     p.hindsight.drop_bank(BANK)
     r = p.run()
     assert r.projection["bank_recreated"] == len(before)
@@ -73,7 +73,7 @@ def test_a_lost_bank_is_rebuilt_from_sqlite_without_duplicates(tmp_path) -> None
     assert set(p.hindsight.docs(BANK)) == before
     # Same content, metadata and provenance (supporting documents, checksums).
     assert {d: dict(i) for d, i in p.hindsight.docs(BANK).items()} == originals
-    assert _rows(p, "SELECT COUNT(*) FROM commitment_versions") == versions
+    assert _rows(p, "SELECT COUNT(*) FROM provider_record_versions") == versions
     assert _rows(p, "SELECT status, COUNT(*) FROM hindsight_projection GROUP BY status") == [
         ("confirmed", len(before))]
 
@@ -183,7 +183,7 @@ def test_only_ambiguous_identity_awaits_an_operator(tmp_path) -> None:
                   to="Alice <alice@x.com>, Bob <bob@y.com>"))         # two customers
     conn = connect(p.db)
     waiting = processing(conn)["awaiting_operator"]
-    records = conn.execute("SELECT COUNT(*) FROM commitments").fetchone()[0]
+    records = conn.execute("SELECT COUNT(*) FROM provider_records").fetchone()[0]
     conn.close()
     assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 0}
     assert records == 1

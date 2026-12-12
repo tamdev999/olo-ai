@@ -3,13 +3,13 @@ must never fail the customer's whole context (independent audit V6).
 
 Before the fix:
 - ``COUNT=abc`` was refused by the reader, yet ``Series.ends()`` parsed it again with ``int()``,
-  so reading the customer's context raised for every commitment of that customer;
+  so reading the customer's context raised for every record of that customer;
 - no COUNT was too large, and ``last()`` listed every occurrence to find the final one;
 - BYHOUR/BYMINUTE/BYSECOND were accepted, expanding a "daily" rule into many slots a day;
 - dateutil walks a rule from its start until it ends, so a rule that never produces a slot (30
   February) walked to the year 9999, and membership of a distant slot walked every day to it.
 
-Each test goes through the calendar commitment processor (``cal.run``) and reads the series'
+Each test goes through the calendar provider-record processor (``cal.run``) and reads the series'
 occurrences from olo.db (``olo.series_state.series_view``).
 """
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib, os, sys, time, uuid as _uuid
 sys.path.insert(0, "/mnt/c/oloai")
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 from olo.m3.synthetic.generator import ENTITIES, _sig_id, generate_timeline, to_hindsight_items
 
 PORT    = 18800
@@ -70,7 +70,7 @@ def main():
     # Inspect world-fact tags (pre-recall, via /observations endpoint)
     _p("OBSERVATION TAGS (from /observations list)")
     try:
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         path = client._bank_path("/observations", BANK)
         obs_resp = _request(client._cfg, "GET", path)
         obs_list = obs_resp if isinstance(obs_resp, list) else (

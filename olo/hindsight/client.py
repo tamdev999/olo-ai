@@ -633,7 +633,7 @@ class HindsightClient:
         ``updates`` is a dict of field names -> values.  Keys can be in Python
         field format (``retain_extraction_mode``) or env-var format
         (``HINDSIGHT_API_RETAIN_EXTRACTION_MODE``).
-        Used by the Olo feeder to configure the bank after first creation:
+        Used by the projection (olo.projection.prepare_bank) to configure a bank:
           - Register the ``structured-no-llm`` named retain strategy (chunks
             mode, observations disabled) so structured signals use zero LLM.
           - Disable automatic bank-wide consolidation so prose consolidation
@@ -729,3 +729,20 @@ class HindsightClient:
             self._bank_path("/operations", bank_id),
             params=params,
         )
+    # ── Mental models (Hindsight 1.2; docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md) ──────
+    def create_mental_model(self, model: dict, bank_id: Optional[str] = None) -> dict:
+        """POST /v1/default/banks/{bank_id}/mental-models with ``id, name, source_query, tags,
+        max_tokens, trigger``; returns ``{"operation_id": ...}`` (its first refresh)."""
+        return _request(self._cfg, "POST", self._bank_path("/mental-models", bank_id), model)
+    def get_mental_model(self, model_id: str, bank_id: Optional[str] = None) -> dict:
+        path = self._bank_path(f"/mental-models/{urllib.parse.quote(model_id, safe='')}", bank_id)
+        return _request(self._cfg, "GET", path)
+    def update_mental_model(self, model_id: str, changes: dict,
+                            bank_id: Optional[str] = None) -> dict:
+        """PATCH name, source_query, tags, max_tokens or trigger (never content)."""
+        path = self._bank_path(f"/mental-models/{urllib.parse.quote(model_id, safe='')}", bank_id)
+        return _request(self._cfg, "PATCH", path, changes)
+    def refresh_mental_model(self, model_id: str, bank_id: Optional[str] = None) -> dict:
+        path = self._bank_path(
+            f"/mental-models/{urllib.parse.quote(model_id, safe='')}/refresh", bank_id)
+        return _request(self._cfg, "POST", path, {})

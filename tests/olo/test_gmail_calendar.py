@@ -8,7 +8,7 @@ invitation email named no UID and could not be linked to its event.
 
 Every test drives the real path: GmailAdapter and GcalAdapter through the
 real GoogleClient against the loopback fake Google server, run_source into
-SQLite, identity, the commitment stage and the ledger, and reads the email
+SQLite, identity, the calendar stage and the provider records, and reads the email
 back the way the worker does (load_prepared_signal).
 """
 from __future__ import annotations
@@ -132,17 +132,17 @@ def test_googles_attachment_backed_invitation_names_its_uid(tmp_path) -> None:
         assert cal["body"] == {"attachmentId": "att-cal", "size": len(ics)}   # no data added
 
 
-def test_an_invitation_alone_is_no_commitment_and_acceptance_and_cancellation_hit_it(tmp_path) -> None:
+def test_an_invitation_alone_is_no_record_and_acceptance_and_cancellation_hit_it(tmp_path) -> None:
     text = "Alice has invited you to Site visit on 2027-01-15."
     with FakeGoogleServer(email=OWNER) as fake:
         b = Biz(fake, tmp_path)
         b.invite("m1", text, gf.google_ics(UID))
         assert b.prepared("m1").ical_uids == (UID,)
-        assert b.rows("SELECT COUNT(*) FROM commitments") == [(0,)]
+        assert b.rows("SELECT COUNT(*) FROM provider_records") == [(0,)]
         guest = dict(organiser_self=False, guests=((ALICE, "accepted"),), iCalUID=UID)
         b.calendar(event("l1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
                          my_response="needsAction", **guest))
-        assert b.rows("SELECT COUNT(*) FROM commitments") == [(0,)]   # not yet accepted
+        assert b.rows("SELECT COUNT(*) FROM provider_records") == [(0,)]   # not yet accepted
         b.calendar(event("l1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                          my_response="accepted", **guest),
                    event("c4", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
@@ -335,7 +335,8 @@ def test_two_occurrence_invitations_sharing_a_uid_never_merge(tmp_path) -> None:
             b.invite(f"m{i}", f"Occurrence {i} moved.",
                      gf.google_ics(UID, extra=f"RECURRENCE-ID:{day}T200000Z"))
             assert b.prepared(f"m{i}").ical_uids == ()
-        assert b.rows("SELECT COUNT(*) FROM commitment_aliases WHERE alias LIKE 'ical:%'") == [(0,)]
+        assert b.rows("SELECT COUNT(*) FROM provider_record_aliases"
+                      " WHERE alias LIKE 'ical:%'") == [(0,)]
 
 
 def test_only_a_vevents_own_uid_counts() -> None:

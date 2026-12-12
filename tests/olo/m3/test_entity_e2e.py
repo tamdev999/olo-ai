@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.adapters.entity_extractor import (
+from olo.m3.entity_extractor import (
     extract_entities,
     entity_id_from_email,
     upsert_entities,
@@ -300,27 +300,3 @@ class TestEntityE2E:
         item = items[0]
         # Context should contain at least the kind descriptor even without identity
         assert item.get("context"), "Context must be non-empty even without identity"
-
-    def test_runner_wires_entity_extraction(self, tmp_path: Path) -> None:
-        """runner.run_source automatically populates entity_metadata via upsert_entities."""
-        db_path = tmp_path / "runner_test" / "olo.db"
-        db_path.parent.mkdir()
-
-        from olo.adapters.synthetic import SyntheticAdapter
-        from olo.runner import run_source
-        from olo.store import connect, migrate
-
-        # Use the synthetic adapter which provides structured signals
-        adapter = SyntheticAdapter({"source": "synthetic"})
-        result = run_source(adapter, limit=10, db_path=db_path)
-        assert result.status in ("succeeded", "partial")
-
-        # entity_metadata may or may not be populated depending on synthetic signal kinds
-        # The key assertion: no exception during ingestion and DB is queryable
-        conn = connect(db_path)
-        migrate(conn)  # idempotent
-        count = conn.execute("SELECT COUNT(*) FROM entity_metadata").fetchone()[0]
-        # Synthetic signals may produce 0 entity rows (they use entity_id but not email headers)
-        # The important thing is the table exists and the runner didn't crash
-        assert count >= 0, "entity_metadata must be queryable after run_source"
-        conn.close()

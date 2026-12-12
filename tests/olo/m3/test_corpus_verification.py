@@ -43,7 +43,7 @@ from scripts.olo.m3.run_live_benchmark import (
     _PENDING_OP_STATUSES,
     _OPS_PAGE_SIZE,
 )
-from olo.m3.hindsight.client import HindsightConfig, HindsightClient
+from olo.hindsight.client import HindsightConfig, HindsightClient
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ def _client_with_docs(
     """Mock client whose list_documents returns the given docs.
 
     The operations endpoint is separately controlled via
-    ``patch("olo.m3.hindsight.client._request", ...)``.
+    ``patch("olo.hindsight.client._request", ...)``.
     """
     cfg = HindsightConfig(host="127.0.0.1", port=19999)
     client = HindsightClient(cfg)
@@ -121,7 +121,7 @@ class TestCheckNoPendingOperations:
     def test_empty_ops_list_passes(self) -> None:
         """Zero operations (new bank, never retained) — passes immediately."""
         client = self._make_client()
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value={"operations": [], "total": 0}):
             count = _check_no_pending_operations(client, "test-bank")
         assert count == 0
@@ -130,7 +130,7 @@ class TestCheckNoPendingOperations:
         """All operations in known-successful status — passes."""
         client = self._make_client()
         ops = [_op("completed"), _op("succeeded"), _op("done")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             count = _check_no_pending_operations(client, "test-bank")
         assert count == 3
@@ -139,7 +139,7 @@ class TestCheckNoPendingOperations:
         """A single pending operation causes rejection."""
         client = self._make_client()
         ops = [_op("completed"), _op("pending"), _op("completed")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 _check_no_pending_operations(client, "test-bank")
@@ -148,7 +148,7 @@ class TestCheckNoPendingOperations:
         """A processing operation causes rejection."""
         client = self._make_client()
         ops = [_op("completed"), _op("processing", "retain")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 _check_no_pending_operations(client, "test-bank")
@@ -166,7 +166,7 @@ class TestCheckNoPendingOperations:
             _op("pending", "consolidation"),
             _op("pending", "consolidation"),
         ]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 _check_no_pending_operations(client, "test-bank")
@@ -181,7 +181,7 @@ class TestCheckNoPendingOperations:
         """
         client = self._make_client()
         ops = [_op("failed", "consolidation"), _op("completed")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError, match="failed"):
                 _check_no_pending_operations(client, "test-bank")
@@ -190,7 +190,7 @@ class TestCheckNoPendingOperations:
         """An 'error' status operation causes rejection."""
         client = self._make_client()
         ops = [_op("error", "consolidation"), _op("completed")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError, match="failed"):
                 _check_no_pending_operations(client, "test-bank")
@@ -199,7 +199,7 @@ class TestCheckNoPendingOperations:
         """Failed op error message must mention the LIMITATION of the check."""
         client = self._make_client()
         ops = [_op("failed", "consolidation"), _op("completed")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             try:
                 _check_no_pending_operations(client, "test-bank")
@@ -219,14 +219,14 @@ class TestCheckNoPendingOperations:
         failed_msg = ""
         pending_msg = ""
 
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(failed_ops)):
             try:
                 _check_no_pending_operations(client, "test-bank")
             except CorpusMismatchError as e:
                 failed_msg = str(e)
 
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(pending_ops)):
             try:
                 _check_no_pending_operations(client, "test-bank")
@@ -243,7 +243,7 @@ class TestCheckNoPendingOperations:
         """Unknown status (not in successful set) → fail closed."""
         client = self._make_client()
         ops = [_op("queued"), _op("completed")]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError):
                 _check_no_pending_operations(client, "test-bank")
@@ -252,7 +252,7 @@ class TestCheckNoPendingOperations:
         """Operation with no status key → fail closed."""
         client = self._make_client()
         ops = [{"task_type": "retain", "id": "op-nostatus"}]
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=_ops_response(ops)):
             with pytest.raises(CorpusMismatchError):
                 _check_no_pending_operations(client, "test-bank")
@@ -274,7 +274,7 @@ class TestCheckNoPendingOperations:
             page = all_ops[offset:offset + limit]
             return {"operations": page, "total": 260}
 
-        with patch("olo.m3.hindsight.client._request", side_effect=mock_request):
+        with patch("olo.hindsight.client._request", side_effect=mock_request):
             count = _check_no_pending_operations(client, "test-bank")
         assert count == 260
 
@@ -294,7 +294,7 @@ class TestCheckNoPendingOperations:
                 return {"operations": page1, "total": 131}
             return {"operations": page2, "total": 131}
 
-        with patch("olo.m3.hindsight.client._request", side_effect=mock_request):
+        with patch("olo.hindsight.client._request", side_effect=mock_request):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 _check_no_pending_operations(client, "test-bank")
 
@@ -310,7 +310,7 @@ class TestCheckNoPendingOperations:
                 return {"operations": page1, "total": 102}
             return {"operations": page2, "total": 102}
 
-        with patch("olo.m3.hindsight.client._request", side_effect=mock_request):
+        with patch("olo.hindsight.client._request", side_effect=mock_request):
             with pytest.raises(CorpusMismatchError, match="failed"):
                 _check_no_pending_operations(client, "test-bank")
 
@@ -318,35 +318,35 @@ class TestCheckNoPendingOperations:
 
     def test_unreachable_endpoint_raises(self) -> None:
         """Network error → CorpusMismatchError, never swallowed."""
-        from olo.m3.hindsight.client import HindsightUnavailable
+        from olo.hindsight.client import HindsightUnavailable
         client = self._make_client()
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    side_effect=HindsightUnavailable("Connection refused")):
             with pytest.raises(CorpusMismatchError, match="unreachable"):
                 _check_no_pending_operations(client, "test-bank")
 
     def test_http_422_raises(self) -> None:
         """HTTP 422 (from server rejecting limit>100) → CorpusMismatchError."""
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         client = self._make_client()
         err = HindsightAPIError("Unprocessable Entity", status_code=422)
-        with patch("olo.m3.hindsight.client._request", side_effect=err):
+        with patch("olo.hindsight.client._request", side_effect=err):
             with pytest.raises(CorpusMismatchError, match="HTTP 422"):
                 _check_no_pending_operations(client, "test-bank")
 
     def test_http_401_raises(self) -> None:
         """HTTP 401 Unauthorized → CorpusMismatchError."""
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         client = self._make_client()
         err = HindsightAPIError("Unauthorized", status_code=401)
-        with patch("olo.m3.hindsight.client._request", side_effect=err):
+        with patch("olo.hindsight.client._request", side_effect=err):
             with pytest.raises(CorpusMismatchError, match="HTTP 401"):
                 _check_no_pending_operations(client, "test-bank")
 
     def test_malformed_response_no_ops_key_raises(self) -> None:
         """Response missing 'operations'/'items' key with total > 0 → rejected."""
         client = self._make_client()
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value={"total": 5}):
             with pytest.raises(CorpusMismatchError):
                 _check_no_pending_operations(client, "test-bank")
@@ -354,7 +354,7 @@ class TestCheckNoPendingOperations:
     def test_non_dict_response_raises(self) -> None:
         """Non-dict response → rejected."""
         client = self._make_client()
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=[{"status": "completed"}]):
             with pytest.raises(CorpusMismatchError, match="malformed"):
                 _check_no_pending_operations(client, "test-bank")
@@ -362,7 +362,7 @@ class TestCheckNoPendingOperations:
     def test_empty_ops_key_present_passes(self) -> None:
         """'operations' key present but empty list → passes."""
         client = self._make_client()
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value={"operations": [], "total": 0}):
             count = _check_no_pending_operations(client, "test-bank")
         assert count == 0
@@ -403,7 +403,7 @@ class TestVerifyCorpusMatchOperations:
         docs = _expected_docs_correct()
         client = _client_with_docs(docs)
 
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             bank_fp = verify_corpus_match(client, fp)
         assert isinstance(bank_fp, str) and len(bank_fp) == 64
@@ -417,7 +417,7 @@ class TestVerifyCorpusMatchOperations:
         client = _client_with_docs(docs)
 
         ops_with_pending = {"operations": [_op("pending", "consolidation")], "total": 1}
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=ops_with_pending):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 verify_corpus_match(client, fp)
@@ -441,7 +441,7 @@ class TestVerifyCorpusMatchOperations:
             ],
             "total": 3,
         }
-        with patch("olo.m3.hindsight.client._request", return_value=all_ops):
+        with patch("olo.hindsight.client._request", return_value=all_ops):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 verify_corpus_match(client, fp)
 
@@ -456,7 +456,7 @@ class TestVerifyCorpusMatchOperations:
         ops_processing = {
             "operations": [_op("processing", "consolidation")], "total": 1
         }
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=ops_processing):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 verify_corpus_match(client, fp)
@@ -470,20 +470,20 @@ class TestVerifyCorpusMatchOperations:
         client = _client_with_docs(docs)
 
         ops_failed = {"operations": [_op("failed", "consolidation")], "total": 1}
-        with patch("olo.m3.hindsight.client._request", return_value=ops_failed):
+        with patch("olo.hindsight.client._request", return_value=ops_failed):
             with pytest.raises(CorpusMismatchError, match="failed"):
                 verify_corpus_match(client, fp)
 
     def test_ops_endpoint_unreachable_prevents_verification(self) -> None:
         """Unreachable ops endpoint → verification fails (never swallowed)."""
         from olo.m3.synthetic.generator import corpus_fingerprint, generate_timeline
-        from olo.m3.hindsight.client import HindsightUnavailable
+        from olo.hindsight.client import HindsightUnavailable
         tl = generate_timeline()
         fp = corpus_fingerprint(tl)
         docs = _expected_docs_correct()
         client = _client_with_docs(docs)
 
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    side_effect=HindsightUnavailable("Connection refused")):
             with pytest.raises(CorpusMismatchError, match="unreachable"):
                 verify_corpus_match(client, fp)
@@ -491,14 +491,14 @@ class TestVerifyCorpusMatchOperations:
     def test_ops_endpoint_unauthorized_prevents_verification(self) -> None:
         """HTTP 401 from ops endpoint → verification fails."""
         from olo.m3.synthetic.generator import corpus_fingerprint, generate_timeline
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         tl = generate_timeline()
         fp = corpus_fingerprint(tl)
         docs = _expected_docs_correct()
         client = _client_with_docs(docs)
 
         err = HindsightAPIError("Unauthorized", status_code=401)
-        with patch("olo.m3.hindsight.client._request", side_effect=err):
+        with patch("olo.hindsight.client._request", side_effect=err):
             with pytest.raises(CorpusMismatchError, match="HTTP 401"):
                 verify_corpus_match(client, fp)
 
@@ -524,7 +524,7 @@ class TestVerifyCorpusMatchOperations:
                     return new_pending
             return {"operations": [], "total": 0}
 
-        with patch("olo.m3.hindsight.client._request", side_effect=_side_effect):
+        with patch("olo.hindsight.client._request", side_effect=_side_effect):
             with pytest.raises(CorpusMismatchError, match="pending"):
                 verify_corpus_match(client, fp)
 
@@ -545,7 +545,7 @@ class TestCorpusVerification:
         fp = corpus_fingerprint(tl)
         docs = _expected_docs_correct()
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             bank_fp = verify_corpus_match(client, fp)
         assert isinstance(bank_fp, str) and len(bank_fp) == 64
@@ -558,7 +558,7 @@ class TestCorpusVerification:
         docs[0] = dict(docs[0])
         docs[0]["content_hash"] = "0" * 64
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="stale content"):
                 verify_corpus_match(client, fp)
@@ -571,7 +571,7 @@ class TestCorpusVerification:
         docs[0] = dict(docs[0])
         docs[0]["content_hash"] = "stale" + "0" * 59
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="stale content"):
                 verify_corpus_match(client, fp)
@@ -583,7 +583,7 @@ class TestCorpusVerification:
         docs = _expected_docs_correct()
         docs[0] = {k: v for k, v in docs[0].items() if k != "content_hash"}
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="no server-generated"):
                 verify_corpus_match(client, fp)
@@ -594,7 +594,7 @@ class TestCorpusVerification:
         fp = corpus_fingerprint(tl)
         docs = _expected_docs_correct()[:-1]
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="missing"):
                 verify_corpus_match(client, fp)
@@ -609,7 +609,7 @@ class TestCorpusVerification:
             "content_hash": hashlib.sha256(b"extra").hexdigest(),
         })
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="unexpected"):
                 verify_corpus_match(client, fp)
@@ -625,7 +625,7 @@ class TestCorpusVerification:
             "content_hash": hashlib.sha256(b"gate artifact").hexdigest(),
         })
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="non-sig"):
                 verify_corpus_match(client, fp)
@@ -634,7 +634,7 @@ class TestCorpusVerification:
         docs = _expected_docs_correct()
         client = _client_with_docs(docs)
         wrong_fp = "0" * 64
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError, match="fingerprint mismatch"):
                 verify_corpus_match(client, wrong_fp)
@@ -648,7 +648,7 @@ class TestCorpusVerification:
             for d in _expected_docs_correct()
         ]
         client = _client_with_docs(docs)
-        with patch("olo.m3.hindsight.client._request",
+        with patch("olo.hindsight.client._request",
                    return_value=self._all_ops_done()):
             with pytest.raises(CorpusMismatchError):
                 verify_corpus_match(client, fp)

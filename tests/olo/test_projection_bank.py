@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from olo.m3.hindsight.client import HindsightAPIError, HindsightUnavailable
+from olo.hindsight.client import HindsightAPIError, HindsightUnavailable
 from olo.projection import BankNotPrepared, ProjectionLimits, prepare_bank
 from tests.olo.test_projection_guard import Clock, _ops, _outbox, _signals
 from tests.olo.test_s5_pipeline import COMMIT_BODY, Hindsight, Pipeline, content, event

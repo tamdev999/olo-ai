@@ -29,7 +29,7 @@ sys.path.insert(0, "/mnt/c/oloai")
 
 from olo.m3.synthetic.generator import generate_timeline, corpus_fingerprint
 from olo.m3.benchmark_v2 import build_benchmark_v2, _compute_v2_hash
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 
 CANDIDATES = [100, 200, 300, 400]
 BANK_ID = os.environ.get("HINDSIGHT_BANK_ID", "main-v1-granite")

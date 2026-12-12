@@ -4,7 +4,7 @@ sys.path.insert(0, '/mnt/c/oloai')
 os.environ['HINDSIGHT_HOST'] = '127.0.0.1'
 os.environ['HINDSIGHT_PORT'] = '18800'
 os.environ['HINDSIGHT_BANK_ID'] = 'main-v1-granite'
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+from olo.hindsight.client import HindsightClient, HindsightConfig
 cfg = HindsightConfig.from_env()
 c = HindsightClient(cfg)
 c.wait_until_ready(30)

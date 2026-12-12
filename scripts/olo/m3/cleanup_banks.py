@@ -1,7 +1,7 @@
 """Delete Stage B scratch banks and any other non-gate banks."""
 import sys, time
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError, HindsightUnavailable
 
 KEEP = {'main-v1-granite', 'main-v1'}
 

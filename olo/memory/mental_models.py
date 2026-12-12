@@ -1,0 +1,120 @@
+"""The business bank's initial mental models (§5, "Business memory is foundational").
+
+Hindsight generates a mental model by reflect over the memories its tags select and refreshes it
+after each consolidation (``refresh_after_consolidation``).  Olo defines them and never writes
+their content (Hindsight offers no way to, and Olo writes no learning code).  Both are scoped to
+the business bank's tag, so they read business-bank memories only; the business bank holds
+nothing that identifies a counterparty, so neither can.
+
+``ensure_mental_models`` creates a missing model and corrects a definition that differs; it is
+idempotent and reports, per model, created / updated / unchanged / not_generated / unavailable.
+``not_generated`` is a definition Hindsight holds with no generated content (it keeps one after a
+create it could not generate: HTTP 500 with no model configured, verified live), so a model that
+never existed is never reported unchanged.  A Hindsight that cannot generate them is reported,
+never worked around (assumption A4).
+
+``refresh_mental_models`` asks Hindsight to regenerate each model and ``refreshed_since`` reads
+whether each has been regenerated after a moment.  The projection uses both to settle a refresh
+it owes after deleting a business-bank document (olo.projection._refresh_owed): the requirement
+is persisted with the deletion and cleared only when every model reports a later refresh, so
+retired text does not stay in a model.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from olo.memory.documents import BUSINESS_SCOPE_TAG
+
+__all__ = ["MENTAL_MODELS", "ensure_mental_models", "refresh_mental_models", "refreshed_since"]
+
+_TRIGGER = {"refresh_after_consolidation": True}
+MENTAL_MODELS: tuple[dict, ...] = (
+    {"id": "olo-business-operations", "name": "How the business operates",
+     "source_query": "How does this business operate: what it offers, its policies, its hours "
+                     "and the rules it enforces?",
+     "tags": [BUSINESS_SCOPE_TAG], "max_tokens": 1024, "trigger": _TRIGGER},
+    {"id": "olo-owner-responses", "name": "How the owner has responded to proposals",
+     "source_query": "How has the owner responded to proposed actions: which were approved, "
+                     "approved after an edit, rejected or left to expire, and what followed?",
+     "tags": [BUSINESS_SCOPE_TAG], "max_tokens": 1024, "trigger": _TRIGGER},
+)
+_DEFINED = ("name", "source_query", "tags", "max_tokens", "trigger")
+
+
+def _differs(have: dict, want: dict) -> dict:
+    out = {}
+    for key in _DEFINED:
+        got = have.get(key)
+        if key == "trigger":
+            got = {k: (got or {}).get(k) for k in want[key]}
+        if key == "tags":
+            got = sorted(got or [])
+            if got != sorted(want[key]):
+                out[key] = want[key]
+            continue
+        if got != want[key]:
+            out[key] = want[key]
+    return out
+
+
+def ensure_mental_models(client: Any, bank_id: str) -> dict[str, str]:
+    from olo.hindsight.client import HindsightAPIError, HindsightError
+    report: dict[str, str] = {}
+    for model in MENTAL_MODELS:
+        mid = model["id"]
+        try:
+            try:
+                have = client.get_mental_model(mid, bank_id=bank_id)
+            except HindsightAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+                client.create_mental_model(dict(model), bank_id=bank_id)
+                report[mid] = "created"
+                continue
+            changes = _differs(have, model)
+            if changes:
+                client.update_mental_model(mid, changes, bank_id=bank_id)
+            generated = bool(have.get("content")) and bool(have.get("last_refreshed_at"))
+            report[mid] = ("updated" if changes else "unchanged") if generated else "not_generated"
+        except HindsightError as exc:
+            report[mid] = f"unavailable: HTTP {getattr(exc, 'status_code', None)}"
+    return report
+
+
+def refresh_mental_models(client: Any, bank_id: str) -> dict[str, dict]:
+    """Ask Hindsight to regenerate each model: per model, ``operation_id`` (None when the reply
+    names none) or ``error``."""
+    from olo.hindsight.client import HindsightError
+    report: dict[str, dict] = {}
+    for model in MENTAL_MODELS:
+        try:
+            reply = client.refresh_mental_model(model["id"], bank_id=bank_id) or {}
+            op = reply.get("operation_id")
+            report[model["id"]] = {"operation_id": str(op) if op else None, "error": None}
+        except HindsightError as exc:
+            report[model["id"]] = {"operation_id": None,
+                                   "error": f"HTTP {getattr(exc, 'status_code', None)}"}
+    return report
+
+
+def refreshed_since(client: Any, bank_id: str, since: str) -> dict[str, bool]:
+    """Per model, whether Hindsight reports generated content refreshed at or after *since*
+    (False when it cannot say: a missing model, an unreadable one, no content)."""
+    from datetime import UTC, datetime
+
+    from olo.hindsight.client import HindsightError
+
+    def instant(value: str) -> datetime:
+        dt = datetime.fromisoformat(str(value))
+        return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+
+    out: dict[str, bool] = {}
+    for model in MENTAL_MODELS:
+        try:
+            have = client.get_mental_model(model["id"], bank_id=bank_id)
+            at = have.get("last_refreshed_at")
+            out[model["id"]] = bool(have.get("content")) and bool(at) and (
+                instant(at) >= instant(since))
+        except (HindsightError, ValueError, TypeError):
+            out[model["id"]] = False
+    return out

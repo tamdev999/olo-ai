@@ -30,7 +30,7 @@ sys.path.insert(0, "/mnt/c/oloai")
 
 from olo.m3.synthetic.generator import generate_timeline
 from olo.m3.benchmark_v2 import build_benchmark_v2, _compute_v2_hash
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient, HindsightConfig, HindsightAPIError, HindsightUnavailable
 )
 

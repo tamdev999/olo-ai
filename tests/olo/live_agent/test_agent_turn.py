@@ -51,17 +51,17 @@ def _run(home: Path, script, **caps) -> tuple[dict, FakeLLMServer]:
         return evidence, srv
 
 
-def test_the_ledger_truth_has_every_kind_of_commitment(home) -> None:
+def test_the_ledger_truth_has_every_kind_of_provider_record(home) -> None:
     with turn.business(home):
         truth = turn.ledger_truth(home / "olo" / "olo.db")
     assert truth == {
-        "ORD-1": {"status": "scheduled", "confirmed_date": "2024-04-15", "pending_request": None,
+        "ord-1": {"status": "scheduled", "scheduled_date": "2024-04-15", "awaiting": None,
                   "superseded": ["2024-04-10"]},
-        "ORD-2": {"status": "scheduled", "confirmed_date": "2024-04-15", "pending_request": "2024-04-20",
+        "ord-2": {"status": "awaiting_response", "scheduled_date": None, "awaiting": "2024-04-20",
                   "superseded": []},
-        "ORD-3": {"status": "cancelled", "confirmed_date": None, "pending_request": None,
+        "ord-3": {"status": "cancelled", "scheduled_date": None, "awaiting": None,
                   "superseded": ["2024-04-18"]},
-        "ORD-4": {"status": "scheduled", "confirmed_date": "2024-04-25", "pending_request": None,
+        "ord-4": {"status": "scheduled", "scheduled_date": "2024-04-25", "awaiting": None,
                   "superseded": []}}
 
 

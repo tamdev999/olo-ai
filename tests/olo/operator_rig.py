@@ -228,15 +228,15 @@ def rig_fixture() -> Iterator[Rig]:
 
 
 def ledger_fixture(rig: Rig, monkeypatch) -> Iterator[Business]:
-    """A fresh ledger for the test (ORD-2 has a pending customer reschedule), its loopback
-    Hindsight serving the agent's recall until the end."""
+    """A fresh ledger for the test (ord-2's Calendar event awaits the business's response), its
+    loopback Hindsight serving the agent's recall until the end."""
     with rig.biz.fresh_ledger(monkeypatch):
         yield rig.biz
 
 
 def agent_proposes(rig: Rig, body: str = BODY) -> dict:
-    """A process of the business agent's user proposes the reply to ORD-2's pending request
-    over the business socket (the test-only ``fixture_propose``: the business socket proposes
+    """A process of the business agent's user proposes the reply to the customer's email about
+    ord-2 over the business socket (the test-only ``fixture_propose``: the business socket proposes
     nothing else in this phase)."""
     biz = rig.biz
     reply = biz.agent_call(

@@ -1,4 +1,4 @@
-"""Unit tests for olo.m3.hindsight.client retry and resilience behaviour."""
+"""Unit tests for olo.hindsight.client retry and resilience behaviour."""
 from __future__ import annotations
 import errno
 import json
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightAPIError,
     HindsightClient,
     HindsightConfig,
@@ -61,7 +61,7 @@ class TestJitteredDelay:
 class TestRetryOnEconnreset:
     def test_get_retries_and_succeeds(self):
         ok = _ok_response({"status": "healthy"})
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             result = _request(_cfg(), "GET", "/health")
@@ -72,7 +72,7 @@ class TestRetryOnEconnreset:
 
     def test_post_recall_retries(self):
         ok = _ok_response({"results": []})
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "POST", "/v1/default/banks/b/memories/recall",
@@ -82,14 +82,14 @@ class TestRetryOnEconnreset:
     def test_post_with_operation_id_retries(self):
         ok = _ok_response({"operation_id": "abc"})
         body = {"items": [{}], "operation_id": "abc-123", "async": True}
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "POST", "/v1/default/banks/b/memories", body=body)
         assert "operation_id" in result
 
     def test_post_without_operation_id_never_retries(self):
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset()]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -100,7 +100,7 @@ class TestRetryOnEconnreset:
         assert exc_info.value.retry_count == 0
 
     def test_delete_never_retries(self):
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset()]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable):
@@ -109,7 +109,7 @@ class TestRetryOnEconnreset:
         assert mock_sleep.call_count == 0
 
     def test_exhausted_retries_raises_with_count(self):
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset()] * _MAX_ATTEMPTS), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -120,7 +120,7 @@ class TestRetryOnEconnreset:
 
     def test_original_error_preserved(self):
         first = _conn_reset()
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[first, _conn_refused(), _conn_reset()]), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable) as exc_info:
@@ -134,7 +134,7 @@ class TestNoRetryOnAuthErrors:
 
     @pytest.mark.parametrize("code", [401, 403, 400, 422, 404, 409])
     def test_http_error_never_retried(self, code):
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[self._http_error(code)]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightAPIError) as exc_info:
@@ -147,7 +147,7 @@ class TestNoRetryOnAuthErrors:
 class TestConnRefused:
     def test_get_retries_conn_refused(self):
         ok = _ok_response()
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_refused(), ok]), \
              patch("time.sleep"):
             result = _request(_cfg(), "GET", "/health")
@@ -157,7 +157,7 @@ class TestConnRefused:
 class TestTimeoutRetry:
     def test_timeout_retried_for_get(self):
         ok = _ok_response()
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[TimeoutError("timed out"), ok]), \
              patch("time.sleep") as mock_sleep:
             result = _request(_cfg(), "GET", "/health")
@@ -166,7 +166,7 @@ class TestTimeoutRetry:
 
     def test_timeout_not_retried_for_non_idempotent_post(self):
         body = {"bank_id": "new"}
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[TimeoutError("timed out")]) as mock_open, \
              patch("time.sleep") as mock_sleep:
             with pytest.raises(HindsightUnavailable):
@@ -178,7 +178,7 @@ class TestTimeoutRetry:
 class TestBackoffBounded:
     def test_total_sleep_bounded(self):
         sleep_times = []
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=[_conn_reset()] * _MAX_ATTEMPTS), \
              patch("time.sleep", side_effect=lambda s: sleep_times.append(s)):
             with pytest.raises(HindsightUnavailable):
@@ -209,7 +209,7 @@ class TestDeadlinePreservation:
     def test_deadline_shortens_per_attempt(self) -> None:
         """Remaining time decreases on each attempt; never exceeds original budget."""
         import time
-        from olo.m3.hindsight.client import _request, _MAX_ATTEMPTS
+        from olo.hindsight.client import _request, _MAX_ATTEMPTS
         observed_timeouts: list[float] = []
         call_count = [0]
 
@@ -220,7 +220,7 @@ class TestDeadlinePreservation:
 
         cfg = _cfg()
         cfg = type(cfg)(host=cfg.host, port=cfg.port, timeout_s=10.0)
-        with patch("olo.m3.hindsight.client._exchange",
+        with patch("olo.hindsight.client._exchange",
                    side_effect=fake_open), \
              patch("time.sleep"):
             with pytest.raises(HindsightUnavailable):

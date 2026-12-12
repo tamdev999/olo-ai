@@ -1,7 +1,7 @@
 """The installed S5 pipeline end to end: `hermes olo setup` writes the shim,
 `hermes cron` runs it, and Gmail → SQLite → Rolodex → ledger → Hindsight
 projection happens with no test-only launcher.  An email records no
-commitment: the ledger is seeded where a test needs one.
+provider record: the ledger is seeded where a test needs one.
 
 Real Hermes CLI subprocesses against a temporary HERMES_HOME; Google and
 Hindsight are loopback fakes (tests/olo/fake_google.py,
@@ -97,17 +97,24 @@ def _health(home: Path) -> dict[str, str]:
     return {r[0]: r[1] for r in rows}
 
 
+#: The provider key of the Calendar event the business's sent message stands beside.
+EVENT_KEY = f"gcal:{OWNER}:ord-501"
+
+
 def _commit(home: Path, msg_id: str) -> None:
-    """The ORD-501 commitment the business's sent message *msg_id* stood for, recorded."""
-    from olo.ledger import LedgerEvent, apply_event
+    """The Calendar event the business's sent message *msg_id* announced, recorded as the
+    Calendar stage records a provider revision (``olo.ledger.record``)."""
+    from olo.ledger import OutcomeKind, ProviderRevision, record
     conn = _db(home)
     [(contact,)] = conn.execute("SELECT contact_id FROM signal_resolution WHERE signal_id=?",
                                 (f"c:{msg_id}",)).fetchall()
-    apply_event(conn, LedgerEvent(
-        event_type="delivery", contact_id=contact, business_key="ORD-501",
-        source_doc_id=f"gmail:{msg_id}", source_kind="email.content",
-        occurred_at="2026-06-01T09:00:00+00:00", actor_role="business", action="commit",
-        confirmed_date="2026-06-10", notes=f"sig:c:{msg_id}"))
+    at = "2026-06-01T09:00:00+00:00"
+    done = record(conn, ProviderRevision(
+        provider_key=EVENT_KEY, contact_id=contact, change="scheduled",
+        source_doc_id=f"{EVENT_KEY}@{at}", source_kind="calendar.event.changed",
+        occurred_at=at, slot_date="2026-06-10", organizer="business",
+        notes=f"sig:c:{msg_id}"))
+    assert done.outcome == OutcomeKind.CREATED, done.message
     conn.commit()
     conn.close()
 
@@ -138,12 +145,12 @@ def test_installed_scheduler_runs_the_whole_pipeline(home: Path, tmp_path: Path)
 
         conn = _db(home)
         [(cid, key_, contact)] = conn.execute(
-            "SELECT id, business_key, contact_id FROM commitments").fetchall()
+            "SELECT id, provider_key, contact_id FROM provider_records").fetchall()
         version = conn.execute(
-            "SELECT action, actor_role, confirmed_date, is_confirmed FROM commitment_versions"
-            " WHERE commitment_id=?", (cid,)).fetchone()
+            "SELECT change, organizer, slot_date, in_force FROM provider_record_versions"
+            " WHERE record_id=?", (cid,)).fetchone()
         conn.close()
-        assert key_ == "ORD-501" and tuple(version) == ("commit", "business", "2026-06-10", 1)
+        assert key_ == EVENT_KEY and tuple(version) == ("scheduled", "business", "2026-06-10", 1)
         assert {"sig:c:m1", f"ledger:{cid}:v1"} <= set(hindsight.docs)
         assert "ledger:current" in hindsight.docs[f"ledger:{cid}:v1"]["tags"]
         assert hindsight.docs["sig:c:m1"]["tags"].count(f"ent:{contact}") == 1

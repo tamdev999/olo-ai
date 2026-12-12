@@ -1,23 +1,23 @@
 """olo/series_state.py — a recurring agreement's occurrences, read from olo.db.
 
-The ledger holds one commitment per accepted series (olo.calendar_commitments)
-and one per occurrence Google materialised as its own event; it never holds
+The provider records hold one record per series (olo.calendar_commitments)
+and one per occurrence Google materialised as its own event; they never hold
 a version per ordinary occurrence.  This module computes, at read time and
 for a bounded window, which occurrences of one series are in force.  It
 writes nothing and is the only place series occurrences are expanded.
 
-Sources, all of them this customer's, in this order of authority:
+Sources, all of them this counterparty's, in this order of authority:
 
-  1. The occurrence's own ledger commitment (alias
-     ``series:<series key>@<original start>``): its ledger status decides —
-     scheduled at its slot (possibly moved), ``reschedule_pending`` /
-     ``reacceptance_pending`` (no slot in force; the original slot is history
-     and the calendar's new slot is the customer's request), or cancelled.
-  2. A Google revision of the occurrence the ledger has not applied: a
+  1. The occurrence's own provider record (alias
+     ``series:<series key>@<original start>``): its status decides —
+     scheduled at its slot (possibly moved), ``awaiting_response`` (no slot in
+     force; the original slot is history and the event's current slot awaits
+     the business's response), or cancelled.
+  2. A Google revision of the occurrence the ledger has not recorded: a
      cancelled occurrence is cancelled whatever its attendee response says
      (live probe: accepting the series flipped a cancelled occurrence's
      response to accepted); any other is ``unsettled`` — never in force.
-  3. The series rule: while the series commitment is scheduled, every slot
+  3. The series rule: while the series record is scheduled, every slot
      the rule of the version in force produces is in force.  A rule shortened
      later produces fewer slots, so a removed date never comes back.
 
@@ -41,32 +41,32 @@ __all__ = [
     "PENDING",
     "UNSETTLED",
     "occurrence_links",
-    "series_commitments",
+    "series_records",
     "series_view",
 ]
 
 DEFAULT_HORIZON_DAYS = 14
 MAX_HORIZON_DAYS = 90
 
-IN_FORCE = "in_force"        # the business's commitment at this slot
-PENDING = "pending"          # changed by the customer, not accepted: no slot in force
+IN_FORCE = "in_force"        # the business holds this slot
+PENDING = "pending"          # changed, the business's response awaited: no slot in force
 CANCELLED = "cancelled"      # cancelled, or declined by the business
-UNSETTLED = "unsettled"      # Google changed it and the ledger has not applied it
+UNSETTLED = "unsettled"      # Google changed it and the ledger has not recorded it
 
 
-def series_commitments(conn: sqlite3.Connection) -> set[str]:
-    """Commitments that are recurring series (alias basis recurring_series)."""
+def series_records(conn: sqlite3.Connection) -> set[str]:
+    """Records that are recurring series (alias basis recurring_series)."""
     from olo.calendar_commitments import SERIES_BASIS
     return {r[0] for r in conn.execute(
-        "SELECT commitment_id FROM commitment_aliases WHERE basis=?", (SERIES_BASIS,))}
+        "SELECT record_id FROM provider_record_aliases WHERE basis=?", (SERIES_BASIS,))}
 
 
 def occurrence_links(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
-    """Occurrence commitment -> (series key, original start as Google gave it)."""
+    """Occurrence record -> (series key, original start as Google gave it)."""
     from olo.calendar_commitments import OCCURRENCE_BASIS
     out: dict[str, tuple[str, str]] = {}
     for alias, cid in conn.execute(
-            "SELECT alias, commitment_id FROM commitment_aliases WHERE basis=?", (OCCURRENCE_BASIS,)):
+            "SELECT alias, record_id FROM provider_record_aliases WHERE basis=?", (OCCURRENCE_BASIS,)):
         key, _, original = alias[len("series:"):].rpartition("@")
         out[cid] = (key, original)
     return out
@@ -92,17 +92,17 @@ def _organiser(doc: dict) -> str:
     organizer = doc.get("organizer") if isinstance(doc.get("organizer"), dict) else {}
     if organizer.get("self"):
         return "business"
-    return "customer" if organizer.get("email") else "unknown"
+    return "counterparty" if organizer.get("email") else "unknown"
 
 
-def _own_commitments(conn: sqlite3.Connection, key: str, contact_id: str) -> dict[str, tuple[str, str]]:
-    """slot key -> (occurrence commitment, original start) for this customer."""
+def _own_records(conn: sqlite3.Connection, key: str, contact_id: str) -> dict[str, tuple[str, str]]:
+    """slot key -> (occurrence record, original start) for this counterparty."""
     from olo.calendar_commitments import OCCURRENCE_BASIS
     out: dict[str, tuple[str, str]] = {}
     prefix = f"series:{key}@"
     for alias, cid in conn.execute(
-            "SELECT a.alias, a.commitment_id FROM commitment_aliases a"
-            " JOIN commitments c ON c.id = a.commitment_id"
+            "SELECT a.alias, a.record_id FROM provider_record_aliases a"
+            " JOIN provider_records c ON c.id = a.record_id"
             " WHERE a.basis=? AND c.contact_id=? AND substr(a.alias, 1, ?)=?",
             (OCCURRENCE_BASIS, contact_id, len(prefix), prefix)):
         original = alias[len(prefix):]
@@ -137,22 +137,22 @@ def _revisions(conn: sqlite3.Connection, key: str, contact_id: str) -> dict[str,
     return latest
 
 
-def _from_commitment(conn: sqlite3.Connection, cid: str) -> dict:
-    from olo.ledger import STATUS_SCHEDULED, WITHDRAWN_STATUSES, get_current_state
-    st = get_current_state(conn, cid) or {}
-    entry = {"commitment_id": cid, "via": "occurrence"}
+def _from_record(conn: sqlite3.Connection, rid: str) -> dict:
+    from olo.ledger import STATUS_AWAITING_RESPONSE, STATUS_SCHEDULED, get_current_state
+    st = get_current_state(conn, rid) or {}
+    entry = {"record_id": rid, "via": "occurrence"}
     if st.get("status") == STATUS_SCHEDULED:
         return {**entry, "status": IN_FORCE, "date": st.get("scheduled_date"),
                 "start": st.get("scheduled_start"), "version": st.get("version")}
-    if st.get("status") in WITHDRAWN_STATUSES:
-        return {**entry, "status": PENDING, "ledger_status": st["status"], "date": None,
+    if st.get("status") == STATUS_AWAITING_RESPONSE:
+        return {**entry, "status": PENDING, "record_status": st["status"], "date": None,
                 "start": None, "version": st.get("version"),
-                "previous_slot": {"date": st.get("withdrawn_date"),
-                                  "start": st.get("withdrawn_start"), "in_force": False},
-                "request": {"date": st.get("revision_date"), "start": st.get("revision_start"),
-                            "by": "customer", "via": "calendar", "confirmed": False}}
+                "previous_slot": {"date": st.get("held_date"),
+                                  "start": st.get("held_start"), "in_force": False},
+                "awaiting": {"date": st.get("slot_date"), "start": st.get("slot_start"),
+                             "via": "calendar", "in_force": False}}
     return {**entry, "status": CANCELLED, "date": None, "start": None,
-            "by": st.get("actor_role"), "version": st.get("version")}
+            "change": st.get("change"), "version": st.get("version")}
 
 
 def _from_revision(p: dict) -> dict:
@@ -166,7 +166,7 @@ def _from_revision(p: dict) -> dict:
     return {"status": UNSETTLED, "date": None, "start": None, "via": "calendar",
             "calendar_slot": p.get("start") or None,
             "note": "Google holds a changed revision of this occurrence that the ledger has "
-                    "not applied; it is not in force until the ledger decides it"}
+                    "not recorded; it is not in force until the ledger decides it"}
 
 
 def _in_window(entry: dict, slot: str, lo: datetime, hi: datetime) -> bool:
@@ -179,9 +179,9 @@ def _in_window(entry: dict, slot: str, lo: datetime, hi: datetime) -> bool:
         if instant is not None:
             return lo <= instant < hi
         return lo.date().isoformat() <= raw[:10] < hi.date().isoformat()
-    request = (entry.get("request") or {})
+    awaiting = (entry.get("awaiting") or {})
     return inside(slot) or inside(entry.get("start") or entry.get("date")) or inside(
-        request.get("start") or request.get("date"))
+        awaiting.get("start") or awaiting.get("date"))
 
 
 def _coverage(state: dict, rule, truncated: bool) -> tuple[str, str]:
@@ -189,8 +189,8 @@ def _coverage(state: dict, rule, truncated: bool) -> tuple[str, str]:
     if state.get("status") == STATUS_CANCELLED:
         return "not_in_force", "the series is cancelled: none of its occurrences is in force"
     if state.get("status") != STATUS_SCHEDULED:
-        return "not_in_force", ("the customer changed the series and the business has not "
-                                "accepted the change: none of its occurrences is in force")
+        return "not_in_force", ("the series changed and the business's response is awaited: "
+                                "none of its occurrences is in force")
     if rule is None:
         return "unknown_rule", ("the accepted revision of the series cannot be read: its "
                                 "occurrences cannot be determined")
@@ -203,13 +203,13 @@ def _coverage(state: dict, rule, truncated: bool) -> tuple[str, str]:
 
 def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str,
                 now: datetime, days: int) -> dict:
-    """The series commitment *cid* (ledger *state*) and its occurrences in
+    """The series record *cid* (its provider *state*) and its occurrences in
     ``[now, now + days)`` (see the module docstring)."""
     from olo.calendar_commitments import acceptance_in_force, version_document
     from olo.ledger import STATUS_SCHEDULED, get_all_versions
     from olo.recurrence import read_series, window
     lo, hi = window(now, days)
-    key = state.get("business_key") or ""
+    key = state.get("provider_key") or ""
     doc = version_document(conn, state.get("notes") or "")
     rule = read_series(doc) if doc is not None else None
     usable = rule is not None and not rule.error
@@ -218,7 +218,7 @@ def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str
     coverage, note = _coverage(state, rule, truncated)
     accepted = acceptance_in_force(get_all_versions(conn, cid))
 
-    own = _own_commitments(conn, key, contact_id)
+    own = _own_records(conn, key, contact_id)
     revisions = _revisions(conn, key, contact_id) if in_force else {}
     by_rule = {_slot_key(o.start or o.date): o for o in expanded}
     entries = []
@@ -229,7 +229,7 @@ def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str
                     own[slot][1] if slot in own else revisions[slot].get("original_start"))
         in_rule = slot in by_rule or (usable and rule.includes(original))
         if slot in own:
-            entry = _from_commitment(conn, own[slot][0])
+            entry = _from_record(conn, own[slot][0])
             if usable and not in_rule:
                 entry["note"] = ("outside the series' current rule (the series was edited); "
                                  "this occurrence's own calendar record decides it")

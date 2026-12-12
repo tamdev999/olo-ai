@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/mnt/c/oloai")
 
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient, HindsightConfig, HindsightUnavailable, HindsightAPIError,
     _request,
 )

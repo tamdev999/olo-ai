@@ -8,7 +8,7 @@ Covers:
   - Conflicting identifiers produce 'ambiguous' status (not auto-merged)
   - Business isolation: Alice's signals don't create Bob's contacts
   - retry_identity_resolution: idempotent, recovers failed/unresolved
-  - Customer-cancel bug fix: customer + cancel → is_confirmed=0
+  - A counterparty-organised cancellation is the provider's state, under that counterparty
 
 All tests use in-memory SQLite — no network, no LLM, no Hindsight.
 """
@@ -18,8 +18,6 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-
-import pytest
 
 from olo.adapters.contacts import (
     extract_counterparty,
@@ -652,187 +650,40 @@ class TestRetryIdentityResolution:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Customer-cancel bug fix (S3)
+# Counterparty on a provider record (S3 customer-cancel fix, X1)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class TestCustomerCancelFix:
-    """customer + cancel produces is_confirmed=0 (a proposal), not is_confirmed=1."""
+class TestCounterpartyCancellation:
+    """A cancellation the counterparty organised is the provider's state, recorded under the
+    counterparty the provider names; no version carries an actor or a confirmation flag."""
 
-    @pytest.fixture
-    def db(self) -> sqlite3.Connection:
-        from olo.ledger import migrate as ledger_migrate
+    def test_counterparty_cancellation_is_recorded_as_provider_state(self) -> None:
+        from olo.ledger import (
+            STATUS_CANCELLED, OutcomeKind, ProviderRevision, get_all_versions,
+            get_current_state, migrate as ledger_migrate, record,
+        )
+
+        alice = "cid_64c1dd94041b33ab9245"
+        key = "gcal:owner@biz.example:ord-1"
         conn = sqlite3.connect(":memory:")
-        conn.row_factory = sqlite3.Row
         ledger_migrate(conn)
-        yield conn
+        created = record(conn, ProviderRevision(
+            key, alice, "scheduled", f"{key}@1", "calendar.event.changed",
+            "2026-04-02T00:00:00+00:00", slot_date="2026-04-04", organizer="counterparty"),
+            recorded_at="2026-01-01T00:00:00+00:00")
+        cancelled = record(conn, ProviderRevision(
+            key, alice, "cancelled", f"{key}@2", "calendar.event.cancelled",
+            "2026-04-05T00:00:00+00:00", slot_date="2026-04-04", organizer="counterparty"),
+            recorded_at="2026-01-01T00:00:00+00:00")
+        assert cancelled.outcome == OutcomeKind.UPDATED
+        assert cancelled.record_id == created.record_id
+
+        v2 = get_all_versions(conn, created.record_id)[1]
+        assert (v2["change"], v2["in_force"], v2["organizer"], v2["contact_id"]) == (
+            "cancelled", False, "counterparty", alice)
+        assert not {"actor_role", "action", "is_confirmed"} & set(v2)
+        state = get_current_state(conn, created.record_id)
+        assert state["status"] == STATUS_CANCELLED
+        assert state["scheduled_date"] is None and state["slot_date"] == "2026-04-04"
+        assert state["contact_id"] == alice
         conn.close()
-
-    def _commit(self, db: sqlite3.Connection) -> None:
-        db.execute("COMMIT")
-
-    def test_customer_cancel_is_not_confirmed(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """customer + cancel must set is_confirmed=0 (proposal)."""
-        from olo.ledger import LedgerEvent, apply_event, get_all_versions
-
-        ALICE = "cid_64c1dd94041b33ab9245"
-
-        # First create a confirmed commitment
-        r = apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:orig",
-                source_kind="email.sent",
-                occurred_at="2026-04-02T00:00:00+00:00",
-                actor_role="business",
-                action="commit",
-                confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        # Customer cancels — must be a proposal, NOT a confirmed cancellation
-        apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:cust_cancel",
-                source_kind="call.transcript",
-                occurred_at="2026-04-05T00:00:00+00:00",
-                actor_role="customer",
-                action="cancel",
-                confirmed_date=None,
-                # Hardening: an update needs matching evidence; the cancelled
-                # date is that evidence (cancellation contract).
-                prior_confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        versions = get_all_versions(db, r.commitment_id)
-        assert len(versions) == 2
-
-        # Version 2 is the customer cancel — must NOT be confirmed
-        v2 = versions[1]
-        assert v2["action"] == "cancel"
-        assert v2["actor_role"] == "customer"
-        assert v2["is_confirmed"] is False, (
-            "customer + cancel must produce is_confirmed=False (pending proposal), "
-            "not a confirmed cancellation"
-        )
-
-    def test_business_cancel_is_still_confirmed(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """business + cancel still produces is_confirmed=1."""
-        from olo.ledger import LedgerEvent, apply_event, get_all_versions
-
-        ALICE = "cid_64c1dd94041b33ab9245"
-
-        r = apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:orig",
-                source_kind="email.sent",
-                occurred_at="2026-04-02T00:00:00+00:00",
-                actor_role="business",
-                action="commit",
-                confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:biz_cancel",
-                source_kind="call.transcript",
-                occurred_at="2026-04-05T00:00:00+00:00",
-                actor_role="business",
-                action="cancel",
-                confirmed_date=None,
-                # Hardening: an update needs matching evidence; the cancelled
-                # date is that evidence (cancellation contract).
-                prior_confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        versions = get_all_versions(db, r.commitment_id)
-        v2 = versions[1]
-        assert v2["action"] == "cancel"
-        assert v2["actor_role"] == "business"
-        assert v2["is_confirmed"] is True
-
-    def test_customer_cancel_does_not_erase_confirmed_state(
-        self, db: sqlite3.Connection
-    ) -> None:
-        """After customer cancel, get_current_state still returns the last
-        confirmed state (the customer cancel is a pending proposal)."""
-        from olo.ledger import LedgerEvent, apply_event, get_current_state
-
-        ALICE = "cid_64c1dd94041b33ab9245"
-
-        r = apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:orig",
-                source_kind="email.sent",
-                occurred_at="2026-04-02T00:00:00+00:00",
-                actor_role="business",
-                action="commit",
-                confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        apply_event(
-            db,
-            LedgerEvent(
-                event_type="delivery",
-                contact_id=ALICE,
-                business_key="ORD-1",
-                source_doc_id="sig:cust_cancel",
-                source_kind="call.transcript",
-                occurred_at="2026-04-05T00:00:00+00:00",
-                actor_role="customer",
-                action="cancel",
-                confirmed_date=None,
-                # Hardening: an update needs matching evidence; the cancelled
-                # date is that evidence (cancellation contract).
-                prior_confirmed_date="2026-04-04",
-            ),
-            recorded_at="2026-01-01T00:00:00+00:00",
-        )
-        db.execute("COMMIT")
-
-        # D1: confirmed state is still the original (not overridden by customer cancel)
-        state = get_current_state(db, r.commitment_id)
-        assert state["confirmed_date"] == "2026-04-04"
-        assert state["is_confirmed"] is True
-        # Pending cancel is accessible via get_pending_proposal
-        from olo.ledger import get_pending_proposal
-        pending = get_pending_proposal(db, r.commitment_id)
-        assert pending is not None
-        assert pending["action"] == "cancel"
-        assert pending["is_confirmed"] is False

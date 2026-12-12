@@ -53,7 +53,7 @@ from olo.m3.synthetic.generator import (
     _sig_id,
     get_benchmark_hash,
 )
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightAPIError,
     HindsightClient,
     HindsightConfig,
@@ -745,7 +745,7 @@ class TestV9NoGenerativeCalls:
         counts; those inflate the call count while leaving input_tokens=0, causing
         this NC to fail even when DeepSeek tracing is fully functional.
         """
-        from olo.m3.hindsight.budget import parse_stats, StatsUnavailableError
+        from olo.hindsight.budget import parse_stats, StatsUnavailableError
         import re as _re
         cfg = HindsightConfig.from_env()
         client = HindsightClient(cfg)
@@ -819,7 +819,7 @@ class TestV9NoGenerativeCalls:
         Verifies UsageGuard is properly wired into batch_retain_to_hindsight()
         and halts processing before the budget is exhausted.
         """
-        from olo.m3.hindsight.budget import UsageGuard, BudgetExceededError
+        from olo.hindsight.budget import UsageGuard, BudgetExceededError
         from olo.m3.feeder import batch_retain_to_hindsight, FeedError
         import uuid as _uuid
 
@@ -1650,7 +1650,7 @@ class TestV3HistoryPreserved:
 
         # For a brand-new document, check history (may be 0 or ≥0)
         # The important thing: the endpoint responds without error
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         try:
             history_path = hs_client._bank_path(
                 f"/memories/{urllib.parse.quote(doc_id, safe='')}/history"
@@ -2264,7 +2264,7 @@ class TestV7IsolationIntegration:
         the olo_hs non-root user so initdb can run.  Removes the shared-
         PostgreSQL shortcut (HINDSIGHT_GATE_DB_URL) from previous version.
         """
-        setup_sh = Path(__file__).parent.parent.parent.parent / "olo/m3/hindsight/setup.sh"
+        setup_sh = Path(__file__).parent.parent.parent.parent / "olo/hindsight/setup.sh"
         if not setup_sh.exists():
             _strict_skip(f"setup.sh not found at {setup_sh}")
 
@@ -2884,7 +2884,7 @@ class TestP1TwoCheckpointDelivery:
     @staticmethod
     def _get_memory_history(client: HindsightClient, memory_id: str, bank_id: str) -> list:
         """GET /memories/{id}/history. Returns list of history entries."""
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         path = client._bank_path(
             f"/memories/{urllib.parse.quote(str(memory_id), safe='')}/history",
             bank_id,
@@ -3465,7 +3465,7 @@ class TestP4ContradictionHistory:
         observation must reflect D2; history must contain D1.
         """
         from datetime import datetime, timedelta, timezone
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         UTC = timezone.utc
         base = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -3656,7 +3656,7 @@ class TestP4ContradictionHistory:
 
             if obs_id:
                 try:
-                    from olo.m3.hindsight.client import _request
+                    from olo.hindsight.client import _request
                     h = _request(
                         hs_client._cfg, "GET",
                         hs_client._bank_path(f"/memories/{obs_id}/history"),

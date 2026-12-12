@@ -1,7 +1,7 @@
 """Check bank quality for V1 recall and P4 missing document."""
 import sys
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
 from olo.m3.synthetic.generator import generate_timeline, build_labelled_questions
 
 cfg = HindsightConfig.from_env()

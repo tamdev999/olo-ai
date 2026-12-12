@@ -3,9 +3,9 @@
 1. **Business.**  A disposable HERMES_HOME with the Olo plugin and one
    business built by the real worker (identity, extraction with a scripted
    extractor, ledger, projection to a loopback Hindsight).  The customer has
-   four orders: ORD-1 confirmed after a confirmed change (its first date is
-   superseded), ORD-2 confirmed with a pending customer request, ORD-3
-   cancelled, ORD-4 simply confirmed.  Hindsight also holds deliberately stale
+   four Calendar events: ord-1 rescheduled and accepted (its first slot is
+   superseded), ord-2 moved and awaiting the business's response, ord-3
+   cancelled, ord-4 simply scheduled (provider records, olo.ledger).  Hindsight also holds deliberately stale
    observations about ORD-1/2/3 and one about another customer's order.
 2. **Turn.**  The ordinary Hermes ``AIAgent`` with its default tool surface
    (the Olo tool is discovered through Hermes's plugin loading and tool-search
@@ -64,36 +64,41 @@ ORD2_SUBJECT = "Your delivery ORD-2"
 OTHER_SCOPE = "Order ORD-9 is scheduled for delivery on 2024-04-10."
 
 
-#: The ledger's facts per message (message id, thread, contact, action, key, dates): the
-#: commitment stage reads no prose since X0.0, so the test ledger records them directly.
-_FACTS = (
-    ("m1", "t1", ALICE, "business", "commit", "ORD-1", dict(confirmed_date="2024-04-10"), 1),
-    ("m2", "t1", ALICE, "customer", "request_change", "ORD-1",
-     dict(proposed_date="2024-04-15", prior_confirmed_date="2024-04-10"), 2),
-    ("m3", "t1", ALICE, "business", "confirm_change", "ORD-1",
-     dict(confirmed_date="2024-04-15", prior_confirmed_date="2024-04-10"), 3),
-    (ORD2_COMMIT_ID, ORD2_THREAD, ALICE, "business", "commit", "ORD-2",
-     dict(confirmed_date="2024-04-15"), 4),
-    (ORD2_REQUEST_ID, ORD2_THREAD, ALICE, "customer", "request_change", "ORD-2",
-     dict(proposed_date="2024-04-20", prior_confirmed_date="2024-04-15"), 5),
-    ("m6", "t3", ALICE, "business", "commit", "ORD-3", dict(confirmed_date="2024-04-18"), 6),
-    ("m7", "t3", ALICE, "business", "cancel", "ORD-3", dict(prior_confirmed_date="2024-04-18"), 7),
-    ("m8", "t4", ALICE, "business", "commit", "ORD-4", dict(confirmed_date="2024-04-25"), 8),
-    ("m9", "t9", BOB, "business", "commit", "ORD-9", dict(confirmed_date="2024-04-10"), 9),
+#: The business calendar the records' events are on.
+CALENDAR = "owner@biz.example"
+#: The provider records (X1: Calendar events, the provider state the executor's actions are
+#: checked against), per event: the counterparty and its revisions (change, slot, day).  The
+#: worker's Calendar stage writes these from ingested events; the rig records them directly.
+_RECORDS = (
+    ("ord-1", ALICE, (("scheduled", "2024-04-10", 1), ("response_awaited", "2024-04-15", 2),
+                      ("rescheduled", "2024-04-15", 3))),
+    ("ord-2", ALICE, (("scheduled", "2024-04-15", 4), ("response_awaited", "2024-04-20", 5))),
+    ("ord-3", ALICE, (("scheduled", "2024-04-18", 6), ("cancelled", "2024-04-18", 7))),
+    ("ord-4", ALICE, (("scheduled", "2024-04-25", 8),)),
+    ("ord-9", BOB, (("scheduled", "2024-04-10", 9),)),
 )
 
 
-def _record_facts(conn) -> None:
-    from olo.ledger import LedgerEvent, OutcomeKind, apply_event
+def record_key(event: str) -> str:
+    """The provider key of one of the rig's Calendar events."""
+    return f"gcal:{CALENDAR}:{event}"
 
-    for msg, thread, email, actor, action, key, dates, day in _FACTS:
-        at = f"2024-03-{day:02d}T09:00:00+00:00"
-        r = apply_event(conn, LedgerEvent(
-            event_type="delivery", contact_id=_contact(conn, email), business_key=key,
-            source_doc_id=f"gmail:{msg}", source_kind="email.content", occurred_at=at,
-            actor_role=actor, action=action, thread_id=thread, **dates), recorded_at=at)
-        if r.outcome not in (OutcomeKind.CREATED, OutcomeKind.UPDATED):
-            raise RuntimeError(f"building the business failed: {msg}: {r.message}")
+
+ORD2_KEY = record_key("ord-2")
+
+
+def _record_facts(conn) -> None:
+    from olo.ledger import OutcomeKind, ProviderRevision, record
+
+    for event, email, revisions in _RECORDS:
+        for change, slot, day in revisions:
+            at = f"2024-03-{day:02d}T09:00:00+00:00"
+            r = record(conn, ProviderRevision(
+                provider_key=record_key(event), contact_id=_contact(conn, email), change=change,
+                source_doc_id=f"{record_key(event)}@{at}", source_kind="calendar.event.changed",
+                occurred_at=at, slot_date=slot, organizer="business"), recorded_at=at)
+            if r.outcome not in (OutcomeKind.CREATED, OutcomeKind.UPDATED):
+                raise RuntimeError(f"building the business failed: {event}: {r.message}")
 
 
 # ── 1. The business ───────────────────────────────────────────────────────────
@@ -105,7 +110,7 @@ def business(home: Path) -> Iterator[Any]:
     import hermes_yaml as yaml
     from olo.activation import bind_business
     from olo.commitments import CommitmentStageConfig
-    from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+    from olo.hindsight.client import HindsightClient, HindsightConfig
     from olo.projection import ProjectionConfig, ProjectionLimits
     from olo.runner import run_source
     from olo.store import connect
@@ -163,22 +168,23 @@ def _contact(conn, email: str) -> str:
 
 
 def ledger_truth(db: Path, email: str = ALICE) -> dict[str, dict]:
-    """Per order, from SQLite: status, confirmed date, pending request, superseded dates."""
+    """Per record (by its Calendar event), from SQLite: status, the slot in force, the slot
+    awaiting the business's response, and the slots it held before."""
     from olo.ledger import get_all_versions, get_current_state
     from olo.store import connect
     conn = connect(db)
     try:
         contact = _contact(conn, email)
         out = {}
-        for cid, key in conn.execute("SELECT id, business_key FROM commitments WHERE contact_id=?",
-                                     (contact,)):
-            st = get_current_state(conn, cid) or {}
-            confirmed = [v["confirmed_date"] for v in get_all_versions(conn, cid)
-                         if v["is_confirmed"] and v["confirmed_date"]]
+        for rid, key in conn.execute("SELECT id, provider_key FROM provider_records"
+                                     " WHERE contact_id=?", (contact,)):
+            st = get_current_state(conn, rid) or {}
+            held = [v["slot_date"] for v in get_all_versions(conn, rid) if v["in_force"]]
             current = st.get("scheduled_date")
-            out[key] = {"status": st.get("status"), "confirmed_date": current,
-                        "pending_request": st.get("pending_proposed_date"),
-                        "superseded": sorted({d for d in confirmed if d != current})}
+            awaiting = st.get("slot_date") if st.get("status") == "awaiting_response" else None
+            out[key.rpartition(":")[2]] = {
+                "status": st.get("status"), "scheduled_date": current, "awaiting": awaiting,
+                "superseded": sorted({d for d in held if d != (current or st.get("held_date"))})}
         return out
     finally:
         conn.close()
@@ -242,7 +248,7 @@ def tool_invocations(requests: list[dict]) -> list[dict]:
 def run_turn(home: Path, upstream: str, api_key: str, *, max_calls: int = MAX_CALLS,
              max_usd: float = MAX_USD, max_output_tokens: int = MAX_OUTPUT_TOKENS) -> dict:
     """Build and run; the evidence document (no key, no message bodies)."""
-    from olo.m3.hindsight.budget import COST_INPUT_PER_M, COST_OUTPUT_PER_M
+    from olo.hindsight.budget import COST_INPUT_PER_M, COST_OUTPUT_PER_M
     from tests.olo.live_agent.metered import MeteredUpstream
     if not (1 <= max_calls <= MAX_CALLS and 0 < max_usd <= MAX_USD and max_output_tokens <= MAX_OUTPUT_TOKENS):
         raise SystemExit(f"caps may only be lowered: calls<={MAX_CALLS}, usd<={MAX_USD},"

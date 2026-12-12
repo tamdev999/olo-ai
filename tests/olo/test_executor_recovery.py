@@ -36,12 +36,20 @@ ROOT = Path(__file__).resolve().parents[2]
 AGENT, OPERATOR = 1000, 2000
 PASS = "correct-horse-battery"
 BIZ = "acme"
+#: The business calendar the world's events are on.
+CALENDAR = "owner@biz.example"
+
+
+def provider_key(event: str) -> str:
+    """The provider key of the business's Calendar event *event*."""
+    return f"gcal:{CALENDAR}:{event}"
 
 
 class World:
-    """One business: its ledger, and its executor's store and outbox."""
+    """One business: its ledger (one provider record per Calendar event in *keys*), and its
+    executor's store and outbox."""
 
-    def __init__(self, tmp: Path, keys: tuple[str, ...] = ("ORD-1",)) -> None:
+    def __init__(self, tmp: Path, keys: tuple[str, ...] = ("ord-1",)) -> None:
         from olo.adapters.contacts import create_verified_contact, migrate_contacts
         from olo.ledger import migrate as migrate_ledger
         from olo.store import migrate as migrate_store
@@ -88,52 +96,47 @@ class World:
             self.ex.db, BIZ, "ops", PASS, uid=OPERATOR, reach=frozenset({"gmail.draft"})
         )
 
-    def _event(
-        self, key: str, doc: str, hour: int, actor: str, action: str, **dates: str
+    def _revision(
+        self, event: str, change: str, slot_date: str, hour: int, doc: str = ""
     ):
-        from olo.ledger import LedgerEvent, apply_event
+        """One provider revision of the business's Calendar event *event*, recorded as the
+        worker's Calendar stage records it (``olo.ledger.record``)."""
+        from olo.ledger import OutcomeKind, ProviderRevision, record
 
         conn = sqlite3.connect(self.ledger, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        kind = "email.sent" if actor == "business" else "email.received"
+        at = f"2026-12-01T{hour:02d}:00:00+00:00"
+        key = provider_key(event)
         try:
-            at = f"2026-12-01T{hour:02d}:00:00+00:00"
-            return apply_event(
+            done = record(
                 conn,
-                LedgerEvent(
-                    "delivery", self.contact, key, doc, kind, at, actor, action, **dates
+                ProviderRevision(
+                    provider_key=key,
+                    contact_id=self.contact,
+                    change=change,
+                    source_doc_id=doc or f"{key}@{at}",
+                    source_kind="calendar.event.changed",
+                    occurred_at=at,
+                    slot_date=slot_date,
+                    organizer="counterparty",
                 ),
                 recorded_at=at,
             )
         finally:
             conn.close()
+        assert done.outcome in (OutcomeKind.CREATED, OutcomeKind.UPDATED), done.message
+        return done
 
-    def _commitment(self, key: str) -> str:
-        done = self._event(
-            key, f"{key}-1", 10, "business", "commit", confirmed_date="2026-12-10"
-        )
-        self._event(
-            key,
-            f"{key}-2",
-            11,
-            "customer",
-            "request_change",
-            proposed_date="2026-12-12",
-            prior_confirmed_date="2026-12-10",
-        )
-        return done.commitment_id
+    def _commitment(self, event: str) -> str:
+        """The event held on the 10th, then moved by the customer to the 12th: it awaits the
+        business's response."""
+        done = self._revision(event, "scheduled", "2026-12-10", 10)
+        self._revision(event, "response_awaited", "2026-12-12", 11)
+        return done.record_id
 
-    def revise_ledger(self, key: str = "ORD-1") -> None:
-        """A legitimate update: the customer asks for another date."""
-        self._event(
-            key,
-            f"{key}-3",
-            12,
-            "customer",
-            "request_change",
-            proposed_date="2026-12-14",
-            prior_confirmed_date="2026-12-10",
-        )
+    def revise_ledger(self, event: str = "ord-1") -> None:
+        """A legitimate update: the customer moves the event again."""
+        self._revision(event, "response_awaited", "2026-12-14", 12)
 
     # ── requests over handle(), as the sockets deliver them ─────────────────
     def call(self, payload: dict, uid: int = OPERATOR) -> dict:
@@ -551,7 +554,7 @@ def test_an_old_store_gains_the_reconciliation_state(tmp_path) -> None:
 
 
 def test_open_proposals_are_capped(tmp_path, monkeypatch) -> None:
-    world = World(tmp_path, keys=("ORD-1", "ORD-2", "ORD-3"))
+    world = World(tmp_path, keys=("ord-1", "ord-2", "ord-3"))
     monkeypatch.setattr(store, "MAX_OPEN_PROPOSALS", 2)
     assert world.propose(0)["ok"] and world.propose(1)["ok"]
     assert world.propose(2)["code"] == "too_many_proposals"

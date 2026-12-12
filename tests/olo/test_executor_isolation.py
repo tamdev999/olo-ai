@@ -29,6 +29,7 @@ import pytest
 
 from tests.olo import executor_fixture
 from tests.olo.identities import (
+    CLIENT,
     LEDGER,
     PLACEHOLDER,
     PROBE,
@@ -120,7 +121,7 @@ def world() -> Iterator[World]:
 
 @pytest.fixture()
 def a(world: World, monkeypatch) -> Iterator[Business]:
-    """Business A with a fresh ledger: ORD-2 has a pending customer reschedule."""
+    """Business A with a fresh ledger: ord-2's Calendar event awaits the business's response."""
     with world.a.fresh_ledger(monkeypatch):
         yield world.a
 
@@ -175,10 +176,14 @@ def test_the_business_agent_can_neither_decide_nor_reach_secrets_nor_write_the_l
         root / "bin" / "olo-operator",
     ]
     targets = [*secrets_, *trusted_code]
-    for who, home in ((a.agent, a.agent_home), (a.owner, a.owner_home)):
-        assert py(who, PROBE, home, *map(str, targets)) == {
-            str(t): "PermissionError" for t in targets
-        }, who.pw_name
+    assert py(a.agent, PROBE, a.agent_home, *map(str, targets)) == {
+        str(t): "PermissionError" for t in targets
+    }
+    # X1 remediation B4: the ledger owner (the worker) reads the executor's non-secret
+    # configuration in place, and nothing else here (test_the_worker_reads_the_executors_...).
+    assert py(a.owner, PROBE, a.owner_home, *map(str, targets)) == {
+        str(t): ("ok" if t == root / "executor.json" else "PermissionError") for t in targets
+    }
 
     # The ledger: readable through the ledger group, writable in no way.
     assert py(a.agent, TAMPER, a.agent_home, str(a.ledger)) == {
@@ -237,6 +242,69 @@ def test_the_business_agent_can_neither_decide_nor_reach_secrets_nor_write_the_l
         assert [r["actor"] for r in db.execute("SELECT actor FROM operators")] == [
             "opa"
         ]
+
+
+#: The worker's view of the executor's files (argv: config, credentials, state, outbox, the two
+#: socket directories): what it may read, and every write and listing it attempts.
+WORKER_VIEW = """
+import json, os, sys
+cfg, cred, state, outbox, run_dir, op_dir = sys.argv[1:7]
+out = {}
+def attempt(name, fn):
+    try:
+        fn()
+        out[name] = "ok"
+    except OSError as exc:
+        out[name] = type(exc).__name__
+attempt("read_config", lambda: open(cfg).read())
+attempt("append_config", lambda: open(cfg, "a").close())
+attempt("replace_config", lambda: os.replace(cfg, cfg + ".x"))
+attempt("chmod_config", lambda: os.chmod(cfg, 0o666))
+attempt("list_credentials", lambda: os.listdir(cred))
+attempt("list_state", lambda: os.listdir(state))
+attempt("list_outbox", lambda: os.listdir(outbox))
+attempt("list_business_socket_dir", lambda: os.listdir(run_dir))
+attempt("list_operator_socket_dir", lambda: os.listdir(op_dir))
+from olo.memory.vault import enforced_configuration
+c = enforced_configuration(__import__("pathlib").Path(cfg))
+out["parsed_business"] = c.business_id
+out["groups"] = sorted(os.getgroups())
+print(json.dumps(out))
+"""
+
+
+def test_the_worker_reads_the_executors_configuration_and_nothing_else(
+    world: World, a: Business
+) -> None:
+    """X1 remediation B4, under the kernel: the ledger owner reads executor.json through its
+    one ACL entry and parses it with the executor's own parser; it cannot modify it, cannot
+    list the executor's credentials, state or outbox, cannot reach either socket directory,
+    and gained no group (its only group is still its own)."""
+    from olo.executor import install
+
+    root = a.root
+    st = os.stat(a.cfg)
+    assert (st.st_uid, oct(st.st_mode & 0o777)) == (0, "0o640")
+    assert install.config_acl(a.cfg) == {
+        "users": {a.owner.pw_uid: "r"}, "groups": {}, "mask": "r", "other": ""}
+    got = py(a.owner, WORKER_VIEW, a.owner_home, str(a.cfg), str(root / "credentials"),
+             str(root / "state"), str(root / "state" / "outbox"), str(root / "run"),
+             str(root / "op"))
+    assert got == {
+        "read_config": "ok", "append_config": "PermissionError",
+        "replace_config": "PermissionError", "chmod_config": "PermissionError",
+        "list_credentials": "PermissionError", "list_state": "PermissionError",
+        "list_outbox": "PermissionError", "list_business_socket_dir": "PermissionError",
+        "list_operator_socket_dir": "PermissionError", "parsed_business": a.business_id,
+        "groups": [a.owner.pw_gid],
+    }
+    # Its socket requests are refused as before: it is neither the agent nor an operator.
+    for sock in (a.sock, a.op_sock):
+        reply = py(a.owner, CLIENT, a.owner_home, str(sock),
+                   json.dumps({"business_id": a.business_id, "op": "pending"}))
+        assert "Permission denied" in reply["unavailable"], sock
+    # The business agent still cannot read the configuration.
+    assert py(a.agent, PROBE, a.agent_home, str(a.cfg)) == {str(a.cfg): "PermissionError"}
 
 
 def test_the_executor_refuses_to_run_as_root_a_client_or_on_a_ledger_a_client_owns(

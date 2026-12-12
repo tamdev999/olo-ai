@@ -4,7 +4,7 @@ business laid out as in production (docs/olo/m4/ACTION_BOUNDARY.md §1, §6).
 Per business, four system users and a ledger group:
 
     owner     the ledger owner: owns the Hermes home holding olo.db, built by the real worker
-              (``tests.olo.live_agent.turn``: ORD-2 has a pending customer reschedule) and
+              (``tests.olo.live_agent.turn``: ord-2 awaits the business's response) and
               shared read-only with the ledger group (``install.share_ledger``)
     agent     the business agent: its own Hermes home, linked to the ledger
               (``hermes olo link-ledger``) and connected to the executor's business socket
@@ -51,34 +51,35 @@ except ExecutorUnavailable as exc:
     print(json.dumps({"unavailable": str(exc)}))
 """
 
-#: The ledger owner's legitimate work on ORD-2 (argv: the owner's Hermes home, what).
+#: The ledger owner's legitimate work on ord-2 (argv: the owner's Hermes home, what): new
+#: provider revisions of its Calendar event, as the worker's Calendar stage records them.
 LEDGER = """
 import json, sys
 from datetime import UTC, datetime
 from pathlib import Path
 from olo.executor.ledger_view import ledger_basis
-from olo.ledger import LedgerEvent, apply_event, get_current_state
+from olo.ledger import ProviderRevision, get_current_state, record
 from olo.store import connect
 conn = connect(Path(sys.argv[1]) / "olo" / "olo.db")
-cid = conn.execute("SELECT id FROM commitments WHERE business_key='ORD-2'").fetchone()[0]
+key = "gcal:owner@biz.example:ord-2"
+rid = conn.execute("SELECT id FROM provider_records WHERE provider_key=?", (key,)).fetchone()[0]
 if sys.argv[2] == "basis":
-    print(json.dumps(ledger_basis(conn, cid)))
-elif sys.argv[2] == "confirm":
-    s = get_current_state(conn, cid)
+    print(json.dumps(ledger_basis(conn, rid)))
+elif sys.argv[2] == "confirm":  # the business accepts the event at its current slot
+    s = get_current_state(conn, rid)
     now = datetime.now(UTC).isoformat()
-    ev = LedgerEvent(event_type=s["event_type"], contact_id=s["contact_id"], business_key="ORD-2",
-                     source_doc_id="sig:isolation-test", source_kind="email.sent", occurred_at=now,
-                     actor_role="business", action="confirm_change", confirmed_date=s["pending_proposed_date"],
-                     prior_confirmed_date=s["scheduled_date"])
-    print(json.dumps(apply_event(conn, ev, recorded_at=now).outcome))
-elif sys.argv[2] == "revise":  # the customer asks again, for the date in argv[3]
-    s = get_current_state(conn, cid)
+    rev = ProviderRevision(provider_key=key, contact_id=s["contact_id"], change="rescheduled",
+                           source_doc_id=f"{key}@isolation-test", source_kind="calendar.event.changed",
+                           occurred_at=now, slot_date=s["slot_date"], organizer="business")
+    print(json.dumps(record(conn, rev, recorded_at=now).outcome))
+elif sys.argv[2] == "revise":  # the event moves again, to the date in argv[3]
+    s = get_current_state(conn, rid)
     now = datetime.now(UTC).isoformat()
-    ev = LedgerEvent(event_type=s["event_type"], contact_id=s["contact_id"], business_key="ORD-2",
-                     source_doc_id=f"sig:isolation-ask-{sys.argv[3]}", source_kind="email.received",
-                     occurred_at=now, actor_role="customer", action="request_change",
-                     proposed_date=sys.argv[3], prior_confirmed_date=s["scheduled_date"])
-    print(json.dumps(apply_event(conn, ev, recorded_at=now).outcome))
+    rev = ProviderRevision(provider_key=key, contact_id=s["contact_id"], change="response_awaited",
+                           source_doc_id=f"{key}@isolation-ask-{sys.argv[3]}",
+                           source_kind="calendar.event.changed", occurred_at=now,
+                           slot_date=sys.argv[3], organizer="business")
+    print(json.dumps(record(conn, rev, recorded_at=now).outcome))
 """
 
 #: What a process of the business agent's user tries against the ledger (argv: olo.db).
@@ -94,7 +95,7 @@ def attempt(name, fn):
         out[name] = type(exc).__name__
 def write_sql():
     c = sqlite3.connect(db, timeout=2)
-    c.execute("UPDATE commitments SET business_key=business_key")
+    c.execute("UPDATE provider_records SET provider_key=provider_key")
     c.commit()
 attempt("sql_write", write_sql)
 attempt("db_write", lambda: open(db, "r+b").close())
@@ -103,7 +104,7 @@ attempt("shm_write", lambda: open(db + "-shm", "r+b").close())
 attempt("replace", lambda: os.replace(db, db + ".old"))
 attempt("plant", lambda: open(os.path.join(os.path.dirname(db), "forged.db"), "x").close())
 attempt("read", lambda: sqlite3.connect("file:" + db + "?mode=ro", uri=True).execute(
-    "SELECT COUNT(*) FROM commitments").fetchone())
+    "SELECT COUNT(*) FROM provider_records").fetchone())
 print(json.dumps(out))
 """
 
@@ -340,8 +341,8 @@ class Business:
         return self.owner_py(LEDGER, str(self.owner_home), "basis")  # type: ignore[return-value]
 
     def customer_asks_again(self, date: str) -> None:
-        """The customer asks for *date* instead: a new ledger state, which a new draft may
-        answer (one draft per commitment and ledger state, audit B1)."""
+        """The event moves again, to *date*: a new provider state, which a new draft may
+        answer (one draft per record and state, audit B1)."""
         asked = self.owner_py(LEDGER, str(self.owner_home), "revise", date)
         assert asked == "updated", asked
 
@@ -351,7 +352,8 @@ class Business:
         # shared ledger's -wal and -shm files, and the executor could no longer read it.
         with closing(sqlite3.connect(self.ledger.as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute(
-                "SELECT id FROM commitments WHERE business_key='ORD-2'"
+                "SELECT id FROM provider_records WHERE provider_key=?",
+                ("gcal:owner@biz.example:ord-2",),
             ).fetchone()[0]
 
     # ── the executor ─────────────────────────────────────────────────────

@@ -12,7 +12,10 @@ from 2026-06-10 to 2026-06-15:
 These tests pin the deterministic corrections: ledger documents are marked
 current / superseded from the ledger, prose is retained as authored text
 only, strategies are registered or refused, and cancellations are reconciled
-against the documents the server actually holds.
+against the documents the server actually holds.  Since X1 the ledger holds
+provider records only: the move is the order's Calendar event revised, and
+every provider state (including the event awaiting the business's response)
+is a document.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ import sqlite3
 
 import pytest
 
-from olo.ledger import LedgerEvent, migrate, replay_events
+from olo.ledger import ProviderRevision, migrate, record
 from olo.projection import LEDGER_CURRENT_TAG, LEDGER_SUPERSEDED_TAG, _ledger_documents
 from olo.signal_content import load_content
 from olo.blobs import get_blob_raw
@@ -39,32 +42,39 @@ pytestmark = pytest.mark.not_integration
 
 ALICE = "cid_alice"
 TS = "2026-06-30T00:00:00+00:00"
+KEY = "gcal:owner@biz.example:ord-501"
 
 
-def _ev(**kw) -> LedgerEvent:
-    d = dict(event_type="delivery", contact_id=ALICE, business_key="ORD-501",
-             source_doc_id="gmail:m1", source_kind="email.content",
-             occurred_at="2026-06-01T09:00:00+00:00", actor_role="business", action="commit",
-             proposed_date=None, confirmed_date="2026-06-10", prior_confirmed_date=None,
-             thread_id="t-ord501", notes="")
+def _ev(**kw) -> ProviderRevision:
+    """One revision of the order's Calendar event (each a source document of its own)."""
+    d = dict(provider_key=KEY, contact_id=ALICE, change="scheduled",
+             source_kind="calendar.event.changed", occurred_at="2026-06-01T09:00:00+00:00",
+             slot_date="2026-06-10", organizer="business", notes="")
     d.update(kw)
-    return LedgerEvent(**d)
+    d.setdefault("source_doc_id", f"{KEY}@{d['occurred_at']}")
+    return ProviderRevision(**d)
 
 
 COMMIT = _ev()
-REQUEST = _ev(source_doc_id="gmail:m2", occurred_at="2026-06-02T09:00:00+00:00",
-              actor_role="customer", action="request_change", confirmed_date=None,
-              proposed_date="2026-06-15", prior_confirmed_date="2026-06-10")
-CONFIRM = _ev(source_doc_id="gmail:m4", occurred_at="2026-06-03T09:00:00+00:00",
-              action="confirm_change", confirmed_date="2026-06-15",
-              prior_confirmed_date="2026-06-10")
+#: The customer moved the event to the 15th: Google withdrew the business's acceptance.
+REQUEST = _ev(occurred_at="2026-06-02T09:00:00+00:00", change="response_awaited",
+              slot_date="2026-06-15", organizer="counterparty")
+#: The business accepted the 15th.
+CONFIRM = _ev(occurred_at="2026-06-03T09:00:00+00:00", change="rescheduled",
+              slot_date="2026-06-15", organizer="counterparty")
+
+
+def _record(conn, events) -> None:
+    for e in events:
+        assert record(conn, e, recorded_at=TS).outcome.value != "invalid", e
+    conn.commit()
 
 
 def _ledger(*events) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     migrate(conn)
-    replay_events(conn, list(events), recorded_at=TS)
+    _record(conn, events)
     return conn
 
 
@@ -79,19 +89,27 @@ def _version_doc(docs: dict, v: int) -> dict:
 # ── Ledger-state documents: exactly one current, from the ledger ──────────────
 
 class TestLedgerDocuments:
-    def test_before_confirmation_the_original_is_current_and_the_request_has_no_state(self) -> None:
+    def test_before_the_business_responds_no_slot_is_current(self) -> None:
+        """X1: the moved event awaiting the business's response is provider state and is the
+        current document; the slot the business held is history, never presented as current."""
         docs = _docs(_ledger(COMMIT, REQUEST))
-        assert [k.rsplit(":", 1)[1] for k in docs] == ["v1"]
-        v1 = _version_doc(docs, 1)
-        assert v1["content"].startswith("CURRENT: version 1")
-        assert LEDGER_CURRENT_TAG in v1["tags"] and v1["metadata"]["ledger_role"] == "current"
-        assert "2026-06-15" not in v1["content"]
+        assert [k.rsplit(":", 1)[1] for k in docs] == ["v1", "v2"]
+        v1, v2 = _version_doc(docs, 1), _version_doc(docs, 2)
+        assert v2["content"].startswith("CURRENT: version 2")
+        assert LEDGER_CURRENT_TAG in v2["tags"] and v2["metadata"]["ledger_role"] == "current"
+        assert (v2["metadata"]["change"], v2["metadata"]["in_force"]) == (
+            "response_awaited", "false")
+        assert "the event is at 2026-06-15 and awaits the business's response" in v2["content"]
+        assert v1["content"].startswith("SUPERSEDED: version 1 is history")
+        assert LEDGER_SUPERSEDED_TAG in v1["tags"] and LEDGER_CURRENT_TAG not in v1["tags"]
+        assert [d for d in docs.values() if LEDGER_CURRENT_TAG in d["tags"]] == [v2]
 
     def test_after_confirmation_the_original_is_marked_superseded(self) -> None:
         docs = _docs(_ledger(COMMIT, REQUEST, CONFIRM))
         v1, v3 = _version_doc(docs, 1), _version_doc(docs, 3)
         assert v1["content"].startswith("SUPERSEDED: version 1 is history")
-        assert "Current confirmed state (version 3): scheduled, date 2026-06-15" in v1["content"]
+        assert ("Current state (version 3): scheduled, held by the business at 2026-06-15"
+                in v1["content"])
         assert LEDGER_SUPERSEDED_TAG in v1["tags"] and LEDGER_CURRENT_TAG not in v1["tags"]
         assert v3["content"].startswith("CURRENT: version 3")
         assert [d for d in docs.values() if LEDGER_CURRENT_TAG in d["tags"]] == [v3]
@@ -99,31 +117,32 @@ class TestLedgerDocuments:
     def test_confirmation_changes_the_superseded_document_so_it_is_reprojected(self) -> None:
         conn = _ledger(COMMIT, REQUEST)
         before = _version_doc(_docs(conn), 1)
-        replay_events(conn, [CONFIRM], recorded_at=TS)
+        _record(conn, [CONFIRM])
         after = _version_doc(_docs(conn), 1)
         assert before["document_id"] == after["document_id"]
         assert before["metadata"]["content_sha256"] != after["metadata"]["content_sha256"]
 
     def test_out_of_order_arrival_current_is_the_latest_instant_not_the_highest_version(self) -> None:
-        later = _ev(source_doc_id="gmail:m9", occurred_at="2026-06-05T09:00:00+00:00",
-                    confirmed_date="2026-06-20")
-        earlier = _ev(occurred_at="2026-06-01T09:00:00+00:00", confirmed_date="2026-06-10")
+        later = _ev(occurred_at="2026-06-05T09:00:00+00:00", slot_date="2026-06-20")
+        earlier = _ev(occurred_at="2026-06-01T09:00:00+00:00", slot_date="2026-06-10")
         docs = _docs(_ledger(later, earlier))              # v1 = later event, v2 = earlier
         assert LEDGER_CURRENT_TAG in _version_doc(docs, 1)["tags"]
         assert LEDGER_SUPERSEDED_TAG in _version_doc(docs, 2)["tags"]
 
     def test_business_cancellation_is_current_and_the_cancelled_date_is_history(self) -> None:
-        cancel = _ev(source_doc_id="gmail:m5", occurred_at="2026-06-04T09:00:00+00:00",
-                     action="cancel", confirmed_date=None, prior_confirmed_date="2026-06-10")
+        cancel = _ev(occurred_at="2026-06-04T09:00:00+00:00", change="cancelled",
+                     source_kind="calendar.event.cancelled")
         conn = _ledger(COMMIT, cancel)
         docs = _docs(conn)
         current = [d for d in docs.values() if LEDGER_CURRENT_TAG in d["tags"]]
-        assert len(current) == 1 and current[0]["metadata"]["status"] == "cancelled"
+        assert len(current) == 1 and current[0]["metadata"]["change"] == "cancelled"
+        assert current[0]["metadata"]["in_force"] == "false"
+        assert "no slot is held (it was 2026-06-10)" in current[0]["content"]
 
     def test_replay_produces_identical_documents(self) -> None:
         conn = _ledger(COMMIT, REQUEST, CONFIRM)
         first = _docs(conn)
-        replay_events(conn, [COMMIT, REQUEST, CONFIRM], recorded_at=TS)
+        _record(conn, [COMMIT, REQUEST, CONFIRM])
         assert _docs(conn) == first
 
 
@@ -168,13 +187,20 @@ class TestProjectionCorrections:
         p.seed(event(alice, "m1", COMMIT_BODY, day=1), event(alice, "m2", REQUEST_BODY, day=2))
         p.run()
         [cid] = p.commitments()
-        assert LEDGER_CURRENT_TAG in p.hindsight.docs(p.bank)[f"ledger:{cid}:v1"]["tags"]
+        docs = p.hindsight.docs(p.bank)
+        assert LEDGER_CURRENT_TAG in docs[f"ledger:{cid}:v2"]["tags"]
+        superseded = docs[f"ledger:{cid}:v1"]
+        assert LEDGER_SUPERSEDED_TAG in superseded["tags"]
         p.run(content("m3", sent=True, body=CONFIRM_BODY, day=3))
         p.seed(event(alice, "m3", CONFIRM_BODY, day=3))
         p.run()
         docs = p.hindsight.docs(p.bank)
         assert LEDGER_SUPERSEDED_TAG in docs[f"ledger:{cid}:v1"]["tags"]
+        assert LEDGER_SUPERSEDED_TAG in docs[f"ledger:{cid}:v2"]["tags"]
         assert LEDGER_CURRENT_TAG in docs[f"ledger:{cid}:v3"]["tags"]
+        # v1 names the current state, so the confirmation re-projected it.
+        assert (docs[f"ledger:{cid}:v1"]["metadata"]["content_sha256"]
+                != superseded["metadata"]["content_sha256"])
         assert p.hindsight.unknown_strategy_retains == []
 
     def test_every_submitted_strategy_is_registered(self, tmp_path) -> None:
@@ -187,7 +213,8 @@ class TestProjectionCorrections:
         from olo import projection
         real = projection.olo_strategies
         monkeypatch.setattr(projection, "olo_strategies",
-                            lambda: {k: v for k, v in real().items() if k != "prose"})
+                            lambda role="counterparty": {k: v for k, v in real(role).items()
+                                                         if k != "prose"})
         p = Pipeline(tmp_path)
         r = _committed(p)
         assert r.projection["unregistered_strategy"] == 1

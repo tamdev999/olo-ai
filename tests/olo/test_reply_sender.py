@@ -203,8 +203,8 @@ def test_a_ledger_changed_since_approval_never_sends_the_reply(world) -> None:
     # The customer asks again: the reply answers a request that is no longer the latest.
     _email(world, _gid(40), T_B, received=True, subject=REPLY,
            rfc="<CAagain@x.example>", day=3)
-    world._event("ORD-T", f"gmail:{_gid(40)}", 12, "customer", "request_change",
-                 proposed_date="2026-12-14", prior_confirmed_date="2026-12-10", thread_id=T_B)
+    # ...and Calendar shows the event moved again, still awaiting the business's response.
+    world._revision("ord-t", "response_awaited", "2026-12-14", 12)
     refused = world.step()
     assert refused["code"] == "stale", refused
     assert store.get(world.ex.db, rid)["state"] == "refused"

@@ -1,7 +1,7 @@
 """Calendar events in one business database (post-audit batch 4).
 
 ``Business`` runs the real worker (identity, the deterministic calendar
-stage, the ledger) over Calendar API-shaped events, served by a ``Queue``.
+stage, the provider records) over Calendar API-shaped events, served by a ``Queue``.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class Business:
             conn.close()
 
     def only(self) -> str:
-        [(cid,)] = self.rows("SELECT id FROM commitments")
+        [(cid,)] = self.rows("SELECT id FROM provider_records")
         return cid
 
     def state(self, cid: str) -> dict:
@@ -59,13 +59,13 @@ class Business:
     def versions(self, cid: str) -> list[tuple]:
         conn = connect(self.db)
         try:
-            return [(v["source_kind"].split(".")[0], v["action"], v["confirmed_date"],
-                     v["confirmed_start"]) for v in get_all_versions(conn, cid)]
+            return [(v["source_kind"].split(".")[0], v["change"], v["slot_date"],
+                     v["slot_start"]) for v in get_all_versions(conn, cid)]
         finally:
             conn.close()
 
 
-def test_a_same_day_time_change_is_a_change_of_the_commitment(tmp_path) -> None:
+def test_a_same_day_time_change_is_a_change_of_the_record(tmp_path) -> None:
     from olo.projection import desired_documents
     b = Business(tmp_path)
     b.calendar(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
@@ -74,8 +74,8 @@ def test_a_same_day_time_change_is_a_change_of_the_commitment(tmp_path) -> None:
                      end={"dateTime": "2027-01-15T18:00:00-05:00"}))
     cid = b.only()
     assert b.versions(cid) == [
-        ("calendar", "commit", "2027-01-15", "2027-01-15T15:00:00-05:00"),
-        ("calendar", "confirm_change", "2027-01-15", "2027-01-15T17:00:00-05:00")]
+        ("calendar", "scheduled", "2027-01-15", "2027-01-15T15:00:00-05:00"),
+        ("calendar", "rescheduled", "2027-01-15", "2027-01-15T17:00:00-05:00")]
     assert b.state(cid)["scheduled_start"] == "2027-01-15T17:00:00-05:00"
     conn = connect(b.db)
     docs = {d["document_id"]: d for d in desired_documents(conn, "gcal_biz")}

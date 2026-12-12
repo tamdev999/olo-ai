@@ -54,10 +54,10 @@ class TestEveryRunSeesEveryCalendar:
             cal.run()
             cal.put(_moved("c2", "2026-12-02", 17, updated="2026-11-27T10:10:00.000Z"))
             cal.run()
-            assert cal.versions(cal.commitment("c2")) == [
-                ("commit", "2026-12-01", None),
-                ("confirm_change", "2026-12-02", "2026-12-01"),
-                ("confirm_change", "2026-12-02", "2026-12-02"),
+            assert cal.versions(cal.record("c2")) == [
+                ("scheduled", "2026-12-01"),
+                ("rescheduled", "2026-12-02"),
+                ("rescheduled", "2026-12-02"),
             ]
 
     def test_c3_title_only_edit(self, tmp_path) -> None:
@@ -69,7 +69,7 @@ class TestEveryRunSeesEveryCalendar:
                           summary="Planning (agenda updated)"))
             cal.run()
             assert _outcomes(cal, "c3") == ["applied", "no_change"]
-            assert cal.versions(cal.commitment("c3")) == [("commit", "2026-12-03", None)]
+            assert cal.versions(cal.record("c3")) == [("scheduled", "2026-12-03")]
 
     def test_c6_created_then_deleted(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -79,8 +79,8 @@ class TestEveryRunSeesEveryCalendar:
             # Live Google returned the deleted event as the full resource.
             cal.put(event("c6", "2026-12-04", updated="2026-11-27T10:05:00.000Z", status="cancelled"))
             cal.run()
-            cid = cal.commitment("c6")
-            assert cal.versions(cid) == [("commit", "2026-12-04", None), ("cancel", None, "2026-12-04")]
+            cid = cal.record("c6")
+            assert cal.versions(cid) == [("scheduled", "2026-12-04"), ("cancelled", "2026-12-04")]
             assert cal.state(cid)["status"] == STATUS_CANCELLED
 
     def test_a_change_on_any_calendar_arrives_on_the_next_run(self, tmp_path) -> None:
@@ -106,9 +106,9 @@ class TestEveryRunSeesEveryCalendar:
             cal.put(event("e", "2026-12-02", updated="2026-11-27T10:01:00.000Z"))
             cal.put(event("e", "2026-12-03", updated="2026-11-27T10:02:00.000Z"))
             cal.run()
-            cid = cal.commitment("e")
-            assert cal.versions(cid) == [("commit", "2026-12-01", None),
-                                         ("confirm_change", "2026-12-03", "2026-12-01")]
+            cid = cal.record("e")
+            assert cal.versions(cid) == [("scheduled", "2026-12-01"),
+                                         ("rescheduled", "2026-12-03")]
             assert cal.state(cid)["status"] == STATUS_SCHEDULED
 
 

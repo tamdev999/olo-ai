@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from olo.m3.hindsight.budget import (
+from olo.hindsight.budget import (
     BudgetExceededError,
     COST_INPUT_PER_M,
     COST_OUTPUT_PER_M,
@@ -290,7 +290,7 @@ class TestBudgetGuardMandatory:
         mock_client.wait_until_ready = MagicMock()
 
         # Simulate _require_tracing() failing because tracing is disabled
-        from olo.m3.hindsight.budget import StatsUnavailableError
+        from olo.hindsight.budget import StatsUnavailableError
         mock_guard = MagicMock()
         mock_guard.snapshot.side_effect = StatsUnavailableError(
             "Server reports features.llm_trace=False."
@@ -304,7 +304,7 @@ class TestBudgetGuardMandatory:
              patch("olo.m3.deploy_granite.build_hindsight_items",
                    return_value=[{"content": "x", "document_id": "sig:x",
                                   "strategy": "structured-no-llm"}]), \
-             patch("olo.m3.hindsight.budget.UsageGuard", return_value=mock_guard), \
+             patch("olo.hindsight.budget.UsageGuard", return_value=mock_guard), \
              patch("pathlib.Path.exists", return_value=True):
             with pytest.raises(RuntimeError, match="[Bb]udget|[Tt]racing"):
                 deploy(bank_id="test", host="127.0.0.1", port=19999)
@@ -326,7 +326,7 @@ class TestAsyncBudgetEnforcement:
         """
         import uuid as _uuid
         from olo.m3.feeder import batch_retain_to_hindsight
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+        from olo.hindsight.client import HindsightClient, HindsightConfig
         from unittest.mock import MagicMock, call, patch
 
         cfg = HindsightConfig(host="127.0.0.1", port=19999)
@@ -383,7 +383,7 @@ class TestAsyncBudgetEnforcement:
     def test_no_wait_when_budget_guard_is_none(self) -> None:
         """When budget_guard=None, wait_for_operation is NOT called (perf bypass)."""
         from olo.m3.feeder import batch_retain_to_hindsight
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+        from olo.hindsight.client import HindsightClient, HindsightConfig
         from unittest.mock import MagicMock, patch
 
         cfg = HindsightConfig(host="127.0.0.1", port=19999)
@@ -418,7 +418,7 @@ class TestAsyncBudgetEnforcement:
     def test_no_wait_when_sync_retain(self) -> None:
         """When async_=False, wait_for_operation is NOT called (server already done)."""
         from olo.m3.feeder import batch_retain_to_hindsight
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+        from olo.hindsight.client import HindsightClient, HindsightConfig
         from unittest.mock import MagicMock, patch
 
         cfg = HindsightConfig(host="127.0.0.1", port=19999)
@@ -468,7 +468,7 @@ class TestFreshBankInitialization:
         """
         from olo.m3.deploy_granite import deploy
         from olo.m3.feeder import batch_retain_to_hindsight
-        from olo.m3.hindsight.budget import UsageGuard
+        from olo.hindsight.budget import UsageGuard
         from unittest.mock import MagicMock, patch, call
 
         call_order = []
@@ -506,7 +506,7 @@ class TestFreshBankInitialization:
                    side_effect=mock_prepare_bank), \
              patch("olo.m3.feeder.batch_retain_to_hindsight",
                    side_effect=mock_batch_retain), \
-             patch("olo.m3.hindsight.budget.UsageGuard", return_value=mock_guard), \
+             patch("olo.hindsight.budget.UsageGuard", return_value=mock_guard), \
              patch("pathlib.Path.exists", return_value=True):
             deploy(bank_id="test", host="127.0.0.1", port=19999)
 
@@ -531,7 +531,7 @@ class TestOperationWaitFailClosed:
 
     def _make_retain_client(self, op_id="op-123", wait_side_effect=None,
                              wait_return=None):
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+        from olo.hindsight.client import HindsightClient, HindsightConfig
         from unittest.mock import MagicMock
         cfg = HindsightConfig(host="127.0.0.1", port=19999)
         client = HindsightClient(cfg)
@@ -671,7 +671,7 @@ class TestConfigurableBudget:
                                   "strategy": "structured-no-llm"}]), \
              patch("olo.m3.deploy_granite.prepare_hindsight_bank", return_value=True), \
              patch("olo.m3.feeder.batch_retain_to_hindsight", side_effect=mock_retain), \
-             patch("olo.m3.hindsight.budget.UsageGuard", return_value=mock_guard), \
+             patch("olo.hindsight.budget.UsageGuard", return_value=mock_guard), \
              patch("pathlib.Path.exists", return_value=True):
             deploy(bank_id="test", host="127.0.0.1", port=19999, batch_size=5)
         assert captured == [5]

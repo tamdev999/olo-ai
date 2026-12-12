@@ -76,7 +76,7 @@ def _deploy_bank(bank_id: str) -> dict:
 def _certify_bank(bank_id: str) -> dict:
     """Run verify_corpus_match against the bank. Returns certification result."""
     from scripts.olo.m3.run_live_benchmark import verify_corpus_match, FROZEN_CORPUS_FP
-    from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+    from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 
     print(f"\n--- Certifying {bank_id!r} ---")
     cfg = HindsightConfig(host=HINDSIGHT_HOST, port=HINDSIGHT_PORT, bank_id=bank_id)

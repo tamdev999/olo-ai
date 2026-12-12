@@ -206,7 +206,7 @@ def run_benchmark(
         recency:         "linear" (default) | "none"
         run_v2:          Also score the 200-question v2 benchmark.
     """
-    from olo.m3.hindsight.client import (  # noqa: PLC0415
+    from olo.hindsight.client import (  # noqa: PLC0415
         HindsightClient, HindsightConfig, HindsightUnavailable, HindsightAPIError,
     )
     from olo.m3.synthetic.generator import build_labelled_questions

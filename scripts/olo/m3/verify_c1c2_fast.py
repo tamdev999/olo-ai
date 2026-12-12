@@ -6,7 +6,7 @@ sys.path.insert(0, '/mnt/c/oloai')
 from olo.m3.synthetic.generator import ENTITIES, generate_timeline, _sig_id
 from olo.adapters.contacts import make_contact_id
 from olo.m3.feeder import populate_olo_db, build_hindsight_items, STRUCTURED_STRATEGY
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 
 HOST, PORT = "127.0.0.1", 18800
 cfg = HindsightConfig(host=HOST, port=PORT)

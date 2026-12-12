@@ -45,7 +45,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]  # …/olo-ai
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient,
     HindsightConfig,
     HindsightAPIError,
@@ -136,7 +136,7 @@ def _wait_for_consolidation(
     checked after EACH completed round.  Exceeding the budget raises
     ``BudgetExceededError`` and stops further rounds.
     """
-    from olo.m3.hindsight.budget import BudgetExceededError, StatsUnavailableError
+    from olo.hindsight.budget import BudgetExceededError, StatsUnavailableError
 
     for round_num in range(1, rounds + 1):
         print(f"  Consolidation round {round_num}/{rounds}…", end="", flush=True)
@@ -338,7 +338,7 @@ def deploy(
     #    No specific per-batch monetary amount is claimed here because the actual
     #    cost depends on batch_size, item count, and server-side consolidation.
     print(f"Verifying LLM tracing and taking budget snapshot… (budget ${budget_usd:.2f})")
-    from olo.m3.hindsight.budget import UsageGuard, StatsUnavailableError as _SUA, BudgetExceededError
+    from olo.hindsight.budget import UsageGuard, StatsUnavailableError as _SUA, BudgetExceededError
     _guard = UsageGuard(client, bank_id=bank_id, budget_usd=budget_usd)
     try:
         _baseline = _guard.snapshot()

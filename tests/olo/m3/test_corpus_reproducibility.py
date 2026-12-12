@@ -27,7 +27,7 @@ from olo.m3.synthetic.generator import (
     ENTITIES, generate_timeline, corpus_fingerprint, _DEFAULT_SEED,
 )
 from olo.m3.feeder import populate_olo_db, build_hindsight_items
-from olo.adapters.entity_extractor import entity_id_from_email
+from olo.m3.entity_extractor import entity_id_from_email
 
 
 # ---------------------------------------------------------------------------

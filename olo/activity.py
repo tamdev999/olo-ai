@@ -13,8 +13,8 @@ state on disk and never writes.  Each line ends with the record it came from
                emails whose sender matched no customer             ``signal_resolution``
   CALENDAR     Calendar sync; real moves                           ledger ``audit_events``,
                                                                    executor ``events``
-  LEDGER       commitment versions - the authoritative record      ledger
-                                                                   ``commitment_versions``
+  LEDGER       provider-record versions - the authoritative        ledger
+               record                                              ``provider_record_versions``
   AGENT        a turn starting and how it ended; the tools it      ``agent_trigger.db``,
                used                                                agent ``state.db`` messages
   HINDSIGHT    memory updates, service restarts, health changes    ledger ``hindsight_*``
@@ -279,24 +279,21 @@ def _resolutions(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -
     return out
 
 
-# ledger commitment_versions ─ the authoritative record
+# ledger provider_record_versions ─ the authoritative record
 
 def _version_text(r: sqlite3.Row) -> str:
-    head = f"{_appointment(r['commitment_id'])} v{r['version']}: "
-    origin = "from Calendar" if (r["source_kind"] or "").startswith("calendar") else "from email"
-    when = r["confirmed_start"] or r["confirmed_date"]
-    if r["action"] == "reassign":
-        return head + f"the event's counterparty is now {r['contact_id'] or 'none'} ({origin})"
-    if r["is_confirmed"]:
-        return head + f"{r['action']} by the {r['actor_role']}: in force for {when} ({origin})"
-    asked = r["proposed_start"] or r["proposed_date"]
-    return head + (f"{r['actor_role']} asked to {r['action'].replace('request_', '')}"
-                   + (f" to {asked}" if asked else " (no new date named)")
-                   + f"; a request, not confirmed ({origin})")
+    head = f"{_appointment(r['record_id'])} v{r['version']}: "
+    slot = r["slot_start"] or r["slot_date"]
+    if r["change"] == "counterparty_changed":
+        return head + f"the event's counterparty is now {r['contact_id'] or 'none'} (Calendar)"
+    if r["in_force"]:
+        return head + f"{r['change']}: in force for {slot} (Calendar)"
+    return head + (f"{r['change']}" + (f" at {slot}" if slot else "")
+                   + "; not in force (Calendar)")
 
 
 def _versions(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -> list[Event]:
-    rows = conn.execute("SELECT * FROM commitment_versions WHERE id > ?"
+    rows = conn.execute("SELECT * FROM provider_record_versions WHERE id > ?"
                         + (" AND recorded_at >= ?" if since else "") + " ORDER BY id",
                         (cur.after, since) if since else (cur.after,)).fetchall()
     out = []

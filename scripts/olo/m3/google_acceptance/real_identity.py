@@ -136,7 +136,7 @@ PROVENANCE: dict[str, Callable] = {"G1": g1, "G2": g2, "G4": g4, "C4": c4, "L1":
 
 def _commitment_of(ctx, key: str):
     from olo.ledger import alias_target
-    row = ctx.conn.execute("SELECT id FROM commitments WHERE business_key=?", (key,)).fetchone()
+    row = ctx.conn.execute("SELECT id FROM provider_records WHERE provider_key=?", (key,)).fetchone()
     return row[0] if row else alias_target(ctx.conn, key)
 
 
@@ -176,7 +176,7 @@ def linkage(ctx) -> dict:
         "SELECT contact_id FROM contact_identifiers WHERE identifier_type='email'"
         " AND lower(identifier_value)=? AND revoked_at IS NULL", (ctx.customer,))})
     owners = {c: r[0] for m in meetings.values() for c in m["commitments"]
-              for r in ctx.conn.execute("SELECT contact_id FROM commitments WHERE id=?", (c,))}
+              for r in ctx.conn.execute("SELECT contact_id FROM provider_records WHERE id=?", (c,))}
     problems = []
     for tag, m in meetings.items():
         if len(m["commitments"]) > 1:

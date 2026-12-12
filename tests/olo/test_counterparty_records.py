@@ -1,7 +1,7 @@
 """Provider records and their counterparties, end to end (specification section 5, I15, I6).
 
 Every test drives the real path: GcalAdapter against the loopback fake Google server,
-run_source (ingest, identity, the calendar commitment stage, the ledger) and the projection
+run_source (ingest, identity, the calendar stage, the provider records) and the projection
 to a fake Hindsight.
 
 * A Calendar event is a provider record whether or not it names a counterparty: one with
@@ -47,15 +47,16 @@ def contact_of(cal, email: str) -> str:
 
 
 def holders(cal, cid: str) -> list[tuple]:
+    """``(change, counterparty)`` of each version."""
     conn = connect(cal.db)
     try:
-        return [(v["action"], v["contact_id"]) for v in get_all_versions(conn, cid)]
+        return [(v["change"], v["contact_id"]) for v in get_all_versions(conn, cid)]
     finally:
         conn.close()
 
 
 def record_of(cal, eid: str) -> str:
-    return cal.commitment(eid)
+    return cal.record(eid)
 
 
 def ledger_docs(cal, cid: str) -> dict[str, dict]:
@@ -103,38 +104,38 @@ class TestRecordsWithoutCounterparty:
             cal.put(event("n1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", guests=()))
             cal.run()
             cid = record_of(cal, "n1")
-            assert cal.query("SELECT contact_id FROM commitments") == [("",)]
-            assert holders(cal, cid) == [("commit", None)]
+            assert cal.query("SELECT contact_id FROM provider_records") == [("",)]
+            assert holders(cal, cid) == [("scheduled", None)]
             assert cal.state(cid)["scheduled_date"] == "2027-01-15"
             assert cal.query("SELECT COUNT(*) FROM contacts") == [(0,)]
             assert [o for _, o in cal.outcomes()] == ["applied"]
             # A revision still naming no one is a version of it.
             cal.put(event("n1", "2027-01-16", updated="2026-11-21T10:00:00.000Z", guests=()))
             cal.run()
-            assert holders(cal, cid) == [("commit", None), ("confirm_change", None)]
+            assert holders(cal, cid) == [("scheduled", None), ("rescheduled", None)]
             # A verified counterparty is assigned to the same record; its history stays.
             cal.put(event("n1", "2027-01-16", updated="2026-11-22T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
             carol = contact_of(cal, CAROL)
-            assert cal.query("SELECT id, contact_id FROM commitments") == [(cid, carol)]
-            assert holders(cal, cid) == [("commit", None), ("confirm_change", None),
-                                         ("reassign", carol)]
+            assert cal.query("SELECT id, contact_id FROM provider_records") == [(cid, carol)]
+            assert holders(cal, cid) == [("scheduled", None), ("rescheduled", None),
+                                         ("counterparty_changed", carol)]
             cal.put(event("n1", "2027-01-18", updated="2026-11-23T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
-            assert holders(cal, cid)[-1] == ("confirm_change", carol)
+            assert holders(cal, cid)[-1] == ("rescheduled", carol)
             # The counterparty removed: the record stays, with none.
             cal.put(event("n1", "2027-01-18", updated="2026-11-24T10:00:00.000Z", guests=()))
             cal.run()
-            assert cal.query("SELECT id, contact_id FROM commitments") == [(cid, "")]
-            assert holders(cal, cid)[-1] == ("reassign", None)
+            assert cal.query("SELECT id, contact_id FROM provider_records") == [(cid, "")]
+            assert holders(cal, cid)[-1] == ("counterparty_changed", None)
             # Deleted: Google's stub cancels the record for its current counterparty (none).
             cal.put(cancelled("n1", updated="2026-11-25T10:00:00.000Z"))
             cal.run()
-            assert holders(cal, cid)[-1] == ("cancel", None)
+            assert holders(cal, cid)[-1] == ("cancelled", None)
             assert cal.state(cid)["status"] == STATUS_CANCELLED
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
             assert [o for _, o in cal.outcomes()] == ["applied"] * 6
             assert processing_state(cal) == (NO_ONE_WAITING, 0)
             # Only Carol's span has a memory, and it is hers alone.
@@ -152,13 +153,13 @@ class TestRecordsWithoutCounterparty:
             cal.put(event("n1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           guests=((ALICE, "accepted"), (BOB, "accepted"))))
             cal.run()
-            assert holders(cal, cid) == [("commit", None)]       # never a guess
+            assert holders(cal, cid) == [("scheduled", None)]    # never a guess
             waiting, _ = processing_state(cal)
             assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 0}
             cal.put(event("a1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
                           guests=((ALICE, "accepted"), (BOB, "accepted"))))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM commitments WHERE business_key=?",
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
                              (event_key("primary", "a1"),)) == [(0,)]
 
     def test_a_revision_skipped_as_no_counterparty_is_recorded_once(self, tmp_path) -> None:
@@ -176,7 +177,7 @@ class TestRecordsWithoutCounterparty:
             conn.close()
             cal.run()
             cal.run()
-            assert holders(cal, record_of(cal, "n1")) == [("commit", None)]
+            assert holders(cal, record_of(cal, "n1")) == [("scheduled", None)]
             assert [o for _, o in cal.outcomes()] == ["applied"]
 
 
@@ -204,14 +205,14 @@ class TestSeriesWithoutCounterparty:
         with calendar(tmp_path) as cal:
             cal.put(master)
             cal.run()
-            series = cal.query("SELECT id FROM commitments WHERE business_key=?", (s1,))[0][0]
-            assert holders(cal, series) == [("commit", None)]
+            series = cal.query("SELECT id FROM provider_records WHERE provider_key=?", (s1,))[0][0]
+            assert holders(cal, series) == [("scheduled", None)]
             # An occurrence moved by the business, still naming no one: the series' acceptance
             # covers its original slot, and the move is a version of the occurrence's record.
             cal.put(moved)
             cal.run()
             occ = record_of(cal, moved["id"])
-            assert [a for a, _ in holders(cal, occ)] == ["commit", "confirm_change"]
+            assert [a for a, _ in holders(cal, occ)] == ["occurrence_covered", "rescheduled"]
             assert {c for _, c in holders(cal, occ)} == {None}
             assert cal.state(occ)["scheduled_date"] == "2026-12-19"
             # A customer joins the series, then the occurrence: each record is reassigned.
@@ -219,13 +220,13 @@ class TestSeriesWithoutCounterparty:
                                 CAROL))
             cal.run()
             carol = contact_of(cal, CAROL)
-            assert holders(cal, series) == [("commit", None), ("reassign", carol)]
+            assert holders(cal, series) == [("scheduled", None), ("counterparty_changed", carol)]
             cal.put(_with_guest(shapes.revision(moved, updated="2026-11-30T22:00:01.000Z"),
                                 CAROL))
             cal.run()
-            assert holders(cal, occ)[-1] == ("reassign", carol)
+            assert holders(cal, occ)[-1] == ("counterparty_changed", carol)
             assert cal.state(occ)["scheduled_date"] == "2026-12-19"
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(2,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(2,)]
             assert processing_state(cal) == (NO_ONE_WAITING, 0)
             for cid in (series, occ):
                 assert_isolated(ledger_docs(cal, cid))
@@ -242,11 +243,11 @@ class TestSeriesWithoutCounterparty:
         with calendar(tmp_path) as cal:
             cal.put(master)
             cal.run()
-            series = cal.query("SELECT id FROM commitments WHERE business_key=?", (s1,))[0][0]
+            series = cal.query("SELECT id FROM provider_records WHERE provider_key=?", (s1,))[0][0]
             cal.put(dict(moved, updated="2026-11-30T21:45:00.000Z"))
             cal.run()
             occ_key = event_key("primary", moved["id"])
-            assert cal.query("SELECT COUNT(*) FROM commitments WHERE business_key=?",
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
                              (occ_key,)) == [(0,)]
             [(outcome,)] = cal.query(
                 "SELECT commitment_outcome FROM signal_resolution sr JOIN signals s"
@@ -256,10 +257,10 @@ class TestSeriesWithoutCounterparty:
             cal.put(carol_master)
             cal.run()
             carol = contact_of(cal, CAROL)
-            assert holders(cal, series)[-1] == ("reassign", carol)
+            assert holders(cal, series)[-1] == ("counterparty_changed", carol)
             cal.run()                                   # the re-queued occurrence revision
             occ = record_of(cal, moved["id"])
-            assert [a for a, _ in holders(cal, occ)] == ["commit", "request_change"]
+            assert [a for a, _ in holders(cal, occ)] == ["occurrence_covered", "response_awaited"]
             assert {c for _, c in holders(cal, occ)} == {carol}
 
 
@@ -272,7 +273,7 @@ def _reassigned(cal) -> tuple[str, str, str]:
     cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                   guests=((CAROL, "accepted"),)))
     cal.run()
-    return cal.commitment("e1"), contact_of(cal, ALICE), contact_of(cal, CAROL)
+    return cal.record("e1"), contact_of(cal, ALICE), contact_of(cal, CAROL)
 
 
 class TestReassignmentProjection:
@@ -289,10 +290,11 @@ class TestReassignmentProjection:
             docs = ledger_docs(cal, cid)
             assert sorted(docs) == [f"ledger:{cid}:v2"]
             assigned = docs[f"ledger:{cid}:v2"]
-            assert assigned["metadata"]["kind"] == "ledger.counterparty"
+            assert assigned["metadata"]["kind"] == "provider_record.counterparty"
+            assert assigned["metadata"]["record_id"] == cid
             assert assigned["metadata"]["counterparty_role"] == "assigned"
             assert assigned["content"].startswith("COUNTERPARTY ASSIGNED")
-            assert "date 2027-01-15" in assigned["content"]
+            assert "held by the business at 2027-01-15" in assigned["content"]
             assert current_docs(docs) == [f"ledger:{cid}:v2"]
             assert_isolated(docs)
             assert named(assigned) == {carol}
@@ -318,7 +320,7 @@ class TestReassignmentProjection:
             # Carol learns that it began, with the event's current state; hers is CURRENT.
             assert named(assigned) == {carol}
             assert current_docs(docs) == [f"ledger:{cid}:v2:assigned"]
-            assert "Current confirmed state (version 1)" in assigned["content"]
+            assert "Current state (version 1)" in assigned["content"]
             # Scoped recall finds each customer's own documents only.
             for mine, other in ((alice, carol), (carol, alice)):
                 found = cal.hindsight.recall("x", bank_id=BANK, tags=[f"ent:{mine}"])["results"]
@@ -346,8 +348,12 @@ class TestReassignmentProjection:
             assert current_docs(docs) == [f"ledger:{cid}:v4"]
             assert docs[f"ledger:{cid}:v4"]["content"].startswith("CURRENT: version 4")
             assert docs[f"ledger:{cid}:v3"]["content"].startswith("SUPERSEDED: version 3")
-            assert "first confirmed version" in docs[f"ledger:{cid}:v3"]["content"]
-            assert "date 2027-01-22" in docs[f"ledger:{cid}:v2:assigned"]["content"]
+            # The first state of Carol's span follows none of Alice's versions.
+            assert "follows version" not in docs[f"ledger:{cid}:v3"]["content"]
+            assert docs[f"ledger:{cid}:v3"]["metadata"]["previous_version"] == ""
+            assert docs[f"ledger:{cid}:v4"]["metadata"]["previous_version"] == "3"
+            assert ("held by the business at 2027-01-22"
+                    in docs[f"ledger:{cid}:v2:assigned"]["content"])
             assert cal.state(cid)["version"] == 4
             # Back to Alice: a new span of hers; the first stays closed.
             cal.put(event("e1", "2027-01-22", updated="2026-11-24T10:00:00.000Z"))
@@ -439,7 +445,7 @@ def test_executor_basis_moves_with_every_counterparty_change(tmp_path, guests) -
     with calendar(tmp_path) as cal:
         cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
         cal.run()
-        cid = cal.commitment("e1")
+        cid = cal.record("e1")
         conn = connect(cal.db)
         before = ledger_basis(conn, cid)
         conn.close()

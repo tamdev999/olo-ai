@@ -1,0 +1,4118 @@
+{
+  "template": "olo/m3/hindsight/config_option_b.env.template",
+  "olo_code": "git c24a7c713c (X0 HEAD, git archive snapshot)",
+  "A_deployed_config_llm_none": {
+    "mode": "deployed_llm_none",
+    "started_utc": "2026-12-12T00:04:34Z",
+    "bank_prefix": "x1probe-none",
+    "stub_llm": false,
+    "checks": [
+      {
+        "check": "1_version_and_capabilities",
+        "mode": "deployed_llm_none",
+        "verdict": "PASS",
+        "summary": "api_version=1.2.1; two banks under one tenant key hold the same document id independently; deleting one bank leaves the other intact",
+        "evidence": {
+          "version": {
+            "api_version": "1.2.1",
+            "features": {
+              "observations": false,
+              "mcp": false,
+              "worker": true,
+              "bank_config_api": true,
+              "bank_llm_health": false,
+              "file_upload_api": true,
+              "document_export_api": true,
+              "document_import_api": true,
+              "audit_log": false,
+              "llm_trace": false,
+              "store_document_text": true
+            }
+          },
+          "auth_status": {
+            "wrong_key": 401,
+            "no_key": 401,
+            "tenant_key": 200
+          },
+          "routes_by_openapi_tag": {
+            "Monitoring": [
+              "GET /health",
+              "GET /health/ready",
+              "GET /health/live",
+              "GET /version",
+              "GET /metrics"
+            ],
+            "Memory": [
+              "GET /v1/default/banks/{bank_id}/graph",
+              "GET /v1/default/banks/{bank_id}/memories/list",
+              "POST /v1/default/banks/{bank_id}/memories/dry-run-extract",
+              "GET /v1/default/banks/{bank_id}/memories/{memory_id}",
+              "PATCH /v1/default/banks/{bank_id}/memories/{memory_id}",
+              "GET /v1/default/banks/{bank_id}/memories/{memory_id}/history",
+              "POST /v1/default/banks/{bank_id}/memories/recall",
+              "POST /v1/default/banks/{bank_id}/reflect",
+              "GET /v1/default/banks/{bank_id}/tags",
+              "GET /v1/default/banks/{bank_id}/attachments/{attachment_id}",
+              "GET /v1/default/banks/{bank_id}/observations/scopes",
+              "POST /v1/default/banks/{bank_id}/consolidation-strategies/preview",
+              "DELETE /v1/default/banks/{bank_id}/memories/{memory_id}/observations",
+              "POST /v1/default/banks/{bank_id}/memories",
+              "DELETE /v1/default/banks/{bank_id}/memories"
+            ],
+            "Banks": [
+              "POST /v1/default/banks/{bank_id}/prompts/preview",
+              "GET /v1/default/banks",
+              "GET /v1/default/banks/{bank_id}/stats",
+              "POST /v1/default/banks/{bank_id}/health/llm",
+              "GET /v1/default/banks/{bank_id}/stats/memories-timeseries",
+              "GET /v1/default/banks/{bank_id}/profile",
+              "PUT /v1/default/banks/{bank_id}/profile",
+              "POST /v1/default/banks/{bank_id}/background",
+              "GET /v1/default/banks/{bank_id}/aliases",
+              "POST /v1/default/banks/{bank_id}/aliases",
+              "PATCH /v1/default/banks/{bank_id}/aliases/{alias}",
+              "DELETE /v1/default/banks/{bank_id}/aliases/{alias}",
+              "PUT /v1/default/banks/{bank_id}",
+              "PATCH /v1/default/banks/{bank_id}",
+              "DELETE /v1/default/banks/{bank_id}",
+              "DELETE /v1/default/banks/{bank_id}/observations",
+              "POST /v1/default/banks/{bank_id}/consolidation/recover",
+              "GET /v1/default/banks/{bank_id}/config",
+              "PATCH /v1/default/banks/{bank_id}/config",
+              "DELETE /v1/default/banks/{bank_id}/config",
+              "POST /v1/default/banks/{bank_id}/consolidate"
+            ],
+            "Entities": [
+              "GET /v1/default/banks/{bank_id}/entities",
+              "GET /v1/default/banks/{bank_id}/entities/graph",
+              "GET /v1/default/banks/{bank_id}/entities/{entity_id}",
+              "POST /v1/default/banks/{bank_id}/entities/{entity_id}/regenerate"
+            ],
+            "Mental Models": [
+              "GET /v1/default/banks/{bank_id}/mental-models",
+              "POST /v1/default/banks/{bank_id}/mental-models",
+              "GET /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "PATCH /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "DELETE /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "GET /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/history",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/refresh",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/dry-run-refresh",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/clear"
+            ],
+            "Knowledge Base": [
+              "GET /v1/default/banks/{bank_id}/knowledge-base/tree",
+              "POST /v1/default/banks/{bank_id}/knowledge-base/folders",
+              "POST /v1/default/banks/{bank_id}/knowledge-base/pages",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/export",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/search",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/pages/{page_id}",
+              "PATCH /v1/default/banks/{bank_id}/knowledge-base/nodes/{node_id}",
+              "DELETE /v1/default/banks/{bank_id}/knowledge-base/nodes/{node_id}"
+            ],
+            "Pages": [
+              "GET /v1/default/banks/{bank_id}/pages/tree",
+              "POST /v1/default/banks/{bank_id}/pages/folders",
+              "POST /v1/default/banks/{bank_id}/pages",
+              "GET /v1/default/banks/{bank_id}/pages/export",
+              "GET /v1/default/banks/{bank_id}/pages/search",
+              "GET /v1/default/banks/{bank_id}/pages/{page_id}",
+              "PATCH /v1/default/banks/{bank_id}/pages/nodes/{node_id}",
+              "DELETE /v1/default/banks/{bank_id}/pages/nodes/{node_id}"
+            ],
+            "Directives": [
+              "GET /v1/default/banks/{bank_id}/directives",
+              "POST /v1/default/banks/{bank_id}/directives",
+              "GET /v1/default/banks/{bank_id}/directives/{directive_id}",
+              "PATCH /v1/default/banks/{bank_id}/directives/{directive_id}",
+              "DELETE /v1/default/banks/{bank_id}/directives/{directive_id}"
+            ],
+            "Documents": [
+              "GET /v1/default/banks/{bank_id}/documents",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}/chunks",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}/history",
+              "POST /v1/default/banks/{bank_id}/documents/{document_id}/reprocess",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}",
+              "PATCH /v1/default/banks/{bank_id}/documents/{document_id}",
+              "DELETE /v1/default/banks/{bank_id}/documents/{document_id}",
+              "GET /v1/default/chunks/{chunk_id}"
+            ],
+            "Operations": [
+              "GET /v1/default/banks/{bank_id}/operations",
+              "GET /v1/default/banks/{bank_id}/operations/{operation_id}",
+              "DELETE /v1/default/banks/{bank_id}/operations/{operation_id}",
+              "POST /v1/default/banks/{bank_id}/operations/{operation_id}/retry",
+              "DELETE /v1/default/banks/{bank_id}/operations/{operation_id}/delete"
+            ],
+            "Bank Templates": [
+              "POST /v1/default/banks/{bank_id}/import",
+              "GET /v1/default/banks/{bank_id}/export",
+              "GET /v1/bank-template-schema"
+            ],
+            "Document Transfer": [
+              "GET /v1/default/banks/{bank_id}/document-transfer",
+              "POST /v1/default/banks/{bank_id}/document-transfer",
+              "POST /v1/default/banks/{bank_id}/document-transfer/export",
+              "GET /v1/default/files/download/{key}"
+            ],
+            "Bank Transfer": [
+              "POST /v1/default/banks/{bank_id}/transfer/export",
+              "POST /v1/default/banks/{bank_id}/transfer/import",
+              "POST /v1/default/banks/{bank_id}/clone"
+            ],
+            "Webhooks": [
+              "POST /v1/default/banks/{bank_id}/webhooks",
+              "GET /v1/default/banks/{bank_id}/webhooks",
+              "DELETE /v1/default/banks/{bank_id}/webhooks/{webhook_id}",
+              "PATCH /v1/default/banks/{bank_id}/webhooks/{webhook_id}",
+              "GET /v1/default/banks/{bank_id}/webhooks/{webhook_id}/deliveries"
+            ],
+            "Files": [
+              "POST /v1/default/banks/{bank_id}/files/retain"
+            ],
+            "Audit": [
+              "GET /v1/default/banks/{bank_id}/audit-logs",
+              "GET /v1/default/banks/{bank_id}/audit-logs/stats",
+              "GET /v1/default/banks/{bank_id}/audit-logs/{log_id}"
+            ],
+            "LLM Traces": [
+              "GET /v1/default/banks/{bank_id}/llm-requests",
+              "GET /v1/default/banks/{bank_id}/llm-requests/stats"
+            ]
+          },
+          "route_count": 109,
+          "banks_listed": [
+            "x1probe-none-iso1",
+            "x1probe-none-iso2"
+          ],
+          "per_bank": {
+            "x1probe-none-iso1": {
+              "documents": [
+                [
+                  "sig:probe-same-id",
+                  "9981024a6a5d80c9bcc45fafcb8386537b57a9c7bab73b1d9166de46628816ed"
+                ]
+              ],
+              "recall_owners": [
+                "A"
+              ]
+            },
+            "x1probe-none-iso2": {
+              "documents": [
+                [
+                  "sig:probe-same-id",
+                  "a6936f9af9177fc7b0e0a602570485ade800d402281b556e6975cf57e8f49f4a"
+                ]
+              ],
+              "recall_owners": [
+                "B"
+              ]
+            }
+          },
+          "delete_bank_http": 200,
+          "bank1_documents_after_bank2_delete": 1
+        }
+      },
+      {
+        "check": "2_counterparty_scoped_retrieval",
+        "mode": "deployed_llm_none",
+        "verdict": "PASS",
+        "summary": "no Beta item (result, document id, chunk, source fact, entity) in any Alpha-scoped recall",
+        "evidence": {
+          "seed": {
+            "bank": {
+              "put_status": 200,
+              "olo_prepare_bank": "updated"
+            },
+            "A": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "B": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "untagged": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "unlinked": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            }
+          },
+          "scoped_recalls_tags_ent_a": {
+            "other_counterparty_fact/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "other_counterparty_fact/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            },
+            "shared_entity/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "shared_entity/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            },
+            "generic/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "generic/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            }
+          },
+          "leaks": [],
+          "unfiltered_recall_owners": [
+            "A",
+            "B",
+            "shared_or_other",
+            "unlinked",
+            "untagged"
+          ],
+          "unfiltered_result_owners": [
+            [
+              "B"
+            ],
+            [
+              "unlinked"
+            ],
+            [
+              "A"
+            ],
+            [
+              "A"
+            ],
+            [
+              "B"
+            ],
+            [
+              "untagged"
+            ],
+            [
+              "B"
+            ],
+            [
+              "A"
+            ]
+          ],
+          "entities_endpoint": {
+            "no_filter": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "cid_probe_b",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                2
+              ]
+            ],
+            "ent_a_any_strict": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                1
+              ]
+            ],
+            "ent_a_all_strict": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                1
+              ]
+            ]
+          },
+          "entity_graph_nodes_ent_a_all_strict": [
+            "Supplier Gamma",
+            "cid_probe_a"
+          ],
+          "memory_graph_endpoint_http": 200,
+          "notes": "tags_match any/all also admit untagged memories (owner 'untagged'); exact requires the memory's whole tag set to equal the filter"
+        }
+      },
+      {
+        "check": "3_stable_document_replacement",
+        "mode": "deployed_llm_none",
+        "verdict": "PASS",
+        "summary": "re-retaining the same document_id replaces content, units, chunks, tags and metadata; no V1 item is recallable",
+        "evidence": {
+          "retain_v1": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_v2": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "v1_unit_ids": [
+            "7525706b-e738-49a0-a835-9d0d98eebd49"
+          ],
+          "v2_unit_ids": [
+            "5b293eb2-c0cc-4bfa-aab6-6083cb159f36"
+          ],
+          "v1_chunk_ids": [
+            "x1probe-none-cp_sig:probe-a-repl_0"
+          ],
+          "v2_chunk_count": 1,
+          "v2_chunk_texts": [
+            "Counterparty Alpha's preferred carrier is Bluewater Logistics."
+          ],
+          "v1_chunk_texts": [
+            "Counterparty Alpha's preferred carrier is Northwind Freight."
+          ],
+          "history_kinds": [
+            "retain",
+            "retain"
+          ],
+          "listing_rows_for_document": 1,
+          "listing": {
+            "content_hash": "6aeba1e5bbe02ca233e2091dc2fa0e5f61f86b372fbb730c59221ced240d9417",
+            "tags": [
+              "ent:cid_probe_a",
+              "ym:2026-11",
+              "ledger:superseded"
+            ],
+            "document_metadata": {
+              "kind": "email.received",
+              "source": "probe",
+              "version": "2",
+              "signal_id": "sig:probe-a-repl",
+              "content_sha256": "6aeba1e5bbe02ca233e2091dc2fa0e5f61f86b372fbb730c59221ced240d9417",
+              "render_version": "1",
+              "is_llm_eligible": "False"
+            },
+            "created_at": "2026-12-12T00:04:39.550333+00:00",
+            "updated_at": "2026-12-12T00:04:40.138907+00:00",
+            "memory_unit_count": 1
+          },
+          "content_hash_is_sha256_of_v2": true,
+          "get_document_original_text_is_v2": true,
+          "stale_v1_hits_in_recall": [],
+          "history_endpoint_entries": 2,
+          "history_retains_v1_text": false,
+          "note": "chunk ids are '<bank>_<document_id>_<index>', so V1 and V2 share a chunk id; V1/V2 are told apart by memory-unit ids and exact text equality"
+        }
+      },
+      {
+        "check": "4_document_removal",
+        "mode": "deployed_llm_none",
+        "verdict": "PASS",
+        "summary": "DELETE /documents/{id} removes the document, its units and chunks; nothing recallable",
+        "evidence": {
+          "retain": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "delete_http": 200,
+          "delete_response": {
+            "success": true,
+            "message": "Document 'sig:probe-a-del' and 1 associated memory units deleted successfully",
+            "document_id": "sig:probe-a-del",
+            "memory_units_deleted": 1
+          },
+          "get_after_http": 404,
+          "chunks_after_http": 404,
+          "chunks_after": null,
+          "history_after_http": 200,
+          "history_after_entries": {
+            "document_id": "sig:probe-a-del",
+            "total": 1,
+            "limit": 100,
+            "offset": 0,
+            "items": [
+              {
+                "document_id": "sig:probe-a-del",
+                "kind": "retain",
+                "created_at": "2026-12-12T00:04:40.792885Z",
+                "operation_id": "34537d8f-1212-4e63-b0c1-25ddccf01c24",
+                "fact_id": null,
+                "facts_added": 1,
+                "facts_removed": 0,
+                "observations_created": {
+                  "count": 0,
+                  "ids": []
+                },
+                "observations_updated": {
+                  "count": 0,
+                  "ids": []
+                },
+                "observations_removed": {
+                  "count": 0,
+                  "ids": []
+                }
+              }
+            ]
+          },
+          "units_before": 1,
+          "units_left": [],
+          "recall_hits_after_delete": [],
+          "doc_only_entity_before": [
+            {
+              "id": "33560872-ab3b-4680-9ba8-a640e289efc4",
+              "canonical_name": "ent_probe_gate_nine",
+              "mention_count": 1,
+              "first_seen": "2026-11-03T10:00:00+00:00",
+              "last_seen": "2026-11-03T10:00:00+00:00",
+              "metadata": {}
+            }
+          ],
+          "doc_only_entity_after": []
+        }
+      },
+      {
+        "check": "5_reconciliation_readback",
+        "mode": "deployed_llm_none",
+        "verdict": "PASS",
+        "summary": "the document listing returns id, tags, document_metadata, updated_at and content_hash; olo.hindsight_reconcile._matches holds for every retained document",
+        "evidence": {
+          "server_documents": 9,
+          "unknown_bank_returns": null,
+          "documents": {
+            "sig:probe-a-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-2": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "ledger:probe-cmt-a:v1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-b-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-b-2": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "ledger:probe-cmt-b:v1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-u-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-n-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-repl": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-del": {
+              "present": false
+            }
+          }
+        }
+      },
+      {
+        "check": "6_derived_memory_observations",
+        "mode": "deployed_llm_none",
+        "verdict": "OBSERVED",
+        "summary": "no observations were produced in this mode",
+        "evidence": {
+          "bank": {
+            "put_status": 200,
+            "olo_prepare_bank": "updated"
+          },
+          "retain_prose_A": {
+            "status": "timeout",
+            "cancel_http": 200
+          },
+          "retain_structured_A": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_prose_B": {
+            "status": "timeout",
+            "cancel_http": 200
+          },
+          "retain_structured_B": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "pending_before": {
+            "olo_prose": 0,
+            "kind_ledger_state": 2
+          },
+          "consolidation_1": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "round_1": {
+            "observation_count": 0,
+            "observations": [],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 1,
+              "B": 1
+            }
+          },
+          "consolidation_2": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "round_2": {
+            "observation_count": 0,
+            "observations": [],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 1,
+              "B": 1
+            }
+          },
+          "scoped_observation_recall": {
+            "any/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "any/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "all/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "all/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "any_strict/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "any_strict/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "all_strict/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            },
+            "all_strict/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [],
+              "result_owners": []
+            }
+          },
+          "replace_source": {
+            "source_units": 0,
+            "derived_observations": 0,
+            "retain_v2": {
+              "status": "timeout",
+              "cancel_http": 200
+            },
+            "immediately_after": {},
+            "pending_prose_after": 0,
+            "consolidation_after": {
+              "http": 200,
+              "deduplicated": false,
+              "status": "completed",
+              "operation_type": "consolidation",
+              "error_message": null
+            },
+            "after_reconsolidation": {},
+            "observations_now": []
+          },
+          "delete_source": {
+            "source_units": 0,
+            "derived_observations": 0,
+            "delete_http": 404,
+            "immediately_after": {},
+            "pending_prose_after": 0,
+            "consolidation_after": {
+              "http": 200,
+              "deduplicated": false,
+              "status": "completed",
+              "operation_type": "consolidation",
+              "error_message": null
+            },
+            "after_reconsolidation": {},
+            "observations_now": []
+          },
+          "observation_scopes_endpoint": {
+            "scopes": [],
+            "total": 0,
+            "limit": 100,
+            "offset": 0
+          },
+          "pending_structured_before_bankwide": 2,
+          "bankwide_consolidation": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "observations_citing_structured_memories": [],
+          "pending_structured_after_bankwide": 2,
+          "final": {
+            "observation_count": 0,
+            "observations": [],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 1,
+              "B": 1
+            }
+          }
+        }
+      },
+      {
+        "check": "7_mental_models",
+        "mode": "deployed_llm_none",
+        "verdict": "OBSERVED",
+        "summary": "auto_refreshed_after_consolidation=False; auto_content_changed=False; manual_untouched_by_consolidation=True; manual_stale_flag_after_new_data=True; manual_refreshed_on_request=False; manual_content_changed_on_request=False; verbatim_content_accepted=False",
+        "evidence": {
+          "bank": {
+            "put_status": 200
+          },
+          "retain_1": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "consolidation_1": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "create": {
+            "mm-auto": {
+              "http": 500,
+              "response": {
+                "detail": "Mental model refresh requires an LLM provider. Current provider is set to 'none'. Set HINDSIGHT_API_LLM_PROVIDER to a real provider (e.g., openai, anthropic, gemini)."
+              },
+              "operation": null
+            },
+            "mm-manual": {
+              "http": 500,
+              "response": {
+                "detail": "Mental model refresh requires an LLM provider. Current provider is set to 'none'. Set HINDSIGHT_API_LLM_PROVIDER to a real provider (e.g., openai, anthropic, gemini)."
+              },
+              "operation": null
+            }
+          },
+          "after_create": {
+            "mm-auto": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": true,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:06:27.460279+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {},
+              "based_on": {}
+            },
+            "mm-manual": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:06:27.486397+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {},
+              "based_on": {}
+            }
+          },
+          "create_with_content_field": {
+            "http": 500,
+            "detail": {
+              "detail": "Mental model refresh requires an LLM provider. Current provider is set to 'none'. Set HINDSIGHT_API_LLM_PROVIDER to a real provider (e.g., openai, anthropic, gemini)."
+            },
+            "stored": null
+          },
+          "patch_with_content_field": {
+            "http": 404,
+            "detail": {
+              "detail": "Mental model 'mm-manual' not found"
+            },
+            "content_now_verbatim": false
+          },
+          "patch_with_name_and_content_field": {
+            "http": 200,
+            "content_now_verbatim": false,
+            "content_unchanged": true
+          },
+          "retain_2": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "consolidation_2": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "after_consolidation_2": {
+            "mm-auto": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": true,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:06:27.460279+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": true,
+              "based_on_counts": {},
+              "based_on": {}
+            },
+            "mm-manual": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:06:27.486397+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": true,
+              "based_on_counts": {},
+              "based_on": {}
+            }
+          },
+          "explicit_refresh": {
+            "http": 400,
+            "operation": {
+              "detail": "Mental model refresh requires an LLM provider. Current provider is set to 'none'. Set HINDSIGHT_API_LLM_PROVIDER to a real provider (e.g., openai, anthropic, gemini)."
+            }
+          },
+          "after_explicit_refresh": {
+            "mm-manual": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:06:27.486397+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": true,
+              "based_on_counts": {},
+              "based_on": {}
+            }
+          },
+          "operations": [
+            {
+              "operation_type": "consolidation",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:28.061445+00:00"
+            },
+            {
+              "operation_type": "batch_retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:27.551324+00:00"
+            },
+            {
+              "operation_type": "retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:27.551324+00:00"
+            },
+            {
+              "operation_type": "consolidation",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:26.933039+00:00"
+            },
+            {
+              "operation_type": "batch_retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:26.422723+00:00"
+            },
+            {
+              "operation_type": "retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:06:26.422723+00:00"
+            }
+          ],
+          "scoped_model_in_counterparty_bank": {
+            "bank": "x1probe-none-cp",
+            "create_http": 500,
+            "operation": {
+              "detail": "Mental model refresh requires an LLM provider. Current provider is set to 'none'. Set HINDSIGHT_API_LLM_PROVIDER to a real provider (e.g., openai, anthropic, gemini)."
+            },
+            "tags": [
+              "ent:cid_probe_a"
+            ],
+            "based_on_owners": [],
+            "based_on": [],
+            "content_present": false
+          },
+          "facts": {
+            "auto_refreshed_after_consolidation": false,
+            "auto_content_changed": false,
+            "manual_untouched_by_consolidation": true,
+            "manual_stale_flag_after_new_data": true,
+            "manual_refreshed_on_request": false,
+            "manual_content_changed_on_request": false,
+            "verbatim_content_accepted": false
+          }
+        }
+      },
+      {
+        "check": "8_bank_level_config",
+        "mode": "deployed_llm_none",
+        "verdict": "OBSERVED",
+        "summary": "observations, auto-consolidation and retain strategies are per-bank config overrides (PATCH /config); see evidence for what the server resolves",
+        "evidence": {
+          "create": {
+            "put_status": 200
+          },
+          "fresh_bank_resolved": {
+            "enable_observations": false,
+            "enable_auto_consolidation": false,
+            "retain_extraction_mode": "chunks",
+            "retain_strategies": null,
+            "default_observation_scopes": null,
+            "consolidation_strategies": null
+          },
+          "fresh_bank_overrides": {},
+          "olo_prepared_bank_overrides": {
+            "retain_strategies": {
+              "prose": {
+                "enable_observations": true,
+                "retain_extraction_mode": "concise"
+              },
+              "structured-no-llm": {
+                "enable_observations": false,
+                "retain_extraction_mode": "chunks"
+              }
+            }
+          },
+          "patch_enable_observations_true": {
+            "http": 200,
+            "resolved_after": true
+          },
+          "patch_static_llm_provider": {
+            "http": 400,
+            "detail": {
+              "detail": "Cannot override static (server-level) fields: ['llm_provider']. Only configurable fields can be overridden per-bank. Configurable fields include: ['audit_log_enabled', 'consolidation_llm_parallelism', 'consolidation_use_decision_model', 'entities_allow_free_form', 'max_observations_per_scope', 'memory_defense', 'recall_budget_adaptive_low', 'recall_budget_function', 'recall_decision_model_prune', 'recall_prefer_observations']... (total: 60 fields)"
+            }
+          },
+          "retain_strategies_patch_is_wholesale": {
+            "http": [
+              200,
+              200
+            ],
+            "after_second_patch": [
+              "probe-b"
+            ]
+          },
+          "retain_with_unregistered_strategy": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "unregistered_strategy_document": {
+            "context": "Email received",
+            "entities": [
+              {
+                "text": "cid_probe_a",
+                "type": "person"
+              }
+            ],
+            "metadata": {
+              "kind": "email.received",
+              "source": "probe",
+              "signal_id": "sig:probe-unreg",
+              "content_sha256": "9cb872928b559e4cb9bf90c013c6f62397d2dbeb0d872238bf68a943d65e649f",
+              "render_version": "1",
+              "is_llm_eligible": "False"
+            },
+            "strategy": "never-registered",
+            "event_date": "2026-11-03T10:00:00+00:00",
+            "resolve_entities": false,
+            "observation_scopes": [
+              [
+                "ent:cid_probe_a",
+                "ym:*"
+              ],
+              [
+                "ent:cid_probe_a"
+              ]
+            ]
+          },
+          "delete_config_http": 200,
+          "overrides_after_delete": {},
+          "structured_pending_consolidation": 2
+        }
+      }
+    ]
+  },
+  "B_loopback_stub_model": {
+    "mode": "loopback_stub_model",
+    "started_utc": "2026-12-12T00:07:41Z",
+    "bank_prefix": "x1probe-stub",
+    "stub_llm": true,
+    "checks": [
+      {
+        "check": "1_version_and_capabilities",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "api_version=1.2.1; two banks under one tenant key hold the same document id independently; deleting one bank leaves the other intact",
+        "evidence": {
+          "version": {
+            "api_version": "1.2.1",
+            "features": {
+              "observations": true,
+              "mcp": false,
+              "worker": true,
+              "bank_config_api": true,
+              "bank_llm_health": false,
+              "file_upload_api": true,
+              "document_export_api": true,
+              "document_import_api": true,
+              "audit_log": false,
+              "llm_trace": false,
+              "store_document_text": true
+            }
+          },
+          "auth_status": {
+            "wrong_key": 401,
+            "no_key": 401,
+            "tenant_key": 200
+          },
+          "routes_by_openapi_tag": {
+            "Monitoring": [
+              "GET /health",
+              "GET /health/ready",
+              "GET /health/live",
+              "GET /version",
+              "GET /metrics"
+            ],
+            "Memory": [
+              "GET /v1/default/banks/{bank_id}/graph",
+              "GET /v1/default/banks/{bank_id}/memories/list",
+              "POST /v1/default/banks/{bank_id}/memories/dry-run-extract",
+              "GET /v1/default/banks/{bank_id}/memories/{memory_id}",
+              "PATCH /v1/default/banks/{bank_id}/memories/{memory_id}",
+              "GET /v1/default/banks/{bank_id}/memories/{memory_id}/history",
+              "POST /v1/default/banks/{bank_id}/memories/recall",
+              "POST /v1/default/banks/{bank_id}/reflect",
+              "GET /v1/default/banks/{bank_id}/tags",
+              "GET /v1/default/banks/{bank_id}/attachments/{attachment_id}",
+              "GET /v1/default/banks/{bank_id}/observations/scopes",
+              "POST /v1/default/banks/{bank_id}/consolidation-strategies/preview",
+              "DELETE /v1/default/banks/{bank_id}/memories/{memory_id}/observations",
+              "POST /v1/default/banks/{bank_id}/memories",
+              "DELETE /v1/default/banks/{bank_id}/memories"
+            ],
+            "Banks": [
+              "POST /v1/default/banks/{bank_id}/prompts/preview",
+              "GET /v1/default/banks",
+              "GET /v1/default/banks/{bank_id}/stats",
+              "POST /v1/default/banks/{bank_id}/health/llm",
+              "GET /v1/default/banks/{bank_id}/stats/memories-timeseries",
+              "GET /v1/default/banks/{bank_id}/profile",
+              "PUT /v1/default/banks/{bank_id}/profile",
+              "POST /v1/default/banks/{bank_id}/background",
+              "GET /v1/default/banks/{bank_id}/aliases",
+              "POST /v1/default/banks/{bank_id}/aliases",
+              "PATCH /v1/default/banks/{bank_id}/aliases/{alias}",
+              "DELETE /v1/default/banks/{bank_id}/aliases/{alias}",
+              "PUT /v1/default/banks/{bank_id}",
+              "PATCH /v1/default/banks/{bank_id}",
+              "DELETE /v1/default/banks/{bank_id}",
+              "DELETE /v1/default/banks/{bank_id}/observations",
+              "POST /v1/default/banks/{bank_id}/consolidation/recover",
+              "GET /v1/default/banks/{bank_id}/config",
+              "PATCH /v1/default/banks/{bank_id}/config",
+              "DELETE /v1/default/banks/{bank_id}/config",
+              "POST /v1/default/banks/{bank_id}/consolidate"
+            ],
+            "Entities": [
+              "GET /v1/default/banks/{bank_id}/entities",
+              "GET /v1/default/banks/{bank_id}/entities/graph",
+              "GET /v1/default/banks/{bank_id}/entities/{entity_id}",
+              "POST /v1/default/banks/{bank_id}/entities/{entity_id}/regenerate"
+            ],
+            "Mental Models": [
+              "GET /v1/default/banks/{bank_id}/mental-models",
+              "POST /v1/default/banks/{bank_id}/mental-models",
+              "GET /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "PATCH /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "DELETE /v1/default/banks/{bank_id}/mental-models/{mental_model_id}",
+              "GET /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/history",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/refresh",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/dry-run-refresh",
+              "POST /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/clear"
+            ],
+            "Knowledge Base": [
+              "GET /v1/default/banks/{bank_id}/knowledge-base/tree",
+              "POST /v1/default/banks/{bank_id}/knowledge-base/folders",
+              "POST /v1/default/banks/{bank_id}/knowledge-base/pages",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/export",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/search",
+              "GET /v1/default/banks/{bank_id}/knowledge-base/pages/{page_id}",
+              "PATCH /v1/default/banks/{bank_id}/knowledge-base/nodes/{node_id}",
+              "DELETE /v1/default/banks/{bank_id}/knowledge-base/nodes/{node_id}"
+            ],
+            "Pages": [
+              "GET /v1/default/banks/{bank_id}/pages/tree",
+              "POST /v1/default/banks/{bank_id}/pages/folders",
+              "POST /v1/default/banks/{bank_id}/pages",
+              "GET /v1/default/banks/{bank_id}/pages/export",
+              "GET /v1/default/banks/{bank_id}/pages/search",
+              "GET /v1/default/banks/{bank_id}/pages/{page_id}",
+              "PATCH /v1/default/banks/{bank_id}/pages/nodes/{node_id}",
+              "DELETE /v1/default/banks/{bank_id}/pages/nodes/{node_id}"
+            ],
+            "Directives": [
+              "GET /v1/default/banks/{bank_id}/directives",
+              "POST /v1/default/banks/{bank_id}/directives",
+              "GET /v1/default/banks/{bank_id}/directives/{directive_id}",
+              "PATCH /v1/default/banks/{bank_id}/directives/{directive_id}",
+              "DELETE /v1/default/banks/{bank_id}/directives/{directive_id}"
+            ],
+            "Documents": [
+              "GET /v1/default/banks/{bank_id}/documents",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}/chunks",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}/history",
+              "POST /v1/default/banks/{bank_id}/documents/{document_id}/reprocess",
+              "GET /v1/default/banks/{bank_id}/documents/{document_id}",
+              "PATCH /v1/default/banks/{bank_id}/documents/{document_id}",
+              "DELETE /v1/default/banks/{bank_id}/documents/{document_id}",
+              "GET /v1/default/chunks/{chunk_id}"
+            ],
+            "Operations": [
+              "GET /v1/default/banks/{bank_id}/operations",
+              "GET /v1/default/banks/{bank_id}/operations/{operation_id}",
+              "DELETE /v1/default/banks/{bank_id}/operations/{operation_id}",
+              "POST /v1/default/banks/{bank_id}/operations/{operation_id}/retry",
+              "DELETE /v1/default/banks/{bank_id}/operations/{operation_id}/delete"
+            ],
+            "Bank Templates": [
+              "POST /v1/default/banks/{bank_id}/import",
+              "GET /v1/default/banks/{bank_id}/export",
+              "GET /v1/bank-template-schema"
+            ],
+            "Document Transfer": [
+              "GET /v1/default/banks/{bank_id}/document-transfer",
+              "POST /v1/default/banks/{bank_id}/document-transfer",
+              "POST /v1/default/banks/{bank_id}/document-transfer/export",
+              "GET /v1/default/files/download/{key}"
+            ],
+            "Bank Transfer": [
+              "POST /v1/default/banks/{bank_id}/transfer/export",
+              "POST /v1/default/banks/{bank_id}/transfer/import",
+              "POST /v1/default/banks/{bank_id}/clone"
+            ],
+            "Webhooks": [
+              "POST /v1/default/banks/{bank_id}/webhooks",
+              "GET /v1/default/banks/{bank_id}/webhooks",
+              "DELETE /v1/default/banks/{bank_id}/webhooks/{webhook_id}",
+              "PATCH /v1/default/banks/{bank_id}/webhooks/{webhook_id}",
+              "GET /v1/default/banks/{bank_id}/webhooks/{webhook_id}/deliveries"
+            ],
+            "Files": [
+              "POST /v1/default/banks/{bank_id}/files/retain"
+            ],
+            "Audit": [
+              "GET /v1/default/banks/{bank_id}/audit-logs",
+              "GET /v1/default/banks/{bank_id}/audit-logs/stats",
+              "GET /v1/default/banks/{bank_id}/audit-logs/{log_id}"
+            ],
+            "LLM Traces": [
+              "GET /v1/default/banks/{bank_id}/llm-requests",
+              "GET /v1/default/banks/{bank_id}/llm-requests/stats"
+            ]
+          },
+          "route_count": 109,
+          "banks_listed": [
+            "x1probe-stub-iso1",
+            "x1probe-stub-iso2"
+          ],
+          "per_bank": {
+            "x1probe-stub-iso1": {
+              "documents": [
+                [
+                  "sig:probe-same-id",
+                  "9981024a6a5d80c9bcc45fafcb8386537b57a9c7bab73b1d9166de46628816ed"
+                ]
+              ],
+              "recall_owners": [
+                "A"
+              ]
+            },
+            "x1probe-stub-iso2": {
+              "documents": [
+                [
+                  "sig:probe-same-id",
+                  "a6936f9af9177fc7b0e0a602570485ade800d402281b556e6975cf57e8f49f4a"
+                ]
+              ],
+              "recall_owners": [
+                "B"
+              ]
+            }
+          },
+          "delete_bank_http": 200,
+          "bank1_documents_after_bank2_delete": 1
+        }
+      },
+      {
+        "check": "2_counterparty_scoped_retrieval",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "no Beta item (result, document id, chunk, source fact, entity) in any Alpha-scoped recall",
+        "evidence": {
+          "seed": {
+            "bank": {
+              "put_status": 200,
+              "olo_prepare_bank": "updated"
+            },
+            "A": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "B": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "untagged": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "unlinked": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            }
+          },
+          "scoped_recalls_tags_ent_a": {
+            "other_counterparty_fact/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "other_counterparty_fact/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "other_counterparty_fact/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            },
+            "shared_entity/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "shared_entity/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "shared_entity/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            },
+            "generic/any": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/all": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other",
+                "untagged"
+              ],
+              "result_count": 4,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "untagged"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/any_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ],
+              "result_count": 3,
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "entities": [
+                {
+                  "name": "cid_probe_a",
+                  "owner": [
+                    "A"
+                  ],
+                  "entity_observations": 0
+                },
+                {
+                  "name": "Supplier Gamma",
+                  "owner": [
+                    "shared_or_other"
+                  ],
+                  "entity_observations": 0
+                }
+              ]
+            },
+            "generic/exact": {
+              "http": 200,
+              "owners_seen": [],
+              "result_count": 0,
+              "result_owners": [],
+              "entities": []
+            },
+            "generic/tag_groups_all_strict": {
+              "http": 200,
+              "owners_seen": [
+                "A",
+                "shared_or_other"
+              ]
+            }
+          },
+          "leaks": [],
+          "unfiltered_recall_owners": [
+            "A",
+            "B",
+            "shared_or_other",
+            "unlinked",
+            "untagged"
+          ],
+          "unfiltered_result_owners": [
+            [
+              "B"
+            ],
+            [
+              "unlinked"
+            ],
+            [
+              "A"
+            ],
+            [
+              "A"
+            ],
+            [
+              "B"
+            ],
+            [
+              "untagged"
+            ],
+            [
+              "B"
+            ],
+            [
+              "A"
+            ]
+          ],
+          "entities_endpoint": {
+            "no_filter": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "cid_probe_b",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                2
+              ]
+            ],
+            "ent_a_any_strict": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                1
+              ]
+            ],
+            "ent_a_all_strict": [
+              [
+                "cid_probe_a",
+                3
+              ],
+              [
+                "Supplier Gamma",
+                1
+              ]
+            ]
+          },
+          "entity_graph_nodes_ent_a_all_strict": [
+            "Supplier Gamma",
+            "cid_probe_a"
+          ],
+          "memory_graph_endpoint_http": 200,
+          "notes": "tags_match any/all also admit untagged memories (owner 'untagged'); exact requires the memory's whole tag set to equal the filter"
+        }
+      },
+      {
+        "check": "3_stable_document_replacement",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "re-retaining the same document_id replaces content, units, chunks, tags and metadata; no V1 item is recallable",
+        "evidence": {
+          "retain_v1": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_v2": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "v1_unit_ids": [
+            "af370922-ae48-438d-86e9-69d8ce8794d0"
+          ],
+          "v2_unit_ids": [
+            "6fa68ad8-367d-4ad7-8da1-3f606ff194c8"
+          ],
+          "v1_chunk_ids": [
+            "x1probe-stub-cp_sig:probe-a-repl_0"
+          ],
+          "v2_chunk_count": 1,
+          "v2_chunk_texts": [
+            "Counterparty Alpha's preferred carrier is Bluewater Logistics."
+          ],
+          "v1_chunk_texts": [
+            "Counterparty Alpha's preferred carrier is Northwind Freight."
+          ],
+          "history_kinds": [
+            "retain",
+            "retain"
+          ],
+          "listing_rows_for_document": 1,
+          "listing": {
+            "content_hash": "6aeba1e5bbe02ca233e2091dc2fa0e5f61f86b372fbb730c59221ced240d9417",
+            "tags": [
+              "ym:2026-11",
+              "ledger:superseded",
+              "ent:cid_probe_a"
+            ],
+            "document_metadata": {
+              "kind": "email.received",
+              "source": "probe",
+              "version": "2",
+              "signal_id": "sig:probe-a-repl",
+              "content_sha256": "6aeba1e5bbe02ca233e2091dc2fa0e5f61f86b372fbb730c59221ced240d9417",
+              "render_version": "1",
+              "is_llm_eligible": "False"
+            },
+            "created_at": "2026-12-12T00:07:45.827937+00:00",
+            "updated_at": "2026-12-12T00:07:46.429534+00:00",
+            "memory_unit_count": 1
+          },
+          "content_hash_is_sha256_of_v2": true,
+          "get_document_original_text_is_v2": true,
+          "stale_v1_hits_in_recall": [],
+          "history_endpoint_entries": 2,
+          "history_retains_v1_text": false,
+          "note": "chunk ids are '<bank>_<document_id>_<index>', so V1 and V2 share a chunk id; V1/V2 are told apart by memory-unit ids and exact text equality"
+        }
+      },
+      {
+        "check": "4_document_removal",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "DELETE /documents/{id} removes the document, its units and chunks; nothing recallable",
+        "evidence": {
+          "retain": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "delete_http": 200,
+          "delete_response": {
+            "success": true,
+            "message": "Document 'sig:probe-a-del' and 1 associated memory units deleted successfully",
+            "document_id": "sig:probe-a-del",
+            "memory_units_deleted": 1
+          },
+          "get_after_http": 404,
+          "chunks_after_http": 404,
+          "chunks_after": null,
+          "history_after_http": 200,
+          "history_after_entries": {
+            "document_id": "sig:probe-a-del",
+            "total": 1,
+            "limit": 100,
+            "offset": 0,
+            "items": [
+              {
+                "document_id": "sig:probe-a-del",
+                "kind": "retain",
+                "created_at": "2026-12-12T00:07:47.120126Z",
+                "operation_id": "87927e0a-9f09-4b87-abc6-574a489e5f52",
+                "fact_id": null,
+                "facts_added": 1,
+                "facts_removed": 0,
+                "observations_created": {
+                  "count": 0,
+                  "ids": []
+                },
+                "observations_updated": {
+                  "count": 0,
+                  "ids": []
+                },
+                "observations_removed": {
+                  "count": 0,
+                  "ids": []
+                }
+              }
+            ]
+          },
+          "units_before": 1,
+          "units_left": [],
+          "recall_hits_after_delete": [],
+          "doc_only_entity_before": [
+            {
+              "id": "4e44d300-0e9f-41f0-82fd-87bcf1ec36a9",
+              "canonical_name": "ent_probe_gate_nine",
+              "mention_count": 1,
+              "first_seen": "2026-11-03T10:00:00+00:00",
+              "last_seen": "2026-11-03T10:00:00+00:00",
+              "metadata": {}
+            }
+          ],
+          "doc_only_entity_after": [
+            {
+              "id": "4e44d300-0e9f-41f0-82fd-87bcf1ec36a9",
+              "canonical_name": "ent_probe_gate_nine",
+              "mention_count": 0,
+              "first_seen": "2026-11-03T10:00:00+00:00",
+              "last_seen": "2026-11-03T10:00:00+00:00",
+              "metadata": {}
+            }
+          ]
+        }
+      },
+      {
+        "check": "5_reconciliation_readback",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "the document listing returns id, tags, document_metadata, updated_at and content_hash; olo.hindsight_reconcile._matches holds for every retained document",
+        "evidence": {
+          "server_documents": 9,
+          "unknown_bank_returns": null,
+          "documents": {
+            "sig:probe-a-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-2": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "ledger:probe-cmt-a:v1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-b-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-b-2": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "ledger:probe-cmt-b:v1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-u-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-n-1": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-repl": {
+              "present": true,
+              "olo_matches": true,
+              "fields": [
+                "bank_id",
+                "content_hash",
+                "created_at",
+                "document_metadata",
+                "id",
+                "matched_fields",
+                "memory_unit_count",
+                "retain_params",
+                "tags",
+                "text_length",
+                "updated_at"
+              ],
+              "updated_at_present": true,
+              "content_hash_is_sha256_of_content": true
+            },
+            "sig:probe-a-del": {
+              "present": false
+            }
+          }
+        }
+      },
+      {
+        "check": "6_derived_memory_observations",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "observations stay within one counterparty scope; see replace/delete evidence for derived-memory lifecycle",
+        "evidence": {
+          "bank": {
+            "put_status": 200,
+            "olo_prepare_bank": "updated"
+          },
+          "retain_prose_A": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_structured_A": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_prose_B": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "retain_structured_B": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "pending_before": {
+            "olo_prose": 2,
+            "kind_ledger_state": 2
+          },
+          "consolidation_1": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "round_1": {
+            "observation_count": 2,
+            "observations": [
+              {
+                "id": "27aa12d8-d0bd-4bbb-a6cc-300292b51177",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "7f3a2961-99ab-477b-9e94-a68d8b3640b2",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 1
+              }
+            ],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 2,
+              "B": 2
+            }
+          },
+          "consolidation_2": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "round_2": {
+            "observation_count": 4,
+            "observations": [
+              {
+                "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "b22f14e2-4087-4694-97c4-60801aed7cc1",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "27aa12d8-d0bd-4bbb-a6cc-300292b51177",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 2
+              },
+              {
+                "id": "7f3a2961-99ab-477b-9e94-a68d8b3640b2",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 2
+              }
+            ],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 3,
+              "B": 3
+            }
+          },
+          "stub_consolidation_requests": [
+            {
+              "seq": 4,
+              "facts": 1,
+              "pool": 0,
+              "fact_owners": [
+                "B"
+              ],
+              "pool_owners": [],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 5,
+              "facts": 1,
+              "pool": 0,
+              "fact_owners": [
+                "A"
+              ],
+              "pool_owners": [],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 6,
+              "facts": 1,
+              "pool": 1,
+              "fact_owners": [
+                "B"
+              ],
+              "pool_owners": [
+                "B"
+              ],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 7,
+              "facts": 1,
+              "pool": 1,
+              "fact_owners": [
+                "A"
+              ],
+              "pool_owners": [
+                "A"
+              ],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 10,
+              "facts": 1,
+              "pool": 1,
+              "fact_owners": [
+                "B"
+              ],
+              "pool_owners": [
+                "B"
+              ],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 11,
+              "facts": 1,
+              "pool": 1,
+              "fact_owners": [
+                "A"
+              ],
+              "pool_owners": [
+                "A"
+              ],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 12,
+              "facts": 1,
+              "pool": 2,
+              "fact_owners": [
+                "B"
+              ],
+              "pool_owners": [
+                "B"
+              ],
+              "cross_counterparty": false
+            },
+            {
+              "seq": 13,
+              "facts": 1,
+              "pool": 2,
+              "fact_owners": [
+                "A"
+              ],
+              "pool_owners": [
+                "A"
+              ],
+              "cross_counterparty": false
+            }
+          ],
+          "scoped_observation_recall": {
+            "any/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "any/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "all/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "all/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "any_strict/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "any_strict/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "all_strict/weekly status emails Monday": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            },
+            "all_strict/invoiced in US dollars": {
+              "http": 200,
+              "owners_seen": [
+                "A"
+              ],
+              "result_owners": [
+                [
+                  "A"
+                ],
+                [
+                  "A"
+                ]
+              ]
+            }
+          },
+          "replace_source": {
+            "source_units": 1,
+            "derived_observations": 1,
+            "retain_v2": {
+              "status": "completed",
+              "operation_type": "batch_retain",
+              "error_message": null
+            },
+            "immediately_after": {
+              "27aa12d8-d0bd-4bbb-a6cc-300292b51177": {
+                "exists": false,
+                "sources_now": 0,
+                "still_cites_old_source": false,
+                "text_unchanged": false,
+                "recallable_unscoped": false
+              }
+            },
+            "pending_prose_after": 2,
+            "consolidation_after": {
+              "http": 200,
+              "deduplicated": false,
+              "status": "completed",
+              "operation_type": "consolidation",
+              "error_message": null
+            },
+            "after_reconsolidation": {
+              "27aa12d8-d0bd-4bbb-a6cc-300292b51177": {
+                "exists": false,
+                "sources_now": 0,
+                "still_cites_old_source": false,
+                "text_unchanged": false,
+                "recallable_unscoped": false
+              }
+            },
+            "observations_now": [
+              {
+                "id": "0562cf7e-1040-403f-ac08-af0c0df94f6c",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 2
+              },
+              {
+                "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 2
+              },
+              {
+                "id": "b22f14e2-4087-4694-97c4-60801aed7cc1",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "7f3a2961-99ab-477b-9e94-a68d8b3640b2",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 2
+              }
+            ]
+          },
+          "delete_source": {
+            "source_units": 1,
+            "derived_observations": 1,
+            "delete_http": 200,
+            "immediately_after": {
+              "7f3a2961-99ab-477b-9e94-a68d8b3640b2": {
+                "exists": false,
+                "sources_now": 0,
+                "still_cites_old_source": false,
+                "text_unchanged": false,
+                "recallable_unscoped": false
+              }
+            },
+            "pending_prose_after": 1,
+            "consolidation_after": {
+              "http": 200,
+              "deduplicated": false,
+              "status": "completed",
+              "operation_type": "consolidation",
+              "error_message": null
+            },
+            "after_reconsolidation": {
+              "7f3a2961-99ab-477b-9e94-a68d8b3640b2": {
+                "exists": false,
+                "sources_now": 0,
+                "still_cites_old_source": false,
+                "text_unchanged": false,
+                "recallable_unscoped": false
+              }
+            },
+            "observations_now": [
+              {
+                "id": "0562cf7e-1040-403f-ac08-af0c0df94f6c",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 2
+              },
+              {
+                "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 2
+              },
+              {
+                "id": "b22f14e2-4087-4694-97c4-60801aed7cc1",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 1
+              }
+            ]
+          },
+          "observation_scopes_endpoint": {
+            "scopes": [
+              {
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "count": 2
+              },
+              {
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "count": 1
+              }
+            ],
+            "total": 2,
+            "limit": 100,
+            "offset": 0
+          },
+          "pending_structured_before_bankwide": 2,
+          "bankwide_consolidation": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "observations_citing_structured_memories": [
+            {
+              "id": "15147f7e-7678-4334-9f6c-333a5656fc4f",
+              "tags": [
+                "ent:cid_probe_a",
+                "ym:2026-11"
+              ],
+              "owner": [
+                "A"
+              ]
+            },
+            {
+              "id": "e12e892b-e3a0-4ca4-a069-1b375c8478be",
+              "tags": [
+                "ent:cid_probe_b",
+                "ym:2026-11"
+              ],
+              "owner": [
+                "B"
+              ]
+            },
+            {
+              "id": "0562cf7e-1040-403f-ac08-af0c0df94f6c",
+              "tags": [
+                "ent:cid_probe_a",
+                "ym:2026-11"
+              ],
+              "owner": [
+                "A"
+              ]
+            },
+            {
+              "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+              "tags": [
+                "ent:cid_probe_a",
+                "ym:2026-11"
+              ],
+              "owner": [
+                "A"
+              ]
+            },
+            {
+              "id": "b22f14e2-4087-4694-97c4-60801aed7cc1",
+              "tags": [
+                "ent:cid_probe_b",
+                "ym:2026-11"
+              ],
+              "owner": [
+                "B"
+              ]
+            }
+          ],
+          "pending_structured_after_bankwide": 0,
+          "final": {
+            "observation_count": 5,
+            "observations": [
+              {
+                "id": "15147f7e-7678-4334-9f6c-333a5656fc4f",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "e12e892b-e3a0-4ca4-a069-1b375c8478be",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 1
+              },
+              {
+                "id": "0562cf7e-1040-403f-ac08-af0c0df94f6c",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 3
+              },
+              {
+                "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+                "tags": [
+                  "ent:cid_probe_a",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "A"
+                ],
+                "source_count": 3
+              },
+              {
+                "id": "b22f14e2-4087-4694-97c4-60801aed7cc1",
+                "tags": [
+                  "ent:cid_probe_b",
+                  "ym:2026-11"
+                ],
+                "owner": [
+                  "B"
+                ],
+                "source_count": 2
+              }
+            ],
+            "mixed_owner_observations": [],
+            "world_units_by_owner": {
+              "A": 3,
+              "B": 2
+            }
+          }
+        },
+        "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+      },
+      {
+        "check": "7_mental_models",
+        "mode": "loopback_stub_model",
+        "verdict": "PASS",
+        "summary": "auto_refreshed_after_consolidation=True; auto_content_changed=True; manual_untouched_by_consolidation=True; manual_stale_flag_after_new_data=True; manual_refreshed_on_request=True; manual_content_changed_on_request=True; verbatim_content_accepted=False",
+        "evidence": {
+          "bank": {
+            "put_status": 200
+          },
+          "retain_1": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "consolidation_1": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "create": {
+            "mm-auto": {
+              "http": 200,
+              "response": {
+                "mental_model_id": "mm-auto",
+                "operation_id": "eb9106f1-baa5-4507-a0ac-7cb2dae9c9ce"
+              },
+              "operation": {
+                "status": "completed",
+                "operation_type": "refresh_mental_model",
+                "error_message": null
+              }
+            },
+            "mm-manual": {
+              "http": 200,
+              "response": {
+                "mental_model_id": "mm-manual",
+                "operation_id": "f1ebc37a-1a40-4e58-8dfe-67cb0e005382"
+              },
+              "operation": {
+                "status": "completed",
+                "operation_type": "refresh_mental_model",
+                "error_message": null
+              }
+            }
+          },
+          "after_create": {
+            "mm-auto": {
+              "http": 200,
+              "content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\n- The business offers same-day delivery inside the city.\n",
+              "content_sha": "94354142e667aab2dd97a492044df0792e6ecb29ff800b136b65080414cab6b1",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": true,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:07:57.679902+00:00",
+              "last_memory_seen_at": "2026-12-12T00:07:56.920723+00:00",
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {
+                "world": 1,
+                "opinion": 0,
+                "directives": 0,
+                "experience": 0,
+                "observation": 1,
+                "mental-models": 0
+              },
+              "based_on": {
+                "world": [
+                  {
+                    "id": "f3b5130c-09d1-428b-8b8d-80dea039ad9e",
+                    "text": "The business offers same-day delivery inside the city.",
+                    "type": "world",
+                    "context": "Email received"
+                  }
+                ],
+                "opinion": [],
+                "directives": [],
+                "experience": [],
+                "observation": [
+                  {
+                    "id": "b7ed46f0-8859-4a08-b67c-b518e8a60fa8",
+                    "text": "Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)",
+                    "type": "observation",
+                    "context": null
+                  }
+                ],
+                "mental-models": []
+              }
+            },
+            "mm-manual": {
+              "http": 200,
+              "content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n{\"query\": \"counterparty business facts\", \"mental_models\": [{\"id\": \"mm-auto\", \"name\": \"Business summary (mm-auto)\", \"content\": \"## Stub summary\\n\\nLoopback stub model; repeats what its tools returned.\\n\\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\\n- The business offers same-day delivery inside the city.\\n\", \"tags\": [\"scope:business\"], \"relevance\": 0.8037, \"updated_at\": \"2026-12-12 00:07\", \"is_stale\": false, \"staleness_reason\": null}], \"guidance\": \"These pages are fresh. If they answer the question, call done now and answer from them alone; search further only for a specific detail they lack.\"}\n\n## Answer now\n\nStop retrieving. Call the `done` tool with your final answer, built from the tool results above.\nThis is the ANSWER, not a summary of it: carry over every relevant fact, date and number from the tool results, at the same depth you would write for a reader who cannot see them.\n\n## Question\n\nWhat does the business offer?\n\n## Instructions\n\nProvide a thoughtful answer by synthesizing and reasoning from the retrieved data above. You can make reasonable inferences from the memories, but don't completely fabricate information. I\n",
+              "content_sha": "bf0b82aa40773926540ff05f97f09694d8f9b7fbf2b317e777a5db06248e8799",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:07:58.414339+00:00",
+              "last_memory_seen_at": "2026-12-12T00:07:57.958793+00:00",
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {
+                "world": 0,
+                "opinion": 0,
+                "directives": 0,
+                "experience": 0,
+                "observation": 0,
+                "mental-models": 1
+              },
+              "based_on": {
+                "world": [],
+                "opinion": [],
+                "directives": [],
+                "experience": [],
+                "observation": [],
+                "mental-models": [
+                  {
+                    "id": "mm-auto",
+                    "text": "Business summary (mm-auto): ## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\n- The business offers same-day delivery inside the city.\n",
+                    "type": "mental-models",
+                    "context": "concept (structural)"
+                  }
+                ]
+              }
+            }
+          },
+          "create_with_content_field": {
+            "http": 200,
+            "detail": null,
+            "stored": {
+              "http": 200,
+              "content": "",
+              "content_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "tags": [],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:07:58.499612+00:00",
+              "last_memory_seen_at": null,
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {},
+              "based_on": {}
+            }
+          },
+          "patch_with_content_field": {
+            "http": 404,
+            "detail": {
+              "detail": "Mental model 'mm-manual' not found"
+            },
+            "content_now_verbatim": false
+          },
+          "patch_with_name_and_content_field": {
+            "http": 200,
+            "content_now_verbatim": false,
+            "content_unchanged": true
+          },
+          "retain_2": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "consolidation_2": {
+            "http": 200,
+            "deduplicated": false,
+            "status": "completed",
+            "operation_type": "consolidation",
+            "error_message": null
+          },
+          "after_consolidation_2": {
+            "mm-auto": {
+              "http": 200,
+              "content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\n- Stub observation: The business closes for inventory on the last Friday of each month. (mentioned_at=2026-11-03T10:00Z)\n- The business offers same-day delivery inside the city.\n- The business closes for inventory on the last Friday of each month.\n",
+              "content_sha": "301da0abd5b531ae84ef98ff6f24833e4cbd62cb794674b0711341c4c0d8be55",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": true,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:07:59.662881+00:00",
+              "last_memory_seen_at": "2026-12-12T00:07:59.290040+00:00",
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {
+                "world": 2,
+                "opinion": 0,
+                "directives": 0,
+                "experience": 0,
+                "observation": 2,
+                "mental-models": 1
+              },
+              "based_on": {
+                "world": [
+                  {
+                    "id": "f3b5130c-09d1-428b-8b8d-80dea039ad9e",
+                    "text": "The business offers same-day delivery inside the city.",
+                    "type": "world",
+                    "context": "Email received"
+                  },
+                  {
+                    "id": "3b2ff018-c0c2-4713-93a9-2a11647885bf",
+                    "text": "The business closes for inventory on the last Friday of each month.",
+                    "type": "world",
+                    "context": "Email received"
+                  }
+                ],
+                "opinion": [],
+                "directives": [],
+                "experience": [],
+                "observation": [
+                  {
+                    "id": "b7ed46f0-8859-4a08-b67c-b518e8a60fa8",
+                    "text": "Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)",
+                    "type": "observation",
+                    "context": null
+                  },
+                  {
+                    "id": "b04d442b-544c-4967-acc2-0d9e40211938",
+                    "text": "Stub observation: The business closes for inventory on the last Friday of each month. (mentioned_at=2026-11-03T10:00Z)",
+                    "type": "observation",
+                    "context": null
+                  }
+                ],
+                "mental-models": [
+                  {
+                    "id": "mm-manual",
+                    "text": "Business summary (mm-manual, renamed): ## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n{\"query\": \"counterparty business facts\", \"mental_models\": [{\"id\": \"mm-auto\", \"name\": \"Business summary (mm-auto)\", \"content\": \"## Stub summary\\n\\nLoopback stub model; repeats what its tools returned.\\n\\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\\n- The business offers same-day delivery inside the city.\\n\", \"tags\": [\"scope:business\"], \"relevance\": 0.8037, \"updated_at\": \"2026-12-12 00:07\", \"is_stale\": false, \"staleness_reason\": null}], \"guidance\": \"These pages are fresh. If they answer the question, call done now and answer from them alone; search further only for a specific detail they lack.\"}\n\n## Answer now\n\nStop retrieving. Call the `done` tool with your final answer, built from the tool results above.\nThis is the ANSWER, not a summary of it: carry over every relevant fact, date and number from the tool results, at the same depth you would write for a reader who cannot see them.\n\n## Question\n\nWhat does the business offer?\n\n## Instructions\n\nProvide a thoughtful answer by synthesizing and reasoning from the retrieved data above. You can make reasonable inferences from the memories, but don't completely fabricate information. I\n",
+                    "type": "mental-models",
+                    "context": "concept (structural)"
+                  }
+                ]
+              }
+            },
+            "mm-manual": {
+              "http": 200,
+              "content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n{\"query\": \"counterparty business facts\", \"mental_models\": [{\"id\": \"mm-auto\", \"name\": \"Business summary (mm-auto)\", \"content\": \"## Stub summary\\n\\nLoopback stub model; repeats what its tools returned.\\n\\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\\n- The business offers same-day delivery inside the city.\\n\", \"tags\": [\"scope:business\"], \"relevance\": 0.8037, \"updated_at\": \"2026-12-12 00:07\", \"is_stale\": false, \"staleness_reason\": null}], \"guidance\": \"These pages are fresh. If they answer the question, call done now and answer from them alone; search further only for a specific detail they lack.\"}\n\n## Answer now\n\nStop retrieving. Call the `done` tool with your final answer, built from the tool results above.\nThis is the ANSWER, not a summary of it: carry over every relevant fact, date and number from the tool results, at the same depth you would write for a reader who cannot see them.\n\n## Question\n\nWhat does the business offer?\n\n## Instructions\n\nProvide a thoughtful answer by synthesizing and reasoning from the retrieved data above. You can make reasonable inferences from the memories, but don't completely fabricate information. I\n",
+              "content_sha": "bf0b82aa40773926540ff05f97f09694d8f9b7fbf2b317e777a5db06248e8799",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:07:58.414339+00:00",
+              "last_memory_seen_at": "2026-12-12T00:07:57.958793+00:00",
+              "last_refresh_failed_at": null,
+              "is_stale": true,
+              "based_on_counts": {
+                "world": 0,
+                "opinion": 0,
+                "directives": 0,
+                "experience": 0,
+                "observation": 0,
+                "mental-models": 1
+              },
+              "based_on": {
+                "world": [],
+                "opinion": [],
+                "directives": [],
+                "experience": [],
+                "observation": [],
+                "mental-models": [
+                  {
+                    "id": "mm-auto",
+                    "text": "Business summary (mm-auto): ## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\n- The business offers same-day delivery inside the city.\n",
+                    "type": "mental-models",
+                    "context": "concept (structural)"
+                  }
+                ]
+              }
+            }
+          },
+          "explicit_refresh": {
+            "http": 200,
+            "operation": {
+              "status": "completed",
+              "operation_type": "refresh_mental_model",
+              "error_message": null
+            }
+          },
+          "after_explicit_refresh": {
+            "mm-manual": {
+              "http": 200,
+              "content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n{\"query\": \"counterparty business facts\", \"mental_models\": [{\"id\": \"mm-auto\", \"name\": \"Business summary (mm-auto)\", \"content\": \"## Stub summary\\n\\nLoopback stub model; repeats what its tools returned.\\n\\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\\n- Stub observation: The business closes for inventory on the last Friday of each month. (mentioned_at=2026-11-03T10:00Z)\\n- The business offers same-day delivery inside the city.\\n- The business closes for inventory on the last Friday of each month.\\n\", \"tags\": [\"scope:business\"], \"relevance\": 0.7999, \"updated_at\": \"2026-12-12 00:07\", \"is_stale\": false, \"staleness_reason\": null}], \"guidance\": \"These pages are fresh. If they answer the question, call done now and answer from them alone; search further only for a specific detail they lack.\"}\n\n## Answer now\n\nStop retrieving. Call the `done` tool with your final answer, built from the tool results above.\nThis is the ANSWER, not a summary of it: carry over every relevant fact, date and number from the tool results, at the same depth you would write for a reader who cannot see them.\n\n## Question\n\nWhat does the business offer?\n\n## Instruct\n",
+              "content_sha": "595e3a6c9299593e5662e81884fa696a0ea865a2bbcca2d5f5e293497da9e7eb",
+              "tags": [
+                "scope:business"
+              ],
+              "trigger": {
+                "budget": null,
+                "mode": "full",
+                "refresh_after_consolidation": false,
+                "refresh_cron": null,
+                "full_refresh_cron": null,
+                "min_refresh_interval_seconds": null,
+                "fact_types": null,
+                "exclude_mental_models": false,
+                "exclude_mental_model_ids": null,
+                "tags_match": null,
+                "tag_groups": null,
+                "include_chunks": null,
+                "recall_max_tokens": null,
+                "recall_chunks_max_tokens": null,
+                "reflect_search_observations_max_tokens": null,
+                "reflect_search_observations_include_entities": null,
+                "response_schema": null,
+                "keep_trace": false
+              },
+              "last_refreshed_at": "2026-12-12T00:08:00.900615+00:00",
+              "last_memory_seen_at": "2026-12-12T00:07:59.290040+00:00",
+              "last_refresh_failed_at": null,
+              "is_stale": false,
+              "based_on_counts": {
+                "world": 0,
+                "opinion": 0,
+                "directives": 0,
+                "experience": 0,
+                "observation": 0,
+                "mental-models": 1
+              },
+              "based_on": {
+                "world": [],
+                "opinion": [],
+                "directives": [],
+                "experience": [],
+                "observation": [],
+                "mental-models": [
+                  {
+                    "id": "mm-auto",
+                    "text": "Business summary (mm-auto): ## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business offers same-day delivery inside the city. (mentioned_at=2026-11-03T10:00Z)\n- Stub observation: The business closes for inventory on the last Friday of each month. (mentioned_at=2026-11-03T10:00Z)\n- The business offers same-day delivery inside the city.\n- The business closes for inventory on the last Friday of each month.\n",
+                    "type": "mental-models",
+                    "context": "concept (structural)"
+                  }
+                ]
+              }
+            }
+          },
+          "operations": [
+            {
+              "operation_type": "refresh_mental_model",
+              "status": "completed",
+              "created_at": "2026-12-12T00:08:00.647103+00:00"
+            },
+            {
+              "operation_type": "refresh_mental_model",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:59.320693+00:00"
+            },
+            {
+              "operation_type": "consolidation",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:59.120247+00:00"
+            },
+            {
+              "operation_type": "batch_retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:58.607589+00:00"
+            },
+            {
+              "operation_type": "retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:58.607589+00:00"
+            },
+            {
+              "operation_type": "refresh_mental_model",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:58.505979+00:00"
+            },
+            {
+              "operation_type": "refresh_mental_model",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:57.964556+00:00"
+            },
+            {
+              "operation_type": "refresh_mental_model",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:56.927852+00:00"
+            },
+            {
+              "operation_type": "consolidation",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:56.392208+00:00"
+            },
+            {
+              "operation_type": "batch_retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:55.881437+00:00"
+            },
+            {
+              "operation_type": "retain",
+              "status": "completed",
+              "created_at": "2026-12-12T00:07:55.881437+00:00"
+            }
+          ],
+          "scoped_model_in_counterparty_bank": {
+            "bank": "x1probe-stub-obs",
+            "create_http": 200,
+            "operation": {
+              "status": "completed",
+              "operation_type": "refresh_mental_model",
+              "error_message": null
+            },
+            "tags": [
+              "ent:cid_probe_a"
+            ],
+            "based_on_owners": [
+              "A"
+            ],
+            "based_on": [
+              {
+                "kind": "world",
+                "id": "ff27c158-240a-43d8-a4ad-b90a8b79eb5d",
+                "owner": [
+                  "A"
+                ]
+              },
+              {
+                "kind": "world",
+                "id": "a86bb965-26fd-4088-9097-ff0a531280f4",
+                "owner": [
+                  "A"
+                ]
+              },
+              {
+                "kind": "world",
+                "id": "185c5bff-c688-41e2-bfea-87228ed0898d",
+                "owner": [
+                  "A"
+                ]
+              },
+              {
+                "kind": "observation",
+                "id": "8379ba88-4cff-4829-9211-2e4907ea01c1",
+                "owner": [
+                  "A"
+                ]
+              },
+              {
+                "kind": "observation",
+                "id": "0562cf7e-1040-403f-ac08-af0c0df94f6c",
+                "owner": [
+                  "A"
+                ]
+              },
+              {
+                "kind": "observation",
+                "id": "15147f7e-7678-4334-9f6c-333a5656fc4f",
+                "owner": [
+                  "A"
+                ]
+              }
+            ],
+            "content_present": true
+          },
+          "facts": {
+            "auto_refreshed_after_consolidation": true,
+            "auto_content_changed": true,
+            "manual_untouched_by_consolidation": true,
+            "manual_stale_flag_after_new_data": true,
+            "manual_refreshed_on_request": true,
+            "manual_content_changed_on_request": true,
+            "verbatim_content_accepted": false
+          }
+        },
+        "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+      },
+      {
+        "check": "8_bank_level_config",
+        "mode": "loopback_stub_model",
+        "verdict": "OBSERVED",
+        "summary": "observations, auto-consolidation and retain strategies are per-bank config overrides (PATCH /config); see evidence for what the server resolves",
+        "evidence": {
+          "create": {
+            "put_status": 200
+          },
+          "fresh_bank_resolved": {
+            "enable_observations": true,
+            "enable_auto_consolidation": false,
+            "retain_extraction_mode": "concise",
+            "retain_strategies": null,
+            "default_observation_scopes": null,
+            "consolidation_strategies": null
+          },
+          "fresh_bank_overrides": {},
+          "olo_prepared_bank_overrides": {
+            "retain_strategies": {
+              "prose": {
+                "enable_observations": true,
+                "retain_extraction_mode": "concise"
+              },
+              "structured-no-llm": {
+                "enable_observations": false,
+                "retain_extraction_mode": "chunks"
+              }
+            }
+          },
+          "patch_enable_observations_true": {
+            "http": 200,
+            "resolved_after": true
+          },
+          "patch_static_llm_provider": {
+            "http": 400,
+            "detail": {
+              "detail": "Cannot override static (server-level) fields: ['llm_provider']. Only configurable fields can be overridden per-bank. Configurable fields include: ['consolidation_llm_batch_size', 'consolidation_llm_parallelism', 'default_observation_scopes', 'default_timezone', 'enable_text_search', 'max_observations_per_scope', 'mental_model_min_refresh_interval_seconds', 'observations_mission', 'recall_budget_min', 'recall_include_chunks']... (total: 60 fields)"
+            }
+          },
+          "retain_strategies_patch_is_wholesale": {
+            "http": [
+              200,
+              200
+            ],
+            "after_second_patch": [
+              "probe-b"
+            ]
+          },
+          "retain_with_unregistered_strategy": {
+            "status": "completed",
+            "operation_type": "batch_retain",
+            "error_message": null
+          },
+          "unregistered_strategy_document": {
+            "context": "Email received",
+            "entities": [
+              {
+                "text": "cid_probe_a",
+                "type": "person"
+              }
+            ],
+            "metadata": {
+              "kind": "email.received",
+              "source": "probe",
+              "signal_id": "sig:probe-unreg",
+              "content_sha256": "9cb872928b559e4cb9bf90c013c6f62397d2dbeb0d872238bf68a943d65e649f",
+              "render_version": "1",
+              "is_llm_eligible": "False"
+            },
+            "strategy": "never-registered",
+            "event_date": "2026-11-03T10:00:00+00:00",
+            "resolve_entities": false,
+            "observation_scopes": [
+              [
+                "ent:cid_probe_a",
+                "ym:*"
+              ],
+              [
+                "ent:cid_probe_a"
+              ]
+            ]
+          },
+          "delete_config_http": 200,
+          "overrides_after_delete": {},
+          "structured_pending_consolidation": 2
+        }
+      }
+    ]
+  }
+}

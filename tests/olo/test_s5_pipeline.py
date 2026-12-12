@@ -19,7 +19,7 @@ from olo.adapters import FetchBatch
 from olo.adapters.gmail import GmailAdapter
 from olo.adapters.gmail_full import build_email_content_signal
 from olo.commitments import CommitmentStageConfig
-from olo.ledger import LedgerEvent, apply_event, get_current_state, migrate
+from olo.ledger import ProviderRevision, get_current_state, migrate, record
 from olo.projection import ProjectionConfig, ProjectionLimits
 from olo.runner import run_source
 from olo.store import connect
@@ -119,7 +119,7 @@ class Hindsight:
 
     # Bank configuration
     def get_bank_config(self, bank_id=None):
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         if self.config_error is not None:
             raise self.config_error
         if bank_id not in self.banks:
@@ -149,7 +149,7 @@ class Hindsight:
         return (strategies.get("structured-no-llm") or {}).get("enable_observations") is False
 
     def retain(self, items, *, operation_id, async_, bank_id):
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         if self.raise_on_retain:
             raise ConnectionError("hindsight down")
         if len({i.get("strategy") for i in items}) > 1:     # as Hindsight 1.2.1
@@ -205,7 +205,7 @@ class Hindsight:
         return {"status": "cancelled"}
 
     def get_document(self, document_id, bank_id=None):
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         if document_id not in self.docs(bank_id):
             raise HindsightAPIError("document not found", status_code=404)
         return {"id": document_id, "memory_unit_count": 1}
@@ -218,7 +218,7 @@ class Hindsight:
 
     # Document listing (Hindsight 1.2.1 DocumentListItem: id, tags, ...)
     def list_documents(self, limit=100, offset=0, bank_id=None):
-        from olo.m3.hindsight.client import HindsightAPIError
+        from olo.hindsight.client import HindsightAPIError
         if bank_id not in self.banks:
             raise HindsightAPIError("bank not found", status_code=404)
         docs = [d for _, d in sorted(self.docs(bank_id).items())]
@@ -269,7 +269,7 @@ class Guard:
         self.hours: dict[str, tuple[int, int]] = {}
 
     def hourly_usage(self):
-        from olo.m3.hindsight.budget import StatsUnavailableError, TokenSnapshot
+        from olo.hindsight.budget import StatsUnavailableError, TokenSnapshot
         if self.unavailable:
             raise StatsUnavailableError("stats endpoint down")
         self.snapshots += 1
@@ -279,14 +279,14 @@ class Guard:
         return [(h, TokenSnapshot(i, o)) for h, (i, o) in hours.items()]
 
     def snapshot(self):
-        from olo.m3.hindsight.budget import StatsUnavailableError, TokenSnapshot
+        from olo.hindsight.budget import StatsUnavailableError, TokenSnapshot
         if self.unavailable:
             raise StatsUnavailableError("stats endpoint down")
         self.snapshots += 1
         return TokenSnapshot(1000, 100)
 
     def check(self, baseline):
-        from olo.m3.hindsight.budget import BudgetExceededError, StatsUnavailableError
+        from olo.hindsight.budget import BudgetExceededError, StatsUnavailableError
         if self.unavailable:
             raise StatsUnavailableError("stats endpoint down")
         if self.exceeded:
@@ -301,25 +301,29 @@ REQUEST_BODY = "Could we move order ORD-1 from 2024-04-10 to 2024-04-15?"
 CONFIRM_BODY = "Confirmed: order ORD-1 moved from 2024-04-10 to 2024-04-15."
 CANCEL_BODY = "Please cancel order ORD-1 scheduled for 2024-04-10."
 
-#: The ledger event each body stood for (as the retired email extraction recorded it).
+#: The provider revision of the order's Calendar event that each message accompanied (the
+#: Calendar stage records provider records; X1 reads nothing from the message itself).
 EVENTS = {
-    COMMIT_BODY: dict(actor_role="business", action="commit", confirmed_date="2024-04-10"),
-    REQUEST_BODY: dict(actor_role="customer", action="request_change", proposed_date="2024-04-15",
-                       prior_confirmed_date="2024-04-10"),
-    CONFIRM_BODY: dict(actor_role="business", action="confirm_change",
-                       confirmed_date="2024-04-15", prior_confirmed_date="2024-04-10"),
-    CANCEL_BODY: dict(actor_role="customer", action="cancel", prior_confirmed_date="2024-04-10"),
+    COMMIT_BODY: dict(change="scheduled", slot_date="2024-04-10"),
+    REQUEST_BODY: dict(change="response_awaited", slot_date="2024-04-15"),
+    CONFIRM_BODY: dict(change="rescheduled", slot_date="2024-04-15"),
+    CANCEL_BODY: dict(change="cancelled", slot_date="2024-04-10"),
 }
 
 
+def record_key(key: str) -> str:
+    """The provider key of the rig's Calendar event for order *key*."""
+    return f"gcal:{OWNER}:{key.lower()}"
+
+
 def event(contact: str, msg_id: str, body: str, *, day: int, key: str = "ORD-1",
-          thread: str = "t1") -> LedgerEvent:
-    """The ledger event *body* (message *msg_id*, sent on March *day*) stood for."""
-    return LedgerEvent(
-        event_type="delivery", contact_id=contact, business_key=key,
-        source_doc_id=f"gmail:{msg_id}", source_kind="email.content",
-        occurred_at=datetime(2024, 3, day, 9, tzinfo=UTC).isoformat(),
-        thread_id=thread, notes=f"sig:c:{msg_id}", **EVENTS[body])
+          thread: str = "t1") -> ProviderRevision:
+    """The provider revision that accompanied *body* (message *msg_id*, sent on March *day*)."""
+    at = datetime(2024, 3, day, 9, tzinfo=UTC).isoformat()
+    return ProviderRevision(
+        provider_key=record_key(key), contact_id=contact,
+        source_doc_id=f"{record_key(key)}@{at}", source_kind="calendar.event.changed",
+        occurred_at=at, notes=f"sig:c:{msg_id}", organizer="business", **EVENTS[body])
 
 
 class Pipeline:
@@ -343,13 +347,13 @@ class Pipeline:
             **kw,
         )
 
-    def seed(self, *events: LedgerEvent) -> None:
-        """Apply *events* to this business's ledger."""
+    def seed(self, *events: ProviderRevision) -> None:
+        """Record *events* on this business's provider records."""
         conn = connect(self.db)
         try:
             migrate(conn)
             for e in events:
-                apply_event(conn, e)
+                record(conn, e)
             conn.commit()
         finally:
             conn.close()
@@ -365,7 +369,7 @@ class Pipeline:
 
     def commitments(self) -> list[str]:
         conn = connect(self.db)
-        ids = [r[0] for r in conn.execute("SELECT id FROM commitments ORDER BY created_at")]
+        ids = [r[0] for r in conn.execute("SELECT id FROM provider_records ORDER BY created_at")]
         conn.close()
         return ids
 
@@ -454,12 +458,15 @@ class TestProjection:
         assert sig["content"].startswith("Subject: Order\n\nYour order ORD-1")
         assert sig["strategy"] == "prose"
 
+        # Every provider state is a document: v2, the event awaiting the business's response,
+        # is provider state too (X1), not a request.
         assert set(d for d in docs if d.startswith("ledger:")) == {
-            f"ledger:{cid}:v1", f"ledger:{cid}:v3"}          # pending v2 is not a state
+            f"ledger:{cid}:v1", f"ledger:{cid}:v2", f"ledger:{cid}:v3"}
         v3 = docs[f"ledger:{cid}:v3"]
-        assert v3["metadata"]["status"] == "scheduled"
-        assert v3["metadata"]["scheduled_date"] == "2024-04-15"
-        assert v3["metadata"]["superseded_version"] == "1"
+        assert (v3["metadata"]["change"], v3["metadata"]["in_force"]) == ("rescheduled", "true")
+        assert v3["metadata"]["slot_date"] == "2024-04-15"
+        assert v3["metadata"]["previous_version"] == "2"
+        assert docs[f"ledger:{cid}:v2"]["metadata"]["in_force"] == "false"
         assert "sig:c:m3" in v3["metadata"]["supporting_documents"]
         assert v3["entities"] == [{"text": contact, "type": "person"}]
 
@@ -492,7 +499,7 @@ class TestIsolation:
         a.run()
         b.run()
         assert len(a.commitments()) == 1
-        assert b.commitments() == []                          # no commitment to change in B
+        assert b.commitments() == []                          # no record to change in B
         docs_a, docs_b = a.hindsight.docs(a.bank), a.hindsight.docs(b.bank)
         assert any(d.startswith("ledger:") for d in docs_a)
         assert not any(d.startswith("ledger:") for d in docs_b)

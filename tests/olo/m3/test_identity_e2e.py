@@ -25,7 +25,7 @@ from typing import Optional
 
 import pytest
 
-from olo.adapters.entity_extractor import (
+from olo.m3.entity_extractor import (
     entity_id_from_email,
     extract_entities,
     resolve_primary_entity_id,
@@ -503,7 +503,7 @@ class TestGcalRealAdapter:
         Old code: is_org_self = False (no attendee match) → returned owner as counterparty.
         New code: organizer_self=True in payload → skips organizer, picks Priya.
         """
-        from olo.adapters.entity_extractor import resolve_primary_entity_id_from_payload
+        from olo.m3.entity_extractor import resolve_primary_entity_id_from_payload
 
         payload_owner_organizer_external_attendee = {
             "organizer_email": "owner@olo.example",
@@ -687,7 +687,7 @@ class TestKindDescriptors:
             },
             "message_id": "x",
         }
-        from olo.adapters.entity_extractor import resolve_primary_entity_id_from_payload
+        from olo.m3.entity_extractor import resolve_primary_entity_id_from_payload
         # Descriptor correctness is validated indirectly through real signals above.
         # This just confirms the resolution path works for email.received kind.
         eid = resolve_primary_entity_id_from_payload("email.received", payload_received)
@@ -961,6 +961,8 @@ class TestReingestionIdempotency:
         conn = connect(db_path)
         from olo.store import migrate
         migrate(conn)
+        from olo.m3.entity_extractor import ensure_entity_metadata  # X1: the extractor owns the table
+        ensure_entity_metadata(conn)
 
         eid = entity_id_from_email("alice.chen@nova-dental.com")
         now = datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat()
@@ -1041,7 +1043,7 @@ class TestConsistentResolution:
         """Production modules must not import from olo.m3.synthetic."""
         import sys
         # Import the production modules
-        import olo.adapters.entity_extractor
+        import olo.m3.entity_extractor
         import olo.m3.feeder
 
         # None of the production modules should have synthetic in their deps

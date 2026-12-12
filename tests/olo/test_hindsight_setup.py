@@ -1,4 +1,4 @@
-"""``olo/m3/hindsight/setup.sh`` run for real, offline (independent audit V11).
+"""``olo/hindsight/setup.sh`` run for real, offline (independent audit V11).
 
 Before the fix, setup.sh pasted shell values into Python source: the port registry's contents
 between ``'''…'''``, and ``HINDSIGHT_PORT`` between quotes, so a quote in either ran as code as
@@ -27,8 +27,8 @@ import pytest
 pytestmark = [pytest.mark.platforms("linux"), pytest.mark.not_integration]
 
 ROOT = Path(__file__).resolve().parents[2]
-SETUP = ROOT / "olo" / "m3" / "hindsight" / "setup.sh"
-LOCK = ROOT / "olo" / "m3" / "hindsight" / "requirements-hindsight.lock"
+SETUP = ROOT / "olo" / "hindsight" / "setup.sh"
+LOCK = ROOT / "olo" / "hindsight" / "requirements-hindsight.lock"
 FORK = "https://github.com/tamdev999/olo-persistentmemory.git"
 SHA = "0eb02d8c418eac6b489bc63883c993b2257dfac4"
 PIP = """#!/bin/sh

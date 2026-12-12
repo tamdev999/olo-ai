@@ -72,7 +72,7 @@ def test_the_operator_approves_the_agents_proposal_with_the_installed_command(
     for line in (
         "To          alice@x.com",
         f"Subject     {SUBJECT}",
-        "Commitment  ORD-2",
+        "Commitment  gcal:owner@biz.example:ord-2",
         f"Business    {BIZ}",
         "unchanged since the proposal",
     ):

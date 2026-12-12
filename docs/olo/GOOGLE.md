@@ -419,33 +419,40 @@ by the next one. Label changes, deletions and `email.calendar` records name no
 one: their identity is `skipped` (the message's own signal carries it), never
 `unresolved` customer work.
 
-### Calendar Commitments: Withdrawn Acceptance
+### Calendar Provider Records: Withdrawn Acceptance
 
-A meeting the customer organises binds the business only while the business's
+Since X1 a Calendar event is a **provider record** (`provider_records`, versions in
+`provider_record_versions`; `olo.ledger`): each version states what Calendar says,
+as a `change` (`scheduled`, `rescheduled`, `restored`, `response_awaited`,
+`response_restored`, `recurrence_changed`, `occurrence_covered`, `slot_restated`,
+`cancelled`, `declined`, `counterparty_changed`), the event's slot, whether it is
+in force and who organises it. A version names no actor and holds no request.
+
+A meeting the counterparty organises binds the business only while the business's
 response to the event's *current* revision is `accepted`. In the live probe
 (2026-11-30) the customer moved an accepted appointment; Google raised
 `sequence` and reset the business's response to `needsAction`, and the
 business's re-acceptance set it back. Olo keys on that response, never on
 `sequence` alone:
 
-| Calendar state | `status` | In force |
-|---|---|---|
-| accepted, current slot | `scheduled` | the slot |
-| moved, not yet accepted | `reschedule_pending` | nothing (`previous_slot` is history; `pending_request` by customer via calendar) |
-| same slot, acceptance withdrawn | `reacceptance_pending` | nothing |
-| declined, or cancelled by its organiser | `cancelled` | nothing |
+| Calendar state | change | `status` | In force |
+|---|---|---|---|
+| accepted, current slot | `scheduled` / `rescheduled` | `scheduled` | the slot |
+| moved or acceptance withdrawn, not yet accepted | `response_awaited` | `awaiting_response` | nothing (`slot_*` is the event's current slot; `held_*` the slot last in force, history) |
+| re-accepted at the same slot | `response_restored` | `scheduled` | the slot |
+| declined by the business | `declined` | `cancelled` | nothing |
+| cancelled by its organiser | `cancelled` | `cancelled` | nothing |
 
-Re-acceptance confirms the current slot (`confirm_change`, or `reaffirm` at the
-last confirmed slot); repeated moves keep only the newest request, and a move
-back to the original slot is still unaccepted. A customer's request in Google's
-own invitation email for such an event is not applied a second time
-(`calendar_authoritative`). An ordinary email change request never withdraws a
-confirmed slot. Only a date-and-time move was observed live; time-only, same-day
-and other edits are handled by the same rule but were not observed.
-
-In the same-slot case `superseded_dates` does not list the slot (it is still on
-the calendar, awaiting re-acceptance); `previous_slot.version` names the
-agreement no longer in force and `previous_slot.same_slot_as_request` is true.
+A withdrawn acceptance is provider state awaiting the business's response at the
+event's current slot, never a counterparty's request. Re-acceptance puts the
+current slot in force (`rescheduled`, or `response_restored` at the slot last in
+force); repeated moves keep only the newest revision, and a move back to the
+original slot still awaits a response. Only a Calendar revision writes a provider
+record: no email, sent or received, can change one (since X1 the record holds no
+version from any other source, and `hermes olo retry --calendar-slot`, which
+repaired such versions, is removed). Only a date-and-time move was observed live;
+time-only, same-day and other edits are handled by the same rule but were not
+observed.
 
 ### Calendar Commitments: Recurring Series (A2)
 
@@ -461,19 +468,19 @@ series later flipped its response to `accepted` while it stayed cancelled.
 
 Olo's model:
 
-* An accepted series master is **one** ledger commitment (the recurring
-  agreement), marked by the alias `recurring:<key>`. Acceptance commits it; a
-  cancelled or declined master cancels it; a withdrawn acceptance makes it
-  `reschedule_pending`/`reacceptance_pending` (no occurrence in force); a rule
-  change the business's acceptance covers is a `reaffirm` citing the new rule.
+* An accepted series master is **one** provider record (the recurring
+  agreement), marked by the alias `recurring:<key>`. Acceptance schedules it; a
+  cancelled or declined master ends it; a withdrawn acceptance makes it
+  `awaiting_response` (no occurrence in force); a rule change the business's
+  acceptance covers is `recurrence_changed`, citing the new rule.
   No version is written per ordinary occurrence.
-* An occurrence Google returns as its own event, while the customer's series is
+* An occurrence Google returns as its own event, while the counterparty's series is
   accepted and its rule produces the occurrence's original slot, starts its own
-  commitment with a `commit` at that slot (cited to the series acceptance), then
-  follows the single-event table above: moved and unaccepted is
-  `reschedule_pending` with the original slot as history; accepted at its new
-  slot is `confirm_change`; cancelled is `cancel`. A series that is not accepted
-  covers nothing: its occurrences commit only if the business accepts them.
+  record with `occurrence_covered` at that slot (cited to the series acceptance),
+  then follows the single-event table above: moved and unaccepted is
+  `response_awaited` with the original slot held as history; accepted at its new
+  slot is `rescheduled`; cancelled is `cancelled`. A series that is not accepted
+  covers nothing: its occurrences are recorded only if the business accepts them.
 * `olo.series_state` expands the rule of the series' version in force at read
   time, within a horizon (default 14 days, at most 90).
   Each occurrence is `in_force`, `pending`, `cancelled` or `unsettled` (Google

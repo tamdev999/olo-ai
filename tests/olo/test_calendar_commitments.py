@@ -1,10 +1,10 @@
-"""Calendar events → meeting commitments (olo.calendar_commitments).
+"""Calendar events → provider records (olo.calendar_commitments).
 
 The decision table is tested as a pure function; every other test drives the
 real path — GcalAdapter against the loopback fake Google server (Calendar
 API-shaped event resources), run_source ingest into SQLite, identity, the
-deterministic calendar commitment stage, the ledger and the projection to a
-fake Hindsight.
+deterministic calendar stage, the provider records (olo.ledger) and the
+projection to a fake Hindsight.
 """
 from __future__ import annotations
 
@@ -89,10 +89,11 @@ class Calendar:
         finally:
             conn.close()
 
-    def commitment(self, eid: str) -> str:
-        [(cid,)] = self.query("SELECT id FROM commitments WHERE business_key=?",
+    def record(self, eid: str) -> str:
+        """The provider record of calendar event *eid*."""
+        [(rid,)] = self.query("SELECT id FROM provider_records WHERE provider_key=?",
                               (event_key("primary", eid),))
-        return cid
+        return rid
 
     def state(self, cid: str) -> dict:
         conn = connect(self.db)
@@ -102,10 +103,11 @@ class Calendar:
             conn.close()
 
     def versions(self, cid: str) -> list[tuple]:
+        """``(change, slot_date)`` of each version: what the provider changed and the event's
+        slot in that revision (for an end, the slot it held)."""
         conn = connect(self.db)
         try:
-            return [(v["action"], v["confirmed_date"], v["prior_confirmed_date"])
-                    for v in get_all_versions(conn, cid)]
+            return [(v["change"], v["slot_date"]) for v in get_all_versions(conn, cid)]
         finally:
             conn.close()
 
@@ -132,43 +134,45 @@ def _rev(**kw) -> Revision:
 
 def _cur(**kw) -> Current:
     from datetime import UTC, datetime
-    base = dict(commitment_id="c1", status=STATUS_SCHEDULED, date="2027-01-15",
+    base = dict(record_id="c1", status=STATUS_SCHEDULED, date="2027-01-15",
                 latest=datetime(2026, 11, 19, tzinfo=UTC))
     return Current(**{**base, **kw})
 
 
-@pytest.mark.parametrize("rev, cur, outcome, action", [
-    (_rev(), None, "applied", "commit"),
+@pytest.mark.parametrize("rev, cur, outcome, change", [
+    (_rev(), None, "applied", "scheduled"),
     (_rev(), _cur(), "no_change", None),
-    (_rev(date="2027-01-20"), _cur(), "applied", "confirm_change"),
-    (_rev(status="cancelled", date=None), _cur(), "applied", "cancel"),
+    (_rev(date="2027-01-20"), _cur(), "applied", "rescheduled"),
+    (_rev(status="cancelled", date=None), _cur(), "applied", "cancelled"),
     (_rev(status="cancelled", date=None), None, "no_commitment", None),
     (_rev(status="cancelled", date=None), _cur(status=STATUS_CANCELLED, date=None), "no_change", None),
-    (_rev(), _cur(status=STATUS_CANCELLED, date=None), "applied", "commit"),
+    (_rev(), _cur(status=STATUS_CANCELLED, date=None), "applied", "restored"),
     (_rev(bound=False), None, "no_commitment", None),
     (_rev(status="tentative"), None, "no_commitment", None),
-    (_rev(bound=False, declined=True), _cur(), "applied", "cancel"),
+    (_rev(bound=False, declined=True), _cur(), "applied", "declined"),
     # A2: an accepted series master is the recurring agreement (no longer skipped).
-    (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY",)), None, "applied", "commit"),
+    (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY",)), None, "applied", "scheduled"),
     (_rev(series=True, bound=False, recurrence=("RRULE:FREQ=WEEKLY",)), None, "no_commitment", None),
     (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY;COUNT=2",)),
-     _cur(recurrence=("RRULE:FREQ=WEEKLY",)), "applied", "reaffirm"),
+     _cur(recurrence=("RRULE:FREQ=WEEKLY",)), "applied", "recurrence_changed"),
     (_rev(series=True, recurrence=("RRULE:FREQ=WEEKLY",)),
      _cur(recurrence=("RRULE:FREQ=WEEKLY",)), "no_change", None),
     (_rev(updated="2026-11-18T10:00:00.000000Z", date="2027-02-01"), _cur(), "stale_revision", None),
     (_rev(updated=None), None, "no_input", None),
     (_rev(date=None), None, "no_input", None),
 ])
-def test_decision_table(rev, cur, outcome, action) -> None:
+def test_decision_table(rev, cur, outcome, change) -> None:
     step = decide(rev, cur)
-    assert (step.outcome, step.action) == (outcome, action), step.reason
+    assert (step.outcome, step.change) == (outcome, change), step.reason
 
 
-def test_a_reschedule_supersedes_the_scheduled_date_and_a_cancel_names_it() -> None:
+def test_a_reschedule_states_the_new_slot_and_a_cancel_the_slot_it_held() -> None:
+    """The scheduled slot a reschedule supersedes is the previous version's; a cancellation
+    names the slot the business held (and holds no slot after it)."""
     move = decide(_rev(date="2027-01-20"), _cur())
-    assert (move.confirmed_date, move.prior_confirmed_date) == ("2027-01-20", "2027-01-15")
+    assert (move.change, move.slot_date) == ("rescheduled", "2027-01-20")
     cancel = decide(_rev(status="cancelled", date=None), _cur())
-    assert (cancel.confirmed_date, cancel.prior_confirmed_date) == (None, "2027-01-15")
+    assert (cancel.change, cancel.slot_date) == ("cancelled", "2027-01-15")
 
 
 # ── Adapter → SQLite → ledger → Hindsight ─────────────────────────────────────
@@ -179,10 +183,10 @@ class TestCalendarPipeline:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
                           description="Bring the floor plans."))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             st = cal.state(cid)
-            assert (st["status"], st["scheduled_date"], st["event_type"]) == (
-                STATUS_SCHEDULED, "2027-01-15", "meeting")
+            assert (st["status"], st["scheduled_date"], st["record_type"]) == (
+                STATUS_SCHEDULED, "2027-01-15", "calendar.event")
             assert st["source_doc_id"] == "gcal:primary:e1@2026-11-20T10:00:00.000000Z"
             assert cal.outcomes() == [("calendar.event.changed", "applied")]
             # The full event document is the immutable evidence (description included).
@@ -190,9 +194,9 @@ class TestCalendarPipeline:
             assert blob == 1
             docs = {d["document_id"]: d for d in cal.hindsight.retained["olo-biz"]}
             [sig_doc] = [d for d in docs.values() if d["document_id"].startswith("sig:")]
-            assert sig_doc["metadata"]["commitment_id"] == cid
+            assert sig_doc["metadata"]["provider_record_id"] == cid
             assert f"ledger:{cid}:v1" in docs
-            assert "date 2027-01-15" in docs[f"ledger:{cid}:v1"]["content"]
+            assert "held by the business at 2027-01-15" in docs[f"ledger:{cid}:v1"]["content"]
 
     def test_reschedule_attendee_edit_and_cancellation(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -202,17 +206,17 @@ class TestCalendarPipeline:
             cal.put(event("e1", "2027-01-20", updated="2026-11-21T10:00:00.000Z",
                           guests=((ALICE, "needsAction"),)))
             cal.run()
-            # Alice accepts and the title changes: an attendee edit, not a commitment.
+            # Alice accepts and the title changes: an attendee edit, not a new version.
             cal.put(event("e1", "2027-01-20", updated="2026-11-22T10:00:00.000Z",
                           summary="Site visit (confirmed)"))
             cal.run()
             cal.put(cancelled("e1", updated="2026-11-23T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             assert cal.versions(cid) == [
-                ("commit", "2027-01-15", None),
-                ("confirm_change", "2027-01-20", "2027-01-15"),
-                ("cancel", None, "2027-01-20"),
+                ("scheduled", "2027-01-15"),
+                ("rescheduled", "2027-01-20"),
+                ("cancelled", "2027-01-20"),
             ]
             assert cal.state(cid)["status"] == STATUS_CANCELLED
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "no_change", "applied"]
@@ -220,15 +224,15 @@ class TestCalendarPipeline:
             [(n,)] = cal.query("SELECT COUNT(*) FROM signals WHERE kind LIKE 'calendar.event.%'")
             assert n == 4
 
-    def test_a_second_customer_on_the_invite_never_moves_the_commitment(self, tmp_path) -> None:
+    def test_a_second_customer_on_the_invite_never_moves_the_record(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
             cal.put(event("e1", "2027-01-18", updated="2026-11-21T10:00:00.000Z",
                           guests=((ALICE, "accepted"), (BOB, "needsAction"))))
             cal.run()
-            cid = cal.commitment("e1")
-            assert cal.versions(cid) == [("commit", "2027-01-15", None)]
+            cid = cal.record("e1")
+            assert cal.versions(cid) == [("scheduled", "2027-01-15")]
             [(status,)] = cal.query(
                 "SELECT identity_status FROM signal_resolution sr JOIN signals s"
                 " ON s.external_id=sr.signal_id WHERE s.occurred_at LIKE '2026-11-21%'")
@@ -239,7 +243,7 @@ class TestCalendarPipeline:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", summary="Visit"),
                     event("e2", "2027-01-15", updated="2026-11-20T11:00:00.000Z", summary="Review"))
             cal.run()
-            a, b = cal.commitment("e1"), cal.commitment("e2")
+            a, b = cal.record("e1"), cal.record("e2")
             assert a != b
             cal.put(cancelled("e2", updated="2026-11-22T10:00:00.000Z"))
             cal.run()
@@ -251,8 +255,8 @@ class TestCalendarPipeline:
             cal.put(event("s1", "2027-01-08", updated="2026-11-20T10:00:00.000Z",
                           recurrence=["RRULE:FREQ=WEEKLY;COUNT=6"]))
             cal.run()
-            # A2: the business's own series is one recurring commitment.
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
+            # A2: the business's own series is one record.
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
             # One occurrence moves a day; another is cancelled.
             moved = event("s1_20270115T200000Z", "2027-01-16", updated="2026-11-21T10:00:00.000Z",
                           recurringEventId="s1",
@@ -262,14 +266,14 @@ class TestCalendarPipeline:
                              originalStartTime={"dateTime": "2027-01-22T15:00:00-05:00"})
             cal.put(moved, gone)
             cal.run()
-            cid = cal.commitment("s1_20270115T200000Z")
-            # The series acceptance bound the original slot; the move changes it.
-            assert cal.versions(cid) == [("commit", "2027-01-15", None),
-                                         ("confirm_change", "2027-01-16", "2027-01-15")]
-            gone_cid = cal.commitment("s1_20270122T200000Z")
-            assert cal.versions(gone_cid) == [("commit", "2027-01-22", None),
-                                              ("cancel", None, "2027-01-22")]
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(3,)]
+            cid = cal.record("s1_20270115T200000Z")
+            # The series acceptance held the original slot; the move changes it.
+            assert cal.versions(cid) == [("occurrence_covered", "2027-01-15"),
+                                         ("rescheduled", "2027-01-16")]
+            gone_cid = cal.record("s1_20270122T200000Z")
+            assert cal.versions(gone_cid) == [("occurrence_covered", "2027-01-22"),
+                                              ("cancelled", "2027-01-22")]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(3,)]
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
 
     def test_older_revision_delivered_late_never_rolls_back(self, tmp_path) -> None:
@@ -278,8 +282,8 @@ class TestCalendarPipeline:
             cal.run()
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
-            assert cal.versions(cid) == [("commit", "2027-01-20", None)]
+            cid = cal.record("e1")
+            assert cal.versions(cid) == [("scheduled", "2027-01-20")]
             assert [o for _, o in cal.outcomes()] == ["stale_revision", "applied"]
 
     def test_expired_sync_token_backfills_and_duplicates_are_harmless(self, tmp_path) -> None:
@@ -289,8 +293,9 @@ class TestCalendarPipeline:
             cal.put(event("e1", "2027-01-19", updated="2026-11-21T10:00:00.000Z"))
             cal.fake.calendar.expire_next_sync = True
             cal.run()                           # 410 → full resync delivers the change
-            cid = cal.commitment("e1")
-            assert cal.versions(cid)[-1] == ("confirm_change", "2027-01-19", "2027-01-15")
+            cid = cal.record("e1")
+            assert cal.versions(cid)[-2:] == [("scheduled", "2027-01-15"),
+                                              ("rescheduled", "2027-01-19")]
             cal.run()                           # the queued revision arrives again
             cal.run()
             assert len(cal.versions(cid)) == 2
@@ -302,7 +307,7 @@ class TestCalendarPipeline:
     def _contacts(self, cal, cid: str) -> list[tuple]:
         conn = connect(cal.db)
         try:
-            return [(v["action"], v["contact_id"]) for v in get_all_versions(conn, cid)]
+            return [(v["change"], v["contact_id"]) for v in get_all_versions(conn, cid)]
         finally:
             conn.close()
 
@@ -317,7 +322,7 @@ class TestCalendarPipeline:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             alice = self._contact_of(cal, ALICE)
             conn = connect(cal.db)
             before = ledger_basis(conn, cid)
@@ -328,10 +333,12 @@ class TestCalendarPipeline:
             carol = self._contact_of(cal, CAROL)
             assert alice != carol
             # Exactly one record for the provider key; the current counterparty is Carol.
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
-            assert cal.query("SELECT contact_id FROM commitments WHERE id=?", (cid,)) == [(carol,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (cid,)) == [(carol,)]
             # Alice stays in its history; the reassignment is a new version.
-            assert self._contacts(cal, cid) == [("commit", alice), ("reassign", carol)]
+            assert self._contacts(cal, cid) == [("scheduled", alice),
+                                                ("counterparty_changed", carol)]
             state = cal.state(cid)
             assert state["contact_id"] == carol and state["scheduled_date"] == "2027-01-15"
             conn = connect(cal.db)
@@ -354,9 +361,9 @@ class TestCalendarPipeline:
             cal.put(event("e1", "2027-01-17", updated="2026-11-22T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(1,)]
-            assert cal.versions(cid)[-1] == ("confirm_change", "2027-01-17", "2027-01-15")
-            assert self._contacts(cal, cid)[-1] == ("confirm_change", carol)
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
+            assert cal.versions(cid)[-1] == ("rescheduled", "2027-01-17")
+            assert self._contacts(cal, cid)[-1] == ("rescheduled", carol)
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
             assert cal.query("SELECT name FROM sqlite_master WHERE name='unresolved_matches'") == []
 
@@ -364,35 +371,35 @@ class TestCalendarPipeline:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(event("e1", "2027-01-18", updated="2026-11-21T10:00:00.000Z",
                           guests=((BOB, "accepted"),)))
             cal.run()
             bob = self._contact_of(cal, BOB)
-            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign",
-                                                                 "confirm_change"]
-            assert self._contacts(cal, cid)[-1] == ("confirm_change", bob)
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed",
+                                                                 "rescheduled"]
+            assert self._contacts(cal, cid)[-1] == ("rescheduled", bob)
             assert cal.state(cid)["scheduled_date"] == "2027-01-18"
 
     def test_a_replayed_revision_reassigns_once(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
             cal.fake.calendar.expire_next_sync = True
             cal.run()                           # 410 → full resync delivers it again
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
 
     def test_a_deletion_stub_after_reassignment_cancels_for_the_current_customer(
             self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
@@ -402,7 +409,8 @@ class TestCalendarPipeline:
             cal.run()
             assert cal.state(cid)["status"] == STATUS_CANCELLED
             assert self._contacts(cal, cid) == [
-                ("commit", self._contact_of(cal, ALICE)), ("reassign", carol), ("cancel", carol)]
+                ("scheduled", self._contact_of(cal, ALICE)), ("counterparty_changed", carol),
+                ("cancelled", carol)]
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
 
     def test_a_stub_left_without_a_customer_still_cancels_for_the_records(self, tmp_path) -> None:
@@ -411,7 +419,7 @@ class TestCalendarPipeline:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(cancelled("e1", updated="2026-11-22T10:00:00.000Z"))
             run_source(cal.adapter, db_path=cal.db)          # ingest only
             conn = connect(cal.db)
@@ -422,7 +430,7 @@ class TestCalendarPipeline:
             conn.close()
             cal.run()
             alice = self._contact_of(cal, ALICE)
-            assert self._contacts(cal, cid) == [("commit", alice), ("cancel", alice)]
+            assert self._contacts(cal, cid) == [("scheduled", alice), ("cancelled", alice)]
             assert cal.state(cid)["status"] == STATUS_CANCELLED
 
     def test_an_event_naming_no_customer(self, tmp_path) -> None:
@@ -432,16 +440,17 @@ class TestCalendarPipeline:
         with calendar(tmp_path) as cal:
             cal.put(event("n1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", guests=()))
             cal.run()
-            assert cal.query("SELECT contact_id FROM commitments") == [("",)]
+            assert cal.query("SELECT contact_id FROM provider_records") == [("",)]
             assert [o for _, o in cal.outcomes()] == ["applied"]
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z", guests=()))
             cal.run()
-            assert cal.query("SELECT contact_id FROM commitments WHERE id=?", (cid,)) == [("",)]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (cid,)) == [("",)]
             assert self._contacts(cal, cid) == [
-                ("commit", self._contact_of(cal, ALICE)), ("reassign", None)]
+                ("scheduled", self._contact_of(cal, ALICE)), ("counterparty_changed", None)]
             assert cal.state(cid)["contact_id"] is None
 
     def test_an_invitation_binds_only_once_accepted(self, tmp_path) -> None:
@@ -449,15 +458,16 @@ class TestCalendarPipeline:
             cal.put(event("i1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
                           organiser_self=False, my_response="needsAction"))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(0,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(0,)]
             cal.put(event("i1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           organiser_self=False, my_response="accepted"))
             cal.run()
-            assert cal.versions(cal.commitment("i1")) == [("commit", "2027-01-15", None)]
+            assert cal.versions(cal.record("i1")) == [("scheduled", "2027-01-15")]
             cal.put(event("i1", "2027-01-15", updated="2026-11-22T10:00:00.000Z",
                           organiser_self=False, my_response="declined"))
             cal.run()
-            assert cal.state(cal.commitment("i1"))["status"] == STATUS_CANCELLED
+            assert cal.state(cal.record("i1"))["status"] == STATUS_CANCELLED
+            assert cal.versions(cal.record("i1"))[-1] == ("declined", "2027-01-15")
 
     def test_calendar_signals_from_before_batch_3_are_processed_once(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -468,7 +478,7 @@ class TestCalendarPipeline:
             conn.commit()
             conn.close()
             cal.run()
-            assert cal.versions(cal.commitment("e1")) == [("commit", "2027-01-15", None)]
+            assert cal.versions(cal.record("e1")) == [("scheduled", "2027-01-15")]
 
 
     def test_revisions_held_for_an_operator_before_x05_are_applied_once(self, tmp_path) -> None:
@@ -478,7 +488,7 @@ class TestCalendarPipeline:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            cid = cal.commitment("e1")
+            cid = cal.record("e1")
             cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             run_source(cal.adapter, db_path=cal.db)          # ingest only
@@ -503,14 +513,14 @@ class TestCalendarPipeline:
             conn.commit()
             conn.close()
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
             assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
                              " WHERE signal_id=?", (held,)) == [("resolved", "applied")]
             assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
                              " WHERE signal_id='email-held'") == [
                 ("unresolved", "ledger_unresolved")]
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["commit", "reassign"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
 
 # ── Recurring occurrences share the series' iCalUID (live Google, 2026-11-27) ─
 
@@ -536,23 +546,24 @@ def _series(cal) -> None:
 class TestRecurringOccurrenceIdentity:
     def test_cancelling_one_occurrence_never_cancels_another(self, tmp_path) -> None:
         """Live C5: the 18 Dec occurrence's cancellation was recorded on the
-        11 Dec occurrence's commitment through the shared iCalUID."""
+        11 Dec occurrence's record through the shared iCalUID."""
         with calendar(tmp_path) as cal:
             _series(cal)
             cal.put(_occurrence("2026-12-12", "2026-12-11", updated="2026-11-21T10:00:00.000Z"))
             cal.run()
-            moved = cal.commitment("s1_20261211T200000Z")
+            moved = cal.record("s1_20261211T200000Z")
             # Live shape: the cancelled occurrence is a full resource (title, start, UID).
             cal.put(_occurrence("2026-12-18", "2026-12-18", updated="2026-11-21T11:00:00.000Z",
                                 status="cancelled"))
             cal.run()
             assert cal.state(moved)["status"] == STATUS_SCHEDULED
-            # A2: its history starts at the slot the series acceptance bound.
-            assert cal.versions(moved) == [("commit", "2026-12-11", None),
-                                           ("confirm_change", "2026-12-12", "2026-12-11")]
-            assert cal.state(cal.commitment("s1_20261218T200000Z"))["status"] == STATUS_CANCELLED
+            # A2: its history starts at the slot the series acceptance held.
+            assert cal.versions(moved) == [("occurrence_covered", "2026-12-11"),
+                                           ("rescheduled", "2026-12-12")]
+            assert cal.state(cal.record("s1_20261218T200000Z"))["status"] == STATUS_CANCELLED
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
-            assert cal.query("SELECT COUNT(*) FROM commitment_aliases WHERE alias LIKE 'ical:%'") == [(0,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_record_aliases"
+                             " WHERE alias LIKE 'ical:%'") == [(0,)]
 
     def test_a_minimal_cancellation_stub_finds_only_its_own_occurrence(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -560,14 +571,14 @@ class TestRecurringOccurrenceIdentity:
             cal.put(_occurrence("2026-12-12", "2026-12-11", updated="2026-11-21T10:00:00.000Z"),
                     _occurrence("2026-12-19", "2026-12-18", updated="2026-11-21T10:01:00.000Z"))
             cal.run()
-            a, b = cal.commitment("s1_20261211T200000Z"), cal.commitment("s1_20261218T200000Z")
+            a, b = cal.record("s1_20261211T200000Z"), cal.record("s1_20261218T200000Z")
             # A stub: id, status and updated only — no title, series or UID.
             cal.put(cancelled("s1_20261218T200000Z", updated="2026-11-22T10:00:00.000Z"))
             cal.run()
             assert cal.state(b)["status"] == STATUS_CANCELLED
             assert cal.state(a)["status"] == STATUS_SCHEDULED
 
-    def test_two_occurrences_on_one_day_stay_two_commitments(self, tmp_path) -> None:
+    def test_two_occurrences_on_one_day_stay_two_records(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             _series(cal)
             morning = _occurrence("2026-12-11", "2026-12-11", updated="2026-11-21T10:00:00.000Z",
@@ -577,7 +588,7 @@ class TestRecurringOccurrenceIdentity:
                            originalStartTime={"dateTime": "2026-12-11T17:00:00-05:00"})
             cal.put(morning, evening)
             cal.run()
-            m, e = cal.commitment("s1_20261211T200000Z"), cal.commitment("s1_20261211T220000Z")
+            m, e = cal.record("s1_20261211T200000Z"), cal.record("s1_20261211T220000Z")
             assert m != e
             cal.put(dict(evening, status="cancelled", updated="2026-11-22T10:00:00.000Z"))
             cal.run()
@@ -591,19 +602,19 @@ class TestRecurringOccurrenceIdentity:
                     _occurrence("2026-12-18", "2026-12-18", updated="2026-11-21T10:01:00.000Z",
                                 hour=16))
             cal.run()
-            other = cal.commitment("s1_20261218T200000Z")
+            other = cal.record("s1_20261218T200000Z")
             cal.put(_occurrence("2026-12-14", "2026-12-11", updated="2026-11-22T10:00:00.000Z"))
             cal.run()
-            moved = cal.commitment("s1_20261211T200000Z")
-            # A2: each history starts at the slot the series acceptance bound.
-            assert cal.versions(moved) == [("commit", "2026-12-11", None),
-                                           ("confirm_change", "2026-12-12", "2026-12-11"),
-                                           ("confirm_change", "2026-12-14", "2026-12-12")]
+            moved = cal.record("s1_20261211T200000Z")
+            # A2: each history starts at the slot the series acceptance held.
+            assert cal.versions(moved) == [("occurrence_covered", "2026-12-11"),
+                                           ("rescheduled", "2026-12-12"),
+                                           ("rescheduled", "2026-12-14")]
             # Moved an hour the same day: a change of start, original slot kept.
-            assert cal.versions(other) == [("commit", "2026-12-18", None),
-                                           ("confirm_change", "2026-12-18", "2026-12-18")]
+            assert cal.versions(other) == [("occurrence_covered", "2026-12-18"),
+                                           ("rescheduled", "2026-12-18")]
             # The series association is kept apart from the occurrence's identity.
-            series = cal.query("SELECT alias, commitment_id, basis FROM commitment_aliases"
+            series = cal.query("SELECT alias, record_id, basis FROM provider_record_aliases"
                                " WHERE alias LIKE 'series:%' ORDER BY alias")
             assert series == [
                 ("series:gcal:primary:s1@2026-12-11T15:00:00-05:00", moved, "series_occurrence"),
@@ -613,5 +624,5 @@ class TestRecurringOccurrenceIdentity:
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2026-12-10", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
-            assert cal.query("SELECT alias, commitment_id FROM commitment_aliases WHERE alias LIKE 'ical:%'"
-                             ) == [("ical:e1@google.com", cal.commitment("e1"))]
+            assert cal.query("SELECT alias, record_id FROM provider_record_aliases"
+                             " WHERE alias LIKE 'ical:%'") == [("ical:e1@google.com", cal.record("e1"))]

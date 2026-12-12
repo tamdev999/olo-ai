@@ -1,8 +1,7 @@
 """Operator authorization and audit (olo.operator, post-audit batch 3).
 
 The authorized resolution path stands beside the DenyAll OperatorToken
-stubs, which stay DenyAll (tests/olo/m3/test_identity_safety_authz.py,
-tests/olo/test_ledger.py).
+stubs, which stay DenyAll (tests/olo/m3/test_identity_safety_authz.py).
 
 X0.5: operator decisions on unresolved ledger events are removed (nothing in the ledger waits
 for a person, I13).  The grant tests that exercised them (forged, foreign, expired and revoked

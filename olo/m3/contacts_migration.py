@@ -1,4 +1,4 @@
-"""olo/adapters/contacts_migration.py -- Durable, resumable identity migration.
+"""olo/m3/contacts_migration.py -- Durable, resumable identity migration.
 
 Repairs legacy entity links in Hindsight by mapping old ID formats to
 canonical CRM-assigned contact IDs.
@@ -98,7 +98,7 @@ def _is_ent_email_derived(entity_text: str, conn: sqlite3.Connection) -> bool:
         return False
     if len(entity_text) != 4 + _HASH_LEN:
         return False
-    from olo.adapters.entity_extractor import entity_id_from_email
+    from olo.m3.entity_extractor import entity_id_from_email
     try:
         rows = conn.execute(
             "SELECT DISTINCT identifier_value FROM contact_identifiers"

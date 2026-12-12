@@ -35,15 +35,15 @@ from pathlib import Path
 
 sys.path.insert(0, "/mnt/c/oloai")
 
-import olo.adapters.contacts_migration as cm
+import olo.m3.contacts_migration as cm
 from olo.adapters.contacts import (
     make_contact_id,
     migrate_contacts,
     populate_contacts_from_crm,
 )
-from olo.adapters.entity_extractor import entity_id_from_email
+from olo.m3.entity_extractor import entity_id_from_email
 from olo.m3.synthetic.crm_fixture import CRM_CONTACTS, get_contact_id_for_email
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient,
     HindsightConfig,
     HindsightUnavailable,

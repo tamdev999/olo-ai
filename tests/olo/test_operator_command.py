@@ -128,12 +128,13 @@ def _operator(ex: Executor, *argv: str) -> None:
 def _ord2(home: Path) -> str:
     with sqlite3.connect(home / "olo" / "olo.db") as db:
         return db.execute(
-            "SELECT id FROM commitments WHERE business_key='ORD-2'"
+            "SELECT id FROM provider_records WHERE provider_key=?", (turn.ORD2_KEY,)
         ).fetchone()[0]
 
 
 def _propose(ex: Executor, body: str = "Fine.") -> dict:
-    """A reply to ORD-2's pending request, proposed on the business socket (the test-only
+    """A reply to the customer's email about ord-2 (its Calendar event awaits the business's
+    response), proposed on the business socket (the test-only
     ``fixture_propose``: tests/olo/executor_fixture.py)."""
     return ex.call(
         {

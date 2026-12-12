@@ -52,7 +52,7 @@ class TestRecordedHealth:
         assert r.degraded == ()
 
     def test_unprepared_bank_is_degraded_not_success(self, tmp_path) -> None:
-        from olo.m3.hindsight.client import HindsightUnavailable
+        from olo.hindsight.client import HindsightUnavailable
         p = Pipeline(tmp_path)
         p.hindsight.config_error = HindsightUnavailable("connection refused")
         r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))

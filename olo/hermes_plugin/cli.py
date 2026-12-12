@@ -196,6 +196,7 @@ _S5_FLAGS: tuple[tuple[str, str], ...] = (
     ("projection_max_prose_docs", "--projection-max-prose-docs"),
     ("projection_budget_usd", "--projection-budget-usd"),
     ("hindsight_registry", "--hindsight-registry"),
+    ("business_bank_id", "--business-bank-id"), ("enforced_config", "--enforced-config"),
 )
 
 
@@ -227,6 +228,7 @@ def _s5_argv(args: argparse.Namespace, conn) -> list[str]:
         projection_max_prose_docs=args.projection_max_prose_docs,
         projection_budget_usd=args.projection_budget_usd,
         own_emails=tuple(args.own_email or ()), hindsight_registry=args.hindsight_registry,
+        business_bank_id=args.business_bank_id, enforced_config=args.enforced_config,
     )
     try:
         activate(request, conn, format_utc(utc_now()))
@@ -330,8 +332,10 @@ def _cmd_setup(args: argparse.Namespace) -> None:
     # identity conflicts, the ledger, the operator tables.
     from olo.adapters.contacts import migrate_contacts
     from olo.operator import migrate as migrate_ledger_and_operator
+    from olo.memory.schema import migrate as migrate_memory
     migrate_contacts(conn)
     migrate_ledger_and_operator(conn)
+    migrate_memory(conn)
 
     scripts_dir = get_hermes_home() / "scripts"
     scripts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1129,6 +1133,12 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     s5.add_argument("--projection-budget-usd", type=float)
     s5.add_argument("--own-email", action="append", default=[])
     s5.add_argument("--hindsight-registry")
+    s5.add_argument("--business-bank-id",
+                    help="the business bank (X1): owner facts, enforced configuration and "
+                         "de-identified outcomes; never the counterparty bank")
+    s5.add_argument("--enforced-config",
+                    help="the executor's configuration file, read in place by the executor's "
+                         "own parser and rendered into the business bank")
     s5.add_argument("--hindsight-venv",
                     help="Hindsight venv the supervisor runs (default $HERMES_HOME/olo/hindsight-venv)")
     s5.add_argument("--hindsight-llm-key-file",

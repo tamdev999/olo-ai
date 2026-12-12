@@ -38,7 +38,7 @@ echo "--- Phase 2: Structured ingest (20 items, no LLM) ---"
 python3 - <<'EOF'
 import sys, uuid, time
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 from olo.m3.feeder import STRUCTURED_STRATEGY
 
 cfg = HindsightConfig.from_env()
@@ -84,7 +84,7 @@ echo "--- Phase 3: Prose ingest with DeepSeek (3 items, real LLM) ---"
 python3 - <<'EOF'
 import sys, uuid, time
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
 cfg = HindsightConfig.from_env()
 client = HindsightClient(cfg)
 scratch = f"stageb-prose-{uuid.uuid4().hex[:6]}"
@@ -120,7 +120,7 @@ echo "--- Phase 4: Concurrent recalls during consolidation ---"
 python3 - <<'EOF'
 import sys, uuid, time, threading
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable, HindsightAPIError
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable, HindsightAPIError
 cfg = HindsightConfig.from_env()
 client = HindsightClient(cfg)
 
@@ -162,7 +162,7 @@ echo "--- Phase 5: 10 create/retain/delete bank cycles ---"
 python3 - <<'EOF'
 import sys, uuid, time
 sys.path.insert(0, '/mnt/c/oloai')
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
 from olo.m3.feeder import prepare_hindsight_bank, STRUCTURED_STRATEGY
 cfg = HindsightConfig.from_env()
 client = HindsightClient(cfg)

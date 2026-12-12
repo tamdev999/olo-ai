@@ -173,7 +173,7 @@ class UsageGuard:
 
     def _get_stats(self) -> TokenSnapshot:
         """Poll the stats endpoint and parse it.  Raises StatsUnavailableError."""
-        from olo.m3.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
+        from olo.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
         path = self._client._bank_path("/llm-requests/stats", self._bank_id)
         try:
             raw = _request(self._client._cfg, "GET", path)
@@ -226,7 +226,7 @@ class UsageGuard:
         bucket's largest value (``olo.projection``) keeps every hour it has
         seen.  Fails closed like ``snapshot``.
         """
-        from olo.m3.hindsight.client import HindsightAPIError, HindsightUnavailable, _request
+        from olo.hindsight.client import HindsightAPIError, HindsightUnavailable, _request
         self._require_tracing()
         path = self._client._bank_path("/llm-requests/stats", self._bank_id)
         try:
@@ -263,7 +263,7 @@ class UsageGuard:
             ``features.llm_trace == False``.  Callers must treat this as a
             hard failure — disabled tracing means spending is unmonitored.
         """
-        from olo.m3.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
+        from olo.hindsight.client import _request, HindsightAPIError, HindsightUnavailable
         try:
             version_info = _request(self._client._cfg, "GET", "/version")
         except (HindsightAPIError, HindsightUnavailable) as exc:

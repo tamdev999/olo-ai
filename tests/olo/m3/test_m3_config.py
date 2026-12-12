@@ -29,8 +29,9 @@ import pytest
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.parent
 _OLO_M3 = _REPO_ROOT / "olo" / "m3" / "hindsight"
-_SETUP_SH = _OLO_M3 / "setup.sh"
-_CONFIG_TEMPLATE = _OLO_M3 / "config_option_b.env.template"
+_OLO_HINDSIGHT = _REPO_ROOT / "olo" / "hindsight"
+_SETUP_SH = _OLO_HINDSIGHT / "setup.sh"
+_CONFIG_TEMPLATE = _OLO_HINDSIGHT / "config_option_b.env.template"
 
 # Pinned Hindsight v1.2.1 config.py (fetched on first run, cached in test)
 _HINDSIGHT_CONFIG_URL = (
@@ -203,6 +204,26 @@ class TestConfigValidity:
             )
 
 
+    def test_template_and_setup_agree_on_tracing_and_model(self) -> None:
+        """X1 remediation NB4: a server started from the template runs as setup.sh's does.
+        Tracing must be on, or the budget guard refuses every projection (fail closed), and the
+        model must be the one setup.sh configures, not the discontinued deepseek-chat."""
+        def settings(path: Path) -> dict[str, str]:
+            out = {}
+            for line in path.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"\s*(?:LLM_MODEL_LINES=\")?(HINDSIGHT_API_LLM_(?:TRACE_ENABLED|"
+                             r"MODEL|EXTRA_BODY))=(.*)$", line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip().strip("\"").replace('\\"', '"')
+            return out
+        template, setup = settings(_CONFIG_TEMPLATE), settings(_SETUP_SH)
+        assert template["HINDSIGHT_API_LLM_TRACE_ENABLED"] == "true"
+        assert setup["HINDSIGHT_API_LLM_TRACE_ENABLED"] == "true"
+        assert template["HINDSIGHT_API_LLM_MODEL"] == setup["HINDSIGHT_API_LLM_MODEL"] == (
+            "deepseek-flash")
+        assert template["HINDSIGHT_API_LLM_EXTRA_BODY"] == setup["HINDSIGHT_API_LLM_EXTRA_BODY"]
+
+
 # ── Fork pin tests ────────────────────────────────────────────────────────────
 
 class TestForkPin:
@@ -246,19 +267,19 @@ class TestSecurityGuard:
 
     def test_external_host_raises(self) -> None:
         """Construction with an external host must raise ValueError."""
-        from olo.m3.hindsight.client import HindsightConfig
+        from olo.hindsight.client import HindsightConfig
         with pytest.raises(ValueError, match="loopback"):
             HindsightConfig(host="api.example.com")
 
     def test_external_ip_raises(self) -> None:
         """Any non-loopback IP must raise ValueError."""
-        from olo.m3.hindsight.client import HindsightConfig
+        from olo.hindsight.client import HindsightConfig
         with pytest.raises(ValueError, match="loopback"):
             HindsightConfig(host="192.168.1.100")
 
     def test_loopback_accepted(self) -> None:
         """127.0.0.1 and localhost must be accepted without error."""
-        from olo.m3.hindsight.client import HindsightConfig
+        from olo.hindsight.client import HindsightConfig
         cfg1 = HindsightConfig(host="127.0.0.1")
         assert cfg1.host == "127.0.0.1"
         cfg2 = HindsightConfig(host="localhost")
@@ -270,7 +291,7 @@ class TestSecurityGuard:
         This test proves the guard is active: if someone removes the check,
         this test fails rather than silently allowing external hosts.
         """
-        from olo.m3.hindsight.client import HindsightConfig
+        from olo.hindsight.client import HindsightConfig
         external = "api.deepseek.com"
         try:
             cfg = HindsightConfig(host=external)

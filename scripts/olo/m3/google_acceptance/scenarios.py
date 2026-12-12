@@ -158,7 +158,7 @@ def _outcomes(ctx: Ctx, sigs: list[dict]) -> list[str]:
 
 def _versions_for_key(ctx: Ctx, key: str) -> list[dict]:
     from olo.ledger import alias_target, get_all_versions
-    row = ctx.conn.execute("SELECT id FROM commitments WHERE business_key=?", (key,)).fetchone()
+    row = ctx.conn.execute("SELECT id FROM provider_records WHERE provider_key=?", (key,)).fetchone()
     cid = row[0] if row else alias_target(ctx.conn, key)
     return get_all_versions(ctx.conn, cid) if cid else []
 
@@ -229,7 +229,8 @@ def g6(ctx):
     restored, deleted = _content(ctx, "G6a"), _content(ctx, "G6b")
     states = {"G6a": [_state(ctx, s) for s in restored], "G6b": [_state(ctx, s) for s in deleted]}
     cancels = [v for s in deleted for v in ctx.conn.execute(
-        "SELECT 1 FROM commitment_versions WHERE action='cancel' AND source_doc_id=?",
+        "SELECT 1 FROM provider_record_versions WHERE change IN ('cancelled','declined')"
+        " AND source_doc_id=?",
         (f"gmail:{s['payload'].get('message_id')}",))]
     return (states["G6a"] == ["active"] * len(restored) and bool(restored)
             and states["G6b"] == ["deleted"] * len(deleted) and bool(deleted) and not cancels,
@@ -271,19 +272,18 @@ def _cal(ctx, tag):
 def c1(ctx):
     sigs = _cal(ctx, "C1")
     versions = _versions_for_key(ctx, _event_key(sigs[0])) if sigs else []
-    return (bool(versions) and versions[0]["action"] == "commit" and bool(versions[0]["confirmed_start"]),
-            {"versions": [(v["action"], v["confirmed_date"], v["confirmed_start"]) for v in versions]})
+    return (bool(versions) and versions[0]["change"] == "scheduled" and bool(versions[0]["slot_start"]),
+            {"versions": [(v["change"], v["slot_date"], v["slot_start"]) for v in versions]})
 
 
 def c2(ctx):
     sigs = _cal(ctx, "C2")
     vs = _versions_for_key(ctx, _event_key(sigs[0])) if sigs else []
-    moved_day = any(v["action"] == "confirm_change" and v["confirmed_date"] != v["prior_confirmed_date"]
-                    for v in vs)
-    moved_time = any(v["action"] == "confirm_change" and v["confirmed_date"] == v["prior_confirmed_date"]
-                     for v in vs)
-    return moved_day and moved_time, {"versions": [(v["action"], v["confirmed_date"],
-                                                    v["prior_confirmed_date"], v["confirmed_start"])
+    # X1: a provider version states its own slot; the slot it moved from is the previous one's.
+    moves = [(v, p) for p, v in zip(vs, vs[1:]) if v["change"] == "rescheduled"]
+    moved_day = any(v["slot_date"] != p["slot_date"] for v, p in moves)
+    moved_time = any(v["slot_date"] == p["slot_date"] for v, p in moves)
+    return moved_day and moved_time, {"versions": [(v["change"], v["slot_date"], v["slot_start"])
                                                    for v in vs]}
 
 
@@ -323,11 +323,11 @@ def c5(ctx):
     outcomes = _outcomes(ctx, sigs)
     master = [o for s, o in zip(sigs, outcomes) if not s["payload"].get("recurring_event_id")]
     occurrences = [(s, o) for s, o in zip(sigs, outcomes) if s["payload"].get("recurring_event_id")]
-    states = {_event_key(s): (_versions_for_key(ctx, _event_key(s)) or [{}])[-1].get("action")
+    states = {_event_key(s): (_versions_for_key(ctx, _event_key(s)) or [{}])[-1].get("change")
               for s, _ in occurrences}
     ok = ("applied" in master and len(states) >= 2
           and all(o == "applied" for _, o in occurrences)
-          and "cancel" in states.values() and "confirm_change" in states.values())
+          and "cancelled" in states.values() and "rescheduled" in states.values())
     return ok, {"outcomes": outcomes, "occurrence_last_actions": sorted(map(str, states.values()))}
 
 
@@ -337,13 +337,13 @@ def c6(ctx):
     stub = ctx.conn.execute("SELECT COUNT(*) FROM signals WHERE kind='calendar.event.cancelled'"
                             " AND json_extract(payload,'$.event_id')=?",
                             (sigs[0]["payload"].get("event_id") if sigs else "",)).fetchone()[0]
-    return bool(vs) and vs[-1]["action"] == "cancel" and stub >= 1, {
-        "versions": [v["action"] for v in vs], "cancel_stubs": stub}
+    return bool(vs) and vs[-1]["change"] == "cancelled" and stub >= 1, {
+        "versions": [v["change"] for v in vs], "cancel_stubs": stub}
 
 
 def c7(ctx):
     dup = ctx.conn.execute(
-        "SELECT COUNT(*) FROM (SELECT source_doc_id, COUNT(*) n FROM commitment_versions"
+        "SELECT COUNT(*) FROM (SELECT source_doc_id, COUNT(*) n FROM provider_record_versions"
         " GROUP BY source_doc_id HAVING n > 1)").fetchone()[0]
     health = [r[0] for r in ctx.conn.execute("SELECT status FROM pipeline_health WHERE stage='ingest'"
                                              " AND source LIKE 'gcal_%'")]
@@ -375,7 +375,7 @@ def l3(ctx):
     if not events:
         return False, {"events": 0}
     key = _event_key(events[0])
-    row = ctx.conn.execute("SELECT id FROM commitments WHERE business_key=?", (key,)).fetchone()
+    row = ctx.conn.execute("SELECT id FROM provider_records WHERE provider_key=?", (key,)).fetchone()
     cid = row[0] if row else alias_target(ctx.conn, key)
     state = get_current_state(ctx.conn, cid) if cid else None
     return bool(state) and state["status"] == "cancelled", {"status": (state or {}).get("status")}
@@ -405,7 +405,7 @@ def d1(ctx):
         "  AND json_extract(o.payload,'$.updated') = json_extract(n.payload,'$.updated'))",
         (lo, hi, *CAL_KINDS, lo)).fetchone()[0]
     versions = ctx.conn.execute(
-        "SELECT COUNT(*) FROM (SELECT source_doc_id, COUNT(*) n FROM commitment_versions"
+        "SELECT COUNT(*) FROM (SELECT source_doc_id, COUNT(*) n FROM provider_record_versions"
         " GROUP BY source_doc_id HAVING n > 1)").fetchone()[0]
     return email == 0 and cal == 0 and versions == 0, {
         "window": [lo, hi], "inserted_during_rerun": hi - lo, "duplicate_messages": email,

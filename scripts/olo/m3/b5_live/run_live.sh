@@ -29,7 +29,7 @@ OUT="${OUT:-$REPO/docs/olo/m3/b5_live}"
 rm -rf "$HH"
 install -d -o olo_hs -g olo_hs -m 700 "$HH" "$HH/olo"
 ln -s "$VENV" "$HH/olo/hindsight-venv"
-cp "$REPO/olo/m3/hindsight/setup.sh" "$HH/setup.sh"
+cp "$REPO/olo/hindsight/setup.sh" "$HH/setup.sh"
 chown olo_hs:olo_hs "$HH/setup.sh"
 mkdir -p "$OUT"
 

@@ -31,13 +31,13 @@ from pathlib import Path
 
 sys.path.insert(0, "/mnt/c/oloai")
 
-from olo.m3.hindsight.client import (
+from olo.hindsight.client import (
     HindsightClient,
     HindsightConfig,
     HindsightUnavailable,
     HindsightAPIError,
 )
-from olo.m3.hindsight.budget import (
+from olo.hindsight.budget import (
     UsageGuard,
     BudgetExceededError,
     StatsUnavailableError,
@@ -232,7 +232,7 @@ def audit_server_config(client: HindsightClient) -> None:
 
     # Verify via /version
     try:
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         ver = _request(client._cfg, "GET", "/version")
         _info(f"/version response keys: {sorted(ver.keys()) if isinstance(ver, dict) else '?'}")
         features = ver.get("features") if isinstance(ver, dict) else {}
@@ -251,7 +251,7 @@ def audit_server_config(client: HindsightClient) -> None:
 
     # Read effective retry config from server /config if available
     try:
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         cfg_resp = _request(client._cfg, "GET", "/config")
         _info(f"Server /config keys: {sorted(cfg_resp.keys()) if isinstance(cfg_resp, dict) else cfg_resp}")
         if isinstance(cfg_resp, dict):

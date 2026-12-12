@@ -137,7 +137,7 @@ def configure(conn: sqlite3.Connection, business_id: str, venv: str, now: str, *
 
 def load_spec(conn: sqlite3.Connection, hermes_home: Path) -> ServiceSpec:
     """The configured service, with port, bank and tenant key from setup.sh."""
-    from olo.m3.hindsight.client import HindsightConfig
+    from olo.hindsight.client import HindsightConfig
     migrate(conn)
     row = conn.execute("SELECT business_id, venv, key_file, hf_home FROM hindsight_service"
                        " WHERE id=1").fetchone()

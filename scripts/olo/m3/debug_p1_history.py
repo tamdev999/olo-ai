@@ -6,7 +6,7 @@ os.environ['HINDSIGHT_HOST'] = '127.0.0.1'
 os.environ['HINDSIGHT_PORT'] = '18800'
 os.environ['HINDSIGHT_BANK_ID'] = 'main-v1-granite'
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightAPIError
 from olo.m3.synthetic.generator import ENTITIES, generate_timeline, to_hindsight_items
 from olo.m3.feeder import STRUCTURED_STRATEGY
 
@@ -63,7 +63,7 @@ try:
     # Check DOCUMENT history of confirm_id
     print(f"\n--- Document history: {confirm_id} ---")
     try:
-        from olo.m3.hindsight.client import _request
+        from olo.hindsight.client import _request
         h = c.get_document_history(confirm_id, bank_id=bank)
         hist = h if isinstance(h, list) else h.get("history", h.get("items", []))
         print(f"  entries: {len(hist)}")

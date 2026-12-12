@@ -713,7 +713,7 @@ class TestLiveEntityLinks:
     """
 
     def _client(self, bank_id: str):
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
+        from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable
         cfg = HindsightConfig(host="127.0.0.1", port=18800, bank_id=bank_id)
         client = HindsightClient(cfg)
         try:
@@ -1097,8 +1097,8 @@ class TestLiveStableIdAfterEmailChange:
     """Live: Alice's stable contact_id persists in Hindsight after adding new email."""
 
     def _client(self):
-        from olo.m3.hindsight.client import HindsightUnavailable
-        from olo.m3.hindsight.client import HindsightClient, HindsightConfig
+        from olo.hindsight.client import HindsightUnavailable
+        from olo.hindsight.client import HindsightClient, HindsightConfig
         cfg = HindsightConfig(host="127.0.0.1", port=18800)
         client = HindsightClient(cfg)
         try:

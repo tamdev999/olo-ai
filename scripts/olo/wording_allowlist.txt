@@ -1,7 +1,8 @@
 # Invariant I1 allowlist (scripts/olo/check_wording.py): every regular expression and every
 # case-normalised keyword test in olo/, with its technical purpose.  Reviewed at X0.5; the
 # multi-statement normalisation sites and pattern-module aliases were added and reviewed in
-# the X0.5 final remediation.
+# the X0.5 final remediation; the X1 memory and migration sites were added at X1, and the business bank's
+# identifier-normalisation sites in the X1 remediation.
 # path | scope | kind | count | category | purpose
 olo/activation.py | <module> | regex | 1 | identifier | business id syntax
 olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
@@ -17,9 +18,6 @@ olo/adapters/contacts.py | make_contact_id | normalised-text | 1 | identifier | 
 olo/adapters/contacts.py | migrate_contacts | keyword | 2 | format | a stored table's SQL definition (UNIQUE, new_contact_id) during migration
 olo/adapters/contacts.py | normalize_phone | normalised-text | 1 | format | an upper-cased ISO region code (US, CA) for phone numbering
 olo/adapters/contacts.py | resolve_contact_from_signal | normalised-text | 4 | identifier | a lower-cased customer email address; the invoice's source system name (stripe, qbo)
-olo/adapters/contacts_migration.py | _build_entity_email_map | normalised-text | 2 | identifier | lower-cased organiser and attendee email addresses checked for an @
-olo/adapters/entity_extractor.py | entity_id_from_email | normalised-text | 2 | carried-forward | a lower-cased email address hashed into an entity id; benchmark-era extractor kept until X1
-olo/adapters/entity_extractor.py | extract_entities | normalised-text | 3 | carried-forward | email addresses lower-cased for entity ids; benchmark-era extractor kept for migration and benchmarks until X1
 olo/adapters/gcal.py | <module> | regex | 1 | identifier | source alias syntax
 olo/adapters/gcal.py | GcalAdapter._fetch_calendar_list | keyword | 1 | field | the primary sentinel in a sync cursor
 olo/adapters/gcal.py | GcalAdapter._fetch_next | keyword | 1 | field | the cycle field of a sync cursor
@@ -70,8 +68,11 @@ olo/google/oauth.py | refresh_access_token | keyword | 1 | field | the error fie
 olo/google/oauth.py | upgrade_credentials | keyword | 1 | field | the error field of Google's token response
 olo/google/transport.py | _headers | keyword | 1 | field | an HTTP header name
 olo/hermes_plugin/cli.py | <module> | regex | 3 | identifier | source, option key and alias syntax of CLI arguments
+olo/hindsight/client.py | _request | keyword | 5 | identifier | Hindsight API paths and the operation_id field of a request body
 olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
-olo/ledger.py | _migrate_columns | keyword | 3 | field | table columns during migration
+olo/ledger.py | _cited_revision | keyword | 1 | identifier | a version's notes naming its signal (sig:) and whether the signals table exists, during migration
+olo/ledger.py | _old_rows | keyword | 2 | field | pre-X1 table and column names present in an older database, during migration
+olo/ledger.py | _stated | keyword | 1 | identifier | markers in a pre-X1 provider document id (#<occurrence start>, #restored@), during migration
 olo/m3/benchmark_eval_v2_1.py | <module> | keyword | 17 | carried-forward | M3 benchmark: selects questions from synthetic corpus subjects; benchmark scripts only, imported by no product module
 olo/m3/benchmark_eval_v2_1.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
 olo/m3/benchmark_eval_v2_1.py | build_labels | regex | 1 | carried-forward | M3 benchmark: question ids; benchmark scripts only
@@ -89,9 +90,11 @@ olo/m3/benchmark_eval_v2_2.py | is_schedule_change_request | keyword | 2 | carri
 olo/m3/benchmark_v2.py | _invoice_questions | normalised-text | 2 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
 olo/m3/benchmark_v2.py | _relationship_questions | normalised-text | 3 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject and body words; imported by no product module
 olo/m3/benchmark_v3.py | _relationship_questions | normalised-text | 1 | carried-forward | M3 benchmark: picks benchmark questions from the synthetic corpus by subject words; imported by no product module
+olo/m3/contacts_migration.py | _build_entity_email_map | normalised-text | 2 | identifier | lower-cased organiser and attendee email addresses checked for an @
+olo/m3/entity_extractor.py | entity_id_from_email | normalised-text | 2 | carried-forward | a lower-cased email address hashed into an entity id; benchmark-era extractor kept until X1
+olo/m3/entity_extractor.py | extract_entities | normalised-text | 3 | carried-forward | email addresses lower-cased for entity ids; benchmark-era extractor kept for migration and benchmarks until X1
 olo/m3/feeder.py | build_signal_item | normalised-text | 2 | identifier | source tag (stripe, qbo) of an M3 feeder item
 olo/m3/feeder.py | populate_olo_db | keyword | 1 | field | the headers field of a feeder item's metadata
-olo/m3/hindsight/client.py | _request | keyword | 5 | identifier | Hindsight API paths and the operation_id field of a request body
 olo/m3/model_benchmark.py | _find_pid_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
 olo/m3/model_benchmark.py | _kill_on_port | regex | 1 | carried-forward | M3 benchmark harness: ss output, process ids
 olo/m3/model_benchmark.py | _measure_pss | regex | 2 | carried-forward | M3 benchmark harness: smaps_rollup fields
@@ -103,6 +106,16 @@ olo/m3/synthetic/generator.py | _cid_from_signal_meta | normalised-text | 1 | ca
 olo/m3/synthetic/generator.py | _extract_temporal_ym | normalised-text | 2 | carried-forward | M3 synthetic corpus generator: month names in its own generated benchmark questions; imported by no product module
 olo/m3/synthetic/generator.py | _extract_temporal_ym | regex | 1 | carried-forward | M3 synthetic corpus generator: year-month in generated text
 olo/m3/synthetic/generator_v3.py | _add_delta_signals | keyword | 2 | carried-forward | M3 synthetic corpus generator: a signal kind (email.received)
+olo/memory/documents.py | <module> | regex | 4 | identifier | Olo's handles and contact ids (sig:, ledger:, bc:, outcome:, cid_); identifier and name tokens compared with the rolodex; digit runs with phone punctuation and phone-shaped identifier values, for comparing phone identifiers as digits
+olo/memory/documents.py | _hold_reason | normalised-text | 1 | identifier | lower-cased item strings compared with the rolodex's contact ids, identifier values and names
+olo/memory/documents.py | _identifiers | regex | 1 | identifier | a phone identifier reduced to its digits
+olo/memory/documents.py | _phone_in | regex | 1 | identifier | a digit run in an item reduced to its digits, compared with phone identifiers
+olo/memory/outcomes.py | <module> | regex | 1 | format | a 24-hour HH:MM clock-time facet
+olo/memory/outcomes.py | _placeholders | regex | 1 | format | {name} placeholders of a vocabulary template
+olo/memory/schema.py | _business_refs | keyword | 1 | field | a stored table's column names (business_ref), during migration
+olo/memory/schema.py | _widen_bindings | keyword | 1 | field | a stored table's SQL definition (its binding names), during migration
+olo/memory/timeline.py | <module> | regex | 1 | identifier | Olo's handle grammar (sig:, ledger:, bc:, outcome:, fact:)
+olo/memory/vault.py | _identity | normalised-text | 1 | identifier | a lower-cased email address checked for an @
 olo/message_state.py | _state_from_labels | keyword | 2 | identifier | Gmail's TRASH and SPAM system label ids
 olo/projection.py | _descriptor | normalised-text | 2 | identifier | the invoice's source system name (stripe, qbo) in a document descriptor
 olo/quotes.py | <module> | regex | 1 | format | whitespace in quoted-text comparison

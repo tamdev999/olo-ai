@@ -38,6 +38,9 @@ PROJECTION_DEGRADED = (
     "consolidation_capped", "consolidation_unknown", "consolidation_failed_memories",
     # Batch 4: the bank was lost and is being re-projected; a reconciliation failed.
     "bank_recreated", "reconcile_failed",
+    # X1: the bank's documents were refused (the business bank's gate, an unreadable
+    # enforced configuration) or a retired document could not be deleted.
+    "refused", "retire_failed",
 )
 #: Ingest errors no retry will fix.
 _OPERATOR_ERRORS = (
@@ -81,7 +84,14 @@ def _upsert(conn: sqlite3.Connection, source: str, stage: str, now: str, status:
 
 
 def _nonzero(counts: dict, keys) -> dict:
-    return {k: counts[k] for k in keys if counts.get(k)}
+    """Degraded counters, including the business bank's (``business_bank``, X1)."""
+    out = {k: counts[k] for k in keys if counts.get(k)}
+    inner = counts.get("business_bank")
+    if isinstance(inner, dict):
+        out.update({f"business_bank.{k}": inner[k] for k in keys if inner.get(k)})
+        out.update({f"business_bank.{k}": v for k, v in inner.items()
+                    if k.endswith("_reason") and v})
+    return out
 
 
 def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: str,
@@ -216,7 +226,7 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
             conn, "SELECT status, COUNT(*) FROM hindsight_projection GROUP BY status")},
         "operations_in_flight": _scalar(
             conn, "SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"),
-        "ledger_versions": _scalar(conn, "SELECT COUNT(*) FROM commitment_versions"),
+        "ledger_versions": _scalar(conn, "SELECT COUNT(*) FROM provider_record_versions"),
         "ledger_unprojected": _ledger_unprojected(conn),
         "operator": _operator_items(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
@@ -276,6 +286,29 @@ def _rows(conn: sqlite3.Connection, sql: str) -> list:
         return []
 
 
+def _business_bank_conditions(conn: sqlite3.Connection) -> list[Condition]:
+    """X1: documents the business bank's gate holds back (the owner must correct, scope or
+    retract them), mental-model refreshes still owed after a deletion, and deletions waiting."""
+    out = []
+    for doc, version, reason, since in _rows(
+            conn, "SELECT document_id, version, reason, held_at FROM business_bank_holds"
+                  " ORDER BY document_id"):
+        out.append(Condition("attention", "business_bank",
+                             f"held {doc} (version {version}) since {since}: {reason}; correct,"
+                             " scope or retract it"))
+    for bank, since, requests, error in _rows(
+            conn, "SELECT bank_id, since, requests, last_error FROM hindsight_refresh_due"):
+        out.append(Condition(
+            "degraded" if error else "attention", "business_bank",
+            f"bank {bank}: mental models owe a refresh since {since} ({requests} request(s)"
+            + (f"; last error {error[:120]}" if error else "") + ")"))
+    for bank, n in _rows(conn, "SELECT bank_id, COUNT(*) FROM hindsight_pending_retirements"
+                               " GROUP BY bank_id"):
+        out.append(Condition("attention", "business_bank",
+                             f"bank {bank}: {n} unwanted document(s) waiting to be deleted"))
+    return out
+
+
 def assess(conn: sqlite3.Connection, now: datetime, *,
            stale_after: timedelta = timedelta(hours=2)) -> list[Condition]:
     """Every condition an operator must see, worst first."""
@@ -303,6 +336,7 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     for name, n in backlog(conn)["operator"].items():
         if n:
             out.append(Condition("attention", "operator", f"{n} {name.replace('_', ' ')}"))
+    out.extend(_business_bank_conditions(conn))
     from olo.hindsight_service import supervisor_conditions
     for severity, message in supervisor_conditions(conn, now):
         out.append(Condition(severity, "hindsight", message))

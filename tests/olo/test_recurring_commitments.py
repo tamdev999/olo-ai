@@ -1,11 +1,11 @@
-"""Recurring calendar commitments (A2).
+"""Recurring calendar series as provider records (A2).
 
-Before A2 an accepted recurring series produced no commitment, so its
+Before A2 an accepted recurring series produced no record, so its
 ordinary occurrences were invisible.  These tests
 replay the genuine A2 probe (tests/olo/google_series_shapes.py) through the
 real path — fake Google Calendar API, run_source ingest into SQLite,
-identity, the deterministic calendar stage, the ledger and the series'
-occurrences as olo.db holds them (olo.series_state) — then vary it offline.  Offline variations test Olo's
+identity, the deterministic calendar stage, the provider records and the
+series' occurrences as olo.db holds them (olo.series_state) — then vary it offline.  Offline variations test Olo's
 handling only; they are not claims about Google.  In particular the
 business re-accepting a moved occurrence was not observed live.
 """
@@ -47,7 +47,7 @@ def contact_of(cal, email: str = shapes.CUSTOMER) -> str:
 
 def view(cal, key: str, *, now: datetime = NOW, days: int = 40) -> dict:
     """The series *key* and its occurrences in ``[now, now + days)``, read from olo.db."""
-    cid = commitment(cal, key)
+    cid = record(cal, key)
     conn = connect(cal.db)
     try:
         return series_view(conn, cid, get_current_state(conn, cid), contact_of(cal), now, days)
@@ -59,37 +59,38 @@ def occurrences(rec: dict) -> list[tuple]:
     return [(o["original_start"], o["status"], o["start"]) for o in rec["occurrences"]]
 
 
-def versions(cal, cid: str) -> list[tuple]:
+def versions(cal, cid: str, *fields: str) -> list[tuple]:
+    """``(change, in_force, slot_date)`` of each version (or the named *fields*)."""
+    fields = fields or ("change", "in_force", "slot_date")
     conn = connect(cal.db)
     try:
-        return [(v["actor_role"], v["action"], v["is_confirmed"], v["confirmed_date"],
-                 v["proposed_date"]) for v in get_all_versions(conn, cid)]
+        return [tuple(v[f] for f in fields) for v in get_all_versions(conn, cid)]
     finally:
         conn.close()
 
 
-def commitment(cal, key: str) -> str:
-    [(cid,)] = cal.query("SELECT id FROM commitments WHERE business_key=?", (key,))
+def record(cal, key: str) -> str:
+    [(cid,)] = cal.query("SELECT id FROM provider_records WHERE provider_key=?", (key,))
     return cid
 
 
 # ── The genuine probe, step by step ───────────────────────────────────────────
 
 class TestGenuineProbe:
-    def test_an_unaccepted_series_is_no_commitment(self, tmp_path) -> None:
+    def test_an_unaccepted_series_is_no_record(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             play(cal, "invited")
-            assert cal.query("SELECT COUNT(*) FROM commitments") == [(0,)]
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(0,)]
 
     def test_accepting_the_master_puts_every_ordinary_occurrence_in_force(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             play(cal, "invited", "accepted")
-            cid = commitment(cal, S1_KEY)
-            assert versions(cal, cid) == [("business", "commit", True, "2026-12-11", None)]
+            cid = record(cal, S1_KEY)
+            assert versions(cal, cid) == [("scheduled", True, "2026-12-11")]
             assert cal.state(cid)["status"] == "scheduled"
             rec = view(cal, S1_KEY)
             assert (rec["rule"], rec["organiser"], rec["coverage"]) == (
-                ["RRULE:FREQ=WEEKLY;COUNT=4"], "customer", "complete")
+                ["RRULE:FREQ=WEEKLY;COUNT=4"], "counterparty", "complete")
             assert rec["acceptance"]["in_force"] and rec["acceptance"]["accepted_at"] == "2026-11-30T21:40:09.263000Z"
             assert rec["first_start"] == "2026-12-11T16:00:00+00:00"
             assert rec["last_start"] == "2027-01-01T16:00:00+00:00"
@@ -103,15 +104,17 @@ class TestGenuineProbe:
     def test_a_moved_occurrence_awaits_acceptance_and_only_it_changes(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             play(cal, "invited", "accepted", "moved")
-            occ = commitment(cal, event_key("primary", OCC2))
-            # Its original slot was the business's commitment through the series.
+            occ = record(cal, event_key("primary", OCC2))
+            # Its original slot was held by the business through the series.
             assert versions(cal, occ) == [
-                ("business", "commit", True, "2026-12-18", None),
-                ("customer", "request_change", False, None, "2026-12-19")]
+                ("occurrence_covered", True, "2026-12-18"),
+                ("response_awaited", False, "2026-12-19")]
             st = cal.state(occ)
-            assert (st["status"], st["scheduled_date"], st["withdrawn_date"]) == (
-                "reschedule_pending", None, "2026-12-18")
-            assert st["source_doc_id"].startswith(f"{S1_KEY}@2026-11-30T21:40:09")
+            assert (st["status"], st["scheduled_date"], st["held_date"], st["slot_date"]) == (
+                "awaiting_response", None, "2026-12-18", "2026-12-19")
+            # The slot it held is cited to the series acceptance.
+            [(held_by,), _] = versions(cal, occ, "source_doc_id")
+            assert held_by.startswith(f"{S1_KEY}@2026-11-30T21:40:09")
             rec = view(cal, S1_KEY)
             assert occurrences(rec) == [
                 ("2026-12-11T16:00:00+00:00", "in_force", "2026-12-11T16:00:00+00:00"),
@@ -123,17 +126,18 @@ class TestGenuineProbe:
             assert pending["previous_slot"] == {"date": "2026-12-18",
                                                 "start": "2026-12-18T16:00:00+00:00",
                                                 "in_force": False}
-            assert pending["request"] == {"date": "2026-12-19", "start": "2026-12-19T16:00:00+00:00",
-                                          "by": "customer", "via": "calendar", "confirmed": False}
-            assert versions(cal, commitment(cal, S1_KEY)) == [
-                ("business", "commit", True, "2026-12-11", None)]
+            assert pending["record_status"] == "awaiting_response"
+            assert pending["awaiting"] == {"date": "2026-12-19",
+                                           "start": "2026-12-19T16:00:00+00:00",
+                                           "via": "calendar", "in_force": False}
+            assert versions(cal, record(cal, S1_KEY)) == [("scheduled", True, "2026-12-11")]
 
     def test_shortening_the_series_removes_dates_without_cancellations(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             play(cal, "invited", "accepted", "moved", "shortened")
-            s1 = commitment(cal, S1_KEY)
-            assert versions(cal, s1) == [("business", "commit", True, "2026-12-11", None),
-                                         ("business", "reaffirm", True, "2026-12-11", None)]
+            s1 = record(cal, S1_KEY)
+            assert versions(cal, s1) == [("scheduled", True, "2026-12-11"),
+                                         ("recurrence_changed", True, "2026-12-11")]
             rec = view(cal, S1_KEY)
             assert rec["rule"] == [shapes.UNTIL_RULE]
             assert [(o[0][:10], o[1]) for o in occurrences(rec)] == [
@@ -143,7 +147,7 @@ class TestGenuineProbe:
         with calendar(tmp_path) as cal:
             play(cal, "invited", "accepted", "moved", "shortened", "continued",
                  "continuation_cancelled")
-            assert cal.query("SELECT COUNT(*) FROM commitments WHERE business_key LIKE ?",
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key LIKE ?",
                              (f"{S2_KEY}%",)) == [(0,)]
 
     def test_a_cancelled_occurrence_is_out_whatever_its_response(self, tmp_path) -> None:
@@ -153,7 +157,7 @@ class TestGenuineProbe:
             assert occurrences(view(cal, S2_KEY)) == [
                 ("2027-01-01T18:00:00+00:00", "cancelled", None),
                 ("2027-01-08T18:00:00+00:00", "in_force", "2027-01-08T18:00:00+00:00")]
-            occ = commitment(cal, event_key("primary", f"{shapes.S2}_20270101T180000Z"))
+            occ = record(cal, event_key("primary", f"{shapes.S2}_20270101T180000Z"))
             assert cal.state(occ)["status"] == "cancelled"
             # The first series is untouched by the continuation.
             assert [(o[0][:10], o[1]) for o in occurrences(view(cal, S1_KEY))] == [
@@ -163,8 +167,8 @@ class TestGenuineProbe:
         with calendar(tmp_path) as cal:
             play(cal, *ALL_STEPS)
             cal.run()
-            before = cal.query("SELECT commitment_id, version, action, source_doc_id"
-                               " FROM commitment_versions ORDER BY commitment_id, version")
+            before = cal.query("SELECT record_id, version, change, source_doc_id"
+                               " FROM provider_record_versions ORDER BY record_id, version")
             # Every revision delivered again, then every calendar outcome re-decided.
             for _, revisions in shapes.STEPS:
                 cal.put(*copy.deepcopy(revisions))
@@ -174,8 +178,8 @@ class TestGenuineProbe:
             conn.commit()
             conn.close()
             cal.run()
-            after = cal.query("SELECT commitment_id, version, action, source_doc_id"
-                              " FROM commitment_versions ORDER BY commitment_id, version")
+            after = cal.query("SELECT record_id, version, change, source_doc_id"
+                              " FROM provider_record_versions ORDER BY record_id, version")
             assert after == before
 
 
@@ -189,8 +193,8 @@ class TestOfflineVariations:
             moved = shapes.step("shortened")[1]
             cal.put(shapes.revision(moved, updated="2026-11-30T21:50:00.000Z", response="accepted"))
             cal.run()
-            occ = commitment(cal, event_key("primary", OCC2))
-            assert versions(cal, occ)[-1] == ("business", "confirm_change", True, "2026-12-19", None)
+            occ = record(cal, event_key("primary", OCC2))
+            assert versions(cal, occ)[-1] == ("rescheduled", True, "2026-12-19")
             [o] = [o for o in view(cal, S1_KEY)["occurrences"]
                    if o["original_start"].startswith("2026-12-18")]
             assert (o["status"], o["start"], o["via"]) == ("in_force", "2026-12-19T16:00:00+00:00",
@@ -207,7 +211,7 @@ class TestOfflineVariations:
             cal.put(shapes.revision(shapes.step("accepted")[0], updated="2026-11-30T21:41:00.000Z"))
             cal.run()
             cal.run()                                # the re-queued occurrence revision
-            assert cal.query("SELECT COUNT(*) FROM commitments WHERE business_key=?",
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
                              (event_key("primary", OCC2),)) == [(0,)]
             assert [(o[0][:10], o[1]) for o in occurrences(view(cal, S1_KEY))][:2] == [
                 ("2026-12-11", "in_force"), ("2026-12-18", "unsettled")]
@@ -223,7 +227,7 @@ class TestOfflineVariations:
             cal.put(shapes.revision(shapes.step("accepted")[0], updated="2026-11-30T22:00:00.000Z",
                                     response="needsAction", start="2026-12-11T17", sequence=1))
             cal.run()
-            assert cal.state(commitment(cal, S1_KEY))["status"] == "reschedule_pending"
+            assert cal.state(record(cal, S1_KEY))["status"] == "awaiting_response"
             rec = view(cal, S1_KEY)
             assert rec["coverage"] == "not_in_force"
             assert rec["occurrences"] == []
@@ -235,7 +239,7 @@ class TestOfflineVariations:
             cal.put(shapes.revision(shapes.step("accepted")[0],
                                     updated="2026-11-30T22:00:00.000Z", **change))
             cal.run()
-            assert cal.state(commitment(cal, S1_KEY))["status"] == "cancelled"
+            assert cal.state(record(cal, S1_KEY))["status"] == "cancelled"
             assert view(cal, S1_KEY)["coverage"] == "not_in_force"
 
 
@@ -263,7 +267,7 @@ class TestHorizonZonesAndRules:
             assert occurrences(view(cal, S1_KEY, now=later, days=6)) == []
             # No occurrence in the horizon: the series is still in force.
             rec = view(cal, S1_KEY, now=datetime(2027, 3, 1, tzinfo=UTC), days=7)
-            assert cal.state(commitment(cal, S1_KEY))["status"] == "scheduled" and rec["occurrences"] == []
+            assert cal.state(record(cal, S1_KEY))["status"] == "scheduled" and rec["occurrences"] == []
 
     def test_a_weekly_series_keeps_its_local_time_across_dst(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -327,24 +331,24 @@ def test_the_projection_never_states_a_series_as_one_date(tmp_path) -> None:
             docs = desired_documents(conn, "gcal_biz")
         finally:
             conn.close()
-    cid = commitment(cal, S1_KEY)
+    cid = record(cal, S1_KEY)
     content = next(d["content"] for d in docs if d["document_id"] == f"ledger:{cid}:v1")
     assert "recurring series, first occurrence 2026-12-11" in content
     assert "which occurrences are in force is read from olo.db" in content
     assert ", date 2026-12-11" not in content
 
 
-def test_a_pre_a2_skipped_series_master_becomes_a_commitment(tmp_path) -> None:
+def test_a_pre_a2_skipped_series_master_becomes_a_record(tmp_path) -> None:
     """An olo.db written before A2 skipped accepted masters as
     'recurring_series'; the next run re-queues them once."""
     with calendar(tmp_path) as cal:
         play(cal, "invited", "accepted")
         conn = connect(cal.db)
-        cid = conn.execute("SELECT id FROM commitments").fetchone()[0]
-        # Reconstruct the pre-A2 state: no series commitment, outcome skipped.
-        conn.execute("DELETE FROM commitment_aliases WHERE commitment_id=?", (cid,))
-        conn.execute("DELETE FROM commitment_versions WHERE commitment_id=?", (cid,))
-        conn.execute("DELETE FROM commitments WHERE id=?", (cid,))
+        cid = conn.execute("SELECT id FROM provider_records").fetchone()[0]
+        # Reconstruct the pre-A2 state: no series record, outcome skipped.
+        conn.execute("DELETE FROM provider_record_aliases WHERE record_id=?", (cid,))
+        conn.execute("DELETE FROM provider_record_versions WHERE record_id=?", (cid,))
+        conn.execute("DELETE FROM provider_records WHERE id=?", (cid,))
         conn.execute("UPDATE signal_resolution SET commitment_status='skipped',"
                      " commitment_outcome='recurring_series', commitment_id=NULL")
         conn.commit()

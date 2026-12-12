@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build check: components removed by X0.0 and X0.5 have not come back.
+"""Build check: components removed by X0.0, X0.5 and X1 have not come back.
 
 Usage: python scripts/olo/check_removed.py [ROOT]      (exit 0 clean, 1 findings)
 
@@ -14,6 +14,9 @@ every file when ROOT is not a git checkout):
    and outcome, and the names of the removed agent tools.
 5. The Olo plugin registers no agent tool: no ``register_tool`` call under olo/ (I5: the
    declared tool surface is empty until X3).
+6. No production module but the migration that writes them (LEGACY_WRITER) names a legacy
+   table (LEGACY_TABLES): the prose-era records and the columns X1 removed are read by no
+   production reader.
 
 ALLOWED lists the few places a removed string must stay, each as its exact source line (one
 occurrence, in one file), with the reason: the same string anywhere else in that file fails,
@@ -50,6 +53,10 @@ REMOVED_MODULES = frozenset({
     "olo.deepseek", "olo.draft_action", "olo.executor.agent_slots", "olo.executor.replies",
     "olo.executor.reschedule", "olo.extractor", "olo.m3.commitment_ledger",
     "olo.request_window",
+    # X1: the benchmark-era entity enrichment left the production adapters, and the
+    # production Hindsight client and budget left olo/m3 (now olo.hindsight).
+    "olo.adapters.entity_extractor", "olo.adapters.contacts_migration",
+    "olo.m3.hindsight.client", "olo.m3.hindsight.budget",
 })
 
 #: The unresolved-match machinery (X0.5) and the DeepSeek client.
@@ -58,7 +65,18 @@ REMOVED_NAMES = frozenset({
     "apply_to_commitment", "resolve_commitment", "_cmd_resolve_commitment", "_replay_blocked",
     "_settle_signal", "_find_matches", "event_from_json", "OUTCOME_LEDGER_UNRESOLVED",
     "make_deepseek_model_fn", "FakeDeepSeek",
+    # X1: the actor/action ledger event and the slot repair it needed.
+    "LedgerEvent", "apply_event", "replay_events", "restore_calendar_slot",
+    # X1 remediation (B2): a business-bank outcome id is the record's stored random identifier,
+    # never a digest derived from the outcome id.
+    "outcome_document_id",
 })
+
+#: X1: the tables legacy rows were moved into; only their writer, the migration, names them
+#: (no production reader reads them).
+LEGACY_TABLES = ("legacy_commitments", "legacy_commitment_versions", "legacy_commitment_aliases",
+                 "legacy_provider_version_columns")
+LEGACY_WRITER = "olo/ledger.py"
 
 REMOVED_STRINGS = (
     "unresolved_matches", "ledger_unresolved", "unresolved_ledger",
@@ -156,6 +174,10 @@ def check(root: Path) -> list[str]:
                 findings.append(f"{rel}:{node.lineno}: registers an agent tool (I5)")
         if rel.startswith("olo/"):
             findings += _strings(rel, text)
+            if rel != LEGACY_WRITER:
+                findings += [f"{rel}:{n}: reads a legacy table {t!r} (only {LEGACY_WRITER} may)"
+                             for n, line in enumerate(text.splitlines(), 1)
+                             for t in LEGACY_TABLES if t in line]
     findings += _stale_allowances(root)
     return sorted(set(findings))
 

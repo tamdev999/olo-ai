@@ -107,8 +107,8 @@ def run(ev: Evidence, home: Path) -> int:
     from olo.commitments import CommitmentStageConfig
     from olo.hindsight_reconcile import reconcile_bank
     from olo.hindsight_service import configure, load_spec, probe, service_status, start, supervise_once
-    from olo.m3.hindsight.budget import UsageGuard
-    from olo.m3.hindsight.client import HindsightAPIError, HindsightClient, HindsightConfig
+    from olo.hindsight.budget import UsageGuard
+    from olo.hindsight.client import HindsightAPIError, HindsightClient, HindsightConfig
     from olo.paths import db_path
     from olo.projection import ProjectionConfig, ProjectionLimits, desired_documents
     from olo.runner import run_source

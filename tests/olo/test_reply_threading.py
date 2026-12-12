@@ -1,6 +1,6 @@
-"""A draft answers the customer's email behind the commitment's latest customer version, in that
-email's Gmail thread, and nothing else (independent audit G4; ``olo.verified_reply``).  Proposed
-through the test-only ``fixture_propose`` (tests/olo/executor_fixture.py).
+"""A draft answers the customer's own latest email, in that email's Gmail thread, and nothing
+else (independent audit G4; ``olo.verified_reply``).  Proposed through the test-only
+``fixture_propose`` (tests/olo/executor_fixture.py), for a Calendar event's provider record.
 
 Before the fix, the proposal took the latest version's ``thread_id`` whatever it was, and the
 draft carried no In-Reply-To or References: a reschedule asked in a new thread was answered in
@@ -8,7 +8,7 @@ the old confirmed one (WRONG-THREAD-SOURCE), and Gmail had nothing to thread by.
 
 Here the ledger is built as ingestion builds it: ``email.content`` signals from Gmail API
 messages (``build_email_content_signal``), their identity resolution, the mailbox state, and
-ledger versions whose source is ``gmail:<message id>``.  The draft goes through the executor to
+the provider revisions of the customer's Calendar event (``olo.ledger.record``).  The draft goes through the executor to
 the strict fake Gmail, which threads a draft only as Gmail documents (threadId, In-Reply-To of a
 message in that thread, References, the same subject).
 """
@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 import pytest
 
 from olo.adapters.gmail_full import build_email_content_signal
-from olo.verified_reply import DraftRefused, reply_to_message
+from olo.verified_reply import DraftRefused, Mailbox, reply_to_message
 from olo.executor import operator
 from olo.signals import canonical_json, format_utc
 from olo.store import ensure_signal_resolution, record_identity_resolved
@@ -150,7 +150,7 @@ def _conversation(
     world: GmailWorld,
     gmail,
     *,
-    key: str = "ORD-T",
+    key: str = "ord-t",
     commit_thread: str = T_A,
     request_thread: str = T_A,
     request_rfc: str = "<CAreq01@mail.example.com>",
@@ -158,22 +158,15 @@ def _conversation(
     n: int = 0,
     **request: object,
 ) -> tuple[str, str, str]:
-    """The business confirms *key* by email in *commit_thread*; the customer asks to move it in
-    *request_thread*.  The commitment id, the request's Gmail id and its Message-ID."""
+    """The business confirms Calendar event *key* by email in *commit_thread*; the customer
+    asks to move it in *request_thread*, and Calendar shows the event moved, awaiting the
+    business's response.  The record id, the request's Gmail id and its Message-ID."""
     commit_id, request_id = _gid(2 * n + 1), _gid(2 * n + 2)
     commit_rfc = f"<CAcommit{n}@mail.example.com>"
     _email(
         world, commit_id, commit_thread, received=False, subject=SUBJECT, rfc=commit_rfc
     )
-    done = world._event(
-        key,
-        f"gmail:{commit_id}",
-        10,
-        "business",
-        "commit",
-        confirmed_date="2026-12-10",
-        thread_id=commit_thread,
-    )
+    done = world._revision(key, "scheduled", "2026-12-10", 10)
     gmail.add_thread(commit_thread, SUBJECT, commit_rfc)
     refs = references or ((commit_rfc,) if request_thread == commit_thread else ())
     _email(
@@ -188,21 +181,12 @@ def _conversation(
         day=2,
         **request,
     )
-    world._event(
-        key,
-        f"gmail:{request_id}",
-        11,
-        "customer",
-        "request_change",
-        proposed_date="2026-12-12",
-        prior_confirmed_date="2026-12-10",
-        thread_id=request_thread,
-    )
+    world._revision(key, "response_awaited", "2026-12-12", 11)
     if request_thread == commit_thread:
         gmail.threads[commit_thread].message_ids.add(request_rfc)
     else:
         gmail.add_thread(request_thread, REPLY, request_rfc)
-    return done.commitment_id, request_id, request_rfc
+    return done.record_id, request_id, request_rfc
 
 
 def _propose(world: GmailWorld, cid: str, subject: str = REPLY) -> dict:
@@ -277,41 +261,12 @@ def test_a_request_in_a_new_thread_is_answered_there_not_in_the_confirmed_one(
 def test_a_calendar_confirmation_then_a_gmail_reschedule_replies_in_the_email(
     world, gmail
 ) -> None:
-    from olo.ledger import LedgerEvent, apply_event
-
-    conn = sqlite3.connect(world.ledger, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    at = "2026-12-01T09:00:00+00:00"
-    done = apply_event(
-        conn,
-        LedgerEvent(
-            "delivery",
-            world.contact,
-            "ORD-C",
-            "gcal:evt1",
-            "calendar.event",
-            at,
-            "business",
-            "commit",
-            confirmed_date="2026-12-10",
-        ),
-        recorded_at=at,
-    )
-    conn.close()
+    done = world._revision("ord-c", "scheduled", "2026-12-10", 9)
     rfc = "<CAcal@mail.example.com>"
     _email(world, _gid(9), T_B, received=True, subject=REPLY, rfc=rfc, day=2)
     gmail.add_thread(T_B, REPLY, rfc)
-    world._event(
-        "ORD-C",
-        f"gmail:{_gid(9)}",
-        11,
-        "customer",
-        "request_change",
-        proposed_date="2026-12-12",
-        prior_confirmed_date="2026-12-10",
-        thread_id=T_B,
-    )
-    p = _propose(world, done.commitment_id)
+    world._revision("ord-c", "response_awaited", "2026-12-12", 11)
+    p = _propose(world, done.record_id)
     assert p["ok"] and p["action"]["reply"]["thread_id"] == T_B, p
     _approve(world, p)
     assert world.execute(p["request_id"])["ok"]
@@ -324,7 +279,7 @@ def test_a_request_from_outside_gmail_starts_a_new_thread_and_says_so(
     """A request that did not come through the business's Gmail, or a calendar move, has no
     email to answer: the draft starts a new conversation, and the operator is told why."""
     world.commitments.append(
-        world._commitment("ORD-1")
+        world._commitment("ord-1")
     )  # its email docs are not Gmail's
     p = world.propose(0)
     assert p["ok"] and p["action"]["reply"]["mode"] == "new_thread", p
@@ -419,7 +374,7 @@ def test_a_source_email_that_is_not_the_customers_alone_is_refused(
     received = fields.pop("received", True)
     if not received:
         fields["frm"], fields["to"] = f"Front desk <{MAILBOX}>", (ALICE,)
-    cid, _, _ = _conversation(world, gmail, **fields)
+    cid, request_id, _ = _conversation(world, gmail, **fields)
     if not received:  # re-store the request as a message the business sent
         conn = sqlite3.connect(world.ledger, isolation_level=None)
         conn.execute(
@@ -429,7 +384,26 @@ def test_a_source_email_that_is_not_the_customers_alone_is_refused(
         )
         conn.close()
     p = _propose(world, cid)
-    assert p["code"] == "ledger_refused" and why in p["error"], p
+    if received and fields.get("resolved", True):
+        assert p["code"] == "ledger_refused" and why in p["error"], p
+    else:
+        _never_answered(world, p, request_id, why)
+
+
+def _never_answered(world: GmailWorld, p: dict, request_id: str, why: str) -> None:
+    """An email that is not the customer's own received one is never the message a reply
+    answers: the proposal (which answers the customer's latest received email) starts a new
+    thread, and the email itself, offered as the message to answer, is refused for *why*."""
+    assert p["ok"] and p["action"]["reply"]["mode"] == "new_thread", p
+    conn = sqlite3.connect(world.ledger, isolation_level=None)
+    try:
+        with pytest.raises(DraftRefused, match=why):
+            reply_to_message(
+                conn, world.contact, f"gmail:{request_id}", recipient=ALICE,
+                subject=REPLY, mailbox=Mailbox(MAILBOX, SOURCE),
+            )
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("state", ["trash", "spam", "deleted"])
@@ -517,12 +491,11 @@ def test_an_email_from_another_mailbox_or_ingested_twice_is_refused(
 
 
 def test_a_gmail_message_without_its_stored_headers_is_refused(world, gmail) -> None:
-    cid, request_id, _ = _conversation(world, gmail, key="ORD-Y", n=1)
+    cid, request_id, _ = _conversation(world, gmail, key="ord-y", n=1)
     conn = sqlite3.connect(world.ledger, isolation_level=None)
     conn.execute("DELETE FROM signals WHERE external_id=?", (f"c:{request_id}",))
     conn.close()
-    p = _propose(world, cid)
-    assert p["code"] == "ledger_refused" and "no stored headers" in p["error"], p
+    _never_answered(world, _propose(world, cid), request_id, "no stored headers")
 
 
 # ── revalidated at execution ────────────────────────────────────────────────
@@ -553,16 +526,7 @@ def test_a_change_after_approval_stops_the_draft(world, gmail, change) -> None:
             rfc="<CAagain@x.example>",
             day=3,
         )
-        world._event(
-            "ORD-T",
-            f"gmail:{_gid(40)}",
-            12,
-            "customer",
-            "request_change",
-            proposed_date="2026-12-14",
-            prior_confirmed_date="2026-12-10",
-            thread_id=T_B,
-        )
+        world._revision("ord-t", "response_awaited", "2026-12-14", 12)
     reply = world.execute(p["request_id"])
     assert reply["code"] == "stale", reply
     assert world.status(p["request_id"])["state"] == "refused"

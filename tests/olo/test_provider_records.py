@@ -1,4 +1,4 @@
-"""One authoritative record per provider key; the counterparty is a versioned attribute (X0.5).
+"""One authoritative record per provider key; the counterparty is a versioned attribute (X0.5, X1).
 
 The specification's provider-record rule (section 5, invariant I15): exactly one record per
 provider key, enforced structurally; a verified change of counterparty is a new version of that
@@ -6,7 +6,9 @@ record, never a second record and never a question for a person; earlier version
 contacts and source signals are kept; a proposal built on the earlier version is refused (the
 executor's ledger basis covers the latest version and the current state).  The Calendar path
 end to end is in ``test_calendar_commitments`` (reassignment) and
-``test_calendar_move_executor`` (an approved move refused after reassignment).
+``test_calendar_move_executor`` (an approved move refused after reassignment).  The migration
+of a pre-X1 ledger is covered in depth by ``test_provider_record_migration``; here only what
+this rule needs of it.
 """
 
 from __future__ import annotations
@@ -17,17 +19,17 @@ import pytest
 
 from olo.executor.ledger_view import ledger_basis
 from olo.ledger import (
-    REASSIGN_ACTION,
-    LedgerEvent,
+    COUNTERPARTY_CHANGED,
     LedgerIntegrityError,
     OutcomeKind,
+    ProviderRevision,
     add_alias,
-    apply_event,
     counterparty,
     get_all_versions,
     get_current_state,
     migrate,
     reassign,
+    record,
 )
 
 pytestmark = pytest.mark.not_integration
@@ -44,13 +46,12 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-def _cal(contact: str = ALICE, **kw) -> LedgerEvent:
-    base = dict(event_type="meeting", contact_id=contact, business_key=KEY,
+def _cal(contact: str = ALICE, **kw) -> ProviderRevision:
+    base = dict(provider_key=KEY, contact_id=contact, change="scheduled",
                 source_doc_id="gcal:e1@1", source_kind="calendar.event.changed",
-                occurred_at=T, actor_role="business", action="commit",
-                confirmed_date="2027-01-15")
+                occurred_at=T, slot_date="2027-01-15", organizer="business")
     base.update(kw)
-    return LedgerEvent(**base)
+    return ProviderRevision(**base)
 
 
 def _reassign(db, cid: str, contact: str, doc: str = "gcal:e1@2#counterparty", **kw):
@@ -61,37 +62,30 @@ def _reassign(db, cid: str, contact: str, doc: str = "gcal:e1@2#counterparty", *
 
 
 def _record(db) -> str:
-    created = apply_event(db, _cal(), recorded_at=T)
+    created = record(db, _cal(), recorded_at=T)
     assert created.outcome == OutcomeKind.CREATED
-    return created.commitment_id
+    return created.record_id
 
 
 # ── structure ─────────────────────────────────────────────────────────────────
 
 def test_the_database_refuses_a_second_record_for_a_provider_key(db) -> None:
     cid = _record(db)
-    row = db.execute("SELECT * FROM commitments WHERE id=?", (cid,)).fetchone()
-    cols = [r[1] for r in db.execute("PRAGMA table_info(commitments)")]
+    row = db.execute("SELECT * FROM provider_records WHERE id=?", (cid,)).fetchone()
+    cols = [r[1] for r in db.execute("PRAGMA table_info(provider_records)")]
     other = dict(zip(cols, row), id="another", contact_id=CAROL)
     with pytest.raises(sqlite3.IntegrityError):
-        db.execute(f"INSERT INTO commitments ({','.join(other)}) VALUES"
+        db.execute(f"INSERT INTO provider_records ({','.join(other)}) VALUES"
                    f" ({','.join('?' * len(other))})", tuple(other.values()))
-    # Keys that are not provider keys keep their per-customer identity.
-    for contact in (ALICE, CAROL):
-        assert apply_event(db, LedgerEvent(
-            event_type="delivery", contact_id=contact, business_key="ORD-1",
-            source_doc_id=f"m:{contact}", source_kind="email.sent", occurred_at=T,
-            actor_role="business", action="commit", confirmed_date="2027-01-15"),
-            recorded_at=T).outcome == OutcomeKind.CREATED
 
 
 def test_an_event_for_another_counterparty_never_forks_the_record(db) -> None:
     cid = _record(db)
-    res = apply_event(db, _cal(CAROL, source_doc_id="gcal:e1@2", action="confirm_change",
-                               confirmed_date="2027-01-17", prior_confirmed_date="2027-01-15",
-                               occurred_at="2026-11-21T10:00:00+00:00"), recorded_at=T)
+    res = record(db, _cal(CAROL, source_doc_id="gcal:e1@2", change="rescheduled",
+                          slot_date="2027-01-17", occurred_at="2026-11-21T10:00:00+00:00"),
+                 recorded_at=T)
     assert res.outcome == OutcomeKind.INVALID and "reassign" in res.message
-    assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM provider_records").fetchone()[0] == 1
     assert len(get_all_versions(db, cid)) == 1
 
 
@@ -103,18 +97,18 @@ def test_reassignment_is_a_new_version_and_keeps_the_history(db) -> None:
     before = ledger_basis(db, cid)
     state_before = get_current_state(db, cid)
     res = _reassign(db, cid, CAROL, notes="sig:e1@2")
-    assert (res.outcome, res.commitment_id, res.version) == (OutcomeKind.UPDATED, cid, 2)
+    assert (res.outcome, res.record_id, res.version) == (OutcomeKind.UPDATED, cid, 2)
     assert counterparty(db, cid) == CAROL
     versions = get_all_versions(db, cid)
-    assert [(v["version"], v["action"], v["contact_id"], v["actor_role"]) for v in versions] == [
-        (1, "commit", ALICE, "business"), (2, REASSIGN_ACTION, CAROL, "provider")]
+    assert [(v["version"], v["change"], v["contact_id"], v["in_force"]) for v in versions] == [
+        (1, "scheduled", ALICE, True), (2, COUNTERPARTY_CHANGED, CAROL, None)]
     # The schedule is the event's, unchanged; only the counterparty moved.
     after = get_current_state(db, cid)
     assert after["contact_id"] == CAROL and state_before["contact_id"] == ALICE
     assert {k: v for k, v in after.items() if k != "contact_id"} == {
         k: v for k, v in state_before.items() if k != "contact_id"}
     # Aliases are kept; the record is still found by its key and its alias.
-    assert db.execute("SELECT alias FROM commitment_aliases WHERE commitment_id=?",
+    assert db.execute("SELECT alias FROM provider_record_aliases WHERE record_id=?",
                       (cid,)).fetchall() == [("ical:e1@google.com",)]
     # A proposal built on version 1 no longer matches the ledger.
     assert ledger_basis(db, cid) != before
@@ -123,14 +117,14 @@ def test_reassignment_is_a_new_version_and_keeps_the_history(db) -> None:
 def test_events_for_the_new_counterparty_apply_to_the_same_record(db) -> None:
     cid = _record(db)
     _reassign(db, cid, CAROL)
-    res = apply_event(db, _cal(CAROL, source_doc_id="gcal:e1@3", action="confirm_change",
-                               confirmed_date="2027-01-17", prior_confirmed_date="2027-01-15",
-                               occurred_at="2026-11-22T10:00:00+00:00"), recorded_at=T)
-    assert (res.outcome, res.commitment_id) == (OutcomeKind.UPDATED, cid)
+    res = record(db, _cal(CAROL, source_doc_id="gcal:e1@3", change="rescheduled",
+                          slot_date="2027-01-17", occurred_at="2026-11-22T10:00:00+00:00"),
+                 recorded_at=T)
+    assert (res.outcome, res.record_id) == (OutcomeKind.UPDATED, cid)
     assert get_current_state(db, cid)["scheduled_date"] == "2027-01-17"
-    stale = apply_event(db, _cal(ALICE, source_doc_id="gcal:e1@4", action="cancel",
-                                 confirmed_date=None, prior_confirmed_date="2027-01-17",
-                                 occurred_at="2026-11-23T10:00:00+00:00"), recorded_at=T)
+    stale = record(db, _cal(ALICE, source_doc_id="gcal:e1@4", change="cancelled",
+                            slot_date="2027-01-17", occurred_at="2026-11-23T10:00:00+00:00"),
+                   recorded_at=T)
     assert stale.outcome == OutcomeKind.INVALID
 
 
@@ -165,19 +159,56 @@ def test_reassignment_is_refused_without_a_verified_provider_revision(db, change
     assert counterparty(db, cid) == ALICE and len(get_all_versions(db, cid)) == 1
 
 
-def test_only_a_provider_records_counterparty_is_reassigned(db) -> None:
-    created = apply_event(db, LedgerEvent(
-        event_type="delivery", contact_id=ALICE, business_key="ORD-1", source_doc_id="m1",
-        source_kind="email.sent", occurred_at=T, actor_role="business", action="commit",
-        confirmed_date="2027-01-15"), recorded_at=T)
-    res = _reassign(db, created.commitment_id, CAROL)
-    assert res.outcome == OutcomeKind.INVALID
+def test_only_a_recorded_provider_record_is_reassigned(db) -> None:
     assert _reassign(db, "no-such-record", CAROL).outcome == OutcomeKind.INVALID
+    assert db.execute("SELECT COUNT(*) FROM provider_record_versions").fetchone()[0] == 0
 
 
 # ── migration of a ledger written before the rule ─────────────────────────────
 
-_LEGACY_UNRESOLVED = """
+#: The ledger tables before X1 (``git show c24a7c713c:olo/ledger.py``), as a database written
+#: before X0.5 had them: no per-version counterparty and no ``uk_provider_record`` index.
+_PRE_X05_DDL = """
+CREATE TABLE commitments (
+    id              TEXT NOT NULL PRIMARY KEY,
+    contact_id      TEXT NOT NULL,
+    event_type      TEXT NOT NULL,
+    business_key    TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uk_named_commitment
+    ON commitments (contact_id, event_type, business_key)
+    WHERE business_key != '';
+CREATE TABLE commitment_versions (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    commitment_id        TEXT NOT NULL,
+    version              INTEGER NOT NULL,
+    actor_role           TEXT NOT NULL DEFAULT 'business',
+    action               TEXT NOT NULL DEFAULT 'commit',
+    confirmed_date       TEXT,
+    prior_confirmed_date TEXT,
+    proposed_date        TEXT,
+    is_confirmed         INTEGER NOT NULL,
+    thread_id            TEXT NOT NULL DEFAULT '',
+    source_doc_id        TEXT NOT NULL,
+    source_kind          TEXT NOT NULL,
+    occurred_at          TEXT NOT NULL,
+    recorded_at          TEXT NOT NULL,
+    notes                TEXT NOT NULL DEFAULT '',
+    confirmed_start      TEXT,
+    proposed_start       TEXT,
+    FOREIGN KEY (commitment_id) REFERENCES commitments (id)
+);
+CREATE UNIQUE INDEX uk_commitment_version ON commitment_versions (commitment_id, version);
+CREATE UNIQUE INDEX uk_commitment_source ON commitment_versions (commitment_id, source_doc_id);
+CREATE TABLE commitment_aliases (
+    alias          TEXT NOT NULL PRIMARY KEY,
+    commitment_id  TEXT NOT NULL,
+    basis          TEXT NOT NULL,
+    source_doc_id  TEXT NOT NULL,
+    recorded_at    TEXT NOT NULL,
+    FOREIGN KEY (commitment_id) REFERENCES commitments (id)
+);
 CREATE TABLE unresolved_matches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source_doc_id TEXT NOT NULL,
     contact_id TEXT NOT NULL, event_type TEXT NOT NULL, candidate_ids TEXT NOT NULL,
@@ -190,46 +221,68 @@ INSERT INTO unresolved_matches (source_doc_id, contact_id, event_type, candidate
 """
 
 
-def _legacy(db) -> None:
-    """The shape of a ledger from before X0.5: no per-version counterparty, no unique index,
-    and the retired unresolved table with a row in it."""
-    db.execute("DROP INDEX uk_provider_record")
-    db.execute("ALTER TABLE commitment_versions DROP COLUMN contact_id")
-    db.executescript(_LEGACY_UNRESOLVED)
+@pytest.fixture()
+def old_db() -> sqlite3.Connection:
+    """A ledger written before X0.5 (and so before X1)."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_PRE_X05_DDL)
+    return conn
 
 
-def test_migration_gives_every_version_its_records_counterparty(db) -> None:
-    cid = _record(db)
-    apply_event(db, _cal(source_doc_id="gcal:e1@2", action="confirm_change",
-                         confirmed_date="2027-01-17", prior_confirmed_date="2027-01-15",
-                         occurred_at="2026-11-21T10:00:00+00:00"), recorded_at=T)
-    _legacy(db)
+def _old_record(db, rid: str = "c1", contact: str = ALICE) -> str:
+    db.execute("INSERT INTO commitments (id, contact_id, event_type, business_key, created_at)"
+               " VALUES (?, ?, 'meeting', ?, ?)", (rid, contact, KEY, T))
+    return rid
+
+
+def _old_version(db, rid: str, version: int, action: str, doc: str, occurred_at: str, *,
+                 confirmed: str | None = None, prior: str | None = None) -> None:
+    db.execute(
+        "INSERT INTO commitment_versions (commitment_id, version, actor_role, action,"
+        " confirmed_date, prior_confirmed_date, is_confirmed, thread_id, source_doc_id,"
+        " source_kind, occurred_at, recorded_at) VALUES (?,?,?,?,?,?,1,?,?,?,?,?)",
+        (rid, version, "business", action, confirmed, prior, KEY, doc,
+         "calendar.event.changed", occurred_at, occurred_at))
+
+
+def test_migration_gives_every_version_its_records_counterparty(old_db) -> None:
+    db = old_db
+    cid = _old_record(db)
+    _old_version(db, cid, 1, "commit", "gcal:e1@1", T, confirmed="2027-01-15")
+    _old_version(db, cid, 2, "confirm_change", "gcal:e1@2", "2026-11-21T10:00:00+00:00",
+                 confirmed="2027-01-17", prior="2027-01-15")
+    db.commit()
     migrate(db)
-    assert [v["contact_id"] for v in get_all_versions(db, cid)] == [ALICE, ALICE]
+    versions = get_all_versions(db, cid)
+    assert [(v["change"], v["slot_date"], v["contact_id"]) for v in versions] == [
+        ("scheduled", "2027-01-15", ALICE), ("rescheduled", "2027-01-17", ALICE)]
+    assert get_current_state(db, cid)["scheduled_date"] == "2027-01-17"
     # The earlier design's rows are history: kept as they were, never read.
     assert db.execute("SELECT source_doc_id, resolved_at FROM unresolved_matches").fetchall() == [
         ("sig:4471", None)]
     migrate(db)                                             # idempotent
     assert [v["contact_id"] for v in get_all_versions(db, cid)] == [ALICE, ALICE]
     with pytest.raises(sqlite3.IntegrityError):
-        db.execute("INSERT INTO commitments (id, contact_id, event_type, business_key, created_at)"
-                   " VALUES ('x', ?, 'meeting', ?, ?)", (CAROL, KEY, T))
+        db.execute("INSERT INTO provider_records (id, provider_key, record_type, contact_id,"
+                   " created_at) VALUES ('x', ?, 'calendar.event', ?, ?)", (KEY, CAROL, T))
 
 
-def test_migration_never_chooses_between_two_records_for_one_key(db) -> None:
-    cid = _record(db)
-    _legacy(db)
-    db.execute("INSERT INTO commitments (id, contact_id, event_type, business_key, created_at)"
-               " VALUES ('second', ?, 'meeting', ?, ?)", (CAROL, KEY, T))
+def test_migration_never_chooses_between_two_records_for_one_key(old_db) -> None:
+    db = old_db
+    cid = _old_record(db)
+    _old_version(db, cid, 1, "commit", "gcal:e1@1", T, confirmed="2027-01-15")
+    _old_record(db, "second", CAROL)
     db.commit()
     with pytest.raises(LedgerIntegrityError, match=KEY) as exc:
         migrate(db)
     assert cid in str(exc.value) and "second" in str(exc.value)
-    # Nothing was changed: both records, no new column, no index.
+    # Nothing was changed: both records, the version as it was, no provider-record table.
     assert db.execute("SELECT COUNT(*) FROM commitments").fetchone()[0] == 2
+    assert db.execute("SELECT commitment_id, action FROM commitment_versions").fetchall() == [
+        (cid, "commit")]
     assert "contact_id" not in {r[1] for r in db.execute("PRAGMA table_info(commitment_versions)")}
-    assert db.execute("SELECT name FROM sqlite_master WHERE name='uk_provider_record'"
-                      ).fetchall() == []
+    assert db.execute("SELECT name FROM sqlite_master WHERE name IN"
+                      " ('provider_records', 'uk_provider_record')").fetchall() == []
     # Once the duplicate is settled outside Olo, migration completes with the backfill.
     db.execute("DELETE FROM commitments WHERE id='second'")
     db.commit()

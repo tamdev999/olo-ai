@@ -166,3 +166,36 @@ class TestIsolation:
         with pytest.raises(ActivationError) as exc:
             load_key_file(str(keyfile))
         assert FAKE_KEY not in str(exc.value)
+
+
+class TestBusinessBank:
+    """X1: the business bank is a second, separately bound bank, never the counterparty bank."""
+
+    def test_builds_the_business_stage(self, conn, registry) -> None:
+        act = _activate(conn, _req(registry, business_bank_id="olo-biz-business"))
+        business = act.projection.business
+        assert (business.bank_id, business.role) == ("olo-biz-business", "business")
+        assert business.client is act.projection.client
+        assert type(business.usage_guard).__name__ == "UsageGuard"
+
+    @pytest.mark.parametrize("change,needle", [
+        ({"business_bank_id": "olo-biz"}, "never the counterparty bank"),
+        ({"business_bank_id": "Not A Bank"}, "lowercase bank id"),
+        ({"business_bank_id": "olo-b", "enable_projection": False}, "need --enable-projection"),
+        ({"enforced_config": "/nonexistent/executor.json"}, "--business-bank-id"),
+        ({"business_bank_id": "olo-b", "enforced_config": "/nonexistent/executor.json"},
+         "--enforced-config"),
+    ])
+    def test_refused_and_nothing_bound(self, conn, registry, change, needle) -> None:
+        with pytest.raises(ActivationError, match=needle.replace("-", r"\-")):
+            _activate(conn, _req(registry, **change))
+        assert _bindings(conn) == {}
+
+    def test_a_database_bound_to_a_business_bank_keeps_it(self, conn, registry) -> None:
+        from olo.memory.schema import migrate as migrate_memory
+        migrate_memory(conn)
+        conn.execute("INSERT INTO olo_bindings VALUES ('hindsight_business_bank_id', 'olo-b1', ?)",
+                     (NOW,))
+        conn.commit()
+        with pytest.raises(ActivationError, match="bound to business bank"):
+            _activate(conn, _req(registry, business_bank_id="olo-b2"))

@@ -59,6 +59,9 @@ class ActivationRequest:
     projection_budget_usd: Optional[float] = None
     own_emails: tuple[str, ...] = ()
     hindsight_registry: Optional[str] = None
+    #: X1: the business bank, and the executor configuration rendered into it.
+    business_bank_id: Optional[str] = None
+    enforced_config: Optional[str] = None
 
     @property
     def enabled(self) -> bool:
@@ -95,6 +98,26 @@ def load_key_file(path: str) -> str:
         if values.get(name):
             return values[name]
     raise ActivationError(f"key file defines none of {', '.join(_KEY_NAMES)}: {p}")
+
+
+def _business_bank(conn: sqlite3.Connection, req: ActivationRequest) -> None:
+    """The business bank (X1) is named, is not the counterparty bank, matches this olo.db's
+    binding, and its enforced configuration, if named, is one the executor would accept."""
+    bank = req.business_bank_id
+    if not bank or not _BUSINESS_RE.fullmatch(bank):
+        raise ActivationError("--business-bank-id is a lowercase bank id")
+    if bank == req.bank_id or bank == _binding(conn, "hindsight_bank_id"):
+        raise ActivationError("the business bank is never the counterparty bank")
+    bound = _binding(conn, "hindsight_business_bank_id")
+    if bound is not None and bound != bank:
+        raise ActivationError(f"this olo.db is bound to business bank {bound!r}, not {bank!r}")
+    if req.enforced_config:
+        from olo.memory.vault import enforced_configuration
+        try:
+            enforced_configuration(Path(req.enforced_config))
+        except (OSError, ValueError) as exc:
+            raise ActivationError(
+                f"--enforced-config: {type(exc).__name__}: {exc}"[:300]) from None
 
 
 def _binding(conn: sqlite3.Connection, name: str) -> Optional[str]:
@@ -164,6 +187,11 @@ def activate(
 
     commitment = projection = None
     own: frozenset = frozenset()
+    if (req.business_bank_id or req.enforced_config) and not req.enable_projection:
+        raise ActivationError("--business-bank-id and --enforced-config need --enable-projection")
+    if req.enforced_config and not req.business_bank_id:
+        raise ActivationError("--enforced-config is rendered into the business bank: "
+                              "name it with --business-bank-id")
 
     if req.enable_projection:
         if not req.bank_id:
@@ -177,12 +205,14 @@ def activate(
         # extract) is never submitted.
         max_prose = int(_non_negative(req.projection_max_prose_docs, "--projection-max-prose-docs"))
         budget_usd = _positive(req.projection_budget_usd, "--projection-budget-usd")
-        from olo.m3.hindsight.client import HindsightConfig
+        from olo.hindsight.client import HindsightConfig
         try:
             hcfg = HindsightConfig.for_business(
                 req.business_id, registry_path=_registry_path(req, environ))
         except ValueError as exc:
             raise ActivationError(str(exc)) from None
+        if req.business_bank_id is not None:
+            _business_bank(conn, req)
         if hcfg.bank_id != req.bank_id:
             raise ActivationError(
                 f"registry routes {req.business_id!r} to bank {hcfg.bank_id!r}, "
@@ -207,8 +237,8 @@ def activate(
         commitment = CommitmentStageConfig()
 
     if req.enable_projection:
-        from olo.m3.hindsight.budget import UsageGuard
-        from olo.m3.hindsight.client import HindsightClient
+        from olo.hindsight.budget import UsageGuard
+        from olo.hindsight.client import HindsightClient
         from olo.projection import ProjectionConfig, ProjectionLimits
         client = (hindsight_factory or HindsightClient)(hcfg)
         projection = ProjectionConfig(
@@ -217,6 +247,14 @@ def activate(
             usage_guard=UsageGuard(client, bank_id=req.bank_id, budget_usd=budget_usd),
             limits=ProjectionLimits(max_docs_per_run=max_docs, max_prose_docs_per_run=max_prose),
             await_commitment=req.enable_commitments,
+            business=None if req.business_bank_id is None else ProjectionConfig(
+                client=client, bank_id=req.business_bank_id,
+                usage_guard=UsageGuard(client, bank_id=req.business_bank_id,
+                                       budget_usd=budget_usd),
+                limits=ProjectionLimits(max_docs_per_run=max_docs,
+                                        max_prose_docs_per_run=max_prose),
+                role="business",
+                enforced_config=Path(req.enforced_config) if req.enforced_config else None),
         )
 
     return Activation(commitment=commitment, projection=projection, own_identifiers=own)

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from olo.executor.ledger_view import ledger_basis
-from olo.ledger import LedgerEvent, OutcomeKind, apply_event, get_current_state
+from olo.ledger import OutcomeKind, ProviderRevision, get_current_state, record
 from olo.store import connect
 from olo.verified_reply import DraftRefused, Mailbox, customer_email, reply_to_message
 from tests.olo.live_agent import turn
@@ -41,38 +41,37 @@ def ledger(tmp_path, monkeypatch):
 
 def _cid(conn, key: str) -> str:
     return conn.execute(
-        "SELECT id FROM commitments WHERE business_key=?", (key,)
+        "SELECT id FROM provider_records WHERE provider_key=?", (key,)
     ).fetchone()[0]
 
 
 def test_the_basis_changes_with_any_new_ledger_version(ledger) -> None:
-    cid = _cid(ledger, "ORD-2")
+    cid = _cid(ledger, turn.ORD2_KEY)
     before = ledger_basis(ledger, cid)
     assert ledger_basis(ledger, cid) == before
     s = get_current_state(ledger, cid)
     now = datetime.now(UTC).isoformat()
-    applied = apply_event(
+    # The business accepts the event at the slot it awaits a response at.
+    applied = record(
         ledger,
-        LedgerEvent(
-            event_type=s["event_type"],
+        ProviderRevision(
+            provider_key=turn.ORD2_KEY,
             contact_id=s["contact_id"],
-            business_key="ORD-2",
-            source_doc_id="sig:t",
-            source_kind="email.sent",
+            change="rescheduled",
+            source_doc_id=f"{turn.ORD2_KEY}@{now}",
+            source_kind="calendar.event.changed",
             occurred_at=now,
-            actor_role="business",
-            action="confirm_change",
-            confirmed_date=s["pending_proposed_date"],
-            prior_confirmed_date=s["scheduled_date"],
+            slot_date=s["slot_date"],
+            organizer="business",
         ),
         recorded_at=now,
     )
-    assert (applied.outcome, applied.commitment_id) == (OutcomeKind.UPDATED, cid)
+    assert (applied.outcome, applied.record_id) == (OutcomeKind.UPDATED, cid)
     assert ledger_basis(ledger, cid) != before
 
 
 def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
-    cid = _cid(ledger, "ORD-2")
+    cid = _cid(ledger, turn.ORD2_KEY)
     contact = get_current_state(ledger, cid)["contact_id"]
     assert customer_email(ledger, contact) == turn.ALICE
     ledger.execute(
@@ -86,7 +85,7 @@ def test_a_revoked_address_is_not_a_recipient(ledger) -> None:
 
 
 def test_the_reply_goes_in_the_thread_of_the_customers_message(ledger) -> None:
-    contact = get_current_state(ledger, _cid(ledger, "ORD-2"))["contact_id"]
+    contact = get_current_state(ledger, _cid(ledger, turn.ORD2_KEY))["contact_id"]
     doc = f"gmail:{turn.ORD2_REQUEST_ID}"
     reply = reply_to_message(
         ledger, contact, doc, recipient=turn.ALICE, subject=REPLY, mailbox=MAILBOX

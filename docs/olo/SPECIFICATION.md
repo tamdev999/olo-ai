@@ -511,6 +511,8 @@ Seven milestones take Olo from the current cut to the complete generic architect
 
 The auditor conducts every independent implementation audit and every architectural alignment review, against this document, reading the code and the diff. The architect designs the architecture and resolves architectural questions the audits raise; the architect does not audit implementation. There are no other review procedures. The implementer tests functionally throughout and reports behaviour on labelled material, not test counts alone.
 
+From X1 every milestone follows one chain: implementation → audit by Neon, the auditor → remediation and re-audit → sign-off by Fable, the architect → reconciliation by GPT → approval and freeze by the owner. The implementer cannot authorise a deviation from this document: an unexpected architectural decision is stopped and reported to GPT.
+
 Rules for every milestone: the Hermes core is untouched; each invariant in section 9 holds from the milestone it applies from; nothing outside the milestone's scope is built, including later components built early to demonstrate a later invariant; no production deployment, credential administration or provider verification work is undertaken.
 
 ### X0: Initial architectural cut
@@ -551,6 +553,14 @@ Both defects and the other findings are resolved in X0.5, as specified below.
 This is the complete X0.5 inventory. It consists of the auditor's findings, the provider-record rule that resolves the first of them, and the three approved experiments, whose answers fix design details of X2 and X3.
 
 ### X1: Memory foundation
+
+**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL; remediated after Fable's decisions (below) and awaiting re-audit, then the rest of the governance chain above. Not accepted. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`.**
+
+Fable's decisions on the audit (X1 remediation):
+
+* **Business-bank outcome identifiers** are opaque: one unique random identifier per outcome record, generated with the record (existing records backfilled in one transaction), stored in `outcome_records` — the column is the mapping. Projection, retry and reconciliation read it, never derive it. The worker and the operator's tooling resolve it to the outcome and its source; opening it by handle returns the de-identified statement only; it never appears in counterparty memory or a timeline.
+* **Isolation fails closed per fact.** An owner fact that would break business-bank isolation is held: left out, its projected version retired, the hold and its reason reported in health; independent valid documents keep projecting and retiring. A systemic failure that prevents validating the bank still refuses the bank.
+* **The executor's configuration** is read in place by the worker: read permission on that one non-secret file (a POSIX ACL entry for the ledger owner), root its only writer, no copy, no socket operation, no new group membership. The naming-only change to `olo/executor/ledger_view.py` stays the only executor change.
 
 |  |  |
 | --- | --- |
@@ -675,6 +685,37 @@ Three isolated experiments, run on 2026-12-11 against branch `X0` at `976efe0e75
 | `skills.auto_load` in `config.yaml` | Nothing reached the model: Hermes drops auto-loaded skills unless a skills tool is offered (`agent/system_prompt.py`). Enabling the `skills` toolset to make it work offers `skill_manage`, `skill_view` and `skills_list`, and `hermes olo agent-profile` then fails |
 | Limitations | Loopback model only. `skill_view` and `skills_list` attempts were not exercised in this run (they were not offered; `tests/olo/test_business_agent_profile.py` refuses `skill_view`). Hermes records skill usage when a skill loads, and the curator, bundled skills and `/<skill>` messages from a chat user were not examined. Channel-bound skills, Kanban workers, webhooks, the TUI and ACP were not exercised. The injected block names the skill's directory and the terminal tool, which the agent does not have |
 
+### Verified by running: X1, live Hindsight
+
+Run on 2026-12-11 and 2026-12-12 against a disposable server of the deployed build (`hindsight-api-slim` 1.2.1, fork `tamdev999/olo-persistentmemory` at `0eb02d8c`), with synthetic data, before X1 and again with the X1 code. Mode A is the deployed configuration (no model provider). Mode B uses a loopback stub model, so its results verify mechanism only. Evidence: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md` and `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`.
+
+| Property | Observed |
+| --- | --- |
+| Two banks | Independent under one tenant key; Olo binds each separately and refuses one bank for both roles |
+| Counterparty scope | No crossing in recall, observations or consolidation inputs, using the strict tag modes only (`any` and `all` also return untagged memories). Entities are bank-wide; an entity named only by deleted documents stays listed with zero mentions |
+| Replacement and removal | Re-retaining a document id replaces content, tags and metadata in place. Deleting a document removes its facts and chunks and every observation citing it: in Mode B, 11 observations cited a retired legacy provider-record document before and none after |
+| Business bank | Holds owner facts, the profile, enforced configuration and de-identified outcomes. A scan of every document, memory unit, recall result (31 queries), observation and mental model found no counterparty identifier or handle |
+| Exact path | 22 of 22 known-answer questions answered (100%); every timeline entry opened its original, hash-verified |
+| Semantic path | Miss rate on 25 synthetic questions: Mode A, counterparty 47.1% (the email documents cannot be retained without a model) and business 0%; Mode B, 0% and 0%. The banks were too small (12 to 18 memory units per scope) for these to mean much |
+| A4: mental models on the deployed version | Supported. Prose retention, consolidation and mental models need a configured model; Mode A ran with none, so they did not run there. That is a missing model configuration, not an incompatibility of the deployed version (corrected in the X1 remediation: the first X1 report read it as "not supported as deployed"). `olo/hindsight/setup.sh` configures `deepseek-flash`. With a model (the stub in Mode B; a real model, next section) both mental models were created and refreshed after consolidation |
+
+### Verified by running: X1 remediation, real model
+
+Run on 2026-12-12 with `deepseek-flash` (as `olo/hindsight/setup.sh` configures it) behind a disposable Hindsight 1.2.1 server, synthetic data only, Olo's budget guard capped at $2 per bank under an owner-authorised $5 cap. Two full runs; actual spend $0.565 in total (1,509,742 input and 93,214 output tokens). Corpus: 5 counterparties, 46 emails, 79 counterparty and 19 business documents; 52 known-answer questions written before any run. Evidence: `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`.
+
+| Property | Observed (run 2; run 1 the same except where stated) |
+| --- | --- |
+| Prose retention | 46 of 46 emails retained with extracted facts (60) |
+| Consolidation, scheduled path | Counterparty bank: 69 observations, each scoped to one counterparty with every source fact in scope. Business bank: 23 observations, all from business documents |
+| Mental models | Both generated with substantive content (3,586 and 2,769 characters) and refreshed after consolidation. Neither exists until first generated; the first generation came from a consolidation or from Olo's owed refresh |
+| Isolation, including derived memory | No counterparty identifier, name, phone or handle in any business document, memory unit, observation, mental model or business recall; no cross-counterparty item in counterparty recall |
+| Replacement, retirement, holds | A new fact version replaced in place; retired documents gone (HTTP 404); facts naming a counterparty or carrying a phone number held and their earlier versions retired; the owed refresh set on deletion and cleared only after Olo's refreshes completed |
+| Superseded interpretations | A legacy provider-record document and an untracked outcome document under a derived identifier (found by reconciliation) deleted with the observations citing them; neither recallable |
+| Exact path | 48 of 48 known-answer questions (100%); all 79 timeline originals verified |
+| Semantic path | Miss rate 0%, a floor only: each recall returned nearly the whole scope (about 33 of 35 units per counterparty). Target outside the top three: 26.8% (counterparty), 27.3% (business) |
+| Open, reported to GPT | In run 1, after the owed refresh had completed, one mental model (`olo-owner-responses`) still held a phrase of a retired, non-identifying owner fact; nothing else in the bank did, and run 2 found none. A likely path, not proven: each business model's refresh reads the other model (`based_on`). Native deletion and refresh therefore did not demonstrably remove retired text from mental models in every run |
+| Open, reported to GPT | Facts from emails the business sent are attributed by the model to the counterparty (an observation that the counterparty "will send" what the business promised). The signal document's context names the counterparty and "Email sent" but not who sent it (`olo/projection.py` `_descriptor`); learned memory is advisory, and the wording predates X1 |
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -682,7 +723,7 @@ Three isolated experiments, run on 2026-12-11 against branch `X0` at `976efe0e75
 | A1 | `ctx.llm` is reachable from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist | X0.5 | A small provider-neutral client is written in X2, behind the same seam |
 | A2 | Jev's live behaviour matches its documentation for limits, billing, batching and question isolation, at acceptable latency | X0.5 | Question design or batching is adjusted before X2 |
 | A3 | A Hermes skill can be loaded read-only in the preparation profile without exposing skill-management tools | X0.5 | Playbooks stay as files owned by each capability |
-| A4 | The deployed Hindsight version supports a second bank and mental models as documented | X1 | Business memory uses consolidation and recall only until it does |
+| A4 | The deployed Hindsight version supports a second bank and mental models as documented | X1: supported, with a configured model; verified with a real model in the X1 remediation (above) | Business memory uses consolidation and recall only until it does |
 | A5 | Jev thresholds exist at which dismissal is safe on Olo's own material | X2 | Dismissal stays disabled and triage decides |
 | A6 | Exact retrieval alone gives Jev enough context to recognise work | X2 and X5 evaluation | Retrieval for Jev is extended |
 | A7 | The preparation agent, with full context and no reviewer, meets the acceptance targets | X3 and X5 evaluation | A reviewer is designed from the evidence |
@@ -695,8 +736,8 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Decision | Needed by | Owner |
 | --- | --- | --- |
 | Numeric acceptance targets marked "to set" in section 9 | After the first measured baselines in X2 and X3 | Product owner, from the architect's proposal |
-| Whether a rolodex contact carries a role, and who sets it | X1 | Architect |
-| Who counts as the owner for provenance: one verified identity or the enrolled approvers | X1 | Product owner |
+| Whether a rolodex contact carries a role, and who sets it | X1 | Architect. Decided in the X1 mandate: no role, type or category field; an owner-stated relationship is an owner fact scoped to the counterparty; learned relationships stay advisory in counterparty memory |
+| Who counts as the owner for provenance: one verified identity or the enrolled approvers | X1 | Product owner. Decided in the X1 mandate: one verified owner identity for now, not a permanent restriction; approval authority over actions confers no authority over facts |
 | Whether sending counterparty content to two outside model providers is acceptable, and on what terms | Before any non-test data is used | Product owner |
 | Whether Olo is English-only by intent | Before X5 evaluation material is written | Product owner |
 | Whether A1's partial result (no supported `ctx` in a scheduled shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only) takes A1's "if false" path | X2 | Architect |

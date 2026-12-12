@@ -34,6 +34,8 @@ def _make_entity_db(tmp_path: Path, entities: list[tuple[str, str, str]]) -> sql
     from olo.store import connect, migrate
     conn = connect(db_path)
     migrate(conn)
+    from olo.m3.entity_extractor import ensure_entity_metadata  # X1: the extractor owns the table
+    ensure_entity_metadata(conn)
     now = "2026-01-01T00:00:00+00:00"
     conn.execute("BEGIN IMMEDIATE")
     for entity_id, display_name, company in entities:
@@ -156,6 +158,8 @@ class TestEntityMetaIsolation:
         # First 'process': load tenant A
         conn1 = connect(db_path)
         migrate(conn1)
+        from olo.m3.entity_extractor import ensure_entity_metadata  # X1: the extractor owns the table
+        ensure_entity_metadata(conn1)
         now = "2026-01-01T00:00:00+00:00"
         conn1.execute("BEGIN IMMEDIATE")
         conn1.execute(

@@ -226,7 +226,7 @@ def build_signal_item(
         # No contact found via CRM — fall back to entity_metadata for
         # display_name in contexts (email_contact records from upsert_entities).
         # This is enrichment-only; no entity link is created.
-        from olo.adapters.entity_extractor import resolve_primary_entity_id_from_payload
+        from olo.m3.entity_extractor import resolve_primary_entity_id_from_payload
         _fallback_id = resolve_primary_entity_id_from_payload(doc_kind, payload)
         display_name, company = _get_entity_meta(_fallback_id, entity_cache)
 
@@ -568,7 +568,7 @@ def populate_olo_db(
         # Extract entity contacts via the production path (email/calendar headers).
         # Best-effort: failure does not abort corpus build.
         try:
-            from olo.adapters.entity_extractor import upsert_entities
+            from olo.m3.entity_extractor import upsert_entities
             upsert_entities(tuple(batch), source, conn)
         except Exception:
             pass  # entity extraction is enrichment, not critical path
@@ -698,7 +698,7 @@ def prepare_hindsight_bank(
 
     Raises FeedError on other HTTP errors.
     """
-    from olo.m3.hindsight.client import HindsightAPIError
+    from olo.hindsight.client import HindsightAPIError
     try:
         client.patch_bank_config(_BANK_CONFIG_OVERRIDES, bank_id=bank_id)
         return True
@@ -746,7 +746,7 @@ def _cancel_outstanding_operations(
     """
     import logging as _log
     _logger = _log.getLogger(__name__)
-    from olo.m3.hindsight.client import HindsightAPIError, HindsightUnavailable
+    from olo.hindsight.client import HindsightAPIError, HindsightUnavailable
 
     summary: dict = {
         "specific_op_cancelled": False,
@@ -871,7 +871,7 @@ def batch_retain_to_hindsight(
     # protected the same way as gate runs).
     baseline = None
     if budget_guard is not None:
-        from olo.m3.hindsight.budget import StatsUnavailableError
+        from olo.hindsight.budget import StatsUnavailableError
         try:
             baseline = budget_guard.snapshot()
         except StatsUnavailableError as exc:
@@ -946,7 +946,7 @@ def batch_retain_to_hindsight(
             # For sync retains (async_=False), the server already completed the
             # extraction by the time retain() returns.
             if budget_guard is not None and async_:
-                from olo.m3.hindsight.client import HindsightAPIError, HindsightUnavailable
+                from olo.hindsight.client import HindsightAPIError, HindsightUnavailable
                 returned_op_id = _last_submitted_op_id
                 try:
                     wait_result = client.wait_for_operation(
@@ -983,7 +983,7 @@ def batch_retain_to_hindsight(
             # statistics (C6 fix: removed the OLO_GATE_STRICT guard so production
             # workloads are protected, not just strict-mode gate runs).
             if budget_guard is not None and baseline is not None:
-                from olo.m3.hindsight.budget import StatsUnavailableError
+                from olo.hindsight.budget import StatsUnavailableError
                 try:
                     budget_guard.check(baseline)
                 except StatsUnavailableError as exc:
@@ -1027,7 +1027,7 @@ def batch_retain_to_hindsight(
                     "batch_retain_to_hindsight: cancellation attempt failed for %r: %s",
                     bank_id, _ce,
                 )
-        from olo.m3.hindsight.budget import BudgetExceededError
+        from olo.hindsight.budget import BudgetExceededError
         if isinstance(_abort_exc, (FeedError, BudgetExceededError)):
             raise
         raise
@@ -1087,7 +1087,7 @@ def reconcile_hindsight_projection(
 
     from olo.store import connect as _connect, migrate, record_projection, \
         confirm_projection, fail_projection, list_unconfirmed_projections
-    from olo.m3.hindsight.client import HindsightAPIError
+    from olo.hindsight.client import HindsightAPIError
 
     # 1. Load all items from olo.db
     items = build_hindsight_items(db_path, source=source)

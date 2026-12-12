@@ -23,7 +23,7 @@ import hashlib, os, sys, time, uuid as _uuid
 from datetime import datetime, timezone
 sys.path.insert(0, "/mnt/c/oloai")
 
-from olo.m3.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable, _request
+from olo.hindsight.client import HindsightClient, HindsightConfig, HindsightUnavailable, _request
 from olo.m3.synthetic.generator import ENTITIES, _sig_id
 
 PORT    = 18800
