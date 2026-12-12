@@ -31,6 +31,8 @@ class TwoBanks(Hindsight):
         self.model_error = None
         self.refreshes: list[tuple[str, str]] = []
         self.refresh_error = None
+        #: The trigger each model held when a refresh of it was requested.
+        self.refreshed_with: list[dict] = []
         #: When the double's mental models say they were last refreshed by a refresh request,
         #: and the status a refresh operation reports.
         self.refreshed_at = "2026-12-11T12:30:00Z"
@@ -74,6 +76,7 @@ class TwoBanks(Hindsight):
 
     def refresh_mental_model(self, model_id, bank_id=None):
         self.refreshes.append((bank_id, model_id))
+        self.refreshed_with.append(dict(self.models[(bank_id, model_id)].get("trigger") or {}))
         if self.refresh_error is not None:
             raise self.refresh_error
         op = f"refresh-{model_id}-{len(self.refreshes)}"
@@ -84,7 +87,12 @@ class TwoBanks(Hindsight):
         return {"operation_id": op}
 
     def update_mental_model(self, model_id, changes, bank_id=None):
-        self.models[(bank_id, model_id)].update(changes)
+        # As Hindsight 1.2.1: the trigger fields sent are patched over the model's trigger.
+        model = self.models[(bank_id, model_id)]
+        changes = dict(changes)
+        if "trigger" in changes:
+            changes["trigger"] = {**(model.get("trigger") or {}), **changes["trigger"]}
+        model.update(changes)
         return {}
 
 
@@ -125,10 +133,31 @@ def test_the_business_bank_receives_its_documents_and_models(world) -> None:
     assert hs.scopes == [[[BUSINESS_SCOPE_TAG]]]
     assert counts["mental_models"] == {m["id"]: "created" for m in MENTAL_MODELS}
     assert all(m["tags"] == [BUSINESS_SCOPE_TAG] and m["trigger"]["refresh_after_consolidation"]
-               for m in hs.models.values())
+               and m["trigger"]["exclude_mental_models"] is True for m in hs.models.values())
     again = run_projection_stage(conn, SOURCE, cfg, clock)
     assert again["submitted"] == 0 and again["unchanged"] == 3
     assert again["mental_models"] == {m["id"]: "unchanged" for m in MENTAL_MODELS}
+
+
+@pytest.mark.parametrize("held", [{}, {"exclude_mental_models": False}])
+def test_a_model_that_may_read_the_other_is_corrected_before_its_refresh(world, held) -> None:
+    """R2 (Neon's re-audit): a business mental model whose trigger lacks exclude_mental_models,
+    or sets it false, is updated to exclude the other model (refresh_after_consolidation kept),
+    and the refresh owed after a deletion runs on the corrected definition."""
+    conn, hs, cfg = world
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    for model in MENTAL_MODELS:          # as defined before the correction
+        hs.models[(BIZ, model["id"])]["trigger"] = {"refresh_after_consolidation": True, **held}
+    _retract_hours(conn)
+    counts = run_projection_stage(conn, SOURCE, cfg, clock)
+    assert counts["mental_models"] == {m["id"]: "updated" for m in MENTAL_MODELS}
+    assert all(hs.models[(BIZ, m["id"])]["trigger"] == {
+        "refresh_after_consolidation": True, "exclude_mental_models": True} for m in MENTAL_MODELS)
+    assert counts["retired"] == 1 and len(hs.refreshed_with) == len(MENTAL_MODELS)
+    assert all(t["exclude_mental_models"] is True and t["refresh_after_consolidation"]
+               for t in hs.refreshed_with)
+    assert run_projection_stage(conn, SOURCE, cfg, clock)["mental_models"] == {
+        m["id"]: "unchanged" for m in MENTAL_MODELS}
 
 
 def test_the_two_banks_are_never_one(world) -> None:
@@ -272,6 +301,48 @@ def test_an_owed_refresh_survives_failures_stops_and_restarts(world, tmp_path) -
     done = run_projection_stage(conn, SOURCE, cfg, next_day)
     assert done["mental_models_refresh"] == "done" and not _owed(conn)
     conn.close()
+
+
+def test_refresh_times_compare_as_instants_not_text(world) -> None:
+    """NB-R1 (Neon's re-audit): a request recorded as "+00:00" at the instant of a deletion
+    recorded as "Z" is not before it, so the completed refresh settles and none is re-requested
+    (as text, "+" sorts before "." and the request would look older than the deletion)."""
+    conn, hs, cfg = world
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    _retract_hours(conn)
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    assert _owed(conn)
+    since = conn.execute("SELECT since FROM hindsight_refresh_due").fetchone()[0]
+    same = datetime.fromisoformat(since).astimezone(UTC).replace(microsecond=0)
+    conn.execute("UPDATE hindsight_refresh_due SET since=?, requested_at=?",
+                 (same.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), same.isoformat()))
+    conn.commit()
+    calls = len(hs.refreshes)
+    done = run_projection_stage(conn, SOURCE, cfg, clock)
+    assert done["mental_models_refresh"] == "done" and not _owed(conn)
+    assert len(hs.refreshes) == calls
+
+
+def test_a_held_document_counts_as_attention_in_the_run_health(world) -> None:
+    """NB-R2 (Neon's re-audit): a held business-bank document is in the run's attention total,
+    as it is in the operator's conditions, and leaves it when released."""
+    from olo.health import record_run
+    conn, _, cfg = world
+
+    def attention():
+        return record_run(conn, SOURCE, NOW, run_status="succeeded", error=None, fetched=0,
+                          inserted=0, identity=(0, 0, 0), commitment_enabled=False,
+                          commitment={}, projection_enabled=True, projection={})
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    assert attention().attention_total == 0
+    owner_fact(conn, "vip", "Alice Archer gets priority booking.")
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    held = attention()
+    assert (held.attention_total, held.attention_new) == (1, 1)
+    owner_fact(conn, "vip", "Alice Archer gets priority booking.", retract=True,
+               stated_at="2026-12-11T10:00:00+00:00")
+    run_projection_stage(conn, SOURCE, cfg, clock)
+    assert attention().attention_total == 0
 
 
 def test_a_refresh_is_not_settled_by_deleting_the_document(world) -> None:

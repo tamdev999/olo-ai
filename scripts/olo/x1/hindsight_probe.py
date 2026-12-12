@@ -34,10 +34,7 @@ import urllib.parse
 import uuid
 from typing import Any
 
-try:                                  # X1 layout
-    from olo.hindsight.client import HindsightAPIError, HindsightClient, HindsightConfig, _request
-except ImportError:                   # X0 layout
-    from olo.m3.hindsight.client import HindsightAPIError, HindsightClient, HindsightConfig, _request
+from olo.hindsight.client import HindsightAPIError, HindsightClient, HindsightConfig, _request
 from olo.hindsight_reconcile import _matches, server_documents
 from olo.projection import PROSE_SCOPE_TAG, PROSE_STRATEGY, STRUCTURED_STRATEGY, prepare_bank
 

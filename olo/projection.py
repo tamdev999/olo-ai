@@ -257,10 +257,11 @@ BANK_CONFIG_OVERRIDES: dict = {
     },
 }
 
+#: An email document's rendering: 2 states its sender and recipient in the context.  A change
+#: here changes the metadata reconciliation compares, so an email rendered before is caught.
+EMAIL_RENDER_VERSION = "2"
 #: What a document is, in its retain context.
 _KIND_DESCRIPTORS: dict[str, str] = {
-    "email.received":           "Email received",
-    "email.sent":               "Email sent",
     "call.transcript":          "Phone call transcript",
     "calendar.event.created":   "Calendar event",
     "calendar.event.changed":   "Calendar event",
@@ -275,10 +276,29 @@ def _ym_tag(occurred_at_iso: str) -> str:
     return f"ym:{at.year:04d}-{at.month:02d}"
 
 
-def _descriptor(kind: str, payload: dict) -> str:
+#: The direction of an email, from the signal's kind or its payload's ``direction`` (the
+#: adapter's reading of the provider's labels), never from its wording: the same rule as its
+#: provenance label (olo.memory.provenance.signal_provenance).
+_EMAIL_DIRECTIONS: dict[str, str] = {"email.sent": "sent", "email.received": "received"}
+
+
+def _email_direction(kind: str, payload: dict) -> str | None:
     if kind == "email.content":
-        # The payload's direction is authoritative, not the authorship.
-        return "Email sent" if payload.get("direction", "received") == "sent" else "Email received"
+        return "sent" if payload.get("direction", "received") == "sent" else "received"
+    return _EMAIL_DIRECTIONS.get(kind)
+
+
+#: Who sent an email and who received it, in its retain context.  The business is named as
+#: such; the counterparty by its verified canonical contact, or not at all when none is linked.
+_EMAIL_ROLES: dict[str, str] = {
+    "sent": "Email sent · sender: the business · recipient: {who}",
+    "received": "Email received · sender: {who} · recipient: the business",
+}
+_UNLINKED = "not identified"
+
+
+def _descriptor(kind: str, payload: dict) -> str:
+    """What a non-email document is (an email's context is ``_EMAIL_ROLES``)."""
     if kind == "invoice.created":
         system = str(payload.get("source", "")).lower()
         if "stripe" in system:
@@ -331,7 +351,15 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
         item["observation_scopes"] = [[ent, "ym:*"], [ent]]
     who = (f"{display_name} ({company})" if display_name and company
            else display_name or company)
-    parts = [_descriptor(payload.get("kind", row["kind"]), payload), who, row["subject"] or ""]
+    kind = payload.get("kind", row["kind"])
+    direction = _email_direction(kind, payload)
+    if direction:
+        # Sender and recipient stated, so a model reading the business's own first-person
+        # words does not attribute them to the counterparty (Neon's re-audit).
+        item["metadata"]["render_version"] = EMAIL_RENDER_VERSION
+        parts = [_EMAIL_ROLES[direction].format(who=who or _UNLINKED), row["subject"] or ""]
+    else:
+        parts = [_descriptor(kind, payload), who, row["subject"] or ""]
     context = " · ".join(p for p in parts if p)
     if context:
         item["context"] = context
@@ -1487,7 +1515,7 @@ def _refresh_owed(conn, cfg: ProjectionConfig, window_start: str, now: str,
     request is given ``operation_timeout_minutes``), at most ``max_consolidations_per_window``
     times a window and only while the usage budget allows.  The requirement survives every
     failure, stop and restart: only this check clears it."""
-    from olo.memory.mental_models import refresh_mental_models, refreshed_since
+    from olo.memory.mental_models import refresh_mental_models, refreshed_since, utc_instant
     row = conn.execute("SELECT since, requested_at, operations FROM hindsight_refresh_due"
                        " WHERE bank_id=?", (cfg.bank_id,)).fetchone()
     if row is None:
@@ -1495,7 +1523,7 @@ def _refresh_owed(conn, cfg: ProjectionConfig, window_start: str, now: str,
     since, requested_at, operations = row
     counts["mental_models_refresh"] = "owed"
     ops = json.loads(operations) if operations else {}
-    if requested_at is not None and requested_at >= since and ops:
+    if requested_at is not None and utc_instant(requested_at) >= utc_instant(since) and ops:
         states = {}
         for model, op in ops.items():
             try:

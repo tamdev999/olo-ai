@@ -195,6 +195,9 @@ def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
                   "       FROM hindsight_requeues r WHERE r.document_id=d.document_id"
                   "       AND r.bank_id=o.bank_id), '')"
                   " GROUP BY d.document_id HAVING COUNT(*) >= 3)"),
+        # A business-bank document the gate holds (B3): only the owner's correction, scoping
+        # or retraction releases it, so it counts as attention, like the items above.
+        "business_bank_held": _scalar(conn, "SELECT COUNT(*) FROM business_bank_holds"),
     }
 
 

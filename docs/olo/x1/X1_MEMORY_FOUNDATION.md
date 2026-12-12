@@ -126,6 +126,16 @@ and five others. Fable decided the architectural questions; the remediation impl
 | NB4 | The template kept tracing off and the discontinued model | Template matches `setup.sh`: `deepseek-flash`, thinking off, tracing on | `test_m3_config` |
 | NB5 | A retraction without a scope became an unscoped version | A retraction inherits the fact's scope | `test_timeline` |
 
+## 4b. Final remediation after Neon's re-audit
+
+| Finding | Root cause | Correction | Regression evidence |
+| --- | --- | --- | --- |
+| R1 | `scripts/olo/x1/hindsight_probe.py` kept a fallback import of the removed `olo.m3.hindsight.client`; the build checks read tracked files only, and were run while it was untracked | Fallback removed; the build checks and `tests/olo/test_build_checks.py` run on a clean checkout of the committed candidate | `check_removed`, `test_build_checks` on the committed tree |
+| R2 | The business models' refresh read the other model (`based_on`: one mental model, no memories), carrying retired text across a completed refresh, in both earlier runs; the trigger omitted `exclude_mental_models` | Both triggers set `exclude_mental_models: true` (with `refresh_after_consolidation`); `ensure_mental_models` updates a definition where it is absent or false; the earlier run-2 claim corrected | `test_business_bank_stage` (create, update, refresh on the corrected definition); `HINDSIGHT_PROBE_REAL_MODEL_R2.md` (3 runs) |
+| Attribution | An email's retain context named the counterparty but not who sent it | `_signal_item` states `sender: the business · recipient: <contact>` for a sent email and the reverse for a received one, from the kind or payload direction (the rule its provenance label uses); `render_version` 2, so earlier renderings are replaced under the same document id and reconciliation finds them | `test_s5_pipeline::TestEmailRoles`; real-model attribution read in full, 0 errors in 3 runs |
+| NB-R1 | The owed-refresh check compared timestamp text | Parsed UTC instants (`mental_models.utc_instant`) | `test_refresh_times_compare_as_instants_not_text` |
+| NB-R2 | Held business-bank documents were not in a run's `attention_total` | Counted as `business_bank_held` among the operator items, the same holds health already reports | `test_a_held_document_counts_as_attention_in_the_run_health` |
+
 ## Limitations
 
 * **Mental-model refresh after a deletion** settles only when Olo's own refresh operations
@@ -134,14 +144,17 @@ and five others. Fable decided the architectural questions; the remediation impl
 * **Name matching** is by full display or organisation name. A fragment (a first name alone) is
   not matched, so an unscoped fact using only a first name is not held. Phone numbers are matched
   by their last seven or more digits; a number written in words is not.
-* **Mental models after a deletion (open, reported to GPT).** In one of two real-model runs a
-  mental model still held a phrase of a retired, non-identifying owner fact after Olo's owed
-  refresh had completed; the other run found none (`HINDSIGHT_PROBE_REAL_MODEL.md`). Olo's
-  refresh-settled test reads Hindsight's report that the refresh completed, which is not proof
-  of what the model text no longer contains. No bank-rebuild fallback is implemented.
-* **Attribution of sent emails (open, reported to GPT).** The model attributes facts from emails
-  the business sent to the counterparty, because the signal document's context does not say who
-  sent it. Changing it re-renders every prose document; learned memory is advisory.
+* **Mental models after a deletion.** In both first real-model runs a business mental model kept
+  a retired owner policy across a completed refresh (run 2's paraphrase was missed by a literal
+  scan and first reported as absent), because each model's refresh read the other model.
+  Corrected with Hindsight's `exclude_mental_models` trigger option (section 4b). Olo's
+  refresh-settled test still reads Hindsight's report that a refresh completed, not the text it
+  produced. No bank-rebuild fallback is implemented.
+* **Attribution.** An email's context states its sender and recipient from the signal's
+  direction (section 4b); the model's extraction is still the model's, so attribution in learned
+  memory is advisory. Three runs showed no misattribution; that is a measurement on one corpus,
+  not a guarantee. An email with no verified counterparty names its recipient or sender as
+  "not identified"; call transcripts keep their earlier context.
 * Hindsight entities are bank-wide; a contact id named only by retired documents stays in the
   counterparty bank's entity list with zero mentions. No X1 path reads that list, and the
   business bank receives no entities.

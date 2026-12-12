@@ -6,9 +6,18 @@ it, through the real `HindsightClient` and the real `UsageGuard`. Every result b
 back from the server: memory units, observations, mental-model content, GET status and recall.
 The data is synthetic and invented throughout (`scripts/olo/x1/real_corpus.py`).
 
-There were two full runs. **Run 2 is the primary evidence.** Run 1 differed in one place, check 6
-(see [Run 1](#run-1-and-the-mental-model-finding)). The loopback-stub rehearsal is kept as a
-secondary section. Machine-readable results are in
+> **Correction (Neon's re-audit, 2026-12-12).** Run 2's check 6 is **FAIL**, not PASS. After the
+> owed refresh settled, `olo-owner-responses` still stated the retired `fact:vip` v1 policy
+> ("Repeat customers get priority booking for weekend classes.") as a paraphrase, twice. The
+> literal phrase scan ("repeat customer", "priority booking") missed the hyphenated form
+> "repeat-customer class priority". That refresh's `based_on` was only the other mental model
+> (`world: 0, observation: 0, mental-models: [olo-business-operations]`). **Retired text survived
+> in both runs.** The follow-up verification is
+> [`HINDSIGHT_PROBE_REAL_MODEL_R2.md`](HINDSIGHT_PROBE_REAL_MODEL_R2.md).
+
+There were two full runs. **Run 2 is the primary evidence.** Both runs failed check 6 on the
+retired-text criterion (see [Run 1 and run 2](#run-1-and-the-mental-model-finding)). The
+loopback-stub rehearsal is kept as a secondary section. Machine-readable results are in
 [`hindsight_probe_real_model.json`](hindsight_probe_real_model.json): `run_2`, `run_1`,
 `stub_rehearsal`, `findings` and `actual_spend`.
 
@@ -50,11 +59,11 @@ single run costs about $0.28–0.29. The stop line was never reached.
 | 4 | Both mental models generated and refreshed | **PASS** | Generated content: `olo-business-operations` 3,586 chars, `olo-owner-responses` 2,769 chars. `last_refreshed_at` advanced from creation (06:47:04) to 06:47:44 and 06:47:40, and content changed. Both are tagged `olo:business` with `refresh_after_consolidation` on. See the generation note below |
 | 5 | Isolation, including derived memory, before the changes | **PASS** | 0 findings across 19 business documents, 42 memory units, both models' content and `based_on`, and 8 unfiltered business recalls. Scanned for contact ids, emails, phones as digits, full, first and last names, organisations and handles. `recall_counterparty`: 0 items of another counterparty in 5 × 9 queries, also 0 in the raw scoped recall |
 | 5b | Isolation after the changes (the gate fix, re-verified) | **PASS** | 0 findings across 15 documents, 36 units and both refreshed models. `fact:vip` v2 ("Carmen Delgado's team…") and `fact:deliveries` v2 ("call (555) 010-0104") were **held**, and their v1 documents retired |
-| 6 | Replacement, retirement, hold, durable refresh | **PASS** | See below |
+| 6 | Replacement, retirement, hold, durable refresh | **FAIL** (corrected) | Every mechanism criterion passed, but the retired vip v1 policy survived, paraphrased, in `olo-owner-responses`. See below |
 | 7 | Superseded interpretations | **PASS** | See below |
 | 8 | Recall measurement | **PASS** (exact path) | See below. The semantic rates are measured, not pass/fail |
 
-Run 1 gave the same verdicts except **check 6: FAIL**, on the retired-text criterion only.
+Run 1 gave the same verdicts. Check 6 failed in both runs, on the retired-text criterion only.
 
 ### 1–3: what the model produced
 
@@ -110,11 +119,19 @@ GET then returned 404 for all four retired documents:
 
 Check 7's orphan deletion repeated the cycle: owed, requested × 4, then done.
 
-**Retired text gone.** No phrase of any retired text was found in business observations, memory
-units, either refreshed mental model, or `recall_business` results. The phrases searched were
+**Retired text NOT gone (corrected).** The literal scan of business observations, memory units,
+both refreshed mental models and `recall_business` found no phrase. The phrases searched were
 "open at ten" / "close at six", "gravel", "christmas", "repeat customer" / "priority booking" and
-"deliveries are made". Business recall for opening hours returns the v2 text, plus the
-enforced configuration's 10:00–18:00, which is legitimately different.
+"deliveries are made". That was a false negative. The settled content of `olo-owner-responses`
+restates the retired vip v1 policy twice:
+
+> The weekend 11:00 rejection is more striking: 11:00 sits inside the 10:00–18:00 window, yet the proposal was still turned down, which shows weekend proposals are treated far more strictly than weekday ones (weekend capacity is largely reserved for the repeat-customer class priority).
+
+> The weekend strictness is a policy overlay beyond the raw hours — the owner keeps weekend capacity for repeat-customer class priority and is reluctant to grant weekend moves on short notice.
+
+That refresh read no memories or observations, only `olo-business-operations`. Business recall
+for opening hours returns the v2 text, plus the enforced configuration's 10:00–18:00, which is
+legitimately different.
 
 ### 7: superseded interpretations
 
@@ -170,12 +187,13 @@ estimate. The top-3 figures are the more informative ones.
    - Olo holds the trusted direction (`signal_content.actor`); the retained text does not convey it.
 2. **Mental models read each other** (derived-memory path in Hindsight 1.2.1, observed).
    - Each business model's `based_on` cites the other model. In run 2, `olo-owner-responses` was based only on `olo-business-operations`.
-   - Content can therefore pass from one model's earlier generation into a refresh that satisfies Olo's refreshed-since test. This is the likely route for run 1's survivor, below.
+   - Content can therefore pass from one model's earlier generation into a refresh that satisfies Olo's refreshed-since test. This is the route by which the retired vip policy survived in run 2 (corrected above), and the likely route in run 1.
 3. **Gate fix verified.** The name forms that passed before ("Carmen Delgado's…", "…Delgado.", "Delgado-Ruiz") are now held. Check 5b passes on the real model.
 
 ## Run 1 and the mental-model finding
 
-Run 1 matched run 2 on every check except one criterion of check 6.
+Corrected: run 1 and run 2 both failed one criterion of check 6. Run 2's failure is quoted under
+check 6 above. Run 1's is below.
 
 After the owed refresh had completed, `olo-owner-responses` still contained a phrase of the
 retired `fact:vip` v1 text ("Repeat customers get priority booking for weekend classes."). The
@@ -183,13 +201,16 @@ refresh completed at 06:43:16, after the deletion at 06:42:54. No business obser
 unit, recall result or the other model contained it.
 
 Run 1's evidence kept only a 200-character excerpt of the model, so the matched phrase ("repeat
-customer" or "priority booking") and its context are not available. Run 2 added that capture
-and did not reproduce the survivor.
+customer" or "priority booking") and its context are not available. Run 2 added that capture.
+The literal scan reported nothing, but run 2 did reproduce the survivor as a paraphrase (see the
+correction at the top).
 
 This was a retired text, not an identifying one: the identifying v2 was held and never
 projected. **This goes to GPT as reported evidence: native deletion followed by Olo's owed
-refresh left retired content in a business mental model in 1 of 2 real runs.** The mechanism is
-not proven. Finding 2 shows a structural path for it.
+refresh left retired content in a business mental model in 2 of 2 real runs.** In run 2 the
+mechanism is visible: the refresh read only the other model, whose earlier text held the
+policy. [`HINDSIGHT_PROBE_REAL_MODEL_R2.md`](HINDSIGHT_PROBE_REAL_MODEL_R2.md) re-verifies with
+`exclude_mental_models`.
 
 ## Stub rehearsal (secondary; mechanism only)
 
@@ -235,7 +256,7 @@ python scripts/olo/x1/x1_real_model.py --estimate-only
 
 ## Limitations
 
-- **Two runs only.** The run 1 check 6 survivor is intermittent and unexplained in detail. More runs, with the context capture now in the harness, are needed to pin it down.
+- **Two runs only.** Both runs left the retired policy in a mental model: run 1 by a literal match, run 2 by a paraphrase the scan missed (corrected).
 - **Scale and data.** One small synthetic business: recall returns most of a scope, so semantic miss rates are floors. The corpus is invented, written in plain English and short. It is not representative of real customer email.
-- **Phrases, not meaning.** Check 6 searches distinctive phrases. A model's paraphrase of retired content that avoids those phrases would not be detected.
+- **Phrases, not meaning.** Check 6 searched distinctive phrases, and that missed a paraphrase in run 2 (corrected). The R2 verification searches concept families and reads the full text.
 - **Real model, single sample.** Extraction quality (finding 1) and mental-model content come from deepseek-flash on one sample each per run. They are not a quality benchmark.

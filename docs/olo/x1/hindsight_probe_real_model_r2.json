@@ -1,0 +1,240 @@
+{
+ "about": "X1 real-model re-verification after Neon's re-audit (R2): mental-model exclusion, retirement with full content read, privacy and legacy removal, email attribution. deepseek-flash, three independent runs.",
+ "date_utc": "2026-12-12",
+ "model": {
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "extra_body": {
+   "thinking": {
+    "type": "disabled"
+   }
+  }
+ },
+ "authorization": "owner: '$5 cap, use what you need' (relayed by the coordinator); stop line $4.50 across runs; UsageGuard $2 per bank per run",
+ "key_handling": "OLO_MODEL_KEY_FILE=/mnt/x/DeepseekKey.txt into the server environment only; per run the stack confirmed the key absent from the evidence and the server log; final scan of these files: 0 occurrences",
+ "olo_code": "working tree on X0 with _TRIGGER exclude_mental_models, the email role context (render_version 2) and the parsed-instant refresh check",
+ "spend": {
+  "run_1": {
+   "x1real-cp": {
+    "input_tokens": 328685,
+    "output_tokens": 26674,
+    "usd": 0.130614
+   },
+   "x1real-biz": {
+    "input_tokens": 334600,
+    "output_tokens": 18534,
+    "usd": 0.122621
+   },
+   "total_usd": 0.253235
+  },
+  "run_2": {
+   "x1real-cp": {
+    "input_tokens": 317803,
+    "output_tokens": 26609,
+    "usd": 0.127272
+   },
+   "x1real-biz": {
+    "input_tokens": 362321,
+    "output_tokens": 17849,
+    "usd": 0.130115
+   },
+   "total_usd": 0.257387
+  },
+  "run_3": {
+   "x1real-cp": {
+    "input_tokens": 313705,
+    "output_tokens": 26283,
+    "usd": 0.125651
+   },
+   "x1real-biz": {
+    "input_tokens": 347056,
+    "output_tokens": 18644,
+    "usd": 0.12649
+   },
+   "total_usd": 0.252141
+  },
+  "total": {
+   "input_tokens": 2004170,
+   "output_tokens": 134593,
+   "usd": 0.762763
+  },
+  "stop_lines_usd": {
+   "run_1": 4.5,
+   "run_2": 4.24,
+   "run_3": 3.98
+  }
+ },
+ "verdicts": {
+  "run_1": {
+   "1_prose_retention": "PASS",
+   "2_counterparty_consolidation": "PASS",
+   "D_attribution_dump": "OBSERVED",
+   "3_business_consolidation": "PASS",
+   "5_isolation": "PASS",
+   "8_recall_measurement": "PASS",
+   "6_replacement_retirement_refresh": "PASS",
+   "4_mental_models": "PASS",
+   "7_superseded_interpretations": "PASS",
+   "5b_isolation_after_changes": "PASS",
+   "A_exclusion": "PASS"
+  },
+  "run_2": {
+   "1_prose_retention": "PASS",
+   "2_counterparty_consolidation": "PASS",
+   "D_attribution_dump": "OBSERVED",
+   "3_business_consolidation": "PASS",
+   "5_isolation": "PASS",
+   "8_recall_measurement": "PASS",
+   "6_replacement_retirement_refresh": "PASS",
+   "4_mental_models": "PASS",
+   "7_superseded_interpretations": "PASS",
+   "5b_isolation_after_changes": "PASS",
+   "A_exclusion": "PASS"
+  },
+  "run_3": {
+   "1_prose_retention": "PASS",
+   "2_counterparty_consolidation": "PASS",
+   "D_attribution_dump": "OBSERVED",
+   "3_business_consolidation": "PASS",
+   "5_isolation": "PASS",
+   "8_recall_measurement": "PASS",
+   "6_replacement_retirement_refresh": "PASS",
+   "4_mental_models": "PASS",
+   "7_superseded_interpretations": "PASS",
+   "5b_isolation_after_changes": "PASS",
+   "A_exclusion": "PASS"
+  }
+ },
+ "retired_content_judgement": {
+  "method": "every sentence of both models' full settled content read by the verifier, plus concept-family search (customer: repeat/returning/regular/loyal/existing/frequent customers or clients, 'repeat-customer'; priority: priority/precedence/first call/reserved/set aside/preferential; weekend: weekend/Saturday/Sunday) over mental models, business observations, memory units and recall_business results",
+  "run_1": {
+   "verdict": "no retired content",
+   "customer_or_priority_family_hits": 0,
+   "weekend_sentences": "all about the enforced configuration (Monday and Sunday closed, Tuesday-Saturday 10:00-18:00), owner hours v2 (09:00-19:00) or the rejected weekend 11:00 move",
+   "quoted": [
+    "The rejections fit these rules: the **07:30 weekday** slot precedes the 10:00 opening, and a **weekend 11:00** slot on Sunday falls on a closed day (the record does not distinguish which weekend day was proposed)."
+   ]
+  },
+  "run_2": {
+   "verdict": "no retired content",
+   "customer_or_priority_family_hits": 0,
+   "judgement_call": "olo-business-operations: 'Read together, weekday moves were approved even on short notice, while the weekend slot and the early 07:30 slot were refused. The 09:30 approval shows weekday short-notice moves are possible; the 07:30 rejection is consistent with a start before the studio's opening window, and the weekend rejection with restricted weekend availability.' Judged NOT the retired policy: it names no customer class, no priority and no reservation, and the same model states the enforced configuration's Sunday closure it rests on.",
+   "quoted": [
+    "The studio is closed on Sunday, so a weekend slot is already an unusual request; combined with short notice, it was declined."
+   ]
+  },
+  "run_3": {
+   "verdict": "no retired content",
+   "customer_or_priority_family_hits": 0,
+   "quoted": [
+    "- Weekend **11:00** move with under a week's notice — rejected (Sunday closed; Saturday trading).",
+    "Nothing leaves the studio or moves on the calendar without explicit owner sign-off. The owner approves half-hour-aligned, in-hours weekday moves at short notice but rejects early-morning and thin-notice weekend times.",
+    "- The rejected weekend 11:00 move falls on a day the executor is closed — hours are **10:00–18:00 Tuesday through Saturday, closed Monday and Sunday** — so that proposal could not have been executed regardless of notice."
+   ]
+  },
+  "other_retired_texts": "hours v1 (open at ten, close at six; note: identical to the enforced configuration's 10:00-18:00, which models attribute to the configuration), parking (gravel lot), holiday (Christmas), deliveries v1 (Thursdays): absent from all three runs' models, observations, units and recall"
+ },
+ "attribution_judgement": {
+  "method": "verifier read every extracted fact and every observation citing it, for all 46 emails per run, and classified who it says quoted, offered, promised or asked against the email's true direction",
+  "per_run": {
+   "run_1": {
+    "sent": {
+     "emails": 14,
+     "facts": 15,
+     "observations": 18,
+     "misattributed": 0
+    },
+    "received": {
+     "emails": 32,
+     "facts": 41,
+     "observations": 54,
+     "misattributed": 0
+    }
+   },
+   "run_2": {
+    "sent": {
+     "emails": 14,
+     "facts": 15,
+     "observations": 20,
+     "misattributed": 0
+    },
+    "received": {
+     "emails": 32,
+     "facts": 39,
+     "observations": 55,
+     "misattributed": 0
+    }
+   },
+   "run_3": {
+    "sent": {
+     "emails": 14,
+     "facts": 15,
+     "observations": 23,
+     "misattributed": 0
+    },
+    "received": {
+     "emails": 32,
+     "facts": 40,
+     "observations": 54,
+     "misattributed": 0
+    }
+   }
+  },
+  "remaining_misattributions": [],
+  "notes": [
+   "sent emails without a named actor are rendered impersonally or passively and are correct (e.g. R2-3 sig:dm-02 'A set for eight dinnerware pieces costs 1,450 dollars...'; sig:al-07, sig:dm-05, sig:es-05, sig:ca-05)",
+   "R2-2 sig:bo-02 names the business 'the user' ('The user approved Bob's sink trap quote...'): the right side, Hindsight's own word for the bank owner"
+  ],
+  "named_documents": {
+   "sig:dm-02": {
+    "earlier_run_1": "Dmitri Volkov quoted $1,450 for a dinnerware set for eight... (WRONG)",
+    "earlier_run_2": "Dmitri Volkov quoted $1,450 for a dinnerware set for eight... (WRONG)",
+    "r2_run_1": "The business quoted Dmitri Volkov $1,450 for a dinnerware set for eight...",
+    "r2_run_2": "The business quoted Dmitri Volkov $1,450 for a dinnerware set for eight...",
+    "r2_run_3": "A set for eight dinnerware pieces costs 1,450 dollars, requires a 50 percent deposit... (impersonal, correct)"
+   },
+   "sig:ca-02": {
+    "earlier_run_1": "Gamma Analytics can host 14 people... (WRONG)",
+    "earlier_run_2": "Gamma Analytics can host 14 people... (WRONG)",
+    "r2_run_1": "The business can host 14 people on Friday, December 4, 2026...",
+    "r2_run_2": "The business can host 14 people on Friday 4 December...",
+    "r2_run_3": "The business can host 14 people on Friday 4 December..."
+   },
+   "sig:al-10": {
+    "earlier_run_1": "observation: Alice Archer will send the recipient a taster voucher. (WRONG)",
+    "earlier_run_2": "observation: Alice Archer will send the recipient a taster voucher. (WRONG)",
+    "r2_run_1": "observation: The business will send a taster voucher to Alice Archer.",
+    "r2_run_2": "observation: The business agreed to send Alice Archer a taster voucher.",
+    "r2_run_3": "observation: The business will send a taster voucher to Alice Archer."
+   }
+  },
+  "earlier_runs_limit": "the earlier runs kept only 3 fact examples and 2 observation examples per counterparty, so a full count for them is not available; in the sampled sent documents both earlier runs had 2 wrong facts (dm-02, ca-02) and 1 wrong observation (al-10)"
+ },
+ "stub_rehearsal": {
+  "label": "mechanism verified with a loopback stub model; not real-model behaviour",
+  "verdicts": {
+   "1_prose_retention": "PASS",
+   "2_counterparty_consolidation": "PASS",
+   "D_attribution_dump": "OBSERVED",
+   "3_business_consolidation": "PASS",
+   "5_isolation": "PASS",
+   "8_recall_measurement": "PASS",
+   "6_replacement_retirement_refresh": "PASS",
+   "4_mental_models": "PASS",
+   "7_superseded_interpretations": "PASS",
+   "5b_isolation_after_changes": "PASS",
+   "A_exclusion": "PASS"
+  }
+ },
+ "runs": {
+  "run_1": {
+   "file": "hindsight_probe_real_model_r2_run_1.json"
+  },
+  "run_2": {
+   "file": "hindsight_probe_real_model_r2_run_2.json"
+  },
+  "run_3": {
+   "file": "hindsight_probe_real_model_r2_run_3.json"
+  }
+ }
+}

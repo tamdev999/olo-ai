@@ -713,8 +713,22 @@ Run on 2026-12-12 with `deepseek-flash` (as `olo/hindsight/setup.sh` configures 
 | Superseded interpretations | A legacy provider-record document and an untracked outcome document under a derived identifier (found by reconciliation) deleted with the observations citing them; neither recallable |
 | Exact path | 48 of 48 known-answer questions (100%); all 79 timeline originals verified |
 | Semantic path | Miss rate 0%, a floor only: each recall returned nearly the whole scope (about 33 of 35 units per counterparty). Target outside the top three: 26.8% (counterparty), 27.3% (business) |
-| Open, reported to GPT | In run 1, after the owed refresh had completed, one mental model (`olo-owner-responses`) still held a phrase of a retired, non-identifying owner fact; nothing else in the bank did, and run 2 found none. A likely path, not proven: each business model's refresh reads the other model (`based_on`). Native deletion and refresh therefore did not demonstrably remove retired text from mental models in every run |
-| Open, reported to GPT | Facts from emails the business sent are attributed by the model to the counterparty (an observation that the counterparty "will send" what the business promised). The signal document's context names the counterparty and "Email sent" but not who sent it (`olo/projection.py` `_descriptor`); learned memory is advisory, and the wording predates X1 |
+| Retired text in mental models (corrected after Neon's re-audit) | In **both** runs, after Olo's owed refresh had completed, `olo-owner-responses` still carried the retired, non-identifying owner policy: verbatim in run 1, paraphrased twice in run 2 ("repeat-customer class priority"). The first report said run 2 found none; that was a false negative of a literal substring scan. Cause, from the server's `based_on`: the model refreshed from the other model's pre-deletion text (`mental-models: ["olo-business-operations"]`, no memories or observations), because Olo omitted Hindsight's `exclude_mental_models` trigger option. Corrected in the final remediation; see the next section |
+| Attribution of sent emails (corrected in the final remediation) | Facts from emails the business sent were attributed by the model to the counterparty (an observation that the counterparty "will send" what the business promised). The signal document's context named the counterparty and "Email sent" but not who sent it; it now states sender and recipient (next section) |
+
+### Verified by running: X1 final remediation, real model
+
+After Neon's re-audit: both business mental models carry Hindsight 1.2.1's `exclude_mental_models` trigger option (with `refresh_after_consolidation`), and an email's retain context states its sender and recipient from the signal's direction. Three independent runs with `deepseek-flash` on 2026-12-12, synthetic data, the same corpus, owner-authorised $5 cap; actual spend $0.763 (2,004,170 input and 134,593 output tokens). Evidence: `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL_R2.md` and its JSON (complete settled model text and attribution dumps).
+
+| Property | Observed (all three runs) |
+| --- | --- |
+| Update of an existing definition | Each run first created both models with the earlier trigger (`exclude_mental_models` false); the stage corrected both, read back `exclude_mental_models: true`, `refresh_after_consolidation: true` |
+| No cross-reading | 29 generations observed (consolidation-triggered and Olo's owed refreshes): `based_on` cited 0 mental models in every one, and 9–19 facts and 9–24 observations |
+| Retired text | After the owed refresh settled, no trace of the retired policies in either model's complete text (read in full, paraphrases included), any business observation or memory unit, or 144 business recalls per run; weekend references trace only to the enforced configuration and a rejected weekend move |
+| Durable refresh | Set by the deleting run; cleared only after Olo's refreshes completed and both models reported newer content |
+| Privacy and superseded interpretations | Isolation checks: 0 findings. Legacy provider-record and orphan outcome documents deleted with their citing observations (to 0), not recallable |
+| Attribution | 0 misattributions among every fact and observation from the 46 emails, in each run; the three earlier errors now read e.g. "The business quoted Dmitri Volkov $1,450…" and "The business will send a taster voucher to Alice Archer." Earlier evidence kept only samples, so a full before/after count is not available |
+| Exact path | 48 of 48 in each run |
 
 ### Assumptions requiring functional verification
 

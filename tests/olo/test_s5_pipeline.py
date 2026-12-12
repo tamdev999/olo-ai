@@ -504,3 +504,85 @@ class TestIsolation:
         assert any(d.startswith("ledger:") for d in docs_a)
         assert not any(d.startswith("ledger:") for d in docs_b)
         assert docs_a["sig:c:m1"]["content"] != docs_b["sig:c:m1"]["content"]
+
+
+# ── Who sent an email ─────────────────────────────────────────────────────────
+
+class ListingWithMetadata(Hindsight):
+    """The double, with each listed document's metadata (Hindsight's ``document_metadata``)."""
+
+    def list_documents(self, limit=100, offset=0, bank_id=None):
+        page = super().list_documents(limit=limit, offset=offset, bank_id=bank_id)
+        docs = self.docs(bank_id)
+        for listed in page["items"]:
+            listed["document_metadata"] = docs[listed["id"]]["metadata"]
+        return page
+
+
+class TestEmailRoles:
+    """Neon's re-audit: an email's context names its sender and recipient from the signal's
+    direction, so the business's own first-person words are not read as the counterparty's;
+    documents rendered before are replaced under the same identity and reconciliation finds
+    them."""
+
+    def _who(self, p: Pipeline, signal_id: str) -> str:
+        from olo.adapters.contacts import load_contact_index
+        conn = connect(p.db)
+        try:
+            name, company = load_contact_index(conn)[1][p.contact(signal_id)]
+        finally:
+            conn.close()
+        return f"{name} ({company})" if name and company else name or company
+
+    def test_the_context_names_sender_and_recipient(self, tmp_path) -> None:
+        p = Pipeline(tmp_path)
+        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
+              content("m2", sent=False, body=REQUEST_BODY, day=2),
+              content("m3", sent=True, body=COMMIT_BODY, day=3, to="alice@x.com, bob@y.com"),
+              commitment=False)
+        docs = p.hindsight.docs(p.bank)
+        who = self._who(p, "c:m1")
+        assert who
+        assert docs["sig:c:m1"]["context"] == (
+            f"Email sent · sender: the business · recipient: {who} · Order")
+        assert docs["sig:c:m2"]["context"] == (
+            f"Email received · sender: {who} · recipient: the business · Order")
+        # No verified counterparty: none is named, and none is guessed.
+        assert docs["sig:c:m3"]["context"] == (
+            "Email sent · sender: the business · recipient: not identified · Order")
+        # Authored content, identity and scope are what they were.
+        assert docs["sig:c:m1"]["content"].startswith("Subject: Order\n\nYour order ORD-1")
+        assert f"ent:{p.contact('c:m1')}" in docs["sig:c:m1"]["tags"]
+        assert all(docs[d]["metadata"]["render_version"] == "2" for d in docs)
+
+    def test_an_email_rendered_before_is_replaced_and_reconciled(self, tmp_path) -> None:
+        from olo.hindsight_reconcile import reconcile_bank
+        p = Pipeline(tmp_path)
+        p.hindsight = ListingWithMetadata()
+        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
+              content("m2", sent=False, body=REQUEST_BODY, day=2), commitment=False)
+        who = self._who(p, "c:m1")
+        # As the bank held it before: no roles, render version 1, and the outbox's fingerprint
+        # of that rendering.
+        for item in p.hindsight.retained[p.bank]:
+            item["context"] = f"Email sent · {who} · Order"
+            item["metadata"] = {**item["metadata"], "render_version": "1"}
+        conn = connect(p.db)
+        conn.execute("UPDATE hindsight_projection SET content_sha256='rendered-before'")
+        conn.commit()
+        found = reconcile_bank(conn, p.hindsight, p.bank, "2024-03-05T00:00:00Z",
+                               await_commitment=False)
+        conn.close()
+        assert sorted(found.drifted) == ["sig:c:m1", "sig:c:m2"]
+
+        before = set(p.hindsight.docs(p.bank))
+        p.run(commitment=False)
+        docs = p.hindsight.docs(p.bank)
+        assert set(docs) == before                               # the same documents
+        assert docs["sig:c:m1"]["context"].startswith("Email sent · sender: the business")
+        assert docs["sig:c:m2"]["context"].startswith(f"Email received · sender: {who}")
+        conn = connect(p.db)
+        again = reconcile_bank(conn, p.hindsight, p.bank, "2024-03-06T00:00:00Z",
+                               await_commitment=False)
+        conn.close()
+        assert again.status == "ok" and not (again.drifted or again.missing or again.unexpected)

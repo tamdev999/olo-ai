@@ -83,6 +83,30 @@ RETIRED_PHRASES = {
 }
 
 
+#: Concept families for the retired vip v1 policy ("Repeat customers get priority booking for
+#: weekend classes."), so a paraphrase is found, not only the sentence.
+FAMILIES = {
+    "customer": re.compile(r"\b(repeat|returning|regular|loyal|existing|long-standing|frequent)[\s-]+"
+                           r"(customer|client|student|member|visitor)s?\b|\brepeat-customer", re.I),
+    "priority": re.compile(r"\b(priorit\w*|precedence|first (call|dibs|choice|refusal)|reserved?|"
+                           r"set aside|held back|preferential)\b", re.I),
+    "weekend": re.compile(r"\bweekends?\b|\bsaturday|\bsunday", re.I),
+}
+SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def concept_hits(text: str) -> list[dict]:
+    """Every sentence of *text* in which a concept family of the retired policy appears, with the
+    families present; ``policy`` marks a sentence holding customer+priority or priority+weekend."""
+    out = []
+    for sent in SENTENCE.split(text or ""):
+        fam = sorted(k for k, rx in FAMILIES.items() if rx.search(sent))
+        if fam:
+            policy = ("customer" in fam and "priority" in fam) or ("priority" in fam and "weekend" in fam)
+            out.append({"families": fam, "policy_shape": policy, "sentence": sent.strip()})
+    return out
+
+
 class CapReached(RuntimeError):
     """The run's total model spend reached its stop line; no more model work is started."""
 
@@ -248,6 +272,59 @@ class Run:
                                         enforced_config=self.enforced, await_commitment=False)
         self.log: list[dict] = []
         self.ledger_owners = ledger_document_owners(self.conn)
+        self.generations: list[dict] = []
+        self._seen: dict[str, str | None] = {}
+
+    def watch(self, label: str) -> None:
+        """Record every model generation not seen yet: when, after what, its full based_on."""
+        for mid in MODELS:
+            code, m = self.call("GET", self.bp(self.biz, f"/mental-models/{mid}"))
+            if code != 200:
+                continue
+            at = m.get("last_refreshed_at")
+            if at == self._seen.get(mid, "unset"):
+                continue
+            self._seen[mid] = at
+            based = m.get("based_on") or (m.get("reflect_response") or {}).get("based_on") or {}
+            entries = {k: [{"id": x.get("id"), "type": x.get("type"),
+                            "text": excerpt(x.get("text") or x.get("content") or "", 160)} for x in v]
+                       for k, v in based.items() if isinstance(v, list)}
+            self.generations.append({
+                "model": mid, "last_refreshed_at": at, "observed_after": label,
+                "observed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "content_chars": len(m.get("content") or ""),
+                "trigger": m.get("trigger"),
+                "based_on_counts": {k: len(v) for k, v in entries.items()},
+                "mental_models_cited": [x["id"] for x in entries.get("mental-models", [])],
+                "based_on": entries})
+
+    def sleep_watching(self, seconds: float, label: str) -> None:
+        end = time.monotonic() + seconds
+        while True:
+            self.watch(label)
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(2.0, left))
+
+    def precreate_old_trigger(self) -> dict:
+        """Both models as a deployment made before the exclusion holds them: the old trigger."""
+        from olo.memory.mental_models import MENTAL_MODELS
+        self.client.ensure_bank(self.biz)
+        out = {}
+        for model in MENTAL_MODELS:
+            old = {**model, "trigger": {"refresh_after_consolidation": True}}
+            self.client.create_mental_model(old, bank_id=self.biz)
+            code, m = self.call("GET", self.bp(self.biz, f"/mental-models/{model['id']}"))
+            out[model["id"]] = {"http": code, "trigger": (m or {}).get("trigger")}
+        return out
+
+    def triggers(self) -> dict:
+        out = {}
+        for mid in MODELS:
+            code, m = self.call("GET", self.bp(self.biz, f"/mental-models/{mid}"))
+            out[mid] = (m or {}).get("trigger") if code == 200 else {"http": code}
+        return out
 
     # transport
     def call(self, method: str, path: str, body: Any = None, params: Any = None):
@@ -329,6 +406,7 @@ class Run:
         brief = {k: v for k, v in counts.items() if v not in (0, None, "", {}, [])}
         self.log.append({"at": datetime.now(UTC).isoformat(timespec="seconds"),
                          "bank": cfg.role, "label": label, "counts": brief})
+        self.watch(f"stage {cfg.role}: {label}")
         return brief
 
     def in_flight(self, bank: str) -> int:
@@ -362,7 +440,7 @@ class Run:
                 settled = settled and self.refresh_due() is None
             if settled:
                 break
-            time.sleep(pause)
+            self.sleep_watching(pause, f"cron {cfg.role}: {label}")
         return runs
 
     def result(self, check: str, verdict: str, summary: str, evidence: dict) -> dict:
@@ -416,12 +494,43 @@ class Run:
         return hits
 
     # ── initial projection on the scheduled path ──
-    def settle_initial(self) -> dict:
+    def settle_initial(self, precreate: bool = False) -> dict:
         ev = {"spend_before": self.spend()}
+        if precreate:
+            ev["precreated_with_old_trigger"] = self.precreate_old_trigger()
+            self.watch("precreated")
         ev["counterparty_runs"] = self.cron(self.cp_cfg, "initial")
+        ev["business_first_run"] = self.stage(self.biz_cfg, "initial (first business run)")
+        ev["trigger_after_first_business_run"] = self.triggers()
         ev["business_runs"] = self.cron(self.biz_cfg, "initial")
         ev["spend_after"] = self.spend()
         return ev
+
+    def checkA(self, initial: dict) -> dict:
+        """Exclusion: the trigger read back, and every generation observed read memories only."""
+        want = {"refresh_after_consolidation": True, "exclude_mental_models": True}
+        final = self.triggers()
+        trig_ok = all({k: (t or {}).get(k) for k in want} == want for t in final.values()) and all(
+            {k: (t or {}).get(k) for k in want} == want
+            for t in initial.get("trigger_after_first_business_run", {}).values())
+        gens = [g for g in self.generations if g["content_chars"] > 0]
+        bad = [g for g in gens if g["mental_models_cited"]
+               or not any(g["based_on_counts"].get(k, 0) for k in ("world", "experience", "observation"))]
+        per = {m: sum(1 for g in gens if g["model"] == m) for m in MODELS}
+        ok = trig_ok and not bad and all(per.values())
+        return self.result("A_exclusion", "PASS" if ok else "FAIL",
+                           f"trigger corrected and read back: {trig_ok}; {len(gens)} generations observed "
+                           f"({per}); citing another model or no memory: {len(bad)}",
+                           {"precreated": initial.get("precreated_with_old_trigger"),
+                            "first_business_run": initial.get("business_first_run"),
+                            "trigger_after_first_business_run": initial.get("trigger_after_first_business_run"),
+                            "trigger_final": final, "generations": self.generations, "violations": bad})
+
+    def checkD(self) -> dict:
+        d = self.attribution()
+        return self.result("D_attribution_dump", "OBSERVED",
+                           f"{d['sent']} sent and {d['received']} received emails dumped with their facts and "
+                           f"citing observations, for reading", d)
 
     def check1(self) -> dict:
         held = server_documents(self.client, self.cp) or {}
@@ -606,6 +715,49 @@ class Run:
                                     "context": excerpt(text[max(0, at - 200):at + 200], 420)})
         return out
 
+    def concept_search(self) -> dict:
+        """Concept-family hits for the retired vip policy in the business bank's mental models
+        (full content), observations, memory units and recall results."""
+        from olo.memory.recall import recall_business
+        hits, scanned = [], {}
+        sources = [("mental model", mid, self.model(mid).get("content") or "") for mid in MODELS]
+        obs, _ = self._observations(self.biz)
+        sources += [("observation", o["id"], o.get("text") or "") for o in obs]
+        sources += [("memory unit", u["id"], u.get("text") or "") for u in self.units(self.biz)
+                    if u.get("fact_type") != "observation"]
+        for q in ("Do repeat customers get priority booking?", "weekend classes booking priority",
+                  "Which customers get precedence for weekend capacity?", "loyal or regular customers"):
+            sources += [(f"recall_business: {q}", i.memory_id, i.text)
+                        for i in recall_business(self.conn, self.client, self.biz, q).items]
+        for where, ident, text in sources:
+            scanned[where.split(":")[0]] = scanned.get(where.split(":")[0], 0) + 1
+            for h in concept_hits(text):
+                hits.append({"where": where, "id": ident, **h})
+        return {"scanned": scanned, "hits": hits}
+
+    def attribution(self) -> dict:
+        """Every email's extracted memory units and the observations citing them, with the
+        email's true direction, for reading (who quoted, offered, promised or asked)."""
+        units = self.units(self.cp)
+        by_doc: dict[str, list[dict]] = {}
+        for u in units:
+            if u.get("document_id") and u.get("fact_type") != "observation":
+                by_doc.setdefault(u["document_id"], []).append(u)
+        obs = [u for u in units if u.get("fact_type") == "observation"]
+        out = []
+        for sid, cid, direction, day, subject, body in C.MESSAGES:
+            doc = f"sig:{sid}"
+            facts = by_doc.get(doc, [])
+            ids = {f["id"] for f in facts}
+            out.append({"document": doc, "direction": direction,
+                        "true_sender": "the business" if direction == "sent" else C.CONTACTS[cid][0],
+                        "counterparty": C.CONTACTS[cid][0], "subject": subject, "body": body,
+                        "facts": [f.get("text") for f in facts],
+                        "observations": [o.get("text") for o in obs
+                                         if set(o.get("source_memory_ids") or []) & ids]})
+        return {"emails": out, "sent": sum(1 for e in out if e["direction"] == "sent"),
+                "received": sum(1 for e in out if e["direction"] == "received")}
+
     def models_detail(self) -> dict:
         """Each model's full content and what it says it was based on (id, type, text)."""
         out = {}
@@ -649,7 +801,7 @@ class Run:
             if due is None and not self.in_flight(self.biz) and not c.get("consolidation_submitted") \
                     and not c.get("submitted"):
                 break
-            time.sleep(8)
+            self.sleep_watching(8, "until refreshed")
         ev["refresh_trail"] = trail
         ev["refresh_due_final"] = self.refresh_due()
         code, got = self.get_doc(self.biz, "fact:hours")
@@ -667,9 +819,13 @@ class Run:
                 self.conn, self.client, self.cp, C.ESTHER, "closed between Christmas Eve and New Year").items],
             "alice_recalls_it": "fact:holiday" in [i.document_id for i in recall_counterparty(
                 self.conn, self.client, self.cp, C.ALICE, "closed between Christmas Eve and New Year").items]}
+        self.sleep_watching(20, "after the owed refresh settled")
         survivors = self._phrases()
         ev["retired_phrases_surviving"] = survivors
         ev["mental_models_final"] = self.models_detail()
+        ev["concept_search"] = self.concept_search()
+        policy = [h for h in ev["concept_search"]["hits"] if h["policy_shape"]]
+        survivors = survivors + [{"text": "vip v1 policy (concept families)", **h} for h in policy]
         ev["business_recall_hours"] = [excerpt(i.text, 160) for i in recall_business(
             self.conn, self.client, self.biz, "opening hours").items][:5]
         due0 = ev["refresh_due_after_first_run"]
@@ -847,6 +1003,8 @@ def main() -> int:
     ap.add_argument("--budget-per-bank-usd", type=float, default=2.0)
     ap.add_argument("--stop-at-usd", type=float, default=4.5)
     ap.add_argument("--estimate-only", action="store_true")
+    ap.add_argument("--precreate-old-trigger", action="store_true",
+                    help="create both models with the pre-exclusion trigger before the first stage run")
     ap.add_argument("--json-out")
     a = ap.parse_args()
     est = estimate()
@@ -874,12 +1032,13 @@ def main() -> int:
 
     initial = {}
     try:
-        initial = run.settle_initial()
+        initial = run.settle_initial(precreate=a.precreate_old_trigger)
         print(json.dumps({"initial": "settled", "spend": initial["spend_after"]}), flush=True)
         models0 = {m: run.model(m) for m in MODELS}
         initial["mental_models_initial"] = run.models_detail()
         do(run.check1)
         do(run.check2)
+        do(run.checkD)
         do(run.check3)
         do(run.check5)
         do(run.check8)
@@ -888,6 +1047,7 @@ def main() -> int:
         do(run.check4, models0, models1)
         do(run.check7)
         do(run.check5, "5b_isolation_after_changes")
+        do(run.checkA, initial)
     except CapReached as exc:
         stopped = str(exc)
         print(json.dumps({"stopped": stopped}), flush=True)

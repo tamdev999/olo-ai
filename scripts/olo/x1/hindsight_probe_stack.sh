@@ -267,6 +267,7 @@ real_run() {  # MODE OUT.json: the real-model verification (MODE real), or the s
   (cd "$REPO" && PYTHONPATH="$OLO_PYTHONPATH" "$OLO_PY" scripts/olo/x1/x1_real_model.py \
       --base-url "http://[::1]:$HS_PORT" --key-file "$WORK/tenant.key" --bank-prefix "x1$mode" \
       --work-dir "$WORK/real" --mode "$mode" --stop-at-usd "${OLO_STOP_AT_USD:-4.5}" \
+      ${OLO_REAL_EXTRA_ARGS:-} \
       --json-out "$WORK/result.json")
   if [[ $mode == real ]]; then
     if key_absent "$WORK/result.json" "$WORK/server.log"; then

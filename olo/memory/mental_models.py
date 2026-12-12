@@ -1,7 +1,9 @@
 """The business bank's initial mental models (§5, "Business memory is foundational").
 
 Hindsight generates a mental model by reflect over the memories its tags select and refreshes it
-after each consolidation (``refresh_after_consolidation``).  Olo defines them and never writes
+after each consolidation (``refresh_after_consolidation``).  Each reads memories only, never the
+other model (``exclude_mental_models``): a refresh that read the other model's earlier text could
+carry retired content across a completed refresh (Neon's re-audit, R2).  Olo defines them and never writes
 their content (Hindsight offers no way to, and Olo writes no learning code).  Both are scoped to
 the business bank's tag, so they read business-bank memories only; the business bank holds
 nothing that identifies a counterparty, so neither can.
@@ -21,13 +23,15 @@ retired text does not stay in a model.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from olo.memory.documents import BUSINESS_SCOPE_TAG
 
-__all__ = ["MENTAL_MODELS", "ensure_mental_models", "refresh_mental_models", "refreshed_since"]
+__all__ = ["MENTAL_MODELS", "ensure_mental_models", "refresh_mental_models", "refreshed_since",
+           "utc_instant"]
 
-_TRIGGER = {"refresh_after_consolidation": True}
+_TRIGGER = {"refresh_after_consolidation": True, "exclude_mental_models": True}
 MENTAL_MODELS: tuple[dict, ...] = (
     {"id": "olo-business-operations", "name": "How the business operates",
      "source_query": "How does this business operate: what it offers, its policies, its hours "
@@ -97,16 +101,17 @@ def refresh_mental_models(client: Any, bank_id: str) -> dict[str, dict]:
     return report
 
 
+def utc_instant(value: str) -> datetime:
+    """An ISO-8601 timestamp as a UTC instant, whatever its offset is written as ("Z",
+    "+00:00", another offset; none is UTC), so two timestamps compare as instants."""
+    dt = datetime.fromisoformat(str(value))
+    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+
+
 def refreshed_since(client: Any, bank_id: str, since: str) -> dict[str, bool]:
     """Per model, whether Hindsight reports generated content refreshed at or after *since*
     (False when it cannot say: a missing model, an unreadable one, no content)."""
-    from datetime import UTC, datetime
-
     from olo.hindsight.client import HindsightError
-
-    def instant(value: str) -> datetime:
-        dt = datetime.fromisoformat(str(value))
-        return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
 
     out: dict[str, bool] = {}
     for model in MENTAL_MODELS:
@@ -114,7 +119,7 @@ def refreshed_since(client: Any, bank_id: str, since: str) -> dict[str, bool]:
             have = client.get_mental_model(model["id"], bank_id=bank_id)
             at = have.get("last_refreshed_at")
             out[model["id"]] = bool(have.get("content")) and bool(at) and (
-                instant(at) >= instant(since))
+                utc_instant(at) >= utc_instant(since))
         except (HindsightError, ValueError, TypeError):
             out[model["id"]] = False
     return out

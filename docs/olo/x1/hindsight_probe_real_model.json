@@ -1,4 +1,19 @@
 {
+  "correction": {
+    "date_utc": "2026-12-12",
+    "source": "Neon's re-audit; confirmed by re-reading run_2 data",
+    "statement": "run_2 check 6 criterion retired_text_absent=true was a FALSE NEGATIVE: run_2 check 6 is FAIL. After the owed refresh settled, mental_models_final['olo-owner-responses']['content'] carries the retired fact:vip v1 policy ('Repeat customers get priority booking for weekend classes.') as a paraphrase, twice. The literal phrase scan ('repeat customer', 'priority booking') missed the hyphenated paraphrase. That refresh's based_on was {world: 0, observation: 0, mental-models: ['olo-business-operations']}: it copied the other model's earlier text. Retired text therefore survived in BOTH runs, not only run_1. The run data below is unaltered.",
+    "quotes": [
+      "The weekend 11:00 rejection is more striking: 11:00 sits inside the 10:00\u201318:00 window, yet the proposal was still turned down, which shows weekend proposals are treated far more strictly than weekday ones (weekend capacity is largely reserved for the repeat-customer class priority).",
+      "The weekend strictness is a policy overlay beyond the raw hours \u2014 the owner keeps weekend capacity for repeat-customer class priority and is reluctant to grant weekend moves on short notice."
+    ],
+    "corrected_verdicts": {
+      "run_2": {
+        "6_replacement_retirement_refresh": "FAIL"
+      }
+    },
+    "follow_up": "docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL_R2.md"
+  },
   "status": "real-model verification performed (two full runs against deepseek-flash)",
   "date_utc": "2026-12-12",
   "model": {
