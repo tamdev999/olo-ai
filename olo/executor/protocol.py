@@ -597,7 +597,8 @@ def parse(frame: bytes) -> Request:
         raise ProtocolError("not a JSON object") from exc
     if not isinstance(data, dict):
         raise ProtocolError("not a JSON object")
-    shape = _SHAPES.get(data.pop("op", None))  # type: ignore[arg-type]
+    op = data.pop("op", None)
+    shape = _SHAPES.get(op) if isinstance(op, str) else None   # an unhashable op is refused too
     if shape is None:
         raise ProtocolError(f"op must be one of {sorted(_SHAPES)}")
     keys, parser = shape

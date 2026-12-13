@@ -125,11 +125,14 @@ def _binding(conn: sqlite3.Connection, name: str) -> Optional[str]:
     return row[0] if row else None
 
 
-def bind_business(conn: sqlite3.Connection, business_id: str, now: str) -> None:
-    """Bind this olo.db to *business_id* once; refuse any other business later."""
+def bind_business(conn: sqlite3.Connection, business_id: str, now: str, *,
+                  lease: Any = None) -> None:
+    """Bind this olo.db to *business_id* once; refuse any other business later.  *lease*: the
+    projection lease setup holds; the write renews it in its own transaction (LeaseLost)."""
+    from olo.hindsight.lease import begin_held
     bound = _binding(conn, "business_id")
     if bound is None:
-        conn.execute("BEGIN IMMEDIATE")
+        begin_held(conn, lease)
         conn.execute("INSERT OR IGNORE INTO olo_bindings (name, value, bound_at)"
                      " VALUES ('business_id', ?, ?)", (business_id, now))
         conn.execute("COMMIT")
@@ -175,10 +178,12 @@ def activate(
     *,
     environ: Mapping[str, str] = os.environ,
     hindsight_factory: Optional[Callable[..., Any]] = None,
+    lease: Any = None,
 ) -> Activation:
     """Validate *req* and build the stage configs, or raise ActivationError.
 
-    Disabled requests return an empty Activation without touching *conn*.
+    Disabled requests return an empty Activation without touching *conn*.  *lease*: the
+    projection lease setup holds while it binds (its one write is fenced by it).
     """
     if not req.enabled:
         return Activation()
@@ -230,7 +235,7 @@ def activate(
                 "own address) or ingest its sent mail first")
 
     # Everything validated: only now bind and build.
-    bind_business(conn, req.business_id, now)
+    bind_business(conn, req.business_id, now, lease=lease)
 
     if req.enable_commitments:
         from olo.commitments import CommitmentStageConfig

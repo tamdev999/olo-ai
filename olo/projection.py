@@ -1346,12 +1346,11 @@ def _consolidations_in_window(conn, bank_id: str, window_start: str) -> int:
 
 
 def _server_consolidation(client: Any, bank_id: str) -> Optional[str]:
-    """A consolidation of this bank the server is still running, if any."""
-    for status in ("pending", "processing"):
-        for o in client.list_operations(limit=50, status=status, bank_id=bank_id).get("operations") or []:
-            if (o.get("task_type") or o.get("operation_type")) == "consolidation":
-                return str(o.get("id") or o.get("operation_id"))
-    return None
+    """A consolidation of this bank the server is still running, if any (every page)."""
+    from olo.hindsight.client import iter_operations
+    return next((str(o.get("id") or o.get("operation_id")) for status in ("pending", "processing")
+                 for o in iter_operations(client, status=status, bank_id=bank_id)
+                 if (o.get("task_type") or o.get("operation_type")) == "consolidation"), None)
 
 
 def _prose_pending(cfg: ProjectionConfig, counts: dict, key: str = "consolidation_pending") -> Optional[int]:

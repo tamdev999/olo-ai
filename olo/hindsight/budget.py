@@ -1,4 +1,4 @@
-"""Olo M3 — DeepSeek budget guard: $8 hard stop.
+"""Olo's Hindsight usage guard: stops new model work at the business's spending budget.
 
 Polls ``GET /banks/{id}/llm-requests/stats`` before and after each batch.
 Uses ``buckets[].tokens.input`` for input and ``buckets[].tokens.output``
@@ -13,10 +13,11 @@ checked 2026-11-26; off-peak is half):
 Earlier gate and S4 figures used DeepSeek V3 prices ($0.14 / $0.28) for the
 retired deepseek-chat model; those recorded results are left as they were.
 
-Client-side only: work the server has already accepted can finish after a
-stop, so a stop bounds what is started, not a guaranteed monetary maximum.
-
-Audit correction D1 (fix 1): real financial hard stop.
+The budget is configured per business (``hermes olo setup --projection-budget-usd``) and is
+the business's total across its banks (specification, X1 decisions).  Client-side only: work
+the server has already accepted can finish after a stop, so a stop bounds what is started
+(bounded overshoot), not a guaranteed monetary maximum; only a provider spending limit is a
+hard ceiling.
 """
 from __future__ import annotations
 
@@ -138,16 +139,36 @@ def parse_stats(stats: object) -> TokenSnapshot:
             raise StatsUnavailableError(
                 f"bucket[{i}].tokens is not a dict: {type(tokens).__name__}"
             )
-        total_in += int(tokens.get("input", 0))
-        total_out += int(tokens.get("output", 0)) + int(tokens.get("thoughts", 0) or 0)
+        where = f"bucket[{i}].tokens"
+        total_in += _token_count(tokens, "input", where)
+        total_out += (_token_count(tokens, "output", where)
+                      + _token_count(tokens, "thoughts", where, null_is_zero=True))
 
     return TokenSnapshot(input_tokens=total_in, output_tokens=total_out)
+
+
+def _token_count(tokens: dict, key: str, where: str, *, null_is_zero: bool = False) -> int:
+    """One token count (absent: 0).  A null, non-numeric, fractional, boolean or negative count
+    is malformed statistics: StatsUnavailableError, so usage fails closed (unreadable, nothing
+    submitted) instead of crashing the stage.  ``thoughts`` may be null (models without it)."""
+    value = tokens.get(key, 0)
+    if value is None and null_is_zero:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}")
+    try:
+        count = int(value)
+    except ValueError:
+        raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}") from None
+    if count < 0 or (isinstance(value, float) and value != count):
+        raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}")
+    return count
 
 
 # ── Guard ─────────────────────────────────────────────────────────────────────
 
 class UsageGuard:
-    """Hard stop at ``budget_usd`` by polling the Hindsight stats endpoint.
+    """Stop new work at ``budget_usd`` by polling the Hindsight stats endpoint.
 
     Usage::
 

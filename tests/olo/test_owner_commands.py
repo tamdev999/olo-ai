@@ -30,12 +30,13 @@ SECOND = "second.owner@biz.example"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch, capsys):
-    """olo.db with no owner bound yet; the commands use it, and the clock moves a minute per
-    write."""
+    """olo.db with no owner bound yet; each command opens (and closes) its own connection to it,
+    and the clock moves a minute per write."""
+    from olo.store import connect
     conn = build(tmp_path)
     conn.execute("DELETE FROM owner_identities")
     conn.commit()
-    monkeypatch.setattr(cli_owner, "_conn", lambda: conn)
+    monkeypatch.setattr(cli_owner, "_conn", lambda: connect(tmp_path / "olo.db"))
     ticks = iter(f"2026-12-11T12:{m:02d}:00.000000Z" for m in range(60))
     monkeypatch.setattr(cli_owner, "_now", lambda: next(ticks))
 

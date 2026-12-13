@@ -14,11 +14,14 @@ __all__ = ["requeue_projection"]
 
 
 def requeue_projection(conn: sqlite3.Connection, bank_id: str, now: str, *,
-                       max_attempts: int = 3) -> int:
-    """Documents out of retain attempts get a fresh attempt budget."""
+                       max_attempts: int = 3, lease=None) -> int:
+    """Documents out of retain attempts get a fresh attempt budget.  *lease*: the projection
+    lease the caller holds; the write renews it inside its own transaction, and a lost lease
+    writes nothing (LeaseLost)."""
+    from olo.hindsight.lease import begin_held
     from olo.projection import exhausted_documents
     docs = exhausted_documents(conn, bank_id, max_attempts)
-    conn.execute("BEGIN IMMEDIATE")
+    begin_held(conn, lease)
     conn.executemany("INSERT OR IGNORE INTO hindsight_requeues VALUES (?,?,?)",
                      [(d, bank_id, now) for d in docs])
     conn.execute("COMMIT")

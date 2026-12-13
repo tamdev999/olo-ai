@@ -231,17 +231,21 @@ def _s5_argv(args: argparse.Namespace, conn) -> list[str]:
         business_bank_id=args.business_bank_id, enforced_config=args.enforced_config,
     )
     from olo.hindsight.lease import ProjectionBusy, projection_lease
+    from olo.store import LeaseLost
     try:
         # Activation binds this business's banks: projection bookkeeping, so it holds the
-        # business's projection lease (Fable F1).
+        # business's projection lease (Fable F1), renewed inside its write.
         if enable_p:
             import getpass
-            with projection_lease(conn, f"operator:{getpass.getuser()}"):
-                activate(request, conn, format_utc(utc_now()))
+            with projection_lease(conn, f"operator:{getpass.getuser()}") as lease:
+                activate(request, conn, format_utc(utc_now()), lease=lease)
         else:
             activate(request, conn, format_utc(utc_now()))
     except ProjectionBusy as exc:
         print(f"olo setup: projection busy: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except LeaseLost as exc:
+        print(f"olo setup: the projection lease was taken during setup: {exc}", file=sys.stderr)
         sys.exit(1)
     except ActivationError as exc:
         print(f"olo setup: S5 activation refused: {exc}", file=sys.stderr)

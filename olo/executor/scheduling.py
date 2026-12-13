@@ -144,11 +144,13 @@ class SchedulingRules:
         before it is made."""
         local, step = start.astimezone(self.zone), int(self.step.total_seconds() // 60)
         minute = local.hour * 60 + local.minute
-        span = int((end - start).total_seconds() // 60)
+        # Whole minutes, rounded up: an event ending a second (or a microsecond) after a whole
+        # minute occupies that minute too, so it cannot end past the working hours unseen.
+        span = -((start - end) // timedelta(minutes=1))
         if start < now + self.min_notice:
             return (f"it starts within the business's"
                     f" {int(self.min_notice.total_seconds() // 60)}-minute notice")
-        if local.second or minute % step:
+        if local.second or local.microsecond or minute % step:
             return f"it is off the business's {step}-minute grid"
         if not any(a <= minute and minute + span <= b for a, b in self.hours[local.weekday()]):
             return "it is outside the business's working hours"

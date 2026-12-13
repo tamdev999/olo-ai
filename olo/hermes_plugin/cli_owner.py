@@ -17,12 +17,16 @@ commands write olo.db through the operator commands' connection (the worker's da
 only as the worker: invariant I4) and never call Hindsight: the next scheduled projection
 carries the change to the banks.
 
+Each command opens its own connection (migrating the memory and contact tables, so a fresh
+database can name a counterparty) and closes it whatever happens.
+
 Trust limit: the command line trusts that whoever runs it, as the worker's user, is the owner.
 A verified owner-facing channel is deferred until an owner surface exists.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 from dataclasses import asdict
 
@@ -33,11 +37,25 @@ VIA = "operator command line"
 
 
 def _conn():
+    from olo.adapters.contacts import migrate_contacts
     from olo.hermes_plugin.cli_operator import _conn as conn
     from olo.memory.schema import migrate as migrate_memory
     c = conn()
+    migrate_contacts(c)
     migrate_memory(c)
     return c
+
+
+def _with_db(command):
+    """Run *command(conn, args)* on its own connection, closed whatever happens."""
+    @functools.wraps(command)
+    def run(args: argparse.Namespace) -> None:
+        conn = _conn()
+        try:
+            command(conn, args)
+        finally:
+            conn.close()
+    return run
 
 
 def _now() -> str:
@@ -75,24 +93,25 @@ def _source(args: argparse.Namespace, now: str) -> str:
 
 # ── owner ─────────────────────────────────────────────────────────────────────
 
-def _cmd_owner_bind(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_owner_bind(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import bind_owner
-    conn = _conn()
     who = _refused(lambda: bind_owner(conn, args.identity, verified_via=VIA, now=_now()))
     _print({"owner": who})
 
 
-def _cmd_owner_retire(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_owner_retire(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import retire_owner
-    conn = _conn()
     _owner(conn)
     retire_owner(conn, now=_now())
     _print({"owner": None, "retired": True})
 
 
-def _cmd_owner_show(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_owner_show(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import owner_identity
-    _print({"owner": owner_identity(_conn())})
+    _print({"owner": owner_identity(conn)})
 
 
 # ── facts ─────────────────────────────────────────────────────────────────────
@@ -113,15 +132,15 @@ def _history(conn, fact_id: str):
     return fact_history(conn, fact_id)
 
 
-def _cmd_fact_state(args: argparse.Namespace) -> None:
-    conn = _conn()
+@_with_db
+def _cmd_fact_state(conn, args: argparse.Namespace) -> None:
     if _history(conn, args.id):
         raise SystemExit(f"olo: fact {args.id!r} is already stated (use `hermes olo fact correct`)")
     _write_fact(conn, args.id, args.statement, args, scope=args.contact)
 
 
-def _cmd_fact_correct(args: argparse.Namespace) -> None:
-    conn = _conn()
+@_with_db
+def _cmd_fact_correct(conn, args: argparse.Namespace) -> None:
     history = _history(conn, args.id)
     if not history:
         raise SystemExit(f"olo: no fact {args.id!r} is stated (use `hermes olo fact state`)")
@@ -130,28 +149,30 @@ def _cmd_fact_correct(args: argparse.Namespace) -> None:
                 scope=args.contact if args.contact is not None else history[-1].scope_contact_id)
 
 
-def _cmd_fact_retract(args: argparse.Namespace) -> None:
-    conn = _conn()
+@_with_db
+def _cmd_fact_retract(conn, args: argparse.Namespace) -> None:
     history = _history(conn, args.id)
     if not history:
         raise SystemExit(f"olo: no fact {args.id!r} is stated")
     _write_fact(conn, args.id, history[-1].statement, args, scope=None, retract=True)
 
 
-def _cmd_fact_list(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_fact_list(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import current_facts
-    _print([asdict(v) for v in current_facts(_conn())])
+    _print([asdict(v) for v in current_facts(conn)])
 
 
-def _cmd_fact_history(args: argparse.Namespace) -> None:
-    _print([asdict(v) for v in _history(_conn(), args.id)])
+@_with_db
+def _cmd_fact_history(conn, args: argparse.Namespace) -> None:
+    _print([asdict(v) for v in _history(conn, args.id)])
 
 
 # ── business profile ─────────────────────────────────────────────────────────
 
-def _cmd_profile_set(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_profile_set(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import state_profile
-    conn = _conn()
     owner, now = _owner(conn), _now()
     profile = _refused(lambda: state_profile(
         conn, name=args.name, time_zone=args.time_zone, author=owner, approver=owner,
@@ -159,9 +180,10 @@ def _cmd_profile_set(args: argparse.Namespace) -> None:
     _print(asdict(profile))
 
 
-def _cmd_profile_show(args: argparse.Namespace) -> None:
+@_with_db
+def _cmd_profile_show(conn, args: argparse.Namespace) -> None:
     from olo.memory.vault import current_profile
-    profile = current_profile(_conn())
+    profile = current_profile(conn)
     _print(asdict(profile) if profile else None)
 
 

@@ -210,17 +210,21 @@ def _cmd_reconcile(args: argparse.Namespace) -> None:
 
 def _cmd_retry(args: argparse.Namespace) -> None:
     from olo.hindsight.lease import ProjectionBusy
+    from olo.store import LeaseLost
     from olo.requeue import requeue_projection
     if not args.projection:
         raise SystemExit("olo: choose --projection")
     conn = _conn()
     try:
-        with _leased(conn):
+        with _leased(conn) as lease:
             for role, bank in _banks(conn, args.bank).items():
-                n = requeue_projection(conn, bank, _now())
+                n = requeue_projection(conn, bank, _now(), lease=lease)
                 print(f"{role} bank: re-queued {n} document(s) out of retain attempts")
     except ProjectionBusy as exc:
         raise SystemExit(f"olo: projection busy: {exc}") from None
+    except LeaseLost as exc:
+        raise SystemExit(f"olo: the projection lease was taken during the retry; nothing "
+                         f"further was recorded: {exc}") from None
 
 
 def _cmd_outcome(args: argparse.Namespace) -> None:

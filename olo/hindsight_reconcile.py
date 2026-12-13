@@ -92,6 +92,8 @@ class ReconcileReport:
     drifted: list[str] = field(default_factory=list)
     present_unconfirmed: list[str] = field(default_factory=list)  # held, resubmitted anyway
     retired: list[str] = field(default_factory=list)     # confirmed, no longer desired, absent
+    #: Confirmed, no longer desired, still on the server: its retirement has not taken effect.
+    obsolete: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)   # on the server, not desired
     orphaned: list[str] = field(default_factory=list)     # business bank: queued for deletion
     pending_retirements: int = 0                          # still to be deleted from the bank
@@ -102,7 +104,7 @@ class ReconcileReport:
         deletions are still owed), recovered (documents resubmitted) or ok."""
         if self.bank_missing:
             return "bank_missing"
-        if self.unexpected or self.pending_retirements:
+        if self.unexpected or self.obsolete or self.pending_retirements:
             return "contaminated"
         return "recovered" if (self.missing or self.drifted) else "ok"
 
@@ -111,6 +113,7 @@ class ReconcileReport:
                 "confirmed": self.confirmed, "missing": len(self.missing),
                 "drifted": len(self.drifted), "present_unconfirmed": len(self.present_unconfirmed),
                 "unexpected": len(self.unexpected), "retired": len(self.retired),
+                "obsolete": len(self.obsolete),
                 "orphaned": len(self.orphaned),
                 "pending_retirements": self.pending_retirements}
 
@@ -304,7 +307,9 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
                 elif server is None:
                     report.missing.append(doc)
                     _unconfirm(conn, bank_id, doc)
-                elif wanted is not None and not _matches(server, wanted[0]):
+                elif wanted is None:
+                    report.obsolete.append(doc)   # its retirement failed: still on the server
+                elif not _matches(server, wanted[0]):
                     report.drifted.append(doc)
                     _unconfirm(conn, bank_id, doc)
                 else:
@@ -331,6 +336,7 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
              json.dumps({**report.summary(), "missing_ids": report.missing[:50],
                          "drifted_ids": report.drifted[:50],
                          "unexpected_ids": report.unexpected[:50],
+                         "obsolete_ids": report.obsolete[:50],
                          "orphaned_ids": report.orphaned[:50]})))
         conn.execute("COMMIT")
     except BaseException:
