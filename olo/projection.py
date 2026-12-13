@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- X1 fencing fix (Neon re-audit R1/R2): every bookkeeping write holds the projection lease in its transaction and LeaseLost is re-raised ahead of each broad handler; minimal fail-closed branches at the existing stage chokepoint, and splitting the module into a package is outside the correction's mandate
 """olo/projection.py — project verified Olo state into Hindsight (S5 part 2).
 
 olo.db is authoritative; Hindsight is a derived, rebuildable projection.
