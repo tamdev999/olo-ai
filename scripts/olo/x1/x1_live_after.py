@@ -41,17 +41,17 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import recall_measurement as rm  # noqa: E402  (sibling script)
+import recall_measurement as rm
 
-from olo.hindsight.budget import UsageGuard  # noqa: E402
-from olo.hindsight.client import (  # noqa: E402
+from olo.hindsight.budget import UsageGuard
+from olo.hindsight.client import (
     HindsightAPIError,
     HindsightClient,
     HindsightConfig,
     _request,
 )
-from olo.hindsight_reconcile import server_documents  # noqa: E402
-from olo.projection import (  # noqa: E402
+from olo.hindsight_reconcile import server_documents
+from olo.projection import (
     ROLES,
     STRUCTURED_STRATEGY,
     ProjectionConfig,
@@ -113,7 +113,7 @@ def _signal(sid: str, direction: str, day: int, text: str):
 
 def _executor_config(work: Path) -> Path:
     cred = work / "calendar-credential.json"
-    cred.write_text("{}")
+    cred.write_text("{}", encoding="utf-8")
     cfg = {"business_id": "gamma", "allowed_uids": [1000], "operator_uids": [1001],
            "socket": str(work / "b.sock"), "operator_socket": str(work / "o.sock"),
            "ledger": str(work / "olo.db"), "store": str(work / "exec.db"),
@@ -125,7 +125,7 @@ def _executor_config(work: Path) -> Path:
                           "min_notice_minutes": 1440, "buffer_before_minutes": 15,
                           "buffer_after_minutes": 15, "slot_step_minutes": 30}}
     path = work / "executor.json"
-    path.write_text(json.dumps(cfg))
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     return path
 
 
@@ -683,7 +683,7 @@ class Live:
         def guarded(fn, *a):
             try:
                 res = fn(*a)
-            except Exception as exc:  # a failing check is reported, the rest still run
+            except Exception as exc:  # health: allow BLE001 -- a failing check is a recorded result
                 res = self.result(fn.__name__, "ERROR", f"{type(exc).__name__}: {str(exc)[:400]}", {})
             print(json.dumps({k: res[k] for k in ("check", "mode", "verdict", "summary")}), flush=True)
             out.append(res)
@@ -710,7 +710,7 @@ def main() -> int:
     work = Path(a.work_dir)
     if (work / "olo.db").exists():
         raise SystemExit(f"{work} already holds an olo.db: use a fresh directory")
-    with open(a.key_file, encoding="utf-8") as fh:
+    with open(a.key_file, encoding="utf-8-sig") as fh:
         key = fh.read().strip()
     live = Live(a.base_url, key, a.bank_prefix, work, a.stub_llm)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

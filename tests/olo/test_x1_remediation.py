@@ -315,16 +315,57 @@ def test_f6_model_requests_are_accounted_and_a_lost_reply_is_adopted(conn, tmp_p
     assert rows.get("mm-olo-business-operations") == "completed"
     [lost] = [op for op in rows if op.startswith("intent:")]
     hs.ops["srv-refresh-1"] = "processing"
+    # As Hindsight 1.2.1 lists them: newest first, each naming its model and creation time.
     hs.listed = [{"id": "srv-refresh-1", "task_type": "refresh_mental_model",
-                  "status": "processing"}]
-    hs.list_operations = lambda limit=10, status=None, bank_id=None, offset=0, task_type=None: {
-        "operations": [o for o in hs.listed if o["status"] == status
-                       and task_type in (None, o["task_type"])][offset:offset + limit],
-        "total": len(hs.listed)}
+                  "status": "processing", "mental_model_id": "olo-owner-responses",
+                  "created_at": "2026-12-11T12:00:01Z"}]
+    _listing(hs)
     run_projection_stage(conn, SOURCE, cfg, clock(12, 11))
     ids = {r[0] for r in conn.execute("SELECT operation_id FROM hindsight_operations"
                                       " WHERE kind='mental_model'")}
     assert lost not in ids and "srv-refresh-1" in ids
+
+
+def _listing(hs) -> None:
+    hs.list_operations = lambda limit=10, status=None, bank_id=None, offset=0, task_type=None: {
+        "operations": [o for o in hs.listed if status in (None, o["status"])
+                       and task_type in (None, o["task_type"])][offset:offset + limit],
+        "total": len(hs.listed)}
+
+
+def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(conn,
+                                                                             tmp_path) -> None:
+    """A request whose reply was lost is matched to the server operation for the same model
+    created after the intent — never another model's, never an older one — even when that
+    operation completed before the next poll; it then settles completed, not lost."""
+    owner_fact(conn, "hours", "We open at nine.")
+    hs = TwoBanks()
+    real_create = hs.create_mental_model
+
+    def create(model, bank_id=None):
+        if model["id"] == "olo-owner-responses":
+            real_create(model, bank_id=bank_id)
+            raise HindsightError("connection reset")        # reply lost
+        return real_create(model, bank_id=bank_id)
+    hs.create_mental_model = create
+    cfg = business_cfg(hs, tmp_path)
+    run_projection_stage(conn, SOURCE, cfg, clock(12))
+    [lost] = [r[0] for r in conn.execute("SELECT operation_id FROM hindsight_operations"
+                                         " WHERE operation_id LIKE 'intent:%'")]
+    hs.ops.update({"srv-other": "completed", "srv-old": "completed", "srv-mine": "completed"})
+    hs.listed = [
+        {"id": "srv-other", "task_type": "refresh_mental_model", "status": "completed",
+         "mental_model_id": "olo-business-operations", "created_at": "2026-12-11T12:00:03Z"},
+        {"id": "srv-mine", "task_type": "refresh_mental_model", "status": "completed",
+         "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T12:00:02Z"},
+        {"id": "srv-old", "task_type": "refresh_mental_model", "status": "completed",
+         "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T11:00:00Z"}]
+    _listing(hs)
+    run_projection_stage(conn, SOURCE, cfg, clock(12, 11))
+    rows = dict(conn.execute("SELECT operation_id, status FROM hindsight_operations"
+                             " WHERE kind='mental_model'").fetchall())
+    assert lost not in rows and rows.get("srv-mine") == "completed"
+    assert "srv-other" not in rows and "srv-old" not in rows
 
 
 def test_f6_an_in_flight_refresh_is_never_doubled_and_is_cancelled_on_timeout(conn,
@@ -353,6 +394,37 @@ def test_f6_an_in_flight_refresh_is_never_doubled_and_is_cancelled_on_timeout(co
                                         (2, "olo-owner-responses"))}
     assert len(hs.refreshes) == first + 2                  # requested again, after the cancel
 
+
+
+def test_f6_a_refresh_whose_reply_was_lost_settles_what_is_owed(conn, tmp_path) -> None:
+    """A refresh request whose reply was lost was made: once its operation is adopted and has
+    completed, the owed refresh is settled — the models are not refreshed a second time."""
+    owner_fact(conn, "hours", "We open at nine.")
+    hs = TwoBanks()
+    cfg = business_cfg(hs, tmp_path)
+    run_projection_stage(conn, SOURCE, cfg, clock(12))
+    owner_fact(conn, "hours", "We open at nine.", retract=True,
+               stated_at="2026-12-11T12:10:00+00:00")
+    real = hs.refresh_mental_model
+    hs.refreshed_at = "2026-12-11T13:01:00Z"
+
+    def lost(model_id, bank_id=None):
+        real(model_id, bank_id=bank_id)
+        raise HindsightError("connection reset")            # sent; reply lost
+    hs.refresh_mental_model = lost
+    run_projection_stage(conn, SOURCE, cfg, clock(13))
+    hs.refresh_mental_model = real
+    assert len(hs.refreshes) == 2
+    hs.listed = [{"id": f"refresh-{m}-{n}", "task_type": "refresh_mental_model",
+                  "status": "completed", "mental_model_id": m,
+                  "created_at": "2026-12-11T13:00:01Z"}
+                 for n, (_, m) in enumerate(hs.refreshes, 1)]
+    _listing(hs)
+    seen = [run_projection_stage(conn, SOURCE, cfg, lambda m=minute: datetime(
+        2026, 12, 11, 13, m, tzinfo=UTC)).get("mental_models_refresh") for minute in (5, 10)]
+    assert seen == ["done", None]
+    assert len(hs.refreshes) == 2
+    assert conn.execute("SELECT COUNT(*) FROM hindsight_refresh_due").fetchone()[0] == 0
 
 def test_d3_cancellation_follows_every_page() -> None:
     """The extra repro inverted: every pending operation is cancelled once, across pages."""
@@ -855,3 +927,69 @@ def test_d5_a_migrated_business_ref_is_not_null_unique(tmp_path) -> None:
                   " SELECT 'o3', contact_id, action_type, facets, proposal, decision, result,"
                   " source_handle, decided_at, recorded_at FROM outcome_records")
     c.close()
+
+
+# ── Verification follow-ups: Calendar late revisions; fencing bound ──────────
+
+def test_calendar_records_a_late_revision_under_its_own_counterparty(tmp_path) -> None:
+    """A Calendar revision older than one already applied is recorded under the counterparty
+    it names, as history (Fable's decision 2): it never reassigns the record, never becomes
+    its current state, and reaches only its own counterparty's timeline."""
+    from tests.olo.test_calendar_commitments import CAROL, calendar, event
+    from tests.olo.test_counterparty_records import contact_of, holders, ledger_docs
+    with calendar(tmp_path) as cal:
+        cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+        cal.run()
+        cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
+                      guests=((CAROL, "accepted"),)))
+        cal.run()
+        cid = cal.record("e1")
+        alice, carol = contact_of(cal, "alice@customer.example"), contact_of(cal, CAROL)
+        # Alice's reschedule, made between the two, delivered after the change to Carol.
+        cal.put(event("e1", "2027-01-16", updated="2026-11-20T18:00:00.000Z"))
+        cal.run()
+        assert holders(cal, cid) == [("scheduled", alice), ("counterparty_changed", carol),
+                                     ("scheduled", carol), ("rescheduled", alice)]
+        state = cal.state(cid)
+        assert (state["contact_id"], state["scheduled_date"]) == (carol, "2027-01-15")
+        late = ledger_docs(cal, cid)[f"ledger:{cid}:v4"]
+        assert late["tags"][0] == f"ent:{alice}"
+        assert "CURRENT" not in late["content"]
+        # Redelivered, it changes nothing.
+        cal.put(event("e1", "2027-01-16", updated="2026-11-20T18:00:00.000Z"))
+        cal.run()
+        assert len(holders(cal, cid)) == 4
+
+
+def test_calendar_late_revision_is_judged_against_its_counterpartys_own_history(
+        tmp_path) -> None:
+    """A late revision's change is read against what its own counterparty held at that time,
+    so one that only repeats that state records nothing."""
+    from tests.olo.test_calendar_commitments import calendar, event
+    from tests.olo.test_counterparty_records import holders
+    with calendar(tmp_path) as cal:
+        cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
+        cal.run()
+        cal.put(event("e1", "2027-01-20", updated="2026-11-22T10:00:00.000Z"))
+        cal.run()
+        cal.put(event("e1", "2027-01-15", updated="2026-11-21T10:00:00.000Z",
+                      summary="Site visit (notes edited)"))
+        cal.run()
+        cid = cal.record("e1")
+        assert [c for c, _ in holders(cal, cid)] == ["scheduled", "rescheduled"]
+        assert cal.state(cid)["scheduled_date"] == "2027-01-20"
+
+
+def test_fencing_refuses_a_request_bound_not_shorter_than_the_lease(conn) -> None:
+    """A fenced holder can overlap a successor only if one Hindsight request outlives the
+    lease it renewed; a client whose worst-case request time is not shorter than the lease's
+    time to live is refused."""
+    from olo.hindsight.client import HindsightClient, HindsightConfig
+    from olo.hindsight.lease import FencedClient, projection_lease
+    slow = HindsightClient(HindsightConfig(host="127.0.0.1", port=1, api_key="k",
+                                           timeout_s=1200.0))
+    with projection_lease(conn, "t", ttl=900) as lease:
+        with pytest.raises(ValueError, match="lease"):
+            FencedClient(slow, lease)
+        fine = HindsightClient(HindsightConfig(host="127.0.0.1", port=1, api_key="k"))
+        assert FencedClient(fine, lease).request_bound_s < 900

@@ -1,0 +1,10 @@
+[verify] M_migration: PASS — 27 references rewritten, 0 unresolved
+[verify] C_canonical_and_retirement: PASS — counterparty bank: 47 superseded documents retired (72 citing observations before, 0 after); server equals the desired set in both banks: True
+[verify] E_ended_markers_and_scoped_recall: PASS — 1 ended marker(s), previous counterparty only; incoming handles refused to the previous counterparty: 1; incoming documents in its recall: 0
+[verify] U_definition_update_runs_no_model: PASS — three PATCHes (two manual, one Olo's correction): spend, operations and last refresh unchanged: True
+[verify] A_lost_reply_adopted: PASS — 2 refresh replies lost and adopted by server id: ['completed', 'completed']; refresh requests sent 4 (no duplicate while one ran)
+[verify] O_mental_model_operations: PASS — 5 mental_model operations recorded (1 create); open intents 0; disagreeing with the server 0
+[verify] B_aggregate_budget: PASS — each bank under 0.270757 USD, together over it: nothing submitted in either bank (0 operations)
+[verify] S_budget_stop_sweep: PASS — 2 operations in flight at the stop, cancelled in ['x1vreal-biz', 'x1vreal-cp']; recovered after 4 run(s)
+[verify] L_fencing: PASS — A's last request ended at 0.049 s, B's first began at 15.076 s; A after B: LeaseLost; retains since A acquired 1, by B 0
+{"verdicts": {"M_migration": "PASS", "C_canonical_and_retirement": "PASS", "E_ended_markers_and_scoped_recall": "PASS", "U_definition_update_runs_no_model": "PASS", "A_lost_reply_adopted": "PASS", "O_mental_model_operations": "PASS", "B_aggregate_budget": "PASS", "S_budget_stop_sweep": "PASS", "L_fencing": "PASS"}, "spend": {"x1vreal-cp": {"input_tokens": 633986, "output_tokens": 50933, "usd": 0.251315}, "x1vreal-biz": {"input_tokens": 321910, "output_tokens": 16038, "usd": 0.115819}, "total_usd": 0.367134}}

@@ -14,6 +14,8 @@
 #   bash scripts/olo/x1/hindsight_probe_stack.sh real stub OUT.json  # real-model script, stub model
 #   bash scripts/olo/x1/hindsight_probe_stack.sh real real OUT.json  # real model (deepseek-flash;
 #        key from the owner's key file into the server's environment only; spend capped)
+#   bash scripts/olo/x1/hindsight_probe_stack.sh verify stub|real OUTDIR  # X1 technical remediation:
+#        the 4112d85c8c deployment (OLO_LEGACY_COMMIT) upgraded to this checkout, on one server
 #
 # What it touches, and nothing else:
 #   * system PostgreSQL 14 on loopback port 5432 (reached over ::1): role + database "olo_x1_probe" (dropped on down);
@@ -281,11 +283,43 @@ real_run() {  # MODE OUT.json: the real-model verification (MODE real), or the s
   echo "[stack] results written to $out"
 }
 
+verify_run() {  # MODE OUTDIR: the remediation verification (x1_remediation_verify.py), real or stub
+  local mode=${1:?usage: verify MODE OUTDIR} out=${2:?usage: verify MODE OUTDIR} flag=--stub-llm
+  [[ $mode == real ]] && flag=--real-model
+  trap down EXIT
+  up "$flag"
+  # The deployment the remediation upgrades: the pre-remediation candidate's code, archived.
+  mkdir -p "$WORK/legacy-olo"
+  git -C "$REPO" archive "${OLO_LEGACY_COMMIT:-4112d85c8c}" | tar -x -C "$WORK/legacy-olo"
+  local common=(--base-url "http://[::1]:$HS_PORT" --key-file "$WORK/tenant.key"
+                --bank-prefix "x1v$mode" --work-dir "$WORK/verify" --mode "$mode"
+                --stop-at-usd "${OLO_STOP_AT_USD:-3.0}")
+  (cd "$REPO" && PYTHONPATH="$WORK/legacy-olo" "$OLO_PY" scripts/olo/x1/x1_remediation_verify.py \
+      legacy "${common[@]}" --legacy-scripts "$WORK/legacy-olo/scripts/olo/x1" \
+      --json-out "$WORK/legacy.json") 2>&1 | tee "$WORK/legacy.log"
+  (cd "$REPO" && PYTHONPATH="$OLO_PYTHONPATH" "$OLO_PY" scripts/olo/x1/x1_remediation_verify.py \
+      verify "${common[@]}" --legacy-json "$WORK/legacy.json" \
+      --json-out "$WORK/verify.json") 2>&1 | tee "$WORK/verify.log"
+  if [[ $mode == real ]]; then
+    if key_absent "$WORK/legacy.json" "$WORK/verify.json" "$WORK/legacy.log" "$WORK/verify.log" \
+        "$WORK/server.log"; then
+      echo "[stack] model key absent from the evidence and the server log"
+    else
+      echo "[stack] the model key appears in the evidence or the server log: evidence discarded" >&2
+      exit 1
+    fi
+  fi
+  mkdir -p "$out"
+  cp "$WORK/legacy.json" "$WORK/verify.json" "$WORK/legacy.log" "$WORK/verify.log" "$out/"
+  echo "[stack] results written to $out"
+}
+
 case "${1:-}" in
   up) shift; up "$@" ;;
   real) shift; real_run "$@" ;;
+  verify) shift; verify_run "$@" ;;
   down) down ;;
   all) shift; all "$@" ;;
   after) shift; after "$@" ;;
-  *) echo "usage: $0 up [--stub-llm|--real-model] | down | all OUT.json | after OUT.json | real real|stub OUT.json" >&2; exit 2 ;;
+  *) echo "usage: $0 up [--stub-llm|--real-model] | down | all OUT.json | after OUT.json | real real|stub OUT.json | verify real|stub OUTDIR" >&2; exit 2 ;;
 esac

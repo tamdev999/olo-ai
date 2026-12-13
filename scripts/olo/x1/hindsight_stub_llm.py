@@ -67,7 +67,7 @@ def _resolve(schema: dict, root: dict) -> dict:
 def _minimal(schema: dict, root: dict, depth: int = 0) -> Any:
     """A minimal value valid for *schema*."""
     s = _resolve(schema, root)
-    if "enum" in s and s["enum"]:
+    if s.get("enum"):
         return s["enum"][0]
     if "const" in s:
         return s["const"]
@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path.startswith("/_probe/log"):
             with _LOCK:
                 self._send(200, {"requests": list(_LOG)})
@@ -330,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         try:
             body = json.loads(self.rfile.read(length) or b"{}")

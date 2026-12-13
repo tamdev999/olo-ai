@@ -107,6 +107,7 @@ __all__ = [
     "reassign",
     "record",
     "record_for_key",
+    "state_of",
     "utc_instant",
     "version_view",
 ]
@@ -520,31 +521,53 @@ def _stated_versions(conn: sqlite3.Connection, kept: list[dict]):
             yield v, stated
 
 
+def _stated_commit(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    if "#" in doc:
+        change = OCCURRENCE_COVERED
+    elif previous in ENDED_CHANGES:
+        change = RESTORED
+    return change, (v["confirmed_date"], v["confirmed_start"])
+
+
+def _stated_reaffirm(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    if "#restored@" in doc:
+        change = SLOT_RESTATED
+    elif previous == RESPONSE_AWAITED:
+        change = RESPONSE_RESTORED
+    return change, (v["confirmed_date"], v["confirmed_start"])
+
+
+def _stated_request_change(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    return change, (v["proposed_date"], v["proposed_start"])
+
+
+def _stated_cancel(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    if revision is not None and revision.declined and revision.status != "cancelled":
+        change = DECLINED
+    return change, (v["prior_confirmed_date"], None)
+
+
+def _stated_reassign(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    return change, (None, None)
+
+
+def _stated_confirmed(v: dict, doc: str, previous: Optional[str], revision, change: str):
+    return change, (v["confirmed_date"], v["confirmed_start"])
+
+
+#: A pre-X1 action -> (change, slot) of the version it migrates to.
+_STATED_BY_ACTION = {"commit": _stated_commit, "reaffirm": _stated_reaffirm,
+                     "request_change": _stated_request_change, "cancel": _stated_cancel,
+                     "reassign": _stated_reassign}
+
+
 def _stated(conn: sqlite3.Connection, v: dict, previous: Optional[str]) -> dict:
     action, doc = v["action"], v["source_doc_id"] or ""
     if action not in MIGRATED_CHANGE:
         raise LedgerIntegrityError(f"version row {v['id']}: unknown action {action!r}")
-    change = MIGRATED_CHANGE[action]
-    slot = (v["confirmed_date"], v["confirmed_start"])
     revision = _cited_revision(conn, v)
-    if action == "commit":
-        if "#" in doc:
-            change = OCCURRENCE_COVERED
-        elif previous in ENDED_CHANGES:
-            change = RESTORED
-    elif action == "reaffirm":
-        if "#restored@" in doc:
-            change = SLOT_RESTATED
-        elif previous == RESPONSE_AWAITED:
-            change = RESPONSE_RESTORED
-    elif action == "request_change":
-        slot = (v["proposed_date"], v["proposed_start"])
-    elif action == "cancel":
-        slot = (v["prior_confirmed_date"], None)
-        if revision is not None and revision.declined and revision.status != "cancelled":
-            change = DECLINED
-    elif action == "reassign":
-        slot = (None, None)
+    change, slot = _STATED_BY_ACTION.get(action, _stated_confirmed)(
+        v, doc, previous, revision, MIGRATED_CHANGE[action])
     organizer = ""
     if revision is not None and revision.organiser:
         organizer = revision.organiser
@@ -895,7 +918,14 @@ def get_current_state(conn: sqlite3.Connection, record_id: str) -> Optional[dict
                        " FROM provider_records WHERE id=?", (record_id,)).fetchone()
     if row is None:
         return None
-    states = holder_states(get_all_versions(conn, record_id), row[1] or "")
+    return {"id": row[0], "contact_id": row[1] or None, "record_type": row[2],
+            "provider_key": row[3], "created_at": row[4],
+            **state_of(holder_states(get_all_versions(conn, record_id), row[1] or ""))}
+
+
+def state_of(states: list[dict]) -> dict:
+    """The state that *states* (one counterparty's state versions, in the order they apply)
+    leave: the ``status`` .. ``notes`` fields of ``get_current_state``."""
     latest = states[-1] if states else None
     held = next((v for v in reversed(states) if v["in_force"]), None)
     status: Optional[str] = None
@@ -914,11 +944,6 @@ def get_current_state(conn: sqlite3.Connection, record_id: str) -> Optional[dict
         scheduled = (latest["slot_date"], latest["slot_start"])
     pick = (lambda k: latest[k] if latest else None)
     return {
-        "id": row[0],
-        "contact_id": row[1] or None,
-        "record_type": row[2],
-        "provider_key": row[3],
-        "created_at": row[4],
         "status": status,
         "scheduled_date": scheduled[0],
         "scheduled_start": scheduled[1],

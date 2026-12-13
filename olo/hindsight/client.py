@@ -330,6 +330,20 @@ class HindsightClient:
     """
     def __init__(self, cfg: HindsightConfig) -> None:
         self._cfg = cfg
+
+    @property
+    def request_bound_s(self) -> float:
+        """The longest one call can take while the server answers nothing or answers whole:
+        every attempt's connection and response wait are each capped by the attempt's timeout
+        (the first ``timeout_s``, a retry what remains of it, at least 0.5 s), plus the jittered
+        delays between attempts.  Socket timeouts apply per operation, so a server trickling
+        its answer a byte at a time could exceed it; Hindsight is Olo's own loopback service.
+        The projection lease relies on it (``olo.hindsight.lease.FencedClient``)."""
+        waits = self._cfg.timeout_s + (_MAX_ATTEMPTS - 1) * 0.5
+        delays = sum(_BASE_DELAY_S * 2 ** a * (1 + _JITTER_FRACTION)
+                     for a in range(_MAX_ATTEMPTS - 1))
+        return 2 * waits + delays
+
     # API prefix — v1.2.1 uses versioned, tenant-scoped, bank-scoped paths
     _API_PREFIX = "/v1/default"
     def _bank_path(self, suffix: str, bank_id: Optional[str] = None) -> str:

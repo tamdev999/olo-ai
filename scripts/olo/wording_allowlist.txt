@@ -73,7 +73,7 @@ olo/hindsight/client.py | _request | keyword | 5 | identifier | Hindsight API pa
 olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
 olo/ledger.py | _cited_revision | keyword | 1 | identifier | a version's notes naming its signal (sig:) and whether the signals table exists, during migration
 olo/ledger.py | _old_rows | keyword | 2 | field | pre-X1 table and column names present in an older database, during migration
-olo/ledger.py | _stated | keyword | 1 | identifier | markers in a pre-X1 provider document id (#<occurrence start>, #restored@), during migration
+olo/ledger.py | _stated_reaffirm | keyword | 1 | identifier | a marker in a pre-X1 provider document id (#restored@), during migration
 olo/m3/benchmark_eval_v2_1.py | <module> | keyword | 17 | carried-forward | M3 benchmark: selects questions from synthetic corpus subjects; benchmark scripts only, imported by no product module
 olo/m3/benchmark_eval_v2_1.py | _template | regex | 1 | carried-forward | M3 benchmark: question template fields; benchmark scripts only
 olo/m3/benchmark_eval_v2_1.py | build_labels | regex | 1 | carried-forward | M3 benchmark: question ids; benchmark scripts only

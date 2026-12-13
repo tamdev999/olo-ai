@@ -18,8 +18,10 @@ What a revision states (``decide``), against the record's current state:
   ====================================  =========================================
   revision                              provider record
   ====================================  =========================================
-  older than the last recorded          stale_revision (never rolls back)
-  revision
+  older than the last recorded          recorded late: under the counterparty it
+  revision                              names, read against that counterparty's own
+                                        state at its time; never current, never a
+                                        change of counterparty (see Ordering)
   cancelled                             ``cancelled`` (slot = the slot it held),
                                         or no_commitment / no_change when the
                                         business holds nothing
@@ -90,7 +92,13 @@ series is recorded apart, as the alias ``series:<series key>@<original start>``
 
 Ordering.  Revisions apply in Google's ``updated`` order: an older revision
 arriving after a newer one (a full resync after an expired sync token,
-reordered pages) is stale and never rolls the record back.
+reordered pages, a revision whose counterparty identity was settled late) never
+rolls the record back.  It is recorded as a *late* version (Fable, X1 decision
+2): under the counterparty it names, with the change it made to what that
+counterparty held at its time (``_current_as_of``), so it reaches that
+counterparty's history only; it never reassigns the record, never becomes its
+current state, and adds no alias and re-queues nothing.  One that changed
+nothing then records nothing.
 
 Counterparty (the provider-record rule).  The event is one record whatever its
 counterparty: its identity is its provider key alone.  The counterparty is a
@@ -122,6 +130,7 @@ from typing import Optional
 
 from olo.ledger import (
     CANCELLED,
+    COUNTERPARTY_CHANGED,
     DECLINED,
     IN_FORCE_CHANGES,
     OCCURRENCE_COVERED,
@@ -144,6 +153,8 @@ from olo.ledger import (
     get_all_versions,
     get_current_state,
     holder_states,
+    state_of,
+    version_view,
     reassign,
     record,
     utc_instant,
@@ -411,6 +422,45 @@ def _current(conn: sqlite3.Connection, record_id: str, *, series: bool = False) 
                    state.get("held_start") if awaiting else state.get("scheduled_start"),
                    (state["slot_date"], state.get("slot_start")) if awaiting else None,
                    _rule_in_force(conn, state) if series else None)
+
+
+def _current_as_of(conn: sqlite3.Connection, record_id: str, contact_id: str,
+                   rev: Revision) -> Optional[Current]:
+    """What *contact_id* ('' for none) held of the record when *rev* was made: its own state
+    versions with an older provider time, in provider order (late ones included: they are
+    its history).  None when it held nothing then."""
+    at = utc_instant(rev.updated)
+    mine = [v for v in version_view(get_all_versions(conn, record_id))
+            if v["change"] != COUNTERPARTY_CHANGED and (v["contact_id"] or "") == contact_id
+            and (utc_instant(v["occurred_at"]) or at) < at]
+    if not mine:
+        return None
+    mine.sort(key=lambda v: (utc_instant(v["occurred_at"]), v["version"]))
+    state = state_of(mine)
+    awaiting = state["status"] == STATUS_AWAITING_RESPONSE
+    return Current(record_id, state["status"],
+                   state["held_date"] if awaiting else state["scheduled_date"], None,
+                   state["held_start"] if awaiting else state["scheduled_start"],
+                   (state["slot_date"], state["slot_start"]) if awaiting else None,
+                   _rule_in_force(conn, state) if rev.series else None)
+
+
+def _record_late(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
+                 kind: str, record_id: str,
+                 now: str) -> tuple[str, str, Optional[str], Optional[int]]:
+    """A revision older than one already applied to *record_id* (see Ordering)."""
+    step = decide(rev, _current_as_of(conn, record_id, contact_id, rev))
+    why = "a late revision (older than one already applied)"
+    if step.change is None:
+        return (step.outcome, f"{why}: {step.reason}",
+                record_id if step.outcome == OUTCOME_NO_CHANGE else None, None)
+    applied = record(conn, ProviderRevision(
+        provider_key=rev.key, contact_id=contact_id, change=step.change,
+        source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
+        slot_date=step.slot_date, slot_start=step.slot_start, organizer=rev.organiser,
+        notes=handle), recorded_at=now)
+    return (_LEDGER_OUTCOME[applied.outcome], f"{why}: {step.reason}; "
+            f"{applied.outcome.value}: {applied.message}", applied.record_id, applied.version)
 
 
 def _rule_in_force(conn: sqlite3.Connection, state: dict) -> Optional[tuple[str, ...]]:
@@ -756,6 +806,8 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
         mine, early = _cover_occurrence(conn, rev, contact_id, now)
         covered = mine is not None
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
+    if early is None and mine is not None and step.outcome == OUTCOME_STALE:
+        return _record_late(conn, rev, handle, contact_id, kind, mine, now)
     record_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
     version: Optional[int] = None
     reason, outcome = step.reason, step.outcome

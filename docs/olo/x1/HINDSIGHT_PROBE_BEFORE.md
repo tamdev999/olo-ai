@@ -221,7 +221,7 @@ OLO_PYTHONPATH="$SNAP" OLO_CODE_LABEL="git c24a7c713c" \
 bash scripts/olo/x1/hindsight_probe_stack.sh up [--stub-llm]
 PYTHONPATH="$SNAP" /root/olo_linux_venv/bin/python scripts/olo/x1/hindsight_probe.py \
   --base-url 'http://[::1]:18931' --key-file /var/tmp/olo-x1-probe/tenant.key \
-  --bank-prefix x1probe [--stub-llm --stub-url 'http://[::1]:18932'] --json-out /tmp/out.json
+  --bank-prefix x1probe [--stub-llm --stub-url 'http://[::1]:18932'] --json-out OUT.json
 bash scripts/olo/x1/hindsight_probe_stack.sh down
 ```
 

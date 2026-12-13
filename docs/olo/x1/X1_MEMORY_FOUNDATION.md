@@ -44,7 +44,7 @@ wrapper was not replaced and no conversational plugin was added.
 | D15 | `signal_resolution.commitment_id/commitment_version` keep their names (they link a signal to the provider-record version it produced) | Renaming the S2 tracking columns is outside the mandate's rename; documents and metadata use `provider_record_*` |
 | D16 | One projection lease per business (`olo/hindsight/lease.py`): the source lease (`source_leases`, `ingest_runs`) keyed `projection:<business id>`, held by the scheduled projection of both banks (`run_business_projection`) and by `reconcile`, `retry --projection` and setup's activation. Busy is reported (`busy`, not degraded) and nothing is projected; manual commands exit. Every Hindsight call of the holder renews the lease first (`FencedClient`), so a holder whose lease expired or was taken stops before its next call | Fable's decision 1; ingestion keeps its per-source leases |
 | D17 | Budget and caps are business totals: each bank's guard measures its own spend; each bank's stage sums both (`ProjectionConfig.peers`, `budget_banks`); one shared budget window; run caps count both banks' submissions since the lease was taken. Mental-model creation and refresh pass the guard and are `mental_model` operations (`_ModelOps`): `intent:<uuid>` written before the request, replaced by the server's id, settled `failed` on a refusal, left submitted when the reply is lost and then adopted from the server's listing or settled `lost` after the timeout; no refresh is requested while one is in flight; a timed-out one is cancelled before it is replaced. A budget stop cancels the recorded operations of both banks and any the server runs that olo.db does not know (recorded as `server`). Server listings are paged by `offset` until the reported total | Fable's decision 1 (bounded overshoot, not a hard cap) |
-| D18 | Ownership and order (`olo.ledger.version_view`, `holder_states`): a version is its recorded counterparty's; versions apply in version order; a revision older than the newest applied one is recorded under its own counterparty as `late` and never reassigns or becomes current; current state is the holder's own applied versions only. Documents: `ledger:<id>:v<n>` (a state version, or the incoming counterparty's assignment) and `ledger:<id>:v<n>:ended` (the previous counterparty's, restricted, its own original, no supporting documents). A Calendar revision that changes the counterparty and nothing else records the event's state as the new holder's own version in the same savepoint; if the ledger refuses either write, both are rolled back. `read_scoped` opens only a counterparty's own timeline handles; `read_handle` is the worker's privileged reader | Fable's decision 2 |
+| D18 | Ownership and order (`olo.ledger.version_view`, `holder_states`): a version is its recorded counterparty's; versions apply in version order; a revision older than the newest applied one is recorded under its own counterparty as `late` and never reassigns or becomes current; current state is the holder's own applied versions only. Documents: `ledger:<id>:v<n>` (a state version, or the incoming counterparty's assignment) and `ledger:<id>:v<n>:ended` (the previous counterparty's, restricted, its own original, no supporting documents). A late Calendar revision is recorded the same way, its change read against what its own counterparty held at its provider time. A Calendar revision that changes the counterparty and nothing else records the event's state as the new holder's own version in the same savepoint; if the ledger refuses either write, both are rolled back. `read_scoped` opens only a counterparty's own timeline handles; `read_handle` is the worker's privileged reader | Fable's decision 2 |
 | D19 | Signals are `sig:<source>:<external id>` everywhere (`olo.signals.signal_handle`, `olo.store.signal_by_handle`); `olo.memory.signal_migration` migrates stored references in one savepoint (associated source, then a unique match, else `legacy:sig:`), recorded in `signal_reference_migrations`, reported in health (`signal_references_unresolved`); a legacy reference authorises no fact and is held from the business bank | Fable's decision 3 |
 | D20 | The gate exempts exactly the owner-stated profile name (its token sequence); without a profile nothing is exempt; handles are recognised by their real syntax (and scoped facts, commitments and outcomes only when the database holds them), so ordinary prose ("Expected outcome:", "Accounting ledger:", "Shipping to BC:") is not held; phone numbers are compared as digits across Unicode dashes, minus signs and slashes; a document that cannot be rendered is held alone, and only reading the configuration refuses the bank. `recall_business` admits only what the gate admits now, confirmed in the outbox with the same rendering, `config:enforced` only for the configuration it is given | Fable's decision 4; F3, F4 |
 
@@ -163,6 +163,9 @@ was already right) and all pass on the remediation.
 | D3 | Cancellation re-read the first page | Collect every page (`offset`, `total`), then cancel | `test_d3_*` |
 | D4 | A Calendar reassignment stayed when recording its state failed | One savepoint around both | `test_d4_*` |
 | D5 | A migrated `business_ref` was a nullable added column | `outcome_records` rebuilt once with the fresh DDL (rows counted) | `test_d5_*` |
+| D18 (follow-up) | The Calendar stage decided a revision older than the record's newest as `stale_revision` and never offered it to the ledger, so a late revision was lost from its counterparty's history, contrary to decision 2 | A late Calendar revision is judged against what its own counterparty held at its provider time (`_current_as_of`) and recorded through the ledger's late path: history only, never current, no reassignment, alias or re-queue; the series read view takes the acceptance from the holder's own versions; the activity log labels late versions | `test_calendar_records_a_late_revision_under_its_own_counterparty`, `test_calendar_late_revision_is_judged_against_its_counterpartys_own_history`, `test_calendar_commitments::test_older_revision_delivered_late_never_rolls_back` (updated to the decided rule) |
+| F1 (follow-up) | The fencing guarantee assumed a call shorter than the lease, but the Hindsight timeout is configurable and nothing enforced it | `request_bound_s` and the refusal in `FencedClient` | `test_fencing_refuses_a_request_bound_not_shorter_than_the_lease`; measured against a server that never answers (section 4d) |
+| F6 (follow-up) | A lost reply was adopted only while its server operation still ran, from any model's operations; and the owed refresh recorded no request for it, so after adoption both models were refreshed again (seen live, section 4d) | Adoption matches the server's `refresh_mental_model` operation by model id and creation time, in any status; the lost request's intent stands in the owed refresh until replaced by the adopted id; an HTTP error answer is a failed request, only no answer is unknown | `test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished`, `test_f6_a_refresh_whose_reply_was_lost_settles_what_is_owed`; real-model run 2 (2 refresh requests, not 4) |
 
 **Migration rehearsal** (`scripts/olo/x1/migration_rehearsal.py`, the deployed acceptance
 database opened read-only and copied into a private temporary directory, deleted afterwards):
@@ -170,6 +173,28 @@ database opened read-only and copied into a private temporary directory, deleted
 provider-record versions without an openable original; the operations table rebuilt for the new
 kinds with 42 of 42 rows kept; `business_ref` NOT NULL; a second run changed nothing; all 15
 records' current state equals the pre-remediation X1 reading and the X0.5 reading.
+
+## 4d. Real-model verification of the technical remediation
+
+Owner-authorised on 2026-12-13 (real Hindsight 1.2.1, `deepseek-flash`, synthetic data, the
+remainder of the original $5 budget). The pre-remediation deployment (`4112d85c8c`'s own code
+and harness) was built and projected to a settled state, then upgraded in place on the same
+server to this tree; two runs (`HINDSIGHT_PROBE_REMEDIATION.md`, raw JSON and logs beside it):
+
+| Check | Result (both runs) |
+| --- | --- |
+| Signal-reference migration | 27 rewritten, 0 unresolved, idempotent, operations kept |
+| Canonical re-retention, legacy retirement | Server equals the desired set in both banks; 46 `sig:<external id>` and the `:assigned` document retired with their memory units (56/55 → 0) and citing observations (72/73 → 0) |
+| Ended marker, scoped recall | One `:ended` document, previous counterparty only, naming nothing of the incoming side; opens as its own original; the incoming handle refused to the previous counterparty; its recall returns nothing of the incoming side |
+| Definition update | No model run: trace, operations and last refresh unchanged across three PATCHes |
+| Mental-model operations | Every create and refresh recorded with the server's id and settled as the server reports; a lost reply adopted. Run 1 refreshed twice after a lost reply (corrected, F6 follow-up); run 2 refreshed once |
+| Aggregate budget | Each bank under the budget, together over it: nothing submitted in either bank |
+| Budget stop sweep | Work in flight on both banks cancelled on the server; recovery afterwards |
+| Fencing | A paused holder made no request once the successor held the lease; the successor resubmitted nothing |
+
+Spend: $0.711 at Olo's prices ($0.14 billed by DeepSeek); cumulative against the $5 budget
+$2.038 at Olo's prices. The client's worst-case call time was measured against a server that
+never answers (about 33 s at the default 30 s timeout).
 
 ## Limitations
 
@@ -199,24 +224,36 @@ records' current state equals the pre-remediation X1 reading and the X0.5 readin
   live verification used disposable servers of the same build.
 * **Budget** (D17) is bounded overshoot, not an absolute cap: work already authorised and in
   flight when observed spend reaches the budget may still be billed. Only a provider spending
-  limit is a hard ceiling. Correcting a mental model's definition passes the guard but is not recorded
-  in the operations table: whether Hindsight 1.2.1 runs the model on an update is not verified. A mental-model request whose
-  reply was lost is adopted from the server's `refresh_mental_model` operations; one the server
-  lists under another type is settled `lost` after the timeout.
+  limit is a hard ceiling. Correcting a mental model's definition passes the guard and is not an
+  operation: in Hindsight 1.2.1 `PATCH /mental-models/{id}` is a synchronous database write (a
+  local ONNX embedding when the name or content changes) that runs no model and queues nothing —
+  read in its source and verified live (section 4d: LLM trace, operations list and last refresh
+  unchanged across three updates). A changed `source_query` takes effect at the next refresh,
+  which is accounted. A mental-model request whose reply was lost is matched to the server's
+  `refresh_mental_model` operation for the same model created after the intent, in any status;
+  it stands for the request in the owed refresh, so the models are not refreshed twice. One
+  the server never created is settled `lost` after the timeout and the refresh requested again.
+  Olo's budget prices (`olo.hindsight.budget`, $0.30 / $1.20 per million tokens) overstate
+  what DeepSeek billed by several times (section 4d), so the budget stops early.
 * **The lease's fencing** holds while a single Hindsight call (with its retries) is shorter than
-  the lease's time to live (900 s); every call renews it. Projection runs appear among recent runs
-  in `hermes olo status`, under `projection:<business id>`.
-* **Calendar order** (D18): the Calendar stage still decides a revision older than the record's
-  latest as stale and does not record it; the ledger itself records late revisions. A re-queued
-  occurrence revision older than the new counterparty's own acceptance of its series fails closed
-  (stale) until the occurrence's next revision. Both are interpretations of decision 2 for Fable
-  to confirm.
+  the lease's time to live (900 s); every call renews it, and a client whose worst-case call
+  (`HindsightClient.request_bound_s`, about 64 s at the default 30 s timeout) is not shorter
+  than the lease is refused. The bound assumes the server does not trickle its answer (socket
+  timeouts are per operation) and that the wall clock does not jump; work the server accepted
+  keeps running after a holder stops, and the successor finds it in the operations table.
+  Usage-statistics reads (the guards) are not fenced: they change nothing. Projection runs
+  appear among recent runs in `hermes olo status`, under `projection:<business id>`.
+* **Series occurrences across a change of counterparty** (D18, open for decision): an occurrence
+  revision is decided against the business's acceptance of its series as the *current holder's
+  own* versions show it. After a reassignment that acceptance is the holder's carried version, so
+  an occurrence revision dated between the business's original acceptance and the reassignment
+  is `stale_revision` and is applied only if Google later sends another revision of that
+  occurrence; its signal and content are kept and every later acceptance re-queues it, but it is
+  never decided on its own (verified: section 4d). Before the remediation it was decided against
+  the previous holder's acceptance. Which acceptance should govern is a question for Fable.
 * **Executor read view.** Unchanged code; the migration rewrites `notes` to canonical handles,
   which changes the ledger basis of every migrated record, so a proposal pending across the
   upgrade is refused as stale (fail closed).
-* **Real-model verification** of this remediation (mental-model operations, canonical
-  re-retention and retirement, ended markers, the aggregate budget stop on a real Hindsight) has
-  not been run: it needs the owner's authorisation and a spend limit.
 
 ## 5. Governance from X1
 

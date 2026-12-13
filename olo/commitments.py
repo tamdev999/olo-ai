@@ -30,9 +30,10 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
   no_change           resolved    calendar revision leaves the meeting date as is
   ledger_invalid      skipped     the ledger refused the revision (permanent; see
                                   olo.health)
-  stale_revision      skipped     calendar revision older than the one applied, or
-                                  an occurrence revision not newer than the
-                                  business's acceptance of its series
+  stale_revision      skipped     an occurrence revision not newer than the
+                                  business's acceptance of its series (a late
+                                  revision of a record is recorded as history:
+                                  applied / no_change)
   (recurring_series)  skipped     before A2: a calendar series master; such
                                   rows are re-queued once (now a commitment)
 

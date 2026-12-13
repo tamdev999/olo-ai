@@ -15,7 +15,10 @@ Fencing.  ``FencedClient`` renews the lease before every Hindsight call it makes
 finds the lease expired or taken by another holder raises ``LeaseLost``, so a former holder stops
 before its next call and can never submit, delete, cancel or trigger anything while another holder
 works.  A renewal grants a full ``ttl`` from that moment, so the guarantee holds while a single
-Hindsight call (with its retries) is shorter than the lease's ``ttl``.  A process that dies
+Hindsight call (with its retries) is shorter than the lease's ``ttl``: a client that declares its
+worst-case call time (``request_bound_s``, olo.hindsight.client) must declare one shorter than
+the ``ttl``, or it is refused.  The default (30 s timeout) bounds a call at about 64 s against a
+900 s lease.  A process that dies
 leaves the lease to expire after ``ttl``; the next holder marks that run abandoned and starts
 over (the projection is resumable: its outbox and operations table carry the state).
 """
@@ -112,6 +115,12 @@ class FencedClient:
     """A Hindsight client whose every call first renews the projection lease (see module)."""
 
     def __init__(self, client: Any, lease: ProjectionLease) -> None:
+        # Test doubles make no network request and declare no bound.
+        bound = getattr(client, "request_bound_s", 0.0)
+        if bound >= lease.ttl:
+            raise ValueError(f"a Hindsight call may take {bound:.0f}s, not shorter than the "
+                             f"projection lease's {lease.ttl}s: a holder could outlive its lease "
+                             f"mid-call (lower the Hindsight timeout)")
         self._client = client
         self._lease = lease
 

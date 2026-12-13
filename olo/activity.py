@@ -281,11 +281,14 @@ def _resolutions(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -
 
 # ledger provider_record_versions ─ the authoritative record
 
-def _version_text(r: sqlite3.Row) -> str:
+def _version_text(r: sqlite3.Row, late: bool) -> str:
     head = f"{_appointment(r['record_id'])} v{r['version']}: "
     slot = r["slot_start"] or r["slot_date"]
     if r["change"] == "counterparty_changed":
         return head + f"the event's counterparty is now {r['contact_id'] or 'none'} (Calendar)"
+    if late:
+        return head + (f"{r['change']}" + (f" at {slot}" if slot else "")
+                       + "; a late revision: history, never in force (Calendar)")
     if r["in_force"]:
         return head + f"{r['change']}: in force for {slot} (Calendar)"
     return head + (f"{r['change']}" + (f" at {slot}" if slot else "")
@@ -296,10 +299,16 @@ def _versions(conn: sqlite3.Connection, cur: _Cursor, since: Optional[str]) -> l
     rows = conn.execute("SELECT * FROM provider_record_versions WHERE id > ?"
                         + (" AND recorded_at >= ?" if since else "") + " ORDER BY id",
                         (cur.after, since) if since else (cur.after,)).fetchall()
+    from olo.ledger import get_all_versions, version_view
+    late: dict[str, set[int]] = {}
     out = []
     for r in rows:
         cur.after = r["id"]
-        out.append(Event(_instant(r["recorded_at"]), Lane.LEDGER, _version_text(r),
+        if r["record_id"] not in late:
+            late[r["record_id"]] = {v["version"] for v in version_view(
+                get_all_versions(conn, r["record_id"])) if v["late"]}
+        out.append(Event(_instant(r["recorded_at"]), Lane.LEDGER,
+                         _version_text(r, r["version"] in late[r["record_id"]]),
                          f"ledger.version#{r['id']}"))
     return out
 

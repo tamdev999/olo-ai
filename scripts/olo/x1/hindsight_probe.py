@@ -292,7 +292,7 @@ class Probe:
         per_bank = {}
         for b in (b1, b2):
             units = self.units(b)
-            code, resp = self.recall(b, "pallets bay storage")
+            _, resp = self.recall(b, "pallets bay storage")
             per_bank[b] = {"documents": [(d["id"], d["content_hash"]) for d in
                                          (self.client.list_documents(bank_id=b).get("items") or [])],
                            "recall_owners": self.classify(b, resp, units)["owners_seen"]}
@@ -366,7 +366,7 @@ class Probe:
         code, graph = self.call("GET", self.bp(bank, "/entities/graph"),
                                 params=[("tags", ENT[A]), ("tags_match", "all_strict")])
         graph_nodes = sorted(n["data"].get("label") for n in (graph or {}).get("nodes") or [])
-        code, mgraph = self.call("GET", self.bp(bank, "/graph"), params=[("tags", ENT[A]), ("tags_match", "all_strict")])
+        code, _ = self.call("GET", self.bp(bank, "/graph"), params=[("tags", ENT[A]), ("tags_match", "all_strict")])
         verdict = "FAIL" if leaks else "PASS"
         return self.result(
             "2_counterparty_scoped_retrieval", verdict,
@@ -402,7 +402,7 @@ class Probe:
         _, hist = self.call("GET", self.bp(bank, f"/documents/{urllib.parse.quote(doc, safe='')}/history"))
         stale_hits = []
         for q, tags in (("Northwind Freight carrier", [ENT[A]]), ("Northwind Freight carrier", None)):
-            code, resp = self.recall(bank, q, tags=tags, tags_match="all_strict" if tags else None)
+            _, resp = self.recall(bank, q, tags=tags, tags_match="all_strict" if tags else None)
             for r in resp.get("results") or []:
                 if r.get("id") in before or r.get("text") == v1:
                     stale_hits.append({"where": "result", "id": r.get("id")})
@@ -456,7 +456,7 @@ class Probe:
         left = [k for k in before if k in units]
         hits = []
         for tags in ([ENT[A]], None):
-            code, resp = self.recall(bank, "spare key gate nine", tags=tags,
+            _, resp = self.recall(bank, "spare key gate nine", tags=tags,
                                      tags_match="all_strict" if tags else None)
             hits += [x.get("id") for x in resp.get("results") or [] if x.get("id") in before or x.get("text") == text]
             hits += [k for k, c in (resp.get("chunks") or {}).items() if c.get("text") in chunk_texts]
@@ -617,7 +617,7 @@ class Probe:
             rows = {}
             for oid, o in derived.items():
                 cur = now.get(oid)
-                code, resp = self.recall(bank, o.get("text") or "observation", types=["observation"])
+                _, resp = self.recall(bank, o.get("text") or "observation", types=["observation"])
                 recallable = any(r.get("id") == oid for r in resp.get("results") or [])
                 rows[oid] = {"exists": cur is not None,
                              "sources_now": len((cur or {}).get("source_memory_ids") or []),
@@ -766,7 +766,7 @@ class Probe:
         code2, r2 = self.call("PATCH", self.bp(fresh, "/config"), {"updates": {"retain_strategies": {
             "probe-b": {"retain_extraction_mode": "chunks"}}}})
         ev["retain_strategies_patch_is_wholesale"] = {
-            "http": [code, code2], "after_second_patch": sorted(((r2.get("config") or {}).get("retain_strategies") or {}))
+            "http": [code, code2], "after_second_patch": sorted((r2.get("config") or {}).get("retain_strategies") or {})
             if code2 == 200 else r2}
         ev["retain_with_unregistered_strategy"] = self.retain(fresh, "A", [self.signal_item(
             "sig:probe-unreg", A, "Counterparty Alpha probe for an unregistered strategy name.",
@@ -791,7 +791,7 @@ class Probe:
                    self.check8_bank_config):
             try:
                 res = fn()
-            except Exception as exc:  # a failing check is a result, not the end of the probe
+            except Exception as exc:  # health: allow BLE001 -- a failing check is a recorded result
                 res = self.result(fn.__name__, "ERROR", f"{type(exc).__name__}: {str(exc)[:300]}", {})
             print(json.dumps(res, default=list), flush=True)
             out.append(res)
@@ -807,7 +807,7 @@ def main() -> int:
     ap.add_argument("--stub-url", default="http://[::1]:18932")
     ap.add_argument("--json-out")
     a = ap.parse_args()
-    with open(a.key_file, encoding="utf-8") as fh:
+    with open(a.key_file, encoding="utf-8-sig") as fh:
         key = fh.read().strip()
     probe = Probe(a.base_url, key, a.bank_prefix, a.stub_llm, a.stub_url)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

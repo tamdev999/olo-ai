@@ -277,14 +277,17 @@ class TestCalendarPipeline:
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
 
     def test_older_revision_delivered_late_never_rolls_back(self, tmp_path) -> None:
+        """It is recorded as history (Fable, X1 decision 2: a late revision is recorded under
+        its own counterparty), and the record's current state stays the newer revision's."""
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-20", updated="2026-11-21T10:00:00.000Z"))
             cal.run()
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
             cid = cal.record("e1")
-            assert cal.versions(cid) == [("scheduled", "2027-01-20")]
-            assert [o for _, o in cal.outcomes()] == ["stale_revision", "applied"]
+            assert cal.versions(cid) == [("scheduled", "2027-01-20"), ("scheduled", "2027-01-15")]
+            assert cal.state(cid)["scheduled_date"] == "2027-01-20"
+            assert [o for _, o in cal.outcomes()] == ["applied", "applied"]
 
     def test_expired_sync_token_backfills_and_duplicates_are_harmless(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:

@@ -1,0 +1,32 @@
+{
+ "timeout=2.0 GET list_operations": {
+  "seconds": 3.62,
+  "result": "HindsightUnavailable",
+  "connections": 2
+ },
+ "timeout=2.0 POST refresh_mental_model": {
+  "seconds": 2.01,
+  "result": "HindsightUnavailable",
+  "connections": 3
+ },
+ "timeout=2.0 DELETE document": {
+  "seconds": 2.02,
+  "result": "HindsightUnavailable",
+  "connections": 4
+ },
+ "timeout=5.0 GET list_operations": {
+  "seconds": 7.37,
+  "result": "HindsightUnavailable",
+  "connections": 7
+ },
+ "timeout=5.0 POST refresh_mental_model": {
+  "seconds": 5.14,
+  "result": "HindsightUnavailable",
+  "connections": 8
+ },
+ "timeout=5.0 DELETE document": {
+  "seconds": 5.02,
+  "result": "HindsightUnavailable",
+  "connections": 9
+ }
+}

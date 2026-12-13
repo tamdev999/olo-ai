@@ -267,7 +267,7 @@ def semantic_path(conn: sqlite3.Connection, client: Any, cp_bank: str, biz_bank:
 
 def load_questions(path: str) -> tuple[dict, ...]:
     """A question file: a JSON list, or an object with a ``questions`` list."""
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         data = json.load(fh)
     return tuple(data["questions"] if isinstance(data, dict) else data)
 
@@ -294,7 +294,7 @@ def main() -> int:
     a = ap.parse_args()
     from olo.hindsight.client import HindsightClient, HindsightConfig
     u = urllib.parse.urlsplit(a.base_url)
-    with open(a.key_file, encoding="utf-8") as fh:
+    with open(a.key_file, encoding="utf-8-sig") as fh:
         key = fh.read().strip()
     client = HindsightClient(HindsightConfig(host=u.hostname or "", port=u.port or 80, api_key=key,
                                              bank_id=a.cp_bank))

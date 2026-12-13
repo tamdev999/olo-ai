@@ -554,7 +554,7 @@ This is the complete X0.5 inventory. It consists of the auditor's findings, the 
 
 ### X1: Memory foundation
 
-**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); awaiting re-audit, then the rest of the governance chain above. Not accepted; X1 remains unapproved. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`.**
+**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); awaiting re-audit, then the rest of the governance chain above. Not accepted; X1 remains unapproved. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`, `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.**
 
 Fable's decisions on the audit (X1 remediation):
 
@@ -736,6 +736,19 @@ After Neon's re-audit: both business mental models carry Hindsight 1.2.1's `excl
 | Privacy and superseded interpretations | Isolation checks: 0 findings. Legacy provider-record and orphan outcome documents deleted with their citing observations (to 0), not recallable |
 | Attribution | 0 misattributions among every fact and observation from the 46 emails, in each run; the three earlier errors now read e.g. "The business quoted Dmitri Volkov $1,450…" and "The business will send a taster voucher to Alice Archer." Earlier evidence kept only samples, so a full before/after count is not available |
 | Exact path | 48 of 48 in each run |
+
+### Verified by running: X1 technical remediation, real model
+
+After Neon's second audit and Fable's four decisions. Two runs with `deepseek-flash` on 2026-12-13, synthetic data, the remainder of the owner's original $5 budget: the pre-remediation deployment (`4112d85c8c`) built and projected, then upgraded in place to the remediation on the same disposable Hindsight 1.2.1. Spend $0.711 at Olo's budget prices ($0.14 billed by DeepSeek). Evidence: `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.
+
+| Property | Observed (both runs) |
+| --- | --- |
+| Canonical signal identity on upgrade | 27 stored references rewritten, 0 unresolved; every `sig:<external id>` and `:assigned` document retired with its memory units and the observations citing it; the server holds exactly the desired documents |
+| Ended marker | The previous counterparty's `ledger:<id>:v<n>:ended` names nothing of the incoming side and opens as its own original; the incoming handle is refused in its scope; its recall returns nothing of the incoming side |
+| Mental-model definition update | Runs no model (Hindsight 1.2.1 PATCH is a synchronous write): spend, operations and last refresh unchanged |
+| Mental-model operations | Creates and refreshes recorded with the server's ids; a lost reply adopted and counted as the request it was (run 1 found a repeated refresh after a lost reply; corrected, run 2 confirmed) |
+| Business-total budget | Each bank under the budget and together over it: neither submits; a stop cancels work in flight on both banks |
+| Fencing | A holder paused past its lease makes no request after the successor takes it; nothing is resubmitted |
 
 ### Assumptions requiring functional verification
 

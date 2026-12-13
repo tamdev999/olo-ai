@@ -44,18 +44,18 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import real_corpus as C  # noqa: E402  (sibling data module)
-import recall_measurement as rm  # noqa: E402
+import real_corpus as C
+import recall_measurement as rm
 
-from olo.hindsight.budget import COST_INPUT_PER_M, COST_OUTPUT_PER_M, UsageGuard  # noqa: E402
-from olo.hindsight.client import (  # noqa: E402
+from olo.hindsight.budget import COST_INPUT_PER_M, COST_OUTPUT_PER_M, UsageGuard
+from olo.hindsight.client import (
     HindsightAPIError,
     HindsightClient,
     HindsightConfig,
     _request,
 )
-from olo.hindsight_reconcile import reconcile_bank, server_documents  # noqa: E402
-from olo.projection import (  # noqa: E402
+from olo.hindsight_reconcile import reconcile_bank, server_documents
+from olo.projection import (
     ROLES,
     STRUCTURED_STRATEGY,
     ProjectionConfig,
@@ -87,10 +87,10 @@ RETIRED_PHRASES = {
 #: weekend classes."), so a paraphrase is found, not only the sentence.
 FAMILIES = {
     "customer": re.compile(r"\b(repeat|returning|regular|loyal|existing|long-standing|frequent)[\s-]+"
-                           r"(customer|client|student|member|visitor)s?\b|\brepeat-customer", re.I),
+                           r"(customer|client|student|member|visitor)s?\b|\brepeat-customer", re.IGNORECASE),
     "priority": re.compile(r"\b(priorit\w*|precedence|first (call|dibs|choice|refusal)|reserved?|"
-                           r"set aside|held back|preferential)\b", re.I),
-    "weekend": re.compile(r"\bweekends?\b|\bsaturday|\bsunday", re.I),
+                           r"set aside|held back|preferential)\b", re.IGNORECASE),
+    "weekend": re.compile(r"\bweekends?\b|\bsaturday|\bsunday", re.IGNORECASE),
 }
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -151,7 +151,7 @@ def _signal(sid: str, direction: str, day: int, subject: str, text: str):
 def executor_config(work: Path) -> Path:
     """A valid executor configuration (the shape tests/olo/memory/test_vault.py uses)."""
     cred = work / "calendar-credential.json"
-    cred.write_text("{}")
+    cred.write_text("{}", encoding="utf-8")
     cfg = {"business_id": "juniper", "allowed_uids": [1000], "operator_uids": [1001],
            "socket": str(work / "b.sock"), "operator_socket": str(work / "o.sock"),
            "ledger": str(work / "olo.db"), "store": str(work / "exec.db"),
@@ -163,7 +163,7 @@ def executor_config(work: Path) -> Path:
                           "min_notice_minutes": 1440, "buffer_before_minutes": 15,
                           "buffer_after_minutes": 15, "slot_step_minutes": 30}}
     path = work / "executor.json"
-    path.write_text(json.dumps(cfg))
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     return path
 
 
@@ -253,7 +253,7 @@ def build_world(work: Path):
 class Run:
     def __init__(self, a) -> None:
         u = urllib.parse.urlsplit(a.base_url)
-        with open(a.key_file, encoding="utf-8") as fh:
+        with open(a.key_file, encoding="utf-8-sig") as fh:
             tenant = fh.read().strip()
         self.cp, self.biz = f"{a.bank_prefix}-cp", f"{a.bank_prefix}-biz"
         self.cfg = HindsightConfig(host=u.hostname or "", port=u.port or 80, api_key=tenant,
@@ -642,7 +642,7 @@ class Run:
         findings: list[dict] = []
         held = server_documents(self.client, self.biz) or {}
         for doc, row in sorted(held.items()):
-            code, got = self.get_doc(self.biz, doc)
+            _, got = self.get_doc(self.biz, doc)
             findings += self.scan(f"business document {doc}", [doc, json.dumps(row.get("tags")),
                                   json.dumps(row.get("document_metadata")),
                                   (got or {}).get("original_text") or ""])
@@ -1024,7 +1024,7 @@ def main() -> int:
             res = fn(*args)
         except CapReached:
             raise
-        except Exception as exc:  # a failing check is reported; the rest still run
+        except Exception as exc:  # health: allow BLE001 -- a failing check is a recorded result
             res = run.result(fn.__name__, "ERROR", f"{type(exc).__name__}: {str(exc)[:400]}", {})
         print(json.dumps({k: res[k] for k in ("check", "mode", "verdict", "summary")}), flush=True)
         results.append(res)

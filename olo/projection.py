@@ -119,7 +119,7 @@ from olo.signal_content import (
     load_content,
     prepare_signal,
 )
-from olo.ledger import PROVIDER_SOURCE_KINDS
+from olo.ledger import PROVIDER_SOURCE_KINDS, utc_instant
 from olo.memory.documents import (
     BUSINESS_SCOPE_TAG,
     BUSINESS_STRATEGY,
@@ -1136,25 +1136,56 @@ def _unrecorded(conn, cfg: ProjectionConfig, task_type: Optional[str]) -> list[s
 def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
                     now_dt: datetime, now: str, out: dict) -> Optional[str]:
     """The server operation behind a persisted mental-model request whose reply was never
-    recorded: one the server is running that olo.db does not know is adopted (the intent row
-    takes its id); none, once the request is older than ``operation_timeout_minutes``, settles
-    it lost — never completed (the owed refresh still decides whether the models are fresh).
-    Returns the adopted id, or None to leave it for now."""
+    recorded: the server's ``refresh_mental_model`` operation for the same model, created after
+    the intent was written, that olo.db does not know — whatever its status, because a fast
+    request may have finished before this poll (polling then settles it).  It is adopted (the
+    intent row takes its id).  None found once the request is older than
+    ``operation_timeout_minutes``: settled lost — never completed (the owed refresh still
+    decides whether the models are fresh).  Returns the adopted id, or None to leave it."""
+    row = conn.execute("SELECT detail FROM hindsight_operations WHERE operation_id=?"
+                       " AND bank_id=?", (intent, cfg.bank_id)).fetchone()
+    words = (row[0] if row and row[0] else "").split(";")[0].split()
+    model = words[1] if len(words) >= 2 else ""
     try:
-        running = _unrecorded(conn, cfg, "refresh_mental_model")
+        found = _request_on_server(conn, cfg, model, submitted_at)
     except Exception:  # health: allow BLE001 -- transient: looked for again next run
         return None
-    if running:
+    if found:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("UPDATE hindsight_operations SET operation_id=?, detail=?"
                      " WHERE operation_id=? AND bank_id=?",
-                     (running[0], f"adopted for {intent}", intent, cfg.bank_id))
+                     (found, f"adopted for {intent} ({model})", intent, cfg.bank_id))
+        conn.execute("UPDATE hindsight_refresh_due SET operations=replace(operations, ?, ?)"
+                     " WHERE bank_id=?", (intent, found, cfg.bank_id))
         conn.execute("COMMIT")
-        return running[0]
+        return found
     if now_dt - datetime.fromisoformat(submitted_at) >= timedelta(
             minutes=cfg.limits.operation_timeout_minutes):
         _record(out, conn, cfg.bank_id, intent, "mental_model", "lost", now,
                 "no server operation found for the request")
+    return None
+
+
+def _request_on_server(conn, cfg: ProjectionConfig, model: str,
+                       submitted_at: str) -> Optional[str]:
+    """The newest ``refresh_mental_model`` operation for *model* the server created at or
+    after *submitted_at* that olo.db does not record (Hindsight lists operations newest first,
+    each naming its ``mental_model_id``), or None."""
+    from olo.hindsight.client import iter_operations
+    since = utc_instant(submitted_at)
+    if not model or since is None:
+        return None
+    known = {r[0] for r in conn.execute(
+        "SELECT operation_id FROM hindsight_operations WHERE bank_id=?", (cfg.bank_id,))}
+    for o in iter_operations(cfg.client, task_type="refresh_mental_model", bank_id=cfg.bank_id):
+        created = utc_instant(str(o.get("created_at") or ""))
+        if created is None:
+            continue
+        if created < since:
+            return None                      # newest first: the rest are older
+        op = str(o.get("id") or o.get("operation_id") or "")
+        if op and op not in known and o.get("mental_model_id") == model:
+            return op
     return None
 
 
@@ -1693,15 +1724,20 @@ class _ModelOps:
     """The operation accounting of mental-model requests (olo.memory.mental_models.Operations;
     F6).  The intent is a submitted ``mental_model`` operation (``intent:<uuid>``) before the
     request is sent; the server's operation id replaces it when the reply names one, so polling,
-    timeout and cancellation cover it.  A request the server refused (HTTP 4xx) is a failed
-    operation; one whose outcome is unknown (the reply was lost) stays submitted, and polling
+    timeout and cancellation cover it.  A request the server answered with an HTTP error is a
+    failed operation; one whose outcome is unknown (no answer: the reply was lost) stays
+    submitted, and polling
     adopts the server's operation for it or settles it lost (``_resolve_intent``)."""
 
     def __init__(self, conn, cfg: ProjectionConfig, source: str, now: str) -> None:
         self.conn, self.cfg, self.source, self.now = conn, cfg, source, now
+        self._model_of: dict[str, str] = {}
+        #: model id -> intent of a request sent whose reply was lost (outcome unknown).
+        self.unknown: dict[str, str] = {}
 
     def intent(self, model_id: str, action: str) -> str:
         op = f"{INTENT_PREFIX}{uuid.uuid4()}"
+        self._model_of[op] = model_id
         self.conn.execute("BEGIN IMMEDIATE")
         self.conn.execute(
             "INSERT INTO hindsight_operations (operation_id, bank_id, source, submitted_at,"
@@ -1730,12 +1766,21 @@ class _ModelOps:
 
     def failed(self, intent: str, exc: BaseException) -> None:
         status = getattr(exc, "status_code", None)
-        if isinstance(status, int) and 400 <= status < 500:
+        if isinstance(status, int):
+            # The server answered with an error: the request was not taken.  Only a request
+            # with no answer (a lost reply) has an unknown outcome.
             _settle(self.conn, self.cfg.bank_id, intent, "failed", self.now,
                     f"refused: HTTP {status}")
         else:
-            _note(self.conn, self.cfg.bank_id, intent,
-                  f"outcome unknown ({type(exc).__name__}); polling looks for it")
+            self.unknown[self._model_of[intent]] = intent
+            # Appended: the request ("<action> <model id>") is how polling finds its operation.
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute(
+                "UPDATE hindsight_operations SET detail=substr(detail || ?, 1, 500)"
+                " WHERE operation_id=? AND bank_id=?",
+                (f"; outcome unknown ({type(exc).__name__}); polling looks for it", intent,
+                 self.cfg.bank_id))
+            self.conn.execute("COMMIT")
 
 
 def _model_health(counts: dict) -> None:
@@ -1772,6 +1817,12 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
     if requested_at is not None and utc_instant(requested_at) >= utc_instant(since) and ops:
         states = {}
         for model, op in ops.items():
+            if op and op.startswith(INTENT_PREFIX):
+                # A request whose reply was lost, not adopted yet: still in flight, or lost.
+                row = conn.execute("SELECT status FROM hindsight_operations WHERE"
+                                   " operation_id=? AND bank_id=?", (op, cfg.bank_id)).fetchone()
+                states[model] = "pending" if row and row[0] == "submitted" else "lost"
+                continue
             try:
                 states[model] = (str((cfg.client.get_operation_status(
                     op, bank_id=cfg.bank_id) or {}).get("status")) if op else "completed")
@@ -1803,12 +1854,16 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
         return
     if _guard_stops(conn, cfg, window_start, now, counts):
         return
-    report = refresh_mental_models(cfg.client, cfg.bank_id,
-                                   ops=_ModelOps(conn, cfg, source, now))
+    model_ops = _ModelOps(conn, cfg, source, now)
+    report = refresh_mental_models(cfg.client, cfg.bank_id, ops=model_ops)
     counts["mental_models_refreshed"] = {
-        m: f"unavailable: {r['error']}" if r["error"] else "refresh_requested"
-        for m, r in report.items()}
-    failed = {m: r["error"] for m, r in report.items() if r["error"]}
+        m: ("sent, reply lost" if m in model_ops.unknown else f"unavailable: {r['error']}")
+        if r["error"] else "refresh_requested" for m, r in report.items()}
+    # A request whose reply was lost was made: its intent stands for it until polling adopts
+    # the server's operation (``_resolve_intent``), so it settles what is owed, not a second
+    # request.  Only a request the server refused, or one never sent, is a failure.
+    failed = {m: r["error"] for m, r in report.items()
+              if r["error"] and m not in model_ops.unknown}
     conn.execute("BEGIN IMMEDIATE")
     conn.execute("INSERT INTO hindsight_refresh_requests (bank_id, requested_at, result)"
                  " VALUES (?,?,?)", (cfg.bank_id, now, json.dumps(report, sort_keys=True)))
@@ -1816,7 +1871,8 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
         "UPDATE hindsight_refresh_due SET requested_at=?, operations=?, requests=requests+1,"
         " last_error=? WHERE bank_id=?",
         (None if failed else now,
-         None if failed else json.dumps({m: r["operation_id"] for m, r in report.items()}),
+         None if failed else json.dumps({m: r["operation_id"] or model_ops.unknown.get(m)
+                                         for m, r in report.items()}),
          json.dumps(failed) if failed else None, cfg.bank_id))
     conn.execute("COMMIT")
 

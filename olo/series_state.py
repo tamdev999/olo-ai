@@ -206,7 +206,7 @@ def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str
     """The series record *cid* (its provider *state*) and its occurrences in
     ``[now, now + days)`` (see the module docstring)."""
     from olo.calendar_commitments import acceptance_in_force, version_document
-    from olo.ledger import STATUS_SCHEDULED, get_all_versions
+    from olo.ledger import STATUS_SCHEDULED, get_all_versions, holder_states
     from olo.recurrence import read_series, window
     lo, hi = window(now, days)
     key = state.get("provider_key") or ""
@@ -216,7 +216,9 @@ def series_view(conn: sqlite3.Connection, cid: str, state: dict, contact_id: str
     in_force = state.get("status") == STATUS_SCHEDULED
     expanded, truncated = rule.between(lo, hi) if usable and in_force else ([], False)
     coverage, note = _coverage(state, rule, truncated)
-    accepted = acceptance_in_force(get_all_versions(conn, cid))
+    # The holder's own applied versions, as olo.calendar_commitments reads them (Fable, X1).
+    accepted = acceptance_in_force(holder_states(get_all_versions(conn, cid),
+                                                 state.get("contact_id") or ""))
 
     own = _own_records(conn, key, contact_id)
     revisions = _revisions(conn, key, contact_id) if in_force else {}

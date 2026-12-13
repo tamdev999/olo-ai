@@ -280,7 +280,7 @@ def c2(ctx):
     sigs = _cal(ctx, "C2")
     vs = _versions_for_key(ctx, _event_key(sigs[0])) if sigs else []
     # X1: a provider version states its own slot; the slot it moved from is the previous one's.
-    moves = [(v, p) for p, v in zip(vs, vs[1:]) if v["change"] == "rescheduled"]
+    moves = [(v, p) for p, v in pairwise(vs) if v["change"] == "rescheduled"]
     moved_day = any(v["slot_date"] != p["slot_date"] for v, p in moves)
     moved_time = any(v["slot_date"] == p["slot_date"] for v, p in moves)
     return moved_day and moved_time, {"versions": [(v["change"], v["slot_date"], v["slot_start"])

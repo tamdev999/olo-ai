@@ -1,0 +1,1100 @@
+{
+ "checks": [
+  {
+   "check": "M_migration",
+   "evidence": {
+    "after": {
+     "business_commitment_versions.source_handle": {
+      "canonical": 7,
+      "external_id_only": 0,
+      "legacy_marked": 0
+     },
+     "outcome_records.source_handle": {
+      "canonical": 8,
+      "external_id_only": 0,
+      "legacy_marked": 0
+     },
+     "owner_fact_versions.source_handle": {
+      "canonical": 0,
+      "external_id_only": 0,
+      "legacy_marked": 0
+     },
+     "provider_record_versions.notes": {
+      "canonical": 12,
+      "external_id_only": 0,
+      "legacy_marked": 0
+     }
+    },
+    "before": {
+     "business_commitment_versions.source_handle": {
+      "canonical": 0,
+      "external_id_only": 7,
+      "legacy_marked": 0
+     },
+     "outcome_records.source_handle": {
+      "canonical": 0,
+      "external_id_only": 8,
+      "legacy_marked": 0
+     },
+     "owner_fact_versions.source_handle": {
+      "canonical": 0,
+      "external_id_only": 0,
+      "legacy_marked": 0
+     },
+     "provider_record_versions.notes": {
+      "canonical": 0,
+      "external_id_only": 12,
+      "legacy_marked": 0
+     }
+    },
+    "operations_kept": [
+     5,
+     5
+    ],
+    "rerun_added_runs": 0,
+    "runs": [
+     {
+      "detail": "{\"business_commitment_versions.source_handle\": {\"rewritten\": 7, \"unresolved\": 0}, \"outcome_records.source_handle\": {\"rewritten\": 8, \"unresolved\": 0}, \"provider_record_versions.notes\": {\"rewritten\": 12, \"unresolved\": 0}}",
+      "rewritten": 27,
+      "unresolved": 0
+     }
+    ],
+    "unresolved_references": {}
+   },
+   "summary": "27 references rewritten, 0 unresolved",
+   "verdict": "PASS"
+  },
+  {
+   "check": "C_canonical_and_retirement",
+   "evidence": {
+    "settle_runs": 10,
+    "unsettled": {},
+    "x1vreal-biz": {
+     "assigned_held": [],
+     "canonical_sig_held": 0,
+     "citing_observations_before": 0,
+     "citing_observations_left": 0,
+     "desired": 19,
+     "external_id_only_sig_held": [],
+     "held": 19,
+     "legacy_documents_superseded": 0,
+     "legacy_examples": [],
+     "missing": [],
+     "superseded_units_before": 0,
+     "superseded_units_left": 0,
+     "unexpected": []
+    },
+    "x1vreal-cp": {
+     "assigned_held": [],
+     "canonical_sig_held": 46,
+     "citing_observations_before": 73,
+     "citing_observations_left": 0,
+     "desired": 79,
+     "external_id_only_sig_held": [],
+     "held": 79,
+     "legacy_documents_superseded": 47,
+     "legacy_examples": [
+      "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2:assigned",
+      "sig:al-01",
+      "sig:al-02",
+      "sig:al-03",
+      "sig:al-04",
+      "sig:al-05"
+     ],
+     "missing": [],
+     "superseded_units_before": 55,
+     "superseded_units_left": 0,
+     "unexpected": []
+    }
+   },
+   "summary": "counterparty bank: 47 superseded documents retired (73 citing observations before, 0 after); server equals the desired set in both banks: True",
+   "verdict": "PASS"
+  },
+  {
+   "check": "E_ended_markers_and_scoped_recall",
+   "evidence": {
+    "ended": [
+     "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2:ended"
+    ],
+    "ended_document": {
+     "metadata": {
+      "content_sha256": "624083fffac48ecc9df3d955ce073651bad175cf8517c2bff9ce28341ac5299c",
+      "counterparty": "cid_alice0001",
+      "counterparty_role": "ended",
+      "kind": "provider_record.counterparty",
+      "provenance": "provider_state",
+      "record_id": "9672737b-d42d-4a0a-8ce7-1457e085bd1e",
+      "render_version": "4",
+      "version": "2"
+     },
+     "names_incoming_id": false,
+     "names_incoming_name": false,
+     "tags": [
+      "ent:cid_alice0001",
+      "kind:provider_record.counterparty",
+      "ym:2026-11"
+     ]
+    },
+    "opens_as": {
+     "handle": "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2:ended",
+     "kind": "provider_record.association_ended",
+     "original": "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2:ended"
+    },
+    "previous_reading_incoming": [
+     {
+      "document": "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2",
+      "refused": true,
+      "why": "UnknownHandle"
+     }
+    ],
+    "recall_previous": {
+     "ended_marker_returned": true,
+     "incoming_side": [],
+     "returned": 39
+    },
+    "record_documents": [
+     "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v1",
+     "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2",
+     "ledger:9672737b-d42d-4a0a-8ce7-1457e085bd1e:v2:ended"
+    ]
+   },
+   "summary": "1 ended marker(s), previous counterparty only; incoming handles refused to the previous counterparty: 1; incoming documents in its recall: 0",
+   "verdict": "PASS"
+  },
+  {
+   "check": "U_definition_update_runs_no_model",
+   "evidence": {
+    "correcting_run": {
+     "bank_prepared": "unchanged",
+     "business_bank": {
+      "bank_prepared": "unchanged",
+      "mental_models": {
+       "olo-business-operations": "unchanged",
+       "olo-owner-responses": "updated"
+      },
+      "unchanged": 19,
+      "window_spend_usd": 0.256673
+     },
+     "unchanged": 79
+    },
+    "steps": [
+     {
+      "label": "before",
+      "last_refreshed_at": "2026-12-13T07:02:58.384153+00:00",
+      "max_tokens": 1024,
+      "operations": {
+       "x1vreal-biz": 7,
+       "x1vreal-cp": 13
+      },
+      "source_query": "How has the owner responded to proposed actions: which were approved, approved after an edit, rejected or left to expire, and what followed?",
+      "spend": {
+       "total_usd": 0.256673,
+       "x1vreal-biz": {
+        "input_tokens": 82645,
+        "output_tokens": 5088,
+        "usd": 0.030899
+       },
+       "x1vreal-cp": {
+        "input_tokens": 570198,
+        "output_tokens": 45595,
+        "usd": 0.225773
+       }
+      }
+     },
+     {
+      "label": "after PATCH max_tokens",
+      "last_refreshed_at": "2026-12-13T07:02:58.384153+00:00",
+      "max_tokens": 1000,
+      "operations": {
+       "x1vreal-biz": 7,
+       "x1vreal-cp": 13
+      },
+      "source_query": "How has the owner responded to proposed actions: which were approved, approved after an edit, rejected or left to expire, and what followed?",
+      "spend": {
+       "total_usd": 0.256673,
+       "x1vreal-biz": {
+        "input_tokens": 82645,
+        "output_tokens": 5088,
+        "usd": 0.030899
+       },
+       "x1vreal-cp": {
+        "input_tokens": 570198,
+        "output_tokens": 45595,
+        "usd": 0.225773
+       }
+      }
+     },
+     {
+      "label": "after PATCH source_query",
+      "last_refreshed_at": "2026-12-13T07:02:58.384153+00:00",
+      "max_tokens": 1000,
+      "operations": {
+       "x1vreal-biz": 7,
+       "x1vreal-cp": 13
+      },
+      "source_query": "How has the owner responded to proposed actions: which were approved, approved after an edit, rejected or left to expire, and what followed? Include the dates.",
+      "spend": {
+       "total_usd": 0.256673,
+       "x1vreal-biz": {
+        "input_tokens": 82645,
+        "output_tokens": 5088,
+        "usd": 0.030899
+       },
+       "x1vreal-cp": {
+        "input_tokens": 570198,
+        "output_tokens": 45595,
+        "usd": 0.225773
+       }
+      }
+     },
+     {
+      "label": "after Olo's own correcting PATCH",
+      "last_refreshed_at": "2026-12-13T07:02:58.384153+00:00",
+      "max_tokens": 1024,
+      "operations": {
+       "x1vreal-biz": 7,
+       "x1vreal-cp": 13
+      },
+      "source_query": "How has the owner responded to proposed actions: which were approved, approved after an edit, rejected or left to expire, and what followed?",
+      "spend": {
+       "total_usd": 0.256673,
+       "x1vreal-biz": {
+        "input_tokens": 82645,
+        "output_tokens": 5088,
+        "usd": 0.030899
+       },
+       "x1vreal-cp": {
+        "input_tokens": 570198,
+        "output_tokens": 45595,
+        "usd": 0.225773
+       }
+      }
+     }
+    ]
+   },
+   "summary": "three PATCHes (two manual, one Olo's correction): spend, operations and last refresh unchanged: True",
+   "verdict": "PASS"
+  },
+  {
+   "check": "A_lost_reply_adopted",
+   "evidence": {
+    "adopted": {
+     "96f93651-c596-4da4-8f93-e02024cc59db": "completed",
+     "d988f555-061c-4574-8c10-4290aeca0992": "completed"
+    },
+    "lost_replies": 2,
+    "operations_after": 10,
+    "operations_before": 7,
+    "refresh_requests_sent": [
+     "96f93651-c596-4da4-8f93-e02024cc59db",
+     "d988f555-061c-4574-8c10-4290aeca0992"
+    ],
+    "runs": [
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "unchanged"
+       },
+       "mental_models_refresh": "owed",
+       "mental_models_refreshed": {
+        "olo-business-operations": "sent, reply lost",
+        "olo-owner-responses": "sent, reply lost"
+       },
+       "retired": 1,
+       "unchanged": 18,
+       "window_spend_usd": 0.256673
+      },
+      "unchanged": 79
+     },
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "unchanged"
+       },
+       "mental_models_refresh": "requested",
+       "unchanged": 18,
+       "window_spend_usd": 0.26947
+      },
+      "unchanged": 79
+     },
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_model_completed": 2,
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "unchanged"
+       },
+       "mental_models_refresh": "done",
+       "unchanged": 18
+      },
+      "unchanged": 79
+     }
+    ],
+    "server_refresh_operations": 6
+   },
+   "summary": "2 refresh replies lost and adopted by server id: ['completed', 'completed']; refresh requests sent in all 2 (2 expected: none repeated)",
+   "verdict": "PASS"
+  },
+  {
+   "check": "O_mental_model_operations",
+   "evidence": {
+    "operations": [
+     {
+      "after_delete": 0,
+      "bank_id": "x1vreal-biz",
+      "detail": "",
+      "operation_id": "96f93651-c596-4da4-8f93-e02024cc59db",
+      "server_status": "completed",
+      "server_type": "refresh_mental_model",
+      "status": "completed"
+     },
+     {
+      "after_delete": 0,
+      "bank_id": "x1vreal-biz",
+      "detail": "",
+      "operation_id": "d988f555-061c-4574-8c10-4290aeca0992",
+      "server_status": "completed",
+      "server_type": "refresh_mental_model",
+      "status": "completed"
+     },
+     {
+      "after_delete": 1,
+      "bank_id": "x1vreal-biz",
+      "detail": "",
+      "operation_id": "b89ab6ac-6347-49bd-98f7-1c784b564d6a",
+      "server_status": "completed",
+      "server_type": "refresh_mental_model",
+      "status": "completed"
+     }
+    ],
+    "recreate_runs": [
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "created"
+       },
+       "unchanged": 18,
+       "window_spend_usd": 0.278539
+      },
+      "unchanged": 79
+     },
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "not_generated"
+       },
+       "unchanged": 18,
+       "window_spend_usd": 0.284967
+      },
+      "unchanged": 79
+     },
+     {
+      "bank_prepared": "unchanged",
+      "business_bank": {
+       "bank_prepared": "unchanged",
+       "mental_model_completed": 1,
+       "mental_models": {
+        "olo-business-operations": "unchanged",
+        "olo-owner-responses": "unchanged"
+       },
+       "unchanged": 18
+      },
+      "unchanged": 79
+     }
+    ]
+   },
+   "summary": "3 mental_model operations recorded (1 create); open intents 0; disagreeing with the server 0",
+   "verdict": "PASS"
+  },
+  {
+   "check": "B_aggregate_budget",
+   "evidence": {
+    "budget_usd": 0.257593,
+    "counts": {
+     "bank_prepared": "unchanged",
+     "budget_exceeded": 1,
+     "business_bank": {
+      "bank_prepared": "unchanged",
+      "budget_exceeded": 1,
+      "deferred": 1,
+      "mental_models": {
+       "olo-business-operations": "unchanged",
+       "olo-owner-responses": "unchanged"
+      },
+      "unchanged": 18,
+      "window_spend_usd": 0.289413
+     },
+     "deferred": 1,
+     "unchanged": 79,
+     "window_spend_usd": 0.289413
+    },
+    "each_bank_under_budget": true,
+    "new_email_on_server": false,
+    "new_fact_on_server": false,
+    "operations_recorded": 0,
+    "spend": {
+     "total_usd": 0.289413,
+     "x1vreal-biz": {
+      "input_tokens": 178175,
+      "output_tokens": 8489,
+      "usd": 0.063639
+     },
+     "x1vreal-cp": {
+      "input_tokens": 570198,
+      "output_tokens": 45595,
+      "usd": 0.225773
+     }
+    },
+    "sum_over_budget": true
+   },
+   "summary": "each bank under 0.257593 USD, together over it: nothing submitted in either bank (0 operations)",
+   "verdict": "PASS"
+  },
+  {
+   "check": "S_budget_stop_sweep",
+   "evidence": {
+    "first_run": {
+     "bank_prepared": "unchanged",
+     "business_bank": {
+      "bank_prepared": "unchanged",
+      "consolidation_deferred": 1,
+      "mental_models": {
+       "olo-business-operations": "unchanged",
+       "olo-owner-responses": "unchanged"
+      },
+      "submitted": 5,
+      "unchanged": 18,
+      "window_spend_usd": 0.289413
+     },
+     "consolidation_deferred": 1,
+     "submitted": 9,
+     "unchanged": 79,
+     "window_spend_usd": 0.289413
+    },
+    "in_flight_at_stop": [
+     {
+      "after": "cancelled",
+      "bank_id": "x1vreal-cp",
+      "kind": "retain",
+      "operation_id": "1057eff2-784a-470c-97ab-81b4a95c4c5d",
+      "server": "cancelled",
+      "status": "submitted"
+     },
+     {
+      "after": "cancelled",
+      "bank_id": "x1vreal-biz",
+      "kind": "retain",
+      "operation_id": "023ac2aa-a9c3-489c-817d-31b53f58c26c",
+      "server": "cancelled",
+      "status": "submitted"
+     }
+    ],
+    "recovery_runs": 4,
+    "spend": {
+     "total_usd": 0.289413,
+     "x1vreal-biz": {
+      "input_tokens": 178175,
+      "output_tokens": 8489,
+      "usd": 0.063639
+     },
+     "x1vreal-cp": {
+      "input_tokens": 570198,
+      "output_tokens": 45595,
+      "usd": 0.225773
+     }
+    },
+    "stop_budget_usd": 0.144706,
+    "stop_run": {
+     "bank_prepared": "unchanged",
+     "budget_exceeded": 1,
+     "business_bank": {
+      "bank_prepared": "unchanged",
+      "budget_exceeded": 1,
+      "deferred": 5,
+      "mental_models": {
+       "olo-business-operations": "unchanged",
+       "olo-owner-responses": "unchanged"
+      },
+      "unchanged": 18,
+      "window_spend_usd": 0.289413
+     },
+     "cancelled": 14,
+     "swept_cancelled": 2,
+     "unchanged": 88,
+     "window_spend_usd": 0.289413
+    },
+    "unsettled_after_recovery": {}
+   },
+   "summary": "2 operations in flight at the stop, cancelled in ['x1vreal-biz', 'x1vreal-cp']; recovered after 4 run(s)",
+   "verdict": "PASS"
+  },
+  {
+   "check": "L_fencing",
+   "evidence": {
+    "A_after_successor": "LeaseLost: lease for source 'projection:unbound' no longer belongs to run 'f074fbc5-6f8c-4d39-a475-27843c5e5852'",
+    "A_calls": 3,
+    "A_calls_after_B_acquired": [],
+    "A_last_call_end_s": 0.048,
+    "A_stage": {
+     "bank_prepared": "unchanged",
+     "consolidation_deferred": 1,
+     "submitted": 1,
+     "unchanged": 88,
+     "window_spend_usd": 0.330665
+    },
+    "A_submitted": [
+     "117dcb10-34ca-4997-a681-35430816eb0e"
+    ],
+    "B_acquired_at_s": 15.059,
+    "B_first_call_start_s": 15.076,
+    "B_run": {
+     "bank_prepared": "unchanged",
+     "business_bank": {
+      "bank_prepared": "unchanged",
+      "mental_models": {
+       "olo-business-operations": "unchanged",
+       "olo-owner-responses": "unchanged"
+      },
+      "unchanged": 23
+     },
+     "confirmed": 1,
+     "consolidation_pending": 1,
+     "consolidation_submitted": 1,
+     "unchanged": 89,
+     "window_spend_usd": 0.343706
+    },
+    "B_submitted": 0,
+    "request_bound_s": 7.875,
+    "retains_after_A_acquired": 1,
+    "ttl_s": 12
+   },
+   "summary": "A's last request ended at 0.048 s, B's first began at 15.076 s; A after B: LeaseLost; retains since A acquired 1, by B 0",
+   "verdict": "PASS"
+  }
+ ],
+ "mode": "real",
+ "phase": "verify",
+ "spend_at_end": {
+  "total_usd": 0.343706,
+  "x1vreal-biz": {
+   "input_tokens": 257464,
+   "output_tokens": 13026,
+   "usd": 0.09287
+  },
+  "x1vreal-cp": {
+   "input_tokens": 635419,
+   "output_tokens": 50175,
+   "usd": 0.250836
+  }
+ },
+ "spend_at_start": {
+  "total_usd": 0.129098,
+  "x1vreal-biz": {
+   "input_tokens": 43090,
+   "output_tokens": 2852,
+   "usd": 0.016349
+  },
+  "x1vreal-cp": {
+   "input_tokens": 285273,
+   "output_tokens": 22639,
+   "usd": 0.112749
+  }
+ },
+ "stage_log": [
+  {
+   "at": "2026-12-13T07:02:54+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "not_generated",
+      "olo-owner-responses": "not_generated"
+     },
+     "unchanged": 19
+    },
+    "consolidation_deferred": 1,
+    "retired": 47,
+    "submitted": 74,
+    "unchanged": 5,
+    "window_spend_usd": 0.134301
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:02+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "confirmed": 28,
+    "consolidation_deferred": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.155378
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:09+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_deferred": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.171114
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:17+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_deferred": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.185579
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:25+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "confirmed": 46,
+    "consolidation_pending": 55,
+    "consolidation_submitted": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.198553
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:33+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_in_flight": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.205319
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:40+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_in_flight": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.215225
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:48+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_in_flight": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.234423
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:03:56+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_in_flight": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.250429
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:04:04+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 19
+    },
+    "consolidation_completed": 1,
+    "unchanged": 79
+   },
+   "label": "upgrade"
+  },
+  {
+   "at": "2026-12-13T07:04:41+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "updated"
+     },
+     "unchanged": 19,
+     "window_spend_usd": 0.256673
+    },
+    "unchanged": 79
+   },
+   "label": "ensure corrects the definition"
+  },
+  {
+   "at": "2026-12-13T07:05:02+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "mental_models_refresh": "owed",
+     "mental_models_refreshed": {
+      "olo-business-operations": "sent, reply lost",
+      "olo-owner-responses": "sent, reply lost"
+     },
+     "retired": 1,
+     "unchanged": 18,
+     "window_spend_usd": 0.256673
+    },
+    "unchanged": 79
+   },
+   "label": "adoption"
+  },
+  {
+   "at": "2026-12-13T07:05:10+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "mental_models_refresh": "requested",
+     "unchanged": 18,
+     "window_spend_usd": 0.26947
+    },
+    "unchanged": 79
+   },
+   "label": "adoption"
+  },
+  {
+   "at": "2026-12-13T07:05:16+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_model_completed": 2,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "mental_models_refresh": "done",
+     "unchanged": 18
+    },
+    "unchanged": 79
+   },
+   "label": "adoption"
+  },
+  {
+   "at": "2026-12-13T07:05:17+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "created"
+     },
+     "unchanged": 18,
+     "window_spend_usd": 0.278539
+    },
+    "unchanged": 79
+   },
+   "label": "a missing model is re-created"
+  },
+  {
+   "at": "2026-12-13T07:05:25+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "not_generated"
+     },
+     "unchanged": 18,
+     "window_spend_usd": 0.284967
+    },
+    "unchanged": 79
+   },
+   "label": "a missing model is re-created"
+  },
+  {
+   "at": "2026-12-13T07:05:33+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_model_completed": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 18
+    },
+    "unchanged": 79
+   },
+   "label": "a missing model is re-created"
+  },
+  {
+   "at": "2026-12-13T07:05:33+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "budget_exceeded": 1,
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "budget_exceeded": 1,
+     "deferred": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 18,
+     "window_spend_usd": 0.289413
+    },
+    "deferred": 1,
+    "unchanged": 79,
+    "window_spend_usd": 0.289413
+   },
+   "label": "aggregate budget"
+  },
+  {
+   "at": "2026-12-13T07:05:33+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "consolidation_deferred": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "submitted": 5,
+     "unchanged": 18,
+     "window_spend_usd": 0.289413
+    },
+    "consolidation_deferred": 1,
+    "submitted": 9,
+    "unchanged": 79,
+    "window_spend_usd": 0.289413
+   },
+   "label": "submit with the budget open"
+  },
+  {
+   "at": "2026-12-13T07:05:33+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "budget_exceeded": 1,
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "budget_exceeded": 1,
+     "deferred": 5,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 18,
+     "window_spend_usd": 0.289413
+    },
+    "cancelled": 14,
+    "swept_cancelled": 2,
+    "unchanged": 88,
+    "window_spend_usd": 0.289413
+   },
+   "label": "budget stop"
+  },
+  {
+   "at": "2026-12-13T07:05:34+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "consolidation_deferred": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "submitted": 5,
+     "unchanged": 18,
+     "window_spend_usd": 0.289413
+    },
+    "consolidation_deferred": 1,
+    "submitted": 9,
+    "unchanged": 79,
+    "window_spend_usd": 0.289413
+   },
+   "label": "recovery after the stop"
+  },
+  {
+   "at": "2026-12-13T07:05:40+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "confirmed": 5,
+     "consolidation_pending": 5,
+     "consolidation_submitted": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 23,
+     "window_spend_usd": 0.300005
+    },
+    "confirmed": 9,
+    "consolidation_pending": 9,
+    "consolidation_submitted": 1,
+    "unchanged": 88,
+    "window_spend_usd": 0.300005
+   },
+   "label": "recovery after the stop"
+  },
+  {
+   "at": "2026-12-13T07:05:48+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "consolidation_completed": 1,
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 23
+    },
+    "consolidation_in_flight": 1,
+    "unchanged": 88,
+    "window_spend_usd": 0.321277
+   },
+   "label": "recovery after the stop"
+  },
+  {
+   "at": "2026-12-13T07:05:56+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 23
+    },
+    "consolidation_completed": 1,
+    "unchanged": 88
+   },
+   "label": "recovery after the stop"
+  },
+  {
+   "at": "2026-12-13T07:06:12+00:00",
+   "counts": {
+    "bank_prepared": "unchanged",
+    "business_bank": {
+     "bank_prepared": "unchanged",
+     "mental_models": {
+      "olo-business-operations": "unchanged",
+      "olo-owner-responses": "unchanged"
+     },
+     "unchanged": 23
+    },
+    "confirmed": 1,
+    "consolidation_pending": 1,
+    "consolidation_submitted": 1,
+    "unchanged": 89,
+    "window_spend_usd": 0.343706
+   },
+   "label": "successor"
+  }
+ ],
+ "started": "2026-12-13T07:02:50+00:00"
+}
