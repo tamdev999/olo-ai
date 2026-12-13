@@ -782,15 +782,11 @@ def _carried(state: Optional[dict]) -> Optional[Step]:
                 slot_start=state["slot_start"])
 
 
-def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
-                    kind: str, payload: dict,
-                    now: str) -> tuple[str, str, Optional[str], Optional[int]]:
-    """``(outcome, reason, record, version)`` of one revision, written (no commit).  *handle*
-    is the revision's stored signal (``sig:<source>:<external id>``).
-
-    A change of counterparty and the state from the same revision are written together or not
-    at all: when the ledger refuses the state, the change of counterparty is rolled back too
-    (D4)."""
+def _identify(conn: sqlite3.Connection, rev: Revision, contact_id: str, payload: dict,
+              now: str) -> tuple[Optional[str], str, Optional[Step], bool]:
+    """``(record, counterparty, early step, covered)`` of one revision: the record holding the
+    event, the counterparty it acts for, and — for an occurrence with no record of its own —
+    the record its series' acceptance covers (``covered``) or the step that decides it now."""
     mine = _record_of(conn, rev)
     if mine is not None and is_deletion_stub(payload):
         # A stub names nobody because Google omits its attendees: it acts for the record's
@@ -800,11 +796,22 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
     # directly, and let the event's own key name it too (a deletion stub carries no UID).
     if mine is not None and _named(conn, mine) != rev.key:
         add_alias(conn, rev.key, mine, "provider_key", rev.doc_id, now)
-    early: Optional[Step] = None
-    covered = False
     if mine is None and rev.series_key:
         mine, early = _cover_occurrence(conn, rev, contact_id, now)
-        covered = mine is not None
+        return mine, contact_id, early, mine is not None
+    return mine, contact_id, None, False
+
+
+def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
+                    kind: str, payload: dict,
+                    now: str) -> tuple[str, str, Optional[str], Optional[int]]:
+    """``(outcome, reason, record, version)`` of one revision, written (no commit).  *handle*
+    is the revision's stored signal (``sig:<source>:<external id>``).
+
+    A change of counterparty and the state from the same revision are written together or not
+    at all: when the ledger refuses the state, the change of counterparty is rolled back too
+    (D4)."""
+    mine, contact_id, early, covered = _identify(conn, rev, contact_id, payload, now)
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
     if early is None and mine is not None and step.outcome == OUTCOME_STALE:
         return _record_late(conn, rev, handle, contact_id, kind, mine, now)
