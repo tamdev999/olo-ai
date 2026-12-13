@@ -43,11 +43,24 @@ def observation(oid, tags, *sources):
             "source_fact_ids": list(sources)}
 
 
+def _project_counterparties(conn) -> None:
+    """Project the counterparty bank once, so its documents are confirmed in the outbox (X1.1: a
+    projected document is recalled only as the copy Olo confirmed for its current rendering)."""
+    from datetime import UTC, datetime
+    from olo.projection import ProjectionConfig, run_projection_stage
+    from tests.olo.memory.test_business_bank_stage import TwoBanks
+    from tests.olo.test_s5_pipeline import Guard
+    cfg = ProjectionConfig(client=TwoBanks(), bank_id="olo-cp", usage_guard=Guard(),
+                           await_commitment=False)
+    run_projection_stage(conn, "gmail_biz", cfg, lambda: datetime(2026, 12, 11, 12, tzinfo=UTC))
+
+
 def test_counterparty_recall_is_scoped_and_labelled(tmp_path) -> None:
     conn = build(tmp_path)
     rid = schedule(conn)
     owner_fact(conn, "alice-terms", "Alice pays on 60-day terms.", scope=ALICE)
     owner_fact(conn, "hours", "Open nine to five.")
+    _project_counterparties(conn)
     client = Recaller([
         item("sig:gmail_biz:m-a1", [ENT_A]), item("sig:gmail_biz:m-a2", [ENT_A]),
         item(f"ledger:{rid}:v2", [ENT_A]), item("fact:alice-terms", [ENT_A]),
@@ -89,6 +102,7 @@ def test_another_counterpartys_later_version_is_refused_whatever_hindsight_says(
     Alice's, even tagged with her scope and carrying stale metadata; Alice keeps her own versions
     and the document telling her the association ended, and Bob gets his."""
     rid = _reassigned(conn)
+    _project_counterparties(conn)
     stale = {"metadata": {"counterparty": ALICE}}
     client = Recaller([
         item(f"ledger:{rid}:v1", [ENT_A]), item(f"ledger:{rid}:v2", [ENT_A]),

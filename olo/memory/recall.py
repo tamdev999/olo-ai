@@ -17,6 +17,11 @@ Hindsight fail closed:
 * an owner fact only while its current version is stated, scoped to them and its source still
   resolvable; a retracted fact is never recalled as one;
 * a business commitment or outcome only if olo.db records it for them;
+* and every projected document of theirs (a provider-record document, an owner fact, a business
+  commitment, an outcome) only while the server's copy is the one Olo confirmed for the exact
+  rendering olo.db produces now (the outbox's fingerprint, as for the business bank): an
+  earlier version of a corrected fact or an updated commitment, still held while the new one
+  is being projected, is never returned as current, and neither is anything derived from it;
 * in the business bank, only a document the business bank's own gate admits now
   (olo.memory.documents.business_bank: a held document, a profile that does not exist, an
   enforced configuration other than the one named, an outcome no record holds — none passes),
@@ -71,11 +76,27 @@ class RecallResult:
 
 
 class _Registry:
-    """olo.db's answer to "whose is this document", computed once per recall."""
+    """olo.db's answer to "whose is this document, and is the server's copy current", computed
+    once per recall."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, bank_id: str) -> None:
         self.conn = conn
+        self.bank_id = bank_id
         self._ledger: Optional[dict[str, str]] = None
+        self._fresh: Optional[set[str]] = None
+
+    def fresh(self, doc: str) -> bool:
+        """The server's copy of *doc* is the one Olo confirmed for its current rendering."""
+        if self._fresh is None:
+            from olo.memory.documents import counterparty_documents
+            from olo.projection import STRUCTURED_STRATEGY, _fingerprint, _ledger_documents
+            current = {item["document_id"]: _fingerprint(item) for item in
+                       _ledger_documents(self.conn)
+                       + counterparty_documents(self.conn, STRUCTURED_STRATEGY)}
+            self._fresh = {r[0] for r in self.conn.execute(
+                "SELECT signal_id, content_sha256 FROM hindsight_projection WHERE bank_id=?"
+                " AND status='confirmed'", (self.bank_id,)) if current.get(r[0]) == r[1]}
+        return doc in self._fresh
 
     def ledger_owner(self, doc: str) -> Optional[str]:
         if self._ledger is None:
@@ -110,16 +131,17 @@ def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
         return signal_provenance(signal[3], payload)
     head, _, rest = doc.partition(":")
     if head == "ledger":
-        return PROVIDER_STATE if reg.ledger_owner(doc) == cid else None
-    if head == "fact":
-        return OWNER_STATED if reg.fact(rest) == ("stated", cid) else None
-    owner_sql = {
-        "bc": "SELECT 1 FROM business_commitments WHERE id=? AND contact_id=?",
-        "outcome": "SELECT 1 FROM outcome_records WHERE id=? AND contact_id=?",
-    }.get(head)
-    if owner_sql is None or not conn.execute(owner_sql, (rest, cid)).fetchone():
-        return None
-    return DERIVED
+        label = PROVIDER_STATE if reg.ledger_owner(doc) == cid else None
+    elif head == "fact":
+        label = OWNER_STATED if reg.fact(rest) == ("stated", cid) else None
+    else:
+        owner_sql = {
+            "bc": "SELECT 1 FROM business_commitments WHERE id=? AND contact_id=?",
+            "outcome": "SELECT 1 FROM outcome_records WHERE id=? AND contact_id=?",
+        }.get(head)
+        label = (DERIVED if owner_sql is not None
+                 and conn.execute(owner_sql, (rest, cid)).fetchone() else None)
+    return label if label is not None and reg.fresh(doc) else None
 
 
 class _BusinessAuthority:
@@ -187,7 +209,7 @@ def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, con
     tag = f"ent:{contact_id}"
     resp = client.recall(query, tags=[tag], tags_match="all_strict", max_tokens=max_tokens,
                          trace=False, bank_id=bank_id, include_source_facts=True)
-    reg = _Registry(conn)
+    reg = _Registry(conn, bank_id)
     return _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id))
 
 

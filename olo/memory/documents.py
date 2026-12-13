@@ -45,6 +45,17 @@ ever scoped to a counterparty, a commitment's or outcome's own id after ``bc:`` 
 and a contact id.  A word followed by a colon in prose ("Expected outcome:", "Accounting
 ledger:", "Shipping to BC:") is not a handle.
 
+Every comparison is made on Unicode-normalised text (``_fold``: NFKC, invisible format
+characters removed, case folded), so a name or identifier written in another, visually identical
+form is still found; what is stored and submitted is never changed.  Only an item's identifying
+content is compared (``_strings``).  Its structural parts are not: its tags and metadata keys
+(validated as the business set, systemic), and any value that is exactly the business set's own
+vocabulary — a business kind, provenance or fact source, its kind's fixed context label, the
+render version, the content's own fingerprint, a fixed document id or a business outcome's
+stored reference.  So a contact called "Business" does not hold every document tagged
+``olo:business``; a value that is not the set's own (a changed context, a handle as a source)
+is still compared as content.
+
 Name matching is by whole token sequence: a counterparty's full display name or organisation
 name.  A fragment of a name (a first name alone) is not matched, so it does not hold a fact.  The
 business's own name — exactly the name the owner stated in the business profile — is not a
@@ -81,6 +92,17 @@ _BUSINESS_METADATA = frozenset({
     "profile_version", "action_type", "decision", "result", "amended_after_counterparty",
     "content_sha256"})
 _BUSINESS_PROVENANCE = frozenset({OWNER_STATED, DERIVED})
+#: Each business kind's fixed context label.
+_CONTEXTS = {
+    "owner_fact": "Owner-stated fact, verbatim (authoritative record: olo.db)",
+    "business_profile": "Business profile, as the owner stated it",
+    "enforced_configuration": "Enforced configuration (the executor's rules)",
+    "outcome": "Outcome record, de-identified and rendered by code",
+}
+#: Where an owner fact came from, as its metadata says it.
+_FACT_SOURCES = frozenset({"owner", "business_message"})
+#: Each business document id that is fixed (it carries nothing of anyone).
+_FIXED_DOCUMENTS = frozenset({"profile:business", "config:enforced"})
 #: Handle syntax that opens a counterparty's record (olo.memory.timeline), matched on lower-case
 #: text; each needs its body right after the colon, so prose ("outcome: a refund") never matches
 #: (technical: Olo's own handle grammar).
@@ -212,8 +234,7 @@ def _business_documents(conn: sqlite3.Connection, enforced_config: Optional[Path
             {"kind": "owner_fact", "provenance": OWNER_STATED, "fact_id": f.fact_id,
              "version": str(f.version), "stated_at": f.stated_at,
              "source": "owner" if f.source_handle.startswith("owner:") else "business_message"},
-            BUSINESS_STRATEGY, "Owner-stated fact, verbatim (authoritative record: olo.db)",
-            scopes))
+            BUSINESS_STRATEGY, _CONTEXTS["owner_fact"], scopes))
     profile = current_profile(conn)
     if profile is not None:
         items.append(_item(
@@ -222,14 +243,14 @@ def _business_documents(conn: sqlite3.Connection, enforced_config: Optional[Path
             profile.stated_at, [*tags, "kind:business_profile"],
             {"kind": "business_profile", "provenance": OWNER_STATED,
              "profile_version": str(profile.version), "stated_at": profile.stated_at},
-            BUSINESS_STRATEGY, "Business profile, as the owner stated it", scopes))
+            BUSINESS_STRATEGY, _CONTEXTS["business_profile"], scopes))
     if enforced_config is not None:
         config, changed = _enforced(enforced_config)
         items.append(_item(
             "config:enforced", _config_text(config), changed.strftime("%Y-%m-%dT%H:%M:%SZ"),
             [*tags, "kind:enforced_configuration"],
             {"kind": "enforced_configuration", "provenance": OWNER_STATED},
-            BUSINESS_STRATEGY, "Enforced configuration (the executor's rules)", scopes))
+            BUSINESS_STRATEGY, _CONTEXTS["enforced_configuration"], scopes))
     from olo.memory.outcomes import OutcomeRefused
     refs = business_refs(conn)
     for o in outcomes_of(conn):
@@ -245,27 +266,38 @@ def _business_documents(conn: sqlite3.Connection, enforced_config: Optional[Path
             {"kind": "outcome", "provenance": DERIVED, "action_type": o.action_type,
              "decision": o.decision, "result": o.result,
              "amended_after_counterparty": str(o.amended_after_counterparty).lower()},
-            BUSINESS_STRATEGY, "Outcome record, de-identified and rendered by code", scopes))
+            BUSINESS_STRATEGY, _CONTEXTS["outcome"], scopes))
     return items, held
 
 
 # ── The business bank's gate ─────────────────────────────────────────────────
 
+def _fold(text: str) -> str:
+    """*text* for comparison only: NFKC-normalised, invisible format characters (category Cf,
+    such as zero-width spaces) removed, case folded (technical: Unicode normalisation)."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf").casefold()
+
+
+def _tokens(text: str) -> tuple[str, ...]:
+    return tuple(_NAME_TOKEN.findall(_fold(text)))
+
+
 def _identifiers(conn: sqlite3.Connection
                  ) -> tuple[set[str], set[str], set[tuple[str, ...]]]:
-    """Every counterparty's identifying strings (lower-case): exact values (contact ids and
-    identifier values), phone-shaped identifiers as digits, and names as token sequences."""
+    """Every counterparty's identifying strings, folded (``_fold``): exact values (contact ids
+    and identifier values), phone-shaped identifiers as digits, and names as token sequences."""
     values: set[str] = set()
     phones: set[str] = set()
     names: set[tuple[str, ...]] = set()
     for (cid, name) in conn.execute("SELECT id, display_name FROM contacts"):
-        values.add(cid.lower())
+        values.add(_fold(cid))
         if name:
-            names.add(tuple(t.lower() for t in _NAME_TOKEN.findall(name)))
+            names.add(_tokens(name))
     for (value,) in conn.execute("SELECT identifier_value FROM contact_identifiers"):
         if not value:
             continue
-        values.add(value.strip().lower())
+        values.add(_fold(value.strip()))
         digits = _digits(value)
         if _PHONE_SHAPE.fullmatch(value.strip()) and len(digits) >= _PHONE_MIN_DIGITS:
             phones.add(digits)
@@ -273,14 +305,14 @@ def _identifiers(conn: sqlite3.Connection
             "SELECT o.name FROM organizations o WHERE o.id IN"
             " (SELECT organization_id FROM contacts WHERE organization_id IS NOT NULL)"):
         if name:
-            names.add(tuple(t.lower() for t in _NAME_TOKEN.findall(name)))
+            names.add(_tokens(name))
     # The business's own name, exactly as the owner stated it in the business profile, is not a
     # counterparty's: an employee's organisation is the business itself (Fable, F4).  Nothing
     # else is exempt, and without a profile nothing is.
     from olo.memory.vault import current_profile
     profile = current_profile(conn)
     if profile is not None:
-        names.discard(tuple(t.lower() for t in _NAME_TOKEN.findall(profile.name)))
+        names.discard(_tokens(profile.name))
     return values, phones, {n for n in names if n and sum(map(len, n)) >= 2}
 
 
@@ -301,16 +333,35 @@ def _phone_in(text: str, phones: set[str]) -> bool:
     return False
 
 
-def _strings(item: dict) -> list[str]:
-    out = [item.get("document_id", ""), item.get("content", ""), item.get("context", ""),
-           *item.get("tags", [])]
-    for k, v in (item.get("metadata") or {}).items():
-        out += [str(k), str(v)]
-    return [s for s in out if s]
+def _structural(item: dict, key: str, value: str, refs: set[str]) -> bool:
+    """*value* (of metadata *key*, or the item's ``document_id`` / ``context``) is exactly the
+    business set's own vocabulary (see module)."""
+    from olo.memory.outcomes import BUSINESS_PREFIX
+    meta = item.get("metadata") or {}
+    return {
+        "document_id": value in _FIXED_DOCUMENTS or (value.startswith(BUSINESS_PREFIX)
+                                                      and value[len(BUSINESS_PREFIX):] in refs),
+        "context": value == _CONTEXTS.get(str(meta.get("kind"))),
+        "kind": value in _CONTEXTS,
+        "provenance": value in _BUSINESS_PROVENANCE,
+        "source": value in _FACT_SOURCES,
+        "render_version": value == RENDER_VERSION,
+        "content_sha256": value == _sha(str(item.get("content", ""))),
+    }.get(key, False)
+
+
+def _strings(item: dict, refs: set[str]) -> list[str]:
+    """The identifying content of a business item (see module): its text, its document id and
+    context and its metadata values, less what is structural (a fact's id is content)."""
+    doc = str(item.get("document_id", ""))
+    fields = [("document_id", doc.removeprefix("fact:")),
+              ("content", item.get("content", "")), ("context", item.get("context", "")),
+              *((str(k), str(v)) for k, v in (item.get("metadata") or {}).items())]
+    return [v for k, v in fields if v and not _structural(item, k, str(v), refs)]
 
 
 def _names_in(text: str, names: set[tuple[str, ...]]) -> bool:
-    tokens = [t.lower() for t in _NAME_TOKEN.findall(text)]
+    tokens = _tokens(text)
     for name in names:
         n = len(name)
         if any(tuple(tokens[i:i + n]) == name for i in range(len(tokens) - n + 1)):
@@ -386,8 +437,8 @@ def _hold_reason(item: dict, facts: dict, refs: set[str], values: set[str], phon
             return "its source reference names no single stored signal (legacy, unresolved)"
     if doc.startswith(BUSINESS_PREFIX) and doc[len(BUSINESS_PREFIX):] not in refs:
         return "no outcome record holds this identifier"
-    for text in _strings(item):
-        low = text.lower()
+    for text in _strings(item, refs):
+        low = _fold(text)
         if _handle_in(low, known):
             return "a handle that opens a counterparty's record"
         if any(v in low for v in values) or _phone_in(text, phones):
