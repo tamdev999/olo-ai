@@ -11,6 +11,7 @@ canonical form:
   ``owner_fact_versions.source_handle``        none
   ``business_commitment_versions.source_handle``  none
   ``outcome_records.source_handle``            none
+  ``business_profile_versions.source_handle``  none
   ``provider_record_versions.notes``           the source of the signal recorded on that
                                                record version (``signal_resolution``)
   ===========================================  ==========================================
@@ -46,6 +47,7 @@ REFERENCE_COLUMNS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("owner_fact_versions", ("id",), "source_handle"),
     ("business_commitment_versions", ("id",), "source_handle"),
     ("outcome_records", ("id",), "source_handle"),
+    ("business_profile_versions", ("id",), "source_handle"),
     ("provider_record_versions", ("id", "record_id", "version"), "notes"),
 )
 

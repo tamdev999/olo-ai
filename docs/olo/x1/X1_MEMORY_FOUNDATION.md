@@ -197,6 +197,19 @@ Spend: $0.711 at Olo's prices ($0.14 billed by DeepSeek); cumulative against the
 $2.038 at Olo's prices. The client's worst-case call time was measured against a server that
 never answers (about 33 s at the default 30 s timeout).
 
+## 4e. Final technical corrections after Neon's re-audit of `5866204a20`
+
+Neon's technical re-audit verified F2–F8, D1–D5 and Fable's recurring-series decision, and found
+F1's fencing incomplete at the stage boundary (R1, blocking) plus three smaller defects. All four
+are corrected deterministically; no model was run.
+
+| Finding | Defect | Correction | Regression (`tests/olo/test_x1_stage_fencing.py`, each red on `5866204a20`) |
+| --- | --- | --- | --- |
+| R1 | `LeaseLost` derives from `Exception`, so the stage's broad handlers swallowed it; olo.db bookkeeping was written without the lease. A holder whose lease was taken mid-stage overwrote its successor's confirmed outbox rows to `failed` (ADV 1a), left a submitted `intent:` row that held the owed refresh for an hour (ADV 1b), recorded a bogus consolidation failure (ADV 1c), and its release ignored that its run had been abandoned | Every write the stage makes for either bank (outbox, operations, intents, settlements, holds, enforced configuration, budget window and usage, retirements, owed refresh, binding, reconciliation) opens its transaction with `begin_held`, which renews the lease inside it and rolls back on `LeaseLost`; every broad handler in `olo/projection.py` and `olo/hindsight_reconcile.py` re-raises `LeaseLost` first; a request refused by the fence records nothing; `projection_lease` raises `LeaseLost` when the run it releases was abandoned | `test_r1_a_superseded_holder_never_overwrites_its_successors_outbox`, `…_leaves_no_intent_that_blocks_the_owed_refresh`, `…_records_no_consolidation_failure` (a holder paused inside `_submit`, `_refresh_owed`, `_consolidate` while a successor takes the expired lease); `test_x1_remediation::test_f1_a_superseded_holder_stops_before_its_next_call` now also requires the release to raise |
+| R2 | A lost refresh reply whose server operation a budget stop cancelled before adoption was skipped by adoption (the sweep had recorded it as an unrecorded `server` operation), so the intent stayed submitted until the request timeout | Adoption also matches an operation the sweep recorded; the intent takes it over, settled as the sweep recorded it, and the owed refresh is requested again once the budget allows | `test_r2_a_lost_refresh_reply_swept_by_a_budget_stop_is_adopted` (the counterparty bank's stop sweeps the business bank first) |
+| R3 | `business_profile_versions.source_handle` was not in the canonical-signal migration | Added to `REFERENCE_COLUMNS`: rewritten, or marked legacy and reported in health | `test_r3_the_business_profiles_signal_reference_is_migrated` |
+| R4 | Manual reconciliation held the lease but called Hindsight through the bare client and wrote unfenced | `hermes olo hindsight reconcile` passes `FencedClient` and the lease to `reconcile_bank`; a lost lease ends it with a message and nothing recorded | `test_r4_manual_reconciliation_is_fenced` |
+
 ## Limitations
 
 * **Mental-model refresh after a deletion** settles only when Olo's own refresh operations
@@ -242,6 +255,13 @@ never answers (about 33 s at the default 30 s timeout).
   than the lease is refused. The bound assumes the server does not trickle its answer (socket
   timeouts are per operation) and that the wall clock does not jump; work the server accepted
   keeps running after a holder stops, and the successor finds it in the operations table.
+  Every write of the projection stage and of manual reconciliation holds the lease in its own
+  transaction (section 4e). Between a write and the Hindsight call that follows it a holder
+  holds a freshly renewed lease, so only a pause longer than the lease (900 s) at that point
+  could leave the write behind it: a submission recorded but not sent is settled lost by the
+  successor and resubmitted, and a mental-model intent recorded but not sent is settled lost
+  after `operation_timeout_minutes`. The manual `retry` command and `setup` hold the lease for
+  one short write each and do not renew it inside that write.
   Usage-statistics reads (the guards) are not fenced: they change nothing. Projection runs
   appear among recent runs in `hermes olo status`, under `projection:<business id>`.
 * **Recurring series across a change of counterparty** (decided by Fable, section 4c

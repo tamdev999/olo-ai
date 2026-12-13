@@ -165,7 +165,8 @@ def _leased(conn):
 
 def _cmd_reconcile(args: argparse.Namespace) -> None:
     from hermes_constants import get_hermes_home
-    from olo.hindsight.lease import ProjectionBusy
+    from olo.hindsight.lease import FencedClient, ProjectionBusy
+    from olo.store import LeaseLost
     from olo.hindsight_reconcile import (
         ReconcileRefused,
         authoritative_enforced_config,
@@ -179,13 +180,15 @@ def _cmd_reconcile(args: argparse.Namespace) -> None:
     client = HindsightClient(cfg)
     summaries, redo, refused = {}, False, False
     try:
-        with _leased(conn):
+        with _leased(conn) as lease:
+            # Every Hindsight call and every write renews the lease (Fable F1, R4).
+            fenced = FencedClient(client, lease)
             for role, bank in _banks(conn, args.bank).items():
                 try:
                     config = (authoritative_enforced_config(conn, args.enforced_config)
                               if role == "business" else None)
-                    report = reconcile_bank(conn, client, bank, _now(), trigger="operator",
-                                            enforced_config=config)
+                    report = reconcile_bank(conn, fenced, bank, _now(), trigger="operator",
+                                            enforced_config=config, lease=lease)
                 except ReconcileRefused as exc:
                     summaries[role] = {"status": "refused", "reason": str(exc)}
                     refused = True
@@ -194,6 +197,9 @@ def _cmd_reconcile(args: argparse.Namespace) -> None:
                 redo = redo or bool(report.missing or report.drifted or report.orphaned)
     except ProjectionBusy as exc:
         raise SystemExit(f"olo: projection busy: {exc}") from None
+    except LeaseLost as exc:
+        raise SystemExit(f"olo: the projection lease was taken while reconciling; this run"
+                         f" recorded nothing further: {exc}") from None
     print(json.dumps(summaries, indent=2, sort_keys=True))
     if redo:
         print("The next projection run resubmits unconfirmed documents and deletes orphaned"

@@ -554,7 +554,7 @@ This is the complete X0.5 inventory. It consists of the auditor's findings, the 
 
 ### X1: Memory foundation
 
-**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); awaiting re-audit, then the rest of the governance chain above. Not accepted; X1 remains unapproved. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`, `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.**
+**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); Fable's recurring provider-record decision was implemented; Neon's technical re-audit returned FAIL on stage-level fencing only (R1) and R1–R4 were corrected; awaiting re-audit, then the rest of the governance chain above. Not accepted; X1 remains unapproved. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`, `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.**
 
 Fable's decisions on the audit (X1 remediation):
 

@@ -173,21 +173,23 @@ def test_f1_scheduled_and_manual_operations_cannot_race(conn, tmp_path) -> None:
 
 
 def test_f1_a_superseded_holder_stops_before_its_next_call(conn, tmp_path) -> None:
-    """A holder whose lease expired and was taken cannot make another Hindsight call."""
+    """A holder whose lease expired and was taken cannot make another Hindsight call, and its
+    release does not report success (R1: the run it finishes was abandoned to the successor)."""
     from olo.hindsight.lease import FencedClient, projection_lease
     from olo.store import LeaseLost
     hs = TwoBanks()
     stale = connect(tmp_path / "olo.db")
-    with projection_lease(stale, "slow", clock=clock(12), ttl=60) as lease:
-        fenced = FencedClient(hs, lease)
-        fenced.ensure_bank(BIZ)                       # held: goes through
-        with projection_lease(conn, "next", clock=clock(13), ttl=60):
-            before = list(hs.retained.get(BIZ, []))
-            lease.clock = clock(13)
-            with pytest.raises(LeaseLost):
-                fenced.retain([{"document_id": "x", "content": "y"}], operation_id="o",
-                              async_=True, bank_id=BIZ)
-            assert hs.retained.get(BIZ, []) == before
+    with pytest.raises(LeaseLost, match="before it finished"):
+        with projection_lease(stale, "slow", clock=clock(12), ttl=60) as lease:
+            fenced = FencedClient(hs, lease)
+            fenced.ensure_bank(BIZ)                       # held: goes through
+            with projection_lease(conn, "next", clock=clock(13), ttl=60):
+                before = list(hs.retained.get(BIZ, []))
+                lease.clock = clock(13)
+                with pytest.raises(LeaseLost):
+                    fenced.retain([{"document_id": "x", "content": "y"}], operation_id="o",
+                                  async_=True, bank_id=BIZ)
+                assert hs.retained.get(BIZ, []) == before
     stale.close()
 
 

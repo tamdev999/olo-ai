@@ -221,14 +221,16 @@ def _check_configuration(conn: sqlite3.Connection, bank_id: str, enforced_config
 
 
 def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: str, *,
-                   await_commitment: bool = True, enforced_config=None) -> int:
+                   await_commitment: bool = True, enforced_config=None, lease=None) -> int:
     """The bank was lost (recreated empty): every confirmed document olo.db
-    still wants is missing.  Returns how many; the stage resubmits them."""
+    still wants is missing.  Returns how many; the stage resubmits them.  *lease*: the
+    projection lease the caller holds, held in the write (olo.hindsight.lease)."""
+    from olo.hindsight.lease import begin_held
     migrate(conn)
     from olo.memory.schema import migrate as migrate_memory
     migrate_memory(conn)
     wanted = _desired(conn, bank_id, await_commitment, enforced_config)
-    conn.execute("BEGIN IMMEDIATE")
+    begin_held(conn, lease)
     try:
         docs = [r[0] for r in conn.execute(
             "SELECT signal_id FROM hindsight_projection WHERE bank_id=? AND status='confirmed'",
@@ -251,17 +253,23 @@ def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: st
 
 def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str, *,
                    trigger: str = "scheduled", await_commitment: bool = True,
-                   enforced_config=None) -> ReconcileReport:
-    """Compare the bank with olo.db and correct the outbox (see module doc)."""
+                   enforced_config=None, lease=None) -> ReconcileReport:
+    """Compare the bank with olo.db and correct the outbox (see module doc).  *lease*: the
+    projection lease the caller holds (olo.hindsight.lease): each write holds it, and a lost
+    lease ends the reconciliation with nothing recorded (LeaseLost)."""
+    from olo.hindsight.lease import begin_held
     from olo.memory.schema import migrate as migrate_memory
+    from olo.store import LeaseLost
     migrate(conn)
     migrate_memory(conn)
     report = ReconcileReport()
     desired = _desired(conn, bank_id, await_commitment, enforced_config)
     try:
         held = server_documents(client, bank_id)
+    except LeaseLost:
+        raise
     except Exception as exc:
-        conn.execute("BEGIN IMMEDIATE")
+        begin_held(conn, lease)
         conn.execute(
             "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
             " VALUES (?,?,?,?,?)", (bank_id, now, trigger, "failed",
@@ -283,7 +291,7 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
         "SELECT d.document_id FROM hindsight_operation_docs d JOIN hindsight_operations o"
         " ON o.operation_id = d.operation_id WHERE o.bank_id=? AND o.status='submitted'",
         (bank_id,))}
-    conn.execute("BEGIN IMMEDIATE")
+    begin_held(conn, lease)
     try:
         for doc, (fp, status) in sorted(outbox.items()):
             if doc in in_flight:

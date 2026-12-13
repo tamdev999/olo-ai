@@ -130,6 +130,7 @@ from olo.memory.documents import (
 )
 from olo.memory.provenance import PROVIDER_STATE
 from olo.signals import format_utc, signal_handle
+from olo.store import LeaseLost
 
 _log = logging.getLogger(__name__)
 
@@ -235,6 +236,9 @@ class ProjectionConfig:
     #: against this budget and these caps too — they are totals for the business (Fable F6).
     #: Set by run_business_projection; a bank projected alone has none.
     peers: tuple = ()
+    #: The business's projection lease (olo.hindsight.lease), set by run_projection_stage when
+    #: the stage runs under one: every write the stage makes to olo.db holds it (``_begin``).
+    lease: Any = None
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -728,7 +732,7 @@ def desired_all(conn: sqlite3.Connection, role: str, *, await_commitment: bool =
 # ── Bank binding ──────────────────────────────────────────────────────────────
 
 def bind_bank(conn: sqlite3.Connection, bank_id: str, now: str,
-              role: str = "counterparty") -> None:
+              role: str = "counterparty", *, lease: Any = None) -> None:
     """Bind this olo.db (one business) to one Hindsight bank per role, once.
 
     Raises ProjectionRefused when the database is already bound to another
@@ -748,7 +752,7 @@ def bind_bank(conn: sqlite3.Connection, bank_id: str, now: str,
             "and business banks are never one bank")
     row = conn.execute("SELECT value FROM olo_bindings WHERE name=?", (name,)).fetchone()
     if row is None:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn, lease)
         conn.execute(
             "INSERT OR IGNORE INTO olo_bindings (name, value, bound_at) VALUES (?, ?, ?)",
             (name, bank_id, now))
@@ -863,6 +867,13 @@ def prepare_bank(client: Any, bank_id: str, role: str = "counterparty") -> str:
 BUSINESS_WINDOW = "business"
 
 
+def _begin(conn, lease: Any) -> None:
+    """Open a write transaction holding the projection *lease* in it (Fable F1): a holder
+    whose lease expired or was taken raises LeaseLost before it writes anything."""
+    from olo.hindsight.lease import begin_held
+    begin_held(conn, lease)
+
+
 def budget_banks(conn, cfg: ProjectionConfig) -> list[str]:
     """Every bank whose spend and submissions count against the business's budget and caps:
     this one, its peer, and every bank this database is bound to (Fable F6)."""
@@ -890,7 +901,7 @@ def _window(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> str:
     else:
         _observe_usage(conn, cfg, now)
         start = now
-    conn.execute("BEGIN IMMEDIATE")
+    _begin(conn, cfg.lease)
     conn.execute(
         "INSERT INTO hindsight_budget_window"
         " (bank_id, window_start, baseline_input_tokens, baseline_output_tokens)"
@@ -915,7 +926,7 @@ def _observe_usage(conn, cfg: ProjectionConfig, now: str) -> None:
     measured per bank; the budget decision sums the banks (``_spent``)."""
     reported = [(bank, guard.hourly_usage())
                 for bank, guard in ((cfg.bank_id, cfg.usage_guard), *cfg.peers)]
-    conn.execute("BEGIN IMMEDIATE")
+    _begin(conn, cfg.lease)
     for bank, hours in reported:
         for hour, snap in hours:
             conn.execute(
@@ -966,9 +977,10 @@ def _usage_after(conn, banks: list[str], mark: int) -> tuple[int, int]:
 
 # ── Operations ────────────────────────────────────────────────────────────────
 
-def _settle(conn, bank_id: str, op: str, status: str, now: str, detail: str = "") -> int:
+def _settle(conn, cfg: ProjectionConfig, op: str, status: str, now: str, detail: str = "") -> int:
     """Record an operation's terminal status and its documents' outcome."""
-    conn.execute("BEGIN IMMEDIATE")
+    bank_id = cfg.bank_id
+    _begin(conn, cfg.lease)
     conn.execute(
         "UPDATE hindsight_operations SET status=?, settled_at=?, detail=?"
         " WHERE operation_id=? AND bank_id=?", (status, now, detail[:500], op, bank_id))
@@ -1003,9 +1015,9 @@ _OPERATION_OUTCOME = {"consolidation": _CONSOLIDATION_OUTCOME, "mental_model": _
 INTENT_PREFIX = "intent:"
 
 
-def _record(out: dict[str, int], conn, bank_id: str, op: str, kind: str,
+def _record(out: dict[str, int], conn, cfg: ProjectionConfig, op: str, kind: str,
             status: str, now: str, detail: str = "") -> None:
-    docs = _settle(conn, bank_id, op, status, now, detail)
+    docs = _settle(conn, cfg, op, status, now, detail)
     if kind in _OPERATION_OUTCOME:
         out[_OPERATION_OUTCOME[kind][status]] += 1
     else:
@@ -1036,6 +1048,8 @@ def reconcile_documents(client: Any, bank_id: str, document_ids: list[str]) -> d
             out["persisted"][doc] = int(got.get("memory_unit_count") or 0)
         except HindsightAPIError as exc:
             (out["absent"] if exc.status_code == 404 else out["unknown"]).append(doc)
+        except LeaseLost:
+            raise
         except Exception:
             out["unknown"].append(doc)
     return out
@@ -1049,9 +1063,9 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
     operation's detail names every document the server still holds, so the
     status never reads as a rollback.
     """
-    _record(out, conn, cfg.bank_id, op, kind, "cancelled", now, why)
+    _record(out, conn, cfg, op, kind, "cancelled", now, why)
     if kind in _OPERATION_OUTCOME:
-        _note(conn, cfg.bank_id, op, f"{why}; cooperative cancel: what the server wrote before "
+        _note(conn, cfg, op, f"{why}; cooperative cancel: what the server wrote before "
                                      "the stop is kept")
         return
     docs = [r[0] for r in conn.execute(
@@ -1059,16 +1073,16 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
         (op,))]
     seen = reconcile_documents(cfg.client, cfg.bank_id, docs)
     out["cancelled_persisted"] += len(seen["persisted"])
-    _note(conn, cfg.bank_id, op, (
+    _note(conn, cfg, op, (
         f"{why}; cooperative cancel, not a rollback: persisted on server "
         f"{seen['persisted'] or 'none'}; absent {seen['absent'] or 'none'}; "
         f"unknown {seen['unknown'] or 'none'}"))
 
 
-def _note(conn, bank_id: str, op: str, detail: str) -> None:
-    conn.execute("BEGIN IMMEDIATE")
+def _note(conn, cfg: ProjectionConfig, op: str, detail: str) -> None:
+    _begin(conn, cfg.lease)
     conn.execute("UPDATE hindsight_operations SET detail=? WHERE operation_id=? AND bank_id=?",
-                 (detail[:500], op, bank_id))
+                 (detail[:500], op, cfg.bank_id))
     conn.execute("COMMIT")
 
 
@@ -1093,6 +1107,8 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
                 continue
         try:
             state = (cfg.client.get_operation_status(op, bank_id=cfg.bank_id) or {}).get("status")
+        except LeaseLost:
+            raise
         except Exception as exc:
             if getattr(exc, "status_code", None) != 404:
                 continue                     # transient: poll again next run
@@ -1103,17 +1119,19 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
                 continue
             try:
                 cfg.client.cancel_operation(op, bank_id=cfg.bank_id)
+            except LeaseLost:
+                raise
             except Exception:
                 continue                     # cancel failed: try again next run
             _record_cancelled(out, conn, cfg, op, kind, now, "timed out")
         elif state == _OP_DONE:
-            _record(out, conn, cfg.bank_id, op, kind, "completed", now)
+            _record(out, conn, cfg, op, kind, "completed", now)
         elif state == "cancelled":
             _record_cancelled(out, conn, cfg, op, kind, now, "cancelled on the server")
         elif state == "not_found":
-            _record(out, conn, cfg.bank_id, op, kind, "lost", now, "unknown to server")
+            _record(out, conn, cfg, op, kind, "lost", now, "unknown to server")
         else:
-            _record(out, conn, cfg.bank_id, op, kind, "failed", now, str(state))
+            _record(out, conn, cfg, op, kind, "failed", now, str(state))
     return out
 
 
@@ -1139,7 +1157,9 @@ def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
     recorded: the server's ``refresh_mental_model`` operation for the same model, created after
     the intent was written, that olo.db does not know — whatever its status, because a fast
     request may have finished before this poll (polling then settles it).  It is adopted (the
-    intent row takes its id).  None found once the request is older than
+    intent row takes its id).  An operation a budget stop already cancelled and recorded as an
+    unrecorded server operation (``_cancel_in_flight``) is the same request: the intent takes
+    it over, settled as that sweep recorded it (R2).  None found once the request is older than
     ``operation_timeout_minutes``: settled lost — never completed (the owed refresh still
     decides whether the models are fresh).  Returns the adopted id, or None to leave it."""
     row = conn.execute("SELECT detail FROM hindsight_operations WHERE operation_id=?"
@@ -1148,20 +1168,37 @@ def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
     model = words[1] if len(words) >= 2 else ""
     try:
         found = _request_on_server(conn, cfg, model, submitted_at)
+    except LeaseLost:
+        raise
     except Exception:  # health: allow BLE001 -- transient: looked for again next run
         return None
     if found:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE hindsight_operations SET operation_id=?, detail=?"
-                     " WHERE operation_id=? AND bank_id=?",
-                     (found, f"adopted for {intent} ({model})", intent, cfg.bank_id))
+        _begin(conn, cfg.lease)
+        swept = conn.execute(
+            "SELECT status, settled_at, detail FROM hindsight_operations WHERE operation_id=?"
+            " AND bank_id=? AND kind='server'", (found, cfg.bank_id)).fetchone()
+        if swept is not None:
+            conn.execute("DELETE FROM hindsight_operations WHERE operation_id=? AND bank_id=?",
+                         (found, cfg.bank_id))
+            conn.execute("UPDATE hindsight_operations SET operation_id=?, status=?, settled_at=?,"
+                         " detail=? WHERE operation_id=? AND bank_id=?",
+                         (found, swept[0], swept[1],
+                          f"adopted for {intent} ({model}); {swept[2] or ''}"[:500],
+                          intent, cfg.bank_id))
+        else:
+            conn.execute("UPDATE hindsight_operations SET operation_id=?, detail=?"
+                         " WHERE operation_id=? AND bank_id=?",
+                         (found, f"adopted for {intent} ({model})", intent, cfg.bank_id))
         conn.execute("UPDATE hindsight_refresh_due SET operations=replace(operations, ?, ?)"
                      " WHERE bank_id=?", (intent, found, cfg.bank_id))
         conn.execute("COMMIT")
+        if swept is not None:
+            out[_MODEL_OUTCOME.get(swept[0], "mental_model_cancelled")] += 1
+            return None                      # settled: nothing left to poll
         return found
     if now_dt - datetime.fromisoformat(submitted_at) >= timedelta(
             minutes=cfg.limits.operation_timeout_minutes):
-        _record(out, conn, cfg.bank_id, intent, "mental_model", "lost", now,
+        _record(out, conn, cfg, intent, "mental_model", "lost", now,
                 "no server operation found for the request")
     return None
 
@@ -1169,14 +1206,16 @@ def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
 def _request_on_server(conn, cfg: ProjectionConfig, model: str,
                        submitted_at: str) -> Optional[str]:
     """The newest ``refresh_mental_model`` operation for *model* the server created at or
-    after *submitted_at* that olo.db does not record (Hindsight lists operations newest first,
-    each naming its ``mental_model_id``), or None."""
+    after *submitted_at* that olo.db records for no request of its own — unknown, or only
+    swept by a budget stop as an unrecorded server operation (Hindsight lists operations
+    newest first, each naming its ``mental_model_id``), or None."""
     from olo.hindsight.client import iter_operations
     since = utc_instant(submitted_at)
     if not model or since is None:
         return None
     known = {r[0] for r in conn.execute(
-        "SELECT operation_id FROM hindsight_operations WHERE bank_id=?", (cfg.bank_id,))}
+        "SELECT operation_id FROM hindsight_operations WHERE bank_id=? AND kind <> 'server'",
+        (cfg.bank_id,))}
     for o in iter_operations(cfg.client, task_type="refresh_mental_model", bank_id=cfg.bank_id):
         created = utc_instant(str(o.get("created_at") or ""))
         if created is None:
@@ -1204,21 +1243,27 @@ def _cancel_in_flight(conn, cfg: ProjectionConfig, now: str, why: str) -> dict[s
                 continue                     # no server id: the sweep below cancels it
             try:
                 bank_cfg.client.cancel_operation(op, bank_id=bank)
+            except LeaseLost:
+                raise
             except Exception:
                 continue
             _record_cancelled(out, conn, bank_cfg, op, kind, now, why)
         try:
             running = _unrecorded(conn, bank_cfg, None)
+        except LeaseLost:
+            raise
         except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
             out["sweep_failed"] = out.get("sweep_failed", 0) + 1
             continue
         for op in running:
             try:
                 bank_cfg.client.cancel_operation(op, bank_id=bank)
+            except LeaseLost:
+                raise
             except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
                 out["sweep_unresolved"] = out.get("sweep_unresolved", 0) + 1
                 continue
-            conn.execute("BEGIN IMMEDIATE")
+            _begin(conn, cfg.lease)
             conn.execute(
                 "INSERT OR IGNORE INTO hindsight_operations (operation_id, bank_id, source,"
                 " submitted_at, doc_count, prose_count, status, settled_at, detail, kind)"
@@ -1317,6 +1362,8 @@ def _prose_pending(cfg: ProjectionConfig, counts: dict, key: str = "consolidatio
         failed = cfg.client.count_memories(
             consolidation_state="failed", tags=[_CONSOLIDATION_TAG[cfg.role]],
             bank_id=cfg.bank_id)
+    except LeaseLost:
+        raise
     except Exception:
         counts["consolidation_unknown"] = 1
         return None
@@ -1327,7 +1374,7 @@ def _prose_pending(cfg: ProjectionConfig, counts: dict, key: str = "consolidatio
 
 def _record_consolidation(conn, cfg: ProjectionConfig, source: str, op: str, now: str,
                           status: str = "submitted", detail: str = "") -> None:
-    conn.execute("BEGIN IMMEDIATE")
+    _begin(conn, cfg.lease)
     conn.execute(
         "INSERT OR IGNORE INTO hindsight_operations (operation_id, bank_id, source,"
         " submitted_at, doc_count, prose_count, status, settled_at, detail, kind)"
@@ -1366,6 +1413,8 @@ def _consolidate(conn, cfg: ProjectionConfig, source: str, window_start: str,
         return
     try:
         running = _server_consolidation(cfg.client, cfg.bank_id)
+    except LeaseLost:
+        raise
     except Exception:
         counts["consolidation_unknown"] = 1
         return
@@ -1379,6 +1428,8 @@ def _consolidate(conn, cfg: ProjectionConfig, source: str, window_start: str,
         reply = cfg.client.trigger_consolidation(
             observation_scopes=[[_CONSOLIDATION_TAG[cfg.role]]], bank_id=cfg.bank_id) or {}
         op = str(reply["operation_id"])
+    except LeaseLost:
+        raise
     except Exception as exc:
         # Recorded as a failed attempt so it counts towards the retry bound.
         _record_consolidation(conn, cfg, source, f"consolidation-not-submitted:{uuid.uuid4()}",
@@ -1460,7 +1511,8 @@ def run_business_projection(
             counts = run_projection_stage(conn, source, banks, clock, lease=lease, _fault=_fault)
             if cfg.business is not None:
                 business = replace(cfg.business, peers=((cfg.bank_id, cfg.usage_guard),))
-                _record_enforced_config(conn, business.enforced_config, format_utc(clock()))
+                _record_enforced_config(conn, business.enforced_config, format_utc(clock()),
+                                        lease)
                 counts["business_bank"] = run_projection_stage(
                     conn, source, business, clock, lease=lease, _fault=_fault)
             return counts
@@ -1468,14 +1520,14 @@ def run_business_projection(
         return {"busy": 1, "busy_holder": str(exc)[:200]}
 
 
-def _record_enforced_config(conn, path: Optional[Path], now: str) -> None:
+def _record_enforced_config(conn, path: Optional[Path], now: str, lease: Any = None) -> None:
     """Record which executor configuration the scheduled business projection renders (''
     for none), so manual reconciliation uses the same one (F7)."""
     value = str(Path(path).resolve()) if path is not None else ""
     row = conn.execute("SELECT value FROM projection_settings WHERE name='enforced_config'"
                        ).fetchone()
     if row is None or row[0] != value:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn, lease)
         conn.execute("INSERT INTO projection_settings (name, value, set_at) VALUES"
                      " ('enforced_config', ?, ?) ON CONFLICT(name) DO UPDATE SET"
                      " value=excluded.value, set_at=excluded.set_at", (value, now))
@@ -1508,11 +1560,11 @@ def run_projection_stage(
         # Every Hindsight call renews the business's lease first: a holder whose lease expired
         # or was taken stops before its next call (olo.hindsight.lease, Fable F1).
         from olo.hindsight.lease import FencedClient
-        cfg = replace(cfg, client=FencedClient(cfg.client, lease))
+        cfg = replace(cfg, client=FencedClient(cfg.client, lease), lease=lease)
     # The run's caps count what this lease's holder submitted to either bank: operations
     # recorded after the mark taken when the lease was acquired (none for a bare stage run).
     run_mark = lease.ops_mark if lease is not None else None
-    bind_bank(conn, cfg.bank_id, now, cfg.role)
+    bind_bank(conn, cfg.bank_id, now, cfg.role, lease=lease)
     counts: dict[str, Any] = {
         "submitted": 0, "unchanged": 0, "deferred": 0, "retries_exhausted": 0,
         "budget_exceeded": 0, "stats_unavailable": 0, "bank_unprepared": 0,
@@ -1521,7 +1573,7 @@ def run_projection_stage(
     try:
         if cfg.role == "business":
             chosen = business_bank(conn, enforced_config=cfg.enforced_config)
-            _record_holds(conn, chosen, now, counts)
+            _record_holds(conn, chosen, now, counts, lease)
             desired = chosen.items
         else:
             desired = desired_documents(conn, source, await_commitment=cfg.await_commitment)
@@ -1591,7 +1643,8 @@ def _reconcile(conn, cfg: ProjectionConfig, now_dt: datetime, now: str, counts: 
     if counts.get("bank_prepared") == "created" and confirmed:
         counts["bank_recreated"] = mark_bank_lost(conn, cfg.bank_id, now, "bank_recreated",
                                                   await_commitment=cfg.await_commitment,
-                                                  enforced_config=cfg.enforced_config)
+                                                  enforced_config=cfg.enforced_config,
+                                                  lease=cfg.lease)
         return
     last = last_reconciliation(conn, cfg.bank_id)
     restarted = _restart_since(conn, cfg.bank_id, last["at"] if last else None)
@@ -1605,7 +1658,9 @@ def _reconcile(conn, cfg: ProjectionConfig, now_dt: datetime, now: str, counts: 
         report = reconcile_bank(conn, cfg.client, cfg.bank_id, now,
                                 trigger="restart" if restarted else "scheduled",
                                 await_commitment=cfg.await_commitment,
-                                enforced_config=cfg.enforced_config)
+                                enforced_config=cfg.enforced_config, lease=cfg.lease)
+    except LeaseLost:
+        raise
     except Exception as exc:  # health: allow BLE001 -- reported in health; projection continues; logged with traceback
         _log.warning("bank %s reconciliation failed", cfg.bank_id, exc_info=True)
         counts["reconcile_failed"] = 1
@@ -1614,7 +1669,8 @@ def _reconcile(conn, cfg: ProjectionConfig, now_dt: datetime, now: str, counts: 
     if report.bank_missing:
         counts["bank_recreated"] = mark_bank_lost(conn, cfg.bank_id, now, "bank_missing",
                                                   await_commitment=cfg.await_commitment,
-                                                  enforced_config=cfg.enforced_config)
+                                                  enforced_config=cfg.enforced_config,
+                                                  lease=cfg.lease)
         return
     for key in ("missing", "drifted", "present_unconfirmed", "unexpected"):
         counts[f"reconcile_{key}"] = len(getattr(report, key))
@@ -1656,9 +1712,10 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
     for doc, why in sorted({**pending, **tracked}.items()):
         if doc in desired or doc in in_flight:
             if why == "pending" and doc in desired:
+                _begin(conn, cfg.lease)
                 conn.execute("DELETE FROM hindsight_pending_retirements WHERE bank_id=?"
                              " AND document_id=?", (cfg.bank_id, doc))
-                conn.commit()
+                conn.execute("COMMIT")
             continue
         try:
             cfg.client.delete_document(doc, bank_id=cfg.bank_id)
@@ -1666,10 +1723,12 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
             if exc.status_code != 404:
                 counts["retire_failed"] = counts.get("retire_failed", 0) + 1
                 continue
+        except LeaseLost:
+            raise
         except Exception:  # health: allow BLE001 -- counted; the next run retries the delete
             counts["retire_failed"] = counts.get("retire_failed", 0) + 1
             continue
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn, cfg.lease)
         conn.execute("DELETE FROM hindsight_projection WHERE bank_id=? AND signal_id=?",
                      (cfg.bank_id, doc))
         conn.execute("DELETE FROM hindsight_pending_retirements WHERE bank_id=?"
@@ -1699,9 +1758,9 @@ def _obsolete_signal_document(conn, doc: str) -> bool:
     return doc.startswith("sig:") and signal_by_handle(conn, doc) is None
 
 
-def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict) -> None:
+def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict, lease: Any = None) -> None:
     """Replace the business bank's held documents with this run's (health reports them)."""
-    conn.execute("BEGIN IMMEDIATE")
+    _begin(conn, lease)
     since = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT document_id, version, held_at FROM business_bank_holds")}
     conn.execute("DELETE FROM business_bank_holds")
@@ -1738,7 +1797,7 @@ class _ModelOps:
     def intent(self, model_id: str, action: str) -> str:
         op = f"{INTENT_PREFIX}{uuid.uuid4()}"
         self._model_of[op] = model_id
-        self.conn.execute("BEGIN IMMEDIATE")
+        _begin(self.conn, self.cfg.lease)
         self.conn.execute(
             "INSERT INTO hindsight_operations (operation_id, bank_id, source, submitted_at,"
             " doc_count, prose_count, status, detail, kind)"
@@ -1750,10 +1809,10 @@ class _ModelOps:
     def sent(self, intent: str, reply: dict) -> Optional[str]:
         op = reply.get("operation_id")
         if not op:
-            _settle(self.conn, self.cfg.bank_id, intent, "completed", self.now,
+            _settle(self.conn, self.cfg, intent, "completed", self.now,
                     "the server named no operation")
             return None
-        self.conn.execute("BEGIN IMMEDIATE")
+        _begin(self.conn, self.cfg.lease)
         known = self.conn.execute("SELECT 1 FROM hindsight_operations WHERE operation_id=?",
                                   (str(op),)).fetchone()
         if known:
@@ -1765,16 +1824,21 @@ class _ModelOps:
         return str(op)
 
     def failed(self, intent: str, exc: BaseException) -> None:
+        if isinstance(exc, LeaseLost):
+            # The fence refused the request before it was sent, and the lease is another
+            # holder's now: nothing is recorded (the successor owns the bookkeeping).  The
+            # intent was written while the lease was held, a moment before (``intent``).
+            return
         status = getattr(exc, "status_code", None)
         if isinstance(status, int):
             # The server answered with an error: the request was not taken.  Only a request
             # with no answer (a lost reply) has an unknown outcome.
-            _settle(self.conn, self.cfg.bank_id, intent, "failed", self.now,
+            _settle(self.conn, self.cfg, intent, "failed", self.now,
                     f"refused: HTTP {status}")
         else:
             self.unknown[self._model_of[intent]] = intent
             # Appended: the request ("<action> <model id>") is how polling finds its operation.
-            self.conn.execute("BEGIN IMMEDIATE")
+            _begin(self.conn, self.cfg.lease)
             self.conn.execute(
                 "UPDATE hindsight_operations SET detail=substr(detail || ?, 1, 500)"
                 " WHERE operation_id=? AND bank_id=?",
@@ -1826,13 +1890,16 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
             try:
                 states[model] = (str((cfg.client.get_operation_status(
                     op, bank_id=cfg.bank_id) or {}).get("status")) if op else "completed")
+            except LeaseLost:
+                raise
             except Exception:  # health: allow BLE001 -- unknown: asked again below
                 states[model] = "unknown"
         generated = refreshed_since(cfg.client, cfg.bank_id, requested_at)
         if all(s == _OP_DONE for s in states.values()) and all(generated.values()):
+            _begin(conn, cfg.lease)
             conn.execute("DELETE FROM hindsight_refresh_due WHERE bank_id=? AND since=?",
                          (cfg.bank_id, since))
-            conn.commit()
+            conn.execute("COMMIT")
             counts["mental_models_refresh"] = "done"
             return
         waiting = any(s in _OP_WAITING for s in states.values()) or (
@@ -1864,7 +1931,7 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
     # request.  Only a request the server refused, or one never sent, is a failure.
     failed = {m: r["error"] for m, r in report.items()
               if r["error"] and m not in model_ops.unknown}
-    conn.execute("BEGIN IMMEDIATE")
+    _begin(conn, cfg.lease)
     conn.execute("INSERT INTO hindsight_refresh_requests (bank_id, requested_at, result)"
                  " VALUES (?,?,?)", (cfg.bank_id, now, json.dumps(report, sort_keys=True)))
     conn.execute(
@@ -1954,7 +2021,7 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
         # duplicate submissions, and a retry must never collide with the
         # failed operation it replaces.
         op = str(uuid.uuid4())
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn, cfg.lease)
         try:
             _enqueue(conn, cfg, source, op, now, batch, prose_n)
             conn.execute("COMMIT")
@@ -1969,8 +2036,10 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
             cfg.client.retain([i for i, _ in batch], operation_id=op,
                               async_=True, bank_id=cfg.bank_id)
             counts["submitted"] += len(batch)
+        except LeaseLost:
+            raise
         except Exception as exc:
-            counts["failed"] += _settle(conn, cfg.bank_id, op, "failed", now,
+            counts["failed"] += _settle(conn, cfg, op, "failed", now,
                                         f"submit failed: {type(exc).__name__}")
         queue = rest
     counts["deferred"] = len(queue)

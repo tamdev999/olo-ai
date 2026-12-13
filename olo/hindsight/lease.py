@@ -14,7 +14,13 @@ untouched: each source keeps its own lease, so Gmail and Calendar still ingest c
 Fencing.  ``FencedClient`` renews the lease before every Hindsight call it makes.  A renewal that
 finds the lease expired or taken by another holder raises ``LeaseLost``, so a former holder stops
 before its next call and can never submit, delete, cancel or trigger anything while another holder
-works.  A renewal grants a full ``ttl`` from that moment, so the guarantee holds while a single
+works.  Its bookkeeping is fenced the same way: every write to olo.db a holder makes for either
+bank opens its transaction with ``begin_held``, which renews the lease inside that transaction, so
+a former holder's write raises ``LeaseLost`` and is rolled back before it changes anything.
+``LeaseLost`` is never caught as an ordinary failure: it ends the holder's run, which records no
+failure of the work it was doing (the successor owns that work now).  A holder whose lease was
+taken while it ran does not report success on release either: ``projection_lease`` raises
+``LeaseLost`` when the run it finishes was already abandoned to a successor.  A renewal grants a full ``ttl`` from that moment, so the guarantee holds while a single
 Hindsight call (with its retries) is shorter than the lease's ``ttl``: a client that declares its
 worst-case call time (``request_bound_s``, olo.hindsight.client) must declare one shorter than
 the ``ttl``, or it is refused.  The default (30 s timeout) bounds a call at about 64 s against a
@@ -41,7 +47,8 @@ from olo.store import (
     utc_now,
 )
 
-__all__ = ["FencedClient", "ProjectionBusy", "ProjectionLease", "lease_key", "projection_lease"]
+__all__ = ["FencedClient", "ProjectionBusy", "ProjectionLease", "begin_held", "lease_key",
+           "projection_lease"]
 
 PREFIX = "projection:"
 
@@ -85,12 +92,28 @@ class ProjectionLease:
             datetime.fromtimestamp(now.timestamp() + self.ttl, tz=UTC)), self.key))
 
 
+def begin_held(conn: sqlite3.Connection, lease: ProjectionLease | None) -> None:
+    """Open a write transaction (``BEGIN IMMEDIATE``) and, when a projection *lease* is held,
+    renew it inside that transaction: a holder whose lease expired or was taken raises
+    ``LeaseLost`` with the transaction rolled back, before it writes anything."""
+    conn.execute("BEGIN IMMEDIATE")
+    if lease is None:
+        return
+    try:
+        lease.hold()
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 @contextmanager
 def projection_lease(conn: sqlite3.Connection, owner: str, *,
                      clock: Callable[[], datetime] = utc_now,
                      ttl: int = DEFAULT_LEASE_TTL) -> Iterator[ProjectionLease]:
     """Hold the business's projection lease for the block; raises ProjectionBusy when another
-    holder has it.  Released on exit, whatever happens (an expired lease is simply not ours)."""
+    holder has it.  Released on exit, whatever happens (an expired lease is simply not ours); a
+    block that ends normally after a successor took the lease raises LeaseLost instead of
+    reporting success."""
     from olo.signals import format_utc
     key = lease_key(conn)
     acquired = format_utc(clock())
@@ -108,7 +131,8 @@ def projection_lease(conn: sqlite3.Connection, owner: str, *,
         finish_run(key, run_id, "failed", conn, clock=clock,
                    error=f"{type(exc).__name__}: {exc}"[:300])
         raise
-    finish_run(key, run_id, "succeeded", conn, clock=clock)
+    if not finish_run(key, run_id, "succeeded", conn, clock=clock):
+        raise LeaseLost(f"projection lease {key!r} was taken from {run_id!r} before it finished")
 
 
 class FencedClient:
