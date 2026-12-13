@@ -3,25 +3,36 @@ from olo.db, and any original by its handle.
 
 ``timeline(conn, contact_id)`` lists, oldest first, everything olo.db holds for one counterparty:
 
-  ===========================  ================================================  ================
-  handle                       entry                                             provenance
-  ===========================  ================================================  ================
-  ``sig:<signal id>``          a stored signal verified as theirs                as stored
-                                                                                 (provenance.signal_provenance)
-  ``ledger:<id>:v<n>``         a provider-record version while they held it,     provider_state
-                               and the version that moved the record to or
-                               from them
-  ``bc:<id>:v<n>``             a version of a business commitment to them        derived
-  ``outcome:<id>``             an outcome of an action for them                  derived
-  ``fact:<id>:v<n>``           a version of an owner fact scoped to them         owner_stated
-  ===========================  ================================================  ================
+  ==============================  ===============================================  ==============
+  handle                          entry                                            provenance
+  ==============================  ===============================================  ==============
+  ``sig:<source>:<external id>``  a stored signal verified as theirs               as stored
+                                                                                   (provenance.signal_provenance)
+  ``ledger:<id>:v<n>``            a provider-record version recorded for them      provider_state
+                                  (its own counterparty), and the change of
+                                  counterparty that made them the holder
+  ``ledger:<id>:v<n>:ended``      the change of counterparty that ended their      provider_state
+                                  association with the record
+  ``bc:<id>:v<n>``                a version of a business commitment to them       derived
+  ``outcome:<id>``                an outcome of an action for them                 derived
+  ``fact:<id>:v<n>``              a version of an owner fact scoped to them        owner_stated
+  ==============================  ===============================================  ==============
 
-Every entry names its ``original``: the handle of the source it came from, which
-``read_handle`` opens (a signal for a provider-record version, a commitment and an outcome; the
-vault record for a fact stated to Olo directly).  ``read_handle`` returns the complete stored
-record; a signal's stored hash and its content blob's hash are recomputed and must match
-(``verified``), and a mismatch is reported, never repaired.  Nothing here is semantic: the same
-database gives the same timeline every time.
+A provider-record version belongs to the counterparty recorded on it, never to the one whose span
+it sorts into (Fable, F2/F5); within one counterparty's versions, entries are in provider time.
+
+Every entry names its ``original``: the handle of the source it came from, which ``read_handle``
+opens (a signal for a provider-record version, a commitment and an outcome; the vault record for a
+fact stated to Olo directly).  An ended marker is its own original: it opens to the record, the
+provider time and the fact that the association ended — no successor, no source signal, no later
+state.  ``read_handle`` returns the complete stored record; a signal's stored hash and its content
+blob's hash are recomputed and must match (``verified``), and a mismatch is reported, never
+repaired.  Nothing here is semantic: the same database gives the same timeline every time.
+
+``read_handle`` is the privileged reader (the worker and the operator's tooling): it opens any
+stored record by handle.  ``read_scoped`` is the counterparty-scoped reader: it opens only the
+handles and originals of that counterparty's own timeline, so no chain of handles from it reaches
+another counterparty's identity, signal or content.
 
 A business-bank outcome handle (``bizoutcome:<ref>``) is not a counterparty's entry and opens to
 its de-identified statement only: no record, counterparty or source.  The worker and the
@@ -34,15 +45,15 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Optional
 
 from olo.memory.provenance import DERIVED, OWNER_STATED, PROVIDER_STATE, signal_provenance
+from olo.signals import signal_handle
 
-__all__ = ["Entry", "UnknownHandle", "read_handle", "timeline"]
+__all__ = ["Entry", "UnknownHandle", "read_handle", "read_scoped", "timeline"]
 
 _HANDLE = re.compile(  # technical: Olo's own handle grammar
-    r"(?P<sig>sig:(?P<sid>.+))"
-    r"|(?P<ledger>ledger:(?P<rid>[^:]+):v(?P<rv>\d+))"
+    r"(?P<sig>sig:[a-z0-9_]{1,32}:.+)"
+    r"|(?P<ledger>ledger:(?P<rid>[^:]+):v(?P<rv>\d+)(?P<ended>:ended)?)"
     r"|(?P<bc>bc:(?P<cid>[^:]+):v(?P<cv>\d+))"
     r"|(?P<outcome>outcome:(?P<oid>[^:]+))"
     r"|(?P<fact>fact:(?P<fid>[^:]+):v(?P<fv>\d+))"
@@ -50,7 +61,7 @@ _HANDLE = re.compile(  # technical: Olo's own handle grammar
 
 
 class UnknownHandle(LookupError):
-    """No stored record has this handle."""
+    """No stored record has this handle (or the scoped reader may not open it)."""
 
 
 @dataclass(frozen=True)
@@ -63,25 +74,43 @@ class Entry:
     original: str
 
 
-def _version_original(conn: sqlite3.Connection, rid: str, version: int, notes: str) -> str:
-    row = conn.execute("SELECT signal_id FROM signal_resolution WHERE commitment_id=?"
-                       " AND commitment_version=? ORDER BY signal_id LIMIT 1",
-                       (rid, version)).fetchone()
-    if row:
-        return f"sig:{row[0]}"
-    return notes if notes.startswith("sig:") else ""
+def _resolved_to(conn: sqlite3.Connection, source: str, external_id: str) -> str:
+    row = conn.execute("SELECT contact_id FROM signal_resolution WHERE source=? AND signal_id=?"
+                       " AND identity_status='resolved'", (source, external_id)).fetchone()
+    return (row[0] or "") if row else ""
+
+
+def _version_original(conn: sqlite3.Connection, rid: str, v: dict) -> str:
+    """The stored signal a provider-record version came from — its own link (``notes``), else
+    the signal recorded on that version — and only when that signal is not another
+    counterparty's: the version's own counterparty, or none."""
+    from olo.store import signal_by_handle
+    owner = v["contact_id"] or ""
+    candidates = []
+    row = signal_by_handle(conn, v["notes"] or "")
+    if row is not None:
+        candidates.append((row[1], row[2]))
+    candidates += [tuple(r) for r in conn.execute(
+        "SELECT source, signal_id FROM signal_resolution WHERE commitment_id=?"
+        " AND commitment_version=? ORDER BY source, signal_id", (rid, v["version"]))]
+    for source, external_id in candidates:
+        if _resolved_to(conn, source, external_id) in ("", owner):
+            return signal_handle(source, external_id)
+    return ""
 
 
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
     entries: list[Entry] = []
-    for ext, kind, occurred, subject, payload in conn.execute(
-            "SELECT s.external_id, s.kind, s.occurred_at, s.subject, s.payload FROM signals s"
-            " JOIN signal_resolution sr ON sr.signal_id = s.external_id AND sr.source = s.source"
+    for source, ext, kind, occurred, subject, payload in conn.execute(
+            "SELECT s.source, s.external_id, s.kind, s.occurred_at, s.subject, s.payload"
+            " FROM signals s JOIN signal_resolution sr"
+            "   ON sr.signal_id = s.external_id AND sr.source = s.source"
             " WHERE sr.identity_status='resolved' AND sr.contact_id=?", (contact_id,)):
         data = json.loads(payload) if isinstance(payload, str) else dict(payload)
-        entries.append(Entry(f"sig:{ext}", kind, occurred, signal_provenance(kind, data),
-                             subject or kind, f"sig:{ext}"))
+        handle = signal_handle(source, ext)
+        entries.append(Entry(handle, kind, occurred, signal_provenance(kind, data),
+                             subject or kind, handle))
     entries += _provider_entries(conn, contact_id)
     for (cid,) in conn.execute("SELECT id FROM business_commitments WHERE contact_id=?",
                                (contact_id,)):
@@ -98,27 +127,32 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
             " WHERE scope_contact_id=?", (contact_id,)):
         handle = f"fact:{fid}:v{n}"
         entries.append(Entry(handle, "owner_fact", stated, OWNER_STATED, status,
-                             source if source.startswith("sig:") else handle))
+                             source if _HANDLE.fullmatch(source or "") and source.startswith(
+                                 "sig:") else handle))
     return sorted(entries, key=lambda e: (_utc(e.occurred_at), e.handle))
 
 
 def _provider_entries(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
-    """The versions of each provider record this counterparty held, and the version that moved
-    the record away from them (their history ends there)."""
-    from olo.ledger import COUNTERPARTY_CHANGED, get_all_versions
+    """Each provider-record version recorded for this counterparty, the change of counterparty
+    that made them a record's holder, and the marker of each that ended it."""
+    from olo.ledger import COUNTERPARTY_CHANGED, get_all_versions, version_view
     out = []
     for (rid,) in conn.execute(
             "SELECT DISTINCT record_id FROM provider_record_versions WHERE contact_id=?"
             " ORDER BY record_id", (contact_id,)):
-        holder: Optional[str] = None
-        for v in get_all_versions(conn, rid):
-            left_them = v["change"] == COUNTERPARTY_CHANGED and holder == contact_id
-            if v["contact_id"] == contact_id or left_them:
-                out.append(Entry(
-                    f"ledger:{rid}:v{v['version']}", "provider_record", v["occurred_at"],
-                    PROVIDER_STATE, f"{v['change']} {v['slot_date'] or ''}".strip(),
-                    _version_original(conn, rid, v["version"], v["notes"] or "")))
-            holder = v["contact_id"]
+        for v in version_view(get_all_versions(conn, rid)):
+            handle = f"ledger:{rid}:v{v['version']}"
+            if (v["contact_id"] or "") == contact_id:
+                summary = (f"{v['change']} {v['slot_date'] or ''}".strip()
+                           + (" (late revision: history, never current)" if v["late"] else ""))
+                if v["change"] == COUNTERPARTY_CHANGED:
+                    summary = "counterparty_changed: this counterparty became the holder"
+                out.append(Entry(handle, "provider_record", v["occurred_at"], PROVIDER_STATE,
+                                 summary, _version_original(conn, rid, v)))
+            elif v["change"] == COUNTERPARTY_CHANGED and v["holder_before"] == contact_id:
+                ended = f"{handle}:ended"
+                out.append(Entry(ended, "provider_record", v["occurred_at"], PROVIDER_STATE,
+                                 "association ended", ended))
     return out
 
 
@@ -132,14 +166,28 @@ def _utc(value: str) -> str:
 
 # ── Read by handle ───────────────────────────────────────────────────────────
 
+def read_scoped(conn: sqlite3.Connection, contact_id: str, handle: str) -> dict:
+    """The record *handle* names, for *contact_id*'s scope: only a handle or an original of that
+    counterparty's own timeline opens (anything else raises UnknownHandle)."""
+    allowed = set()
+    for e in timeline(conn, contact_id):
+        allowed.update((e.handle, e.original))
+    if handle not in allowed:
+        raise UnknownHandle(handle)
+    return read_handle(conn, handle)
+
+
 def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
-    """The complete stored record a handle names; raises UnknownHandle."""
+    """The complete stored record a handle names (privileged: worker and operator tooling);
+    raises UnknownHandle."""
     m = _HANDLE.fullmatch(handle or "")
     if m is None:
         raise UnknownHandle(handle)
     if m["sig"]:
-        return _read_signal(conn, m["sid"])
+        return _read_signal(conn, handle)
     if m["ledger"]:
+        if m["ended"]:
+            return _read_ended(conn, m["rid"], int(m["rv"]))
         return _read_version(conn, m["rid"], int(m["rv"]))
     if m["bc"]:
         from olo.memory.business_commitments import commitment_history
@@ -170,38 +218,63 @@ def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
             "verified": True, "record": found[0].__dict__, "original": found[0].source_handle}
 
 
-def _read_signal(conn: sqlite3.Connection, external_id: str) -> dict:
+def _read_signal(conn: sqlite3.Connection, handle: str) -> dict:
     from olo.blobs import get_blob_raw
     from olo.signal_content import load_content
     from olo.signals import canonical_json
-    row = conn.execute(
-        "SELECT source, external_id, kind, occurred_at, subject, payload, content_sha256,"
-        " schema_version FROM signals WHERE external_id=?", (external_id,)).fetchone()
+    from olo.store import signal_by_handle
+    row = signal_by_handle(conn, handle)
     if row is None:
-        raise UnknownHandle(f"sig:{external_id}")
-    source, ext, kind, occurred, subject, payload, stored_sha, schema = tuple(row)
+        raise UnknownHandle(handle)
+    _, source, ext, kind, occurred, subject, payload, stored_sha, schema = tuple(row)
     data = json.loads(payload) if isinstance(payload, str) else dict(payload)
     recomputed = hashlib.sha256(canonical_json({
         "schema_version": schema, "source": source, "external_id": ext, "kind": kind,
         "occurred_at": occurred, "subject": subject, "payload": data}).encode()).hexdigest()
     loaded = load_content(data, lambda sha: get_blob_raw(source, sha, conn))
     content_ok = loaded.status in ("ok", "no_ref")
-    return {"handle": f"sig:{ext}", "kind": kind, "provenance": signal_provenance(kind, data),
+    return {"handle": handle, "kind": kind, "provenance": signal_provenance(kind, data),
             "verified": recomputed == stored_sha and content_ok,
             "signal_sha256_ok": recomputed == stored_sha, "content_status": loaded.status,
             "record": {"source": source, "external_id": ext, "kind": kind,
                        "occurred_at": occurred, "subject": subject, "payload": data},
             "content": loaded.rendered if loaded.status == "ok" else None,
-            "original": f"sig:{ext}"}
+            "original": handle}
+
+
+def _version(conn: sqlite3.Connection, rid: str, version: int) -> dict:
+    from olo.ledger import get_all_versions, version_view
+    found = [v for v in version_view(get_all_versions(conn, rid)) if v["version"] == version]
+    if not found:
+        raise UnknownHandle(f"ledger:{rid}:v{version}")
+    return found[0]
+
+
+def _provider_key(conn: sqlite3.Connection, rid: str):
+    key = conn.execute("SELECT provider_key FROM provider_records WHERE id=?", (rid,)).fetchone()
+    return key[0] if key else None
 
 
 def _read_version(conn: sqlite3.Connection, rid: str, version: int) -> dict:
-    from olo.ledger import get_all_versions
-    found = [v for v in get_all_versions(conn, rid) if v["version"] == version]
-    if not found:
-        raise UnknownHandle(f"ledger:{rid}:v{version}")
-    key = conn.execute("SELECT provider_key FROM provider_records WHERE id=?", (rid,)).fetchone()
+    v = _version(conn, rid, version)
+    record = {k: v[k] for k in v if k != "holder_before"}
     return {"handle": f"ledger:{rid}:v{version}", "kind": "provider_record",
             "provenance": PROVIDER_STATE, "verified": True,
-            "record": {**found[0], "record_id": rid, "provider_key": key[0] if key else None},
-            "original": _version_original(conn, rid, version, found[0]["notes"] or "")}
+            "record": {**record, "record_id": rid, "provider_key": _provider_key(conn, rid)},
+            "original": _version_original(conn, rid, v)}
+
+
+def _read_ended(conn: sqlite3.Connection, rid: str, version: int) -> dict:
+    """An ended association: the record, the provider time and that it ended — nothing of the
+    counterparty that followed (Fable's ended-marker contract)."""
+    from olo.ledger import COUNTERPARTY_CHANGED
+    handle = f"ledger:{rid}:v{version}:ended"
+    v = _version(conn, rid, version)
+    if v["change"] != COUNTERPARTY_CHANGED or not v["holder_before"]:
+        raise UnknownHandle(handle)
+    return {"handle": handle, "kind": "provider_record.association_ended",
+            "provenance": PROVIDER_STATE, "verified": True,
+            "record": {"record_id": rid, "provider_key": _provider_key(conn, rid),
+                       "version": version, "occurred_at": v["occurred_at"],
+                       "association": "ended"},
+            "original": handle}

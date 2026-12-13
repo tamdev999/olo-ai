@@ -157,6 +157,24 @@ _MAX_ATTEMPTS = 3
 _BASE_DELAY_S = 0.5
 _JITTER_FRACTION = 0.25
 
+def iter_operations(client: Any, *, status: Optional[str] = None,
+                    task_type: Optional[str] = None, bank_id: Optional[str] = None,
+                    page_size: int = 100):
+    """Every operation of the bank matching *status* / *task_type*, through *client*'s
+    ``list_operations``, following ``offset`` until the server's ``total`` is reached or a
+    short page ends the list (Hindsight 1.2.1 caps a page at 100)."""
+    offset = 0
+    while True:
+        resp = client.list_operations(limit=page_size, status=status, bank_id=bank_id,
+                                      offset=offset, task_type=task_type) or {}
+        ops = resp.get("operations") or resp.get("items") or []
+        yield from ops
+        total = resp.get("total")
+        offset += len(ops)
+        if len(ops) < page_size or (total is not None and offset >= int(total)):
+            return
+
+
 def _jittered_delay(attempt: int) -> float:
     base = _BASE_DELAY_S * (2 ** attempt)
     return max(0.0, base + base * random.uniform(-_JITTER_FRACTION, _JITTER_FRACTION))
@@ -422,9 +440,9 @@ class HindsightClient:
     ) -> dict:
         """Cancel all pending/processing operations for a specific bank.
 
-        Paginates through the operations list and issues DELETE for each
-        matching operation.  Only cancels operations belonging to *this* bank;
-        never touches other banks.
+        Lists every matching operation first, page by page (``offset``; Hindsight 1.2.1 caps a
+        page at 100), and only then cancels: cancelling while paging would shift the pages under
+        the filter.  Only cancels operations belonging to *this* bank; never touches other banks.
 
         Returns a summary dict::
             {
@@ -442,44 +460,29 @@ class HindsightClient:
             "unresolved": [],
             "total_found": 0,
         }
-        offset = 0
-        while True:
+        found: dict[str, str] = {}
+        for status in statuses:
             try:
-                resp = self.list_operations(
-                    limit=page_size, bank_id=bank_id
-                )
-            except (HindsightAPIError, HindsightUnavailable, Exception) as exc:
+                for op in iter_operations(self, status=status, bank_id=bank_id,
+                                          page_size=page_size):
+                    op_id = op.get("operation_id") or op.get("id") or ""
+                    if op_id:
+                        found.setdefault(str(op_id), op.get("status", status))
+            except Exception as exc:  # health: allow BLE001 -- reported in the summary
                 result["errors"].append(("list_page", str(exc)))
-                break
-
-            ops = resp.get("operations") or resp.get("items") or []
-            total = resp.get("total", len(ops))
-            result["total_found"] = total
-
-            for op in ops:
-                op_id = (
-                    op.get("operation_id")
-                    or op.get("id")
-                    or ""
-                )
-                if not op_id:
-                    continue
-                op_status = op.get("status", "")
-                if op_status not in statuses:
-                    result["already_terminal"].append(op_id)
-                    continue
-                try:
-                    self.cancel_operation(op_id, bank_id=bank_id)
-                    result["cancelled"].append(op_id)
-                except (HindsightAPIError, HindsightUnavailable, Exception) as exc:
-                    result["errors"].append((op_id, str(exc)))
-                    result["unresolved"].append(op_id)
-
-            if len(ops) < page_size or offset + len(ops) >= total:
-                break
-            offset += page_size
-
+        result["total_found"] = len(found)
+        for op_id, op_status in found.items():
+            if op_status not in statuses:
+                result["already_terminal"].append(op_id)
+                continue
+            try:
+                self.cancel_operation(op_id, bank_id=bank_id)
+                result["cancelled"].append(op_id)
+            except Exception as exc:  # health: allow BLE001 -- reported in the summary
+                result["errors"].append((op_id, str(exc)))
+                result["unresolved"].append(op_id)
         return result
+
     # ── Recall ────────────────────────────────────────────────────────────────
     def recall(
         self,
@@ -716,14 +719,20 @@ class HindsightClient:
         limit: int = 10,
         status: Optional[str] = None,
         bank_id: Optional[str] = None,
+        offset: int = 0,
+        task_type: Optional[str] = None,
     ) -> dict:
-        """List recent retain operations, optionally filtered by status.
-        GET /v1/default/banks/{bank_id}/operations?limit=N[&status=S]
-        Used by V5 to detect in-flight operations before kill-9.
+        """List the bank's operations, most recent first, optionally filtered by status and
+        type (retain, consolidation, refresh_mental_model, ...).
+        GET /v1/default/banks/{bank_id}/operations?limit=N&offset=K[&status=S][&type=T]
         """
         params: dict = {"limit": str(limit)}
+        if offset:
+            params["offset"] = str(offset)
         if status:
             params["status"] = status
+        if task_type:
+            params["type"] = task_type
         return _request(
             self._cfg, "GET",
             self._bank_path("/operations", bank_id),

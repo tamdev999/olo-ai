@@ -180,10 +180,13 @@ class Hindsight:
         assert tags == ["olo:prose"]
         return self.pending.get(bank_id, 0) if consolidation_state == "pending" else 0
 
-    def list_operations(self, limit=10, status=None, bank_id=None):
+    def list_operations(self, limit=10, status=None, bank_id=None, offset=0, task_type=None):
+        # As Hindsight 1.2.1: filtered by status and type, paged by limit and offset.
         ops = [{"id": op, "task_type": "consolidation", "status": self.ops[op]}
                for bank, op in self.server_consolidations if bank == bank_id]
-        return {"operations": [o for o in ops if o["status"] == status][:limit]}
+        ops = [o for o in ops if o["status"] == status
+               and task_type in (None, o["task_type"])]
+        return {"operations": ops[offset:offset + limit], "total": len(ops)}
 
     def trigger_consolidation(self, observation_scopes=None, bank_id=None):
         if self.trigger_error:
@@ -323,7 +326,7 @@ def event(contact: str, msg_id: str, body: str, *, day: int, key: str = "ORD-1",
     return ProviderRevision(
         provider_key=record_key(key), contact_id=contact,
         source_doc_id=f"{record_key(key)}@{at}", source_kind="calendar.event.changed",
-        occurred_at=at, notes=f"sig:c:{msg_id}", organizer="business", **EVENTS[body])
+        occurred_at=at, notes=f"sig:gmail_biz:c:{msg_id}", organizer="business", **EVENTS[body])
 
 
 class Pipeline:
@@ -391,7 +394,7 @@ class TestDuplicateRepresentations:
         assert r.commitment == {"superseded": 1}
         assert p.resolution()["m1"]["commitment_status"] == "skipped"
         assert "sig:m1" not in p.hindsight.docs(p.bank)     # not projected twice
-        assert "sig:c:m1" in p.hindsight.docs(p.bank)
+        assert "sig:gmail_biz:c:m1" in p.hindsight.docs(p.bank)
 
     def test_metadata_waits_until_its_content_arrives(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
@@ -417,7 +420,7 @@ class TestRecovery:
         assert p.hindsight.retained == {}
         p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
         r = p.run()
-        assert r.projection["submitted"] >= 2 and "sig:c:m1" in p.hindsight.docs(p.bank)
+        assert r.projection["submitted"] >= 2 and "sig:gmail_biz:c:m1" in p.hindsight.docs(p.bank)
         conn = connect(p.db)
         statuses = {r[0] for r in conn.execute("SELECT status FROM hindsight_projection")}
         conn.close()
@@ -452,7 +455,7 @@ class TestProjection:
         [cid] = p.commitments()
         docs = p.hindsight.docs(p.bank)
 
-        sig = docs["sig:c:m1"]
+        sig = docs["sig:gmail_biz:c:m1"]
         assert sig["entities"] == [{"text": contact, "type": "person"}]
         assert sig["observation_scopes"] == [[f"ent:{contact}", "ym:*"], [f"ent:{contact}"]]
         assert sig["content"].startswith("Subject: Order\n\nYour order ORD-1")
@@ -467,13 +470,13 @@ class TestProjection:
         assert v3["metadata"]["slot_date"] == "2024-04-15"
         assert v3["metadata"]["previous_version"] == "2"
         assert docs[f"ledger:{cid}:v2"]["metadata"]["in_force"] == "false"
-        assert "sig:c:m3" in v3["metadata"]["supporting_documents"]
+        assert "sig:gmail_biz:c:m3" in v3["metadata"]["supporting_documents"]
         assert v3["entities"] == [{"text": contact, "type": "person"}]
 
     def test_unverified_identity_is_projected_without_link(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1, to="alice@x.com, bob@y.com"))
-        doc = p.hindsight.docs(p.bank)["sig:c:m1"]
+        doc = p.hindsight.docs(p.bank)["sig:gmail_biz:c:m1"]
         assert doc["entities"] == [] and "observation_scopes" not in doc
 
     def test_nothing_written_without_stage_configs(self, tmp_path) -> None:
@@ -503,7 +506,7 @@ class TestIsolation:
         docs_a, docs_b = a.hindsight.docs(a.bank), a.hindsight.docs(b.bank)
         assert any(d.startswith("ledger:") for d in docs_a)
         assert not any(d.startswith("ledger:") for d in docs_b)
-        assert docs_a["sig:c:m1"]["content"] != docs_b["sig:c:m1"]["content"]
+        assert docs_a["sig:gmail_biz:c:m1"]["content"] != docs_b["sig:gmail_biz:c:m1"]["content"]
 
 
 # ── Who sent an email ─────────────────────────────────────────────────────────
@@ -543,16 +546,16 @@ class TestEmailRoles:
         docs = p.hindsight.docs(p.bank)
         who = self._who(p, "c:m1")
         assert who
-        assert docs["sig:c:m1"]["context"] == (
+        assert docs["sig:gmail_biz:c:m1"]["context"] == (
             f"Email sent · sender: the business · recipient: {who} · Order")
-        assert docs["sig:c:m2"]["context"] == (
+        assert docs["sig:gmail_biz:c:m2"]["context"] == (
             f"Email received · sender: {who} · recipient: the business · Order")
         # No verified counterparty: none is named, and none is guessed.
-        assert docs["sig:c:m3"]["context"] == (
+        assert docs["sig:gmail_biz:c:m3"]["context"] == (
             "Email sent · sender: the business · recipient: not identified · Order")
         # Authored content, identity and scope are what they were.
-        assert docs["sig:c:m1"]["content"].startswith("Subject: Order\n\nYour order ORD-1")
-        assert f"ent:{p.contact('c:m1')}" in docs["sig:c:m1"]["tags"]
+        assert docs["sig:gmail_biz:c:m1"]["content"].startswith("Subject: Order\n\nYour order ORD-1")
+        assert f"ent:{p.contact('c:m1')}" in docs["sig:gmail_biz:c:m1"]["tags"]
         assert all(docs[d]["metadata"]["render_version"] == "2" for d in docs)
 
     def test_an_email_rendered_before_is_replaced_and_reconciled(self, tmp_path) -> None:
@@ -573,14 +576,14 @@ class TestEmailRoles:
         found = reconcile_bank(conn, p.hindsight, p.bank, "2024-03-05T00:00:00Z",
                                await_commitment=False)
         conn.close()
-        assert sorted(found.drifted) == ["sig:c:m1", "sig:c:m2"]
+        assert sorted(found.drifted) == ["sig:gmail_biz:c:m1", "sig:gmail_biz:c:m2"]
 
         before = set(p.hindsight.docs(p.bank))
         p.run(commitment=False)
         docs = p.hindsight.docs(p.bank)
         assert set(docs) == before                               # the same documents
-        assert docs["sig:c:m1"]["context"].startswith("Email sent · sender: the business")
-        assert docs["sig:c:m2"]["context"].startswith(f"Email received · sender: {who}")
+        assert docs["sig:gmail_biz:c:m1"]["context"].startswith("Email sent · sender: the business")
+        assert docs["sig:gmail_biz:c:m2"]["context"].startswith(f"Email received · sender: {who}")
         conn = connect(p.db)
         again = reconcile_bank(conn, p.hindsight, p.bank, "2024-03-06T00:00:00Z",
                                await_commitment=False)

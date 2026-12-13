@@ -228,7 +228,7 @@ def test_replaying_recorded_revisions_is_unchanged_and_duplicates_nothing(db) ->
 
 def test_a_recorded_revision_is_never_restated_with_other_content(db) -> None:
     rid = play(db, [("scheduled", A)])
-    res = record(db, rev("rescheduled", f"{KEY}@1", slot=B, notes="sig:other", at=_at(5)),
+    res = record(db, rev("rescheduled", f"{KEY}@1", slot=B, notes="sig:gcal_biz:other", at=_at(5)),
                  recorded_at=T)
     assert (res.outcome, res.record_id, res.version) == (OutcomeKind.UNCHANGED, rid, 1)
     state = get_current_state(db, rid)
@@ -349,13 +349,17 @@ def test_a_revision_for_another_counterparty_is_refused_until_reassigned(db, oth
 
 
 def test_a_change_of_counterparty_changes_no_state(db) -> None:
+    """The change of counterparty states nothing, and the earlier counterparty's state is not
+    the new one's (Fable, X1 remediation F2): until a version of the new counterparty's own,
+    the record has no current state."""
     rid = play(db, [("scheduled", A), ("response_awaited", B)])
     before = get_current_state(db, rid)
     assert _reassign(db, rid, BOB).outcome == OutcomeKind.UPDATED
     after = get_current_state(db, rid)
-    assert after.pop("contact_id") == BOB
-    before.pop("contact_id")
-    assert after == before
+    assert after.pop("contact_id") == BOB and before["change"] == "response_awaited"
+    assert (after["change"], after["status"], after["slot_date"]) == (None, None, None)
+    assert [v["change"] for v in get_all_versions(db, rid)][:2] == [
+        "scheduled", "response_awaited"]
     cp = get_all_versions(db, rid)[-1]
     assert (cp["change"], cp["in_force"], cp["slot_date"], cp["slot_start"]) == (
         "counterparty_changed", None, None, None)
@@ -410,10 +414,10 @@ def test_state_follows_the_latest_provider_change(db, steps, status, scheduled, 
 def test_a_version_states_the_provider_only(db) -> None:
     rid = play(db, [("scheduled", A)])
     record(db, rev("cancelled", f"{KEY}@2", slot=(A[0], None), at=_at(1),
-                   organizer="counterparty", notes="sig:s2"), recorded_at=T)
+                   organizer="counterparty", notes="sig:gcal_biz:s2"), recorded_at=T)
     v = get_all_versions(db, rid)[-1]
     assert (v["change"], v["organizer"], v["contact_id"], v["source_kind"], v["notes"]) == (
-        "cancelled", "counterparty", ALICE, "calendar.event.cancelled", "sig:s2")
+        "cancelled", "counterparty", ALICE, "calendar.event.cancelled", "sig:gcal_biz:s2")
     retired = {"actor_role", "action", "is_confirmed", "confirmed_date", "proposed_date",
                "prior_confirmed_date", "thread_id"}
     assert not retired & set(v)

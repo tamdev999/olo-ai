@@ -18,11 +18,11 @@ def world(tmp_path):
     c = build(tmp_path)
     rid = schedule(c)
     record_commitment(c, "bc1", contact_id=ALICE, promise="Send the intake form",
-                      status="open", source_handle="sig:m-a2", derived_by="fixture",
+                      status="open", source_handle="sig:gmail_biz:m-a2", derived_by="fixture",
                       recorded_at="2026-12-02T10:00:00+00:00")
     record_outcome(c, "o1", contact_id=ALICE, action_type="message.reply",
                    facets={"message_role": "answer"}, proposal="Reply with the form",
-                   decision="approved", result="verified", source_handle="sig:m-a1",
+                   decision="approved", result="verified", source_handle="sig:gmail_biz:m-a1",
                    decided_at="2026-12-07T10:00:00+00:00", recorded_at=NOW)
     owner_fact(c, "alice-terms", "Alice pays on 60-day terms.", scope=ALICE,
                stated_at="2026-12-08T09:00:00+00:00")
@@ -34,15 +34,15 @@ def test_alices_timeline_is_complete_and_ordered(world) -> None:
     conn, rid = world
     got = [(e.handle, e.provenance) for e in timeline(conn, ALICE)]
     assert got == [
-        ("sig:m-a1", "counterparty_stated"),
-        ("sig:m-a2", "provider_state"),
+        ("sig:gmail_biz:m-a1", "counterparty_stated"),
+        ("sig:gmail_biz:m-a2", "provider_state"),
         ("bc:bc1:v1", "derived"),
         (f"ledger:{rid}:v1", "provider_state"),
         (f"ledger:{rid}:v2", "provider_state"),
         ("outcome:o1", "derived"),
         ("fact:alice-terms:v1", "owner_stated"),
     ]
-    assert [e.handle for e in timeline(conn, BOB)] == ["sig:m-b1", "sig:m-b2"]
+    assert [e.handle for e in timeline(conn, BOB)] == ["sig:gmail_biz:m-b1", "sig:gmail_biz:m-b2"]
 
 
 def test_every_entry_opens_its_original(world) -> None:
@@ -51,31 +51,33 @@ def test_every_entry_opens_its_original(world) -> None:
         assert read_handle(conn, entry.handle)["verified"] is True
         original = read_handle(conn, entry.original)
         assert original["verified"] is True, entry
-    assert read_handle(conn, f"ledger:{rid}:v2")["original"] == "sig:m-a2"
+    assert read_handle(conn, f"ledger:{rid}:v2")["original"] == "sig:gmail_biz:m-a2"
 
 
 def test_a_signal_is_read_in_full_and_hash_verified(world) -> None:
     conn, _ = world
-    got = read_handle(conn, "sig:m-a1")
+    got = read_handle(conn, "sig:gmail_biz:m-a1")
     assert got["content"] == "Hi, can we book the consultation for next week?"
     assert (got["signal_sha256_ok"], got["content_status"]) == (True, "ok")
     conn.execute("UPDATE signals SET subject='tampered' WHERE external_id='m-a1'")
-    assert read_handle(conn, "sig:m-a1")["verified"] is False
+    assert read_handle(conn, "sig:gmail_biz:m-a1")["verified"] is False
     conn.execute("UPDATE content_blobs SET data=? WHERE sha256=(SELECT json_extract(payload,"
                  " '$.content_refs[0].sha256') FROM signals WHERE external_id='m-a2')",
                  (b"forged",))
-    assert read_handle(conn, "sig:m-a2")["content_status"] == "corrupt"
+    assert read_handle(conn, "sig:gmail_biz:m-a2")["content_status"] == "corrupt"
 
 
 def test_a_reassigned_record_stays_in_the_earlier_timeline_up_to_the_change(world) -> None:
+    """Fable F2: the earlier counterparty keeps its own versions and the marker that its
+    association ended (``:ended``); the version that made Bob the holder is Bob's."""
     conn, rid = world
     reassign(conn, rid, BOB, source_doc_id="gcal:owner@biz.example:evt1@3#counterparty",
              source_kind="calendar.event.changed", occurred_at="2026-12-09T10:00:00+00:00",
-             recorded_at=NOW, notes="sig:m-b2")
+             recorded_at=NOW, notes="sig:gmail_biz:m-b2")
     conn.commit()
     alice = [e.handle for e in timeline(conn, ALICE) if e.handle.startswith("ledger:")]
     bob = [e.handle for e in timeline(conn, BOB) if e.handle.startswith("ledger:")]
-    assert alice == [f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3"]
+    assert alice == [f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3:ended"]
     assert bob == [f"ledger:{rid}:v3"]
 
 
@@ -105,7 +107,7 @@ def test_a_business_outcome_handle_opens_to_its_statement_alone(world) -> None:
     assert ref not in everything and ref not in repr(timeline(conn, ALICE))
     from olo.memory.outcomes import resolve_business_outcome
     found = resolve_business_outcome(conn, ref)
-    assert (found.id, found.contact_id, found.source_handle) == ("o1", ALICE, "sig:m-a1")
+    assert (found.id, found.contact_id, found.source_handle) == ("o1", ALICE, "sig:gmail_biz:m-a1")
 
 
 @pytest.mark.parametrize("handle", ["sig:nope", "ledger:x:v1", "bc:bc1:v9", "outcome:none",

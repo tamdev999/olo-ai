@@ -26,25 +26,37 @@ owner fact (``fact:<fact id>``, owner_stated), a business commitment's current v
 item against olo.db at two levels:
 
 * **Systemic** — a document id, tag, entity, scope, metadata key, provenance or strategy outside
-  the business set, or an unreadable enforced configuration.  Olo's own code built every item,
-  so this means the bank itself cannot be validated: ``BusinessBankRefused`` is raised and the
-  stage submits and retires nothing.
-* **Per document** — a fact that is not a current, unscoped, stated, verbatim owner fact, an
-  outcome whose identifier no record holds, and any counterparty identifier anywhere in an item:
-  a contact id, an identifier value (a phone number in any punctuation: compared as digits), a
-  display or organisation name, or a handle that would open a counterparty's record.  That
-  document alone is **held**: left out of the set (so an earlier version of it is retired) and
-  reported with its reason; every other document goes on.  Correcting, scoping or retracting a
-  held fact releases it on the next run.
+  the business set, or an unreadable enforced configuration (only the reading and validating of
+  that file is reported as such; any other failure propagates as itself).  Olo's own code built
+  every item, so this means the bank itself cannot be validated: ``BusinessBankRefused`` is
+  raised and the stage submits and retires nothing.
+* **Per document** — a fact that is not a current, unscoped, stated, verbatim owner fact with a
+  resolvable source, an outcome whose identifier no record holds or whose record cannot be
+  rendered, and any counterparty identifier anywhere in an item: a contact id, an identifier
+  value (a phone number in any punctuation — ASCII or Unicode dashes, slashes, dots, spaces —
+  compared as digits), a display or organisation name, or a handle that would open a
+  counterparty's record.  That document alone is **held**: left out of the set (so an earlier
+  version of it is retired) and reported with its reason; every other document goes on.
+  Correcting, scoping or retracting a held fact releases it on the next run.
+
+A handle is recognised by its syntax (``olo.memory.timeline``): ``sig:<source>:<id>``,
+``legacy:sig:<id>``, ``ledger:<id>:v<n>[:ended]``, ``bc:<id>:v<n>``, ``fact:<id>:v<n>`` of a fact
+ever scoped to a counterparty, a commitment's or outcome's own id after ``bc:`` / ``outcome:``,
+and a contact id.  A word followed by a colon in prose ("Expected outcome:", "Accounting
+ledger:", "Shipping to BC:") is not a handle.
 
 Name matching is by whole token sequence: a counterparty's full display name or organisation
-name.  A fragment of a name (a first name alone) is not matched, so it does not hold a fact.
+name.  A fragment of a name (a first name alone) is not matched, so it does not hold a fact.  The
+business's own name — exactly the name the owner stated in the business profile — is not a
+counterparty's (an employee's organisation is the business itself, Fable F4); every other name
+and every contact identifier still is.  With no profile there is no exemption.
 """
 from __future__ import annotations
 
 import hashlib
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -69,14 +81,25 @@ _BUSINESS_METADATA = frozenset({
     "profile_version", "action_type", "decision", "result", "amended_after_counterparty",
     "content_sha256"})
 _BUSINESS_PROVENANCE = frozenset({OWNER_STATED, DERIVED})
-#: Handles that open a counterparty's record (olo.memory.timeline.read_handle), and contact ids.
-_COUNTERPARTY_HANDLE = re.compile(r"(?<![a-z0-9])(?:sig|ledger|bc|outcome):|cid_")  # technical
+#: Handle syntax that opens a counterparty's record (olo.memory.timeline), matched on lower-case
+#: text; each needs its body right after the colon, so prose ("outcome: a refund") never matches
+#: (technical: Olo's own handle grammar).
+_HANDLE_SYNTAX = re.compile(
+    r"(?<![\w-])(?:legacy:sig:\S+|sig:\S+"
+    r"|ledger:[^\s:]+:v\d+(?::ended)?|bc:[^\s:]+:v\d+|cid_\w+)")
+#: A fact version handle; it opens a counterparty's record when the fact was ever scoped.
+_FACT_HANDLE = re.compile(r"(?<![\w-])fact:([^\s:]+):v\d+")      # technical
+#: A commitment or outcome named by its own id (no version).
+_ID_HANDLE = re.compile(r"(?<![\w-])(bc|outcome):([a-z0-9_-]{1,64})(?![\w-])")  # technical
 #: Name tokens: runs of letters and digits, so punctuation around or inside a name (a full stop,
 #: "'s", a hyphen) never hides it; a name and a text are split the same way (technical).
 _NAME_TOKEN = re.compile(r"[^\W_]+")
-#: A run of digits with phone punctuation between them (technical: identifier normalisation).
-_DIGIT_RUN = re.compile(r"\+?\d[\d\s().\-]*\d")
-_PHONE_SHAPE = re.compile(r"\+?[\d\s().\-]+")          # technical: identifier normalisation
+#: Phone punctuation between digits: ASCII and Unicode dashes and minus signs, slashes, dots,
+#: brackets and any space (technical: identifier normalisation).
+_PHONE_PUNCT = "\\s().\\-/\u2010-\u2015\u2212\u2043\ufe58\ufe63\uff0d\uff0f"
+#: A run of digits with phone punctuation between them.
+_DIGIT_RUN = re.compile(rf"\+?\d[\d{_PHONE_PUNCT}]*\d")
+_PHONE_SHAPE = re.compile(rf"\+?[\d{_PHONE_PUNCT}]+")
 #: A phone identifier is compared by its last digits: at least this many must match.
 _PHONE_MIN_DIGITS = 7
 
@@ -149,24 +172,38 @@ def business_bank(conn: sqlite3.Connection, *,
                   enforced_config: Optional[Path] = None) -> BusinessSet:
     """The documents the business bank should hold, and the ones its gate holds back (see
     module).  Raises BusinessBankRefused on a systemic failure."""
+    items, held = _business_documents(conn, enforced_config)
+    out = gate_business_documents(conn, items)
+    out.held = held + out.held
+    return out
+
+
+def _enforced(enforced_config: Path):
+    """The executor's configuration and its modification time.  Only this read and the
+    executor's own validation are reported as an unreadable configuration (F4)."""
+    from datetime import UTC
+    from olo.memory.vault import enforced_configuration
     try:
-        items = _business_documents(conn, enforced_config)
+        config = enforced_configuration(enforced_config)
+        changed = datetime.fromtimestamp(Path(enforced_config).stat().st_mtime, UTC)
     except (OSError, ValueError) as exc:
         raise BusinessBankRefused(
             f"the enforced configuration cannot be read: {type(exc).__name__}: {exc}") from exc
-    return gate_business_documents(conn, items)
+    return config, changed
 
 
-def _business_documents(conn: sqlite3.Connection,
-                        enforced_config: Optional[Path]) -> list[dict]:
-    """Every candidate document.  Reading *enforced_config* raises (OSError or ValueError)
-    rather than leave the rules out; its document is dated by the file's modification time, so
-    an unchanged file is not resubmitted."""
+def _business_documents(conn: sqlite3.Connection, enforced_config: Optional[Path]
+                        ) -> tuple[list[dict], list[Held]]:
+    """Every candidate document, and the outcomes held because their record cannot be rendered
+    (one bad record holds its own document, never the bank).  Reading *enforced_config* raises
+    BusinessBankRefused rather than leave the rules out; its document is dated by the file's
+    modification time, so an unchanged file is not resubmitted."""
     from olo.memory.outcomes import BUSINESS_PREFIX, business_refs, business_statement, outcomes_of
-    from olo.memory.vault import current_facts, current_profile, enforced_configuration
+    from olo.memory.vault import current_facts, current_profile
     tags = [BUSINESS_SCOPE_TAG]
     scopes = [[BUSINESS_SCOPE_TAG]]
-    items = []
+    items: list[dict] = []
+    held: list[Held] = []
     for f in current_facts(conn):
         if f.status != "stated" or f.scope_contact_id is not None:
             continue
@@ -187,24 +224,29 @@ def _business_documents(conn: sqlite3.Connection,
              "profile_version": str(profile.version), "stated_at": profile.stated_at},
             BUSINESS_STRATEGY, "Business profile, as the owner stated it", scopes))
     if enforced_config is not None:
-        from datetime import UTC
-        config = enforced_configuration(enforced_config)
-        changed = datetime.fromtimestamp(Path(enforced_config).stat().st_mtime, UTC)
+        config, changed = _enforced(enforced_config)
         items.append(_item(
             "config:enforced", _config_text(config), changed.strftime("%Y-%m-%dT%H:%M:%SZ"),
             [*tags, "kind:enforced_configuration"],
             {"kind": "enforced_configuration", "provenance": OWNER_STATED},
             BUSINESS_STRATEGY, "Enforced configuration (the executor's rules)", scopes))
+    from olo.memory.outcomes import OutcomeRefused
     refs = business_refs(conn)
     for o in outcomes_of(conn):
+        doc = BUSINESS_PREFIX + refs[o.id]
+        try:
+            statement, month = business_statement(o), _month(o.decided_at)
+        except (OutcomeRefused, ValueError) as exc:
+            held.append(Held(doc, "", f"its outcome record cannot be rendered: "
+                                      f"{type(exc).__name__}: {exc}"[:200]))
+            continue
         items.append(_item(
-            BUSINESS_PREFIX + refs[o.id], business_statement(o), _month(o.decided_at),
-            [*tags, "kind:outcome"],
+            doc, statement, month, [*tags, "kind:outcome"],
             {"kind": "outcome", "provenance": DERIVED, "action_type": o.action_type,
              "decision": o.decision, "result": o.result,
              "amended_after_counterparty": str(o.amended_after_counterparty).lower()},
             BUSINESS_STRATEGY, "Outcome record, de-identified and rendered by code", scopes))
-    return items
+    return items, held
 
 
 # ── The business bank's gate ─────────────────────────────────────────────────
@@ -224,7 +266,7 @@ def _identifiers(conn: sqlite3.Connection
         if not value:
             continue
         values.add(value.strip().lower())
-        digits = re.sub(r"\D", "", value)
+        digits = _digits(value)
         if _PHONE_SHAPE.fullmatch(value.strip()) and len(digits) >= _PHONE_MIN_DIGITS:
             phones.add(digits)
     for (name,) in conn.execute(
@@ -232,14 +274,26 @@ def _identifiers(conn: sqlite3.Connection
             " (SELECT organization_id FROM contacts WHERE organization_id IS NOT NULL)"):
         if name:
             names.add(tuple(t.lower() for t in _NAME_TOKEN.findall(name)))
+    # The business's own name, exactly as the owner stated it in the business profile, is not a
+    # counterparty's: an employee's organisation is the business itself (Fable, F4).  Nothing
+    # else is exempt, and without a profile nothing is.
+    from olo.memory.vault import current_profile
+    profile = current_profile(conn)
+    if profile is not None:
+        names.discard(tuple(t.lower() for t in _NAME_TOKEN.findall(profile.name)))
     return values, phones, {n for n in names if n and sum(map(len, n)) >= 2}
+
+
+def _digits(text: str) -> str:
+    """The decimal digits of *text*, any script's digits read as their value."""
+    return "".join(str(unicodedata.digit(c)) for c in text if c.isdigit())
 
 
 def _phone_in(text: str, phones: set[str]) -> bool:
     """A run of digits in *text* (any punctuation between them) that is a phone identifier, or
     its last digits: ``555-123-4567`` matches ``+15551234567``."""
     for run in _DIGIT_RUN.findall(text):
-        digits = re.sub(r"\D", "", run)
+        digits = _digits(run)
         if len(digits) < _PHONE_MIN_DIGITS:
             continue
         if any(p.endswith(digits) or digits.endswith(p) for p in phones):
@@ -289,10 +343,38 @@ def _systemic(item: dict) -> None:
         _refuse(doc, "not the business retain strategy")
 
 
+@dataclass(frozen=True)
+class _Known:
+    """What olo.db names that a handle could open: commitment and outcome ids, and the facts
+    ever scoped to a counterparty (lower-case)."""
+    commitments: frozenset
+    outcomes: frozenset
+    scoped_facts: frozenset
+
+    @classmethod
+    def read(cls, conn: sqlite3.Connection) -> _Known:
+        def ids(sql: str) -> frozenset:
+            return frozenset(str(r[0]).lower() for r in conn.execute(sql))
+        return cls(ids("SELECT id FROM business_commitments"), ids("SELECT id FROM outcome_records"),
+                   ids("SELECT DISTINCT fact_id FROM owner_fact_versions"
+                       " WHERE scope_contact_id IS NOT NULL"))
+
+
+def _handle_in(low: str, known: _Known) -> bool:
+    """*low* (lower-case) holds a handle that opens a counterparty's record (see module)."""
+    if _HANDLE_SYNTAX.search(low):
+        return True
+    if any(m.group(1) in known.scoped_facts for m in _FACT_HANDLE.finditer(low)):
+        return True
+    return any(m.group(2) in (known.commitments if m.group(1) == "bc" else known.outcomes)
+               for m in _ID_HANDLE.finditer(low))
+
+
 def _hold_reason(item: dict, facts: dict, refs: set[str], values: set[str], phones: set[str],
-                 names: set[tuple[str, ...]]) -> Optional[str]:
+                 names: set[tuple[str, ...]], known: _Known) -> Optional[str]:
     """Why this one document may not be in the business bank, or None."""
     from olo.memory.outcomes import BUSINESS_PREFIX
+    from olo.memory.vault import source_resolvable
     doc = str(item.get("document_id", ""))
     if doc.startswith("fact:"):
         f = facts.get(doc[5:])
@@ -300,11 +382,13 @@ def _hold_reason(item: dict, facts: dict, refs: set[str], values: set[str], phon
             return "only an unscoped, stated owner fact"
         if item.get("content") != f.statement:
             return "an owner fact is its statement, verbatim"
+        if not source_resolvable(f.source_handle):
+            return "its source reference names no single stored signal (legacy, unresolved)"
     if doc.startswith(BUSINESS_PREFIX) and doc[len(BUSINESS_PREFIX):] not in refs:
         return "no outcome record holds this identifier"
     for text in _strings(item):
         low = text.lower()
-        if _COUNTERPARTY_HANDLE.search(low):
+        if _handle_in(low, known):
             return "a handle that opens a counterparty's record"
         if any(v in low for v in values) or _phone_in(text, phones):
             return "a counterparty identifier"
@@ -323,9 +407,10 @@ def gate_business_documents(conn: sqlite3.Connection, items: list[dict]) -> Busi
     values, phones, names = _identifiers(conn)
     facts = {f.fact_id: f for f in current_facts(conn)}
     refs = set(business_refs(conn).values())
+    known = _Known.read(conn)
     out = BusinessSet()
     for item in items:
-        why = _hold_reason(item, facts, refs, values, phones, names)
+        why = _hold_reason(item, facts, refs, values, phones, names, known)
         if why is None:
             out.items.append(item)
         else:
@@ -350,9 +435,11 @@ def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -
         ent = f"ent:{cid}"
         return [ent, f"kind:{kind}"], [[ent]], [{"text": cid, "type": "person"}]
 
+    from olo.memory.vault import source_resolvable
     for f in current_facts(conn):
-        if f.status != "stated" or f.scope_contact_id is None:
-            continue
+        if (f.status != "stated" or f.scope_contact_id is None
+                or not source_resolvable(f.source_handle)):
+            continue                   # an unresolved legacy source authorises no fact (F8)
         tags, scopes, ents = tagged(f.scope_contact_id, "owner_fact")
         items.append(_item(
             f"fact:{f.fact_id}", f.statement, f.stated_at, tags,

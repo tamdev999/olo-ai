@@ -207,7 +207,7 @@ class TestConsolidation:
         p = Pipeline(tmp_path)
         _committed(p, clock)
         docs = p.hindsight.docs(p.bank)
-        assert "olo:prose" in docs["sig:c:m1"]["tags"]
+        assert "olo:prose" in docs["sig:gmail_biz:c:m1"]["tags"]
         ledger = [d for k, d in docs.items() if k.startswith("ledger:")]
         assert ledger and all("olo:prose" not in d["tags"] for d in ledger)
         assert p.hindsight.scopes == [[["olo:prose"]]]
@@ -224,8 +224,8 @@ class TestConsolidation:
         res = p.resolution()
         for sig in ("c:m1", "c:m2"):
             ent = f"ent:{res[sig]['contact_id']}"
-            assert docs[f"sig:{sig}"]["observation_scopes"] == [[ent, "ym:*"], [ent]]
-            assert all("olo:prose" not in s for s in docs[f"sig:{sig}"]["observation_scopes"])
+            assert docs[f"sig:gmail_biz:{sig}"]["observation_scopes"] == [[ent, "ym:*"], [ent]]
+            assert all("olo:prose" not in s for s in docs[f"sig:gmail_biz:{sig}"]["observation_scopes"])
         assert res["c:m1"]["contact_id"] != res["c:m2"]["contact_id"]
 
     def test_unverified_prose_is_never_consolidated(self, tmp_path, clock) -> None:
@@ -236,7 +236,7 @@ class TestConsolidation:
                   content("m2", sent=True, day=2, to="carol@z.com, dan@w.com", body="Other note."),
                   clock=clock)
         docs = p.hindsight.docs(p.bank)
-        for sig in ("sig:c:m1", "sig:c:m2"):
+        for sig in ("sig:gmail_biz:c:m1", "sig:gmail_biz:c:m2"):
             assert docs[sig]["strategy"] == "prose" and "observation_scopes" not in docs[sig]
             assert "olo:prose" not in docs[sig]["tags"]
         assert r.projection["consolidation_pending"] == 0

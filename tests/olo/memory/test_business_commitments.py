@@ -23,7 +23,7 @@ def conn(tmp_path):
 
 def promise(conn, **kw):
     args = dict(contact_id=ALICE, promise="Send the intake form", status="open",
-                source_handle="sig:m-a2", derived_by="test fixture", recorded_at=NOW,
+                source_handle="sig:gmail_biz:m-a2", derived_by="test fixture", recorded_at=NOW,
                 due_at="2026-12-04T17:00:00-05:00")
     args.update(kw)
     return record_commitment(conn, "bc1", **args)
@@ -50,8 +50,8 @@ def test_a_correction_is_a_new_version(conn) -> None:
 
 
 @pytest.mark.parametrize("change, message", [
-    (dict(source_handle="sig:m-a1"), "business-side"),          # Alice wrote it
-    (dict(source_handle="sig:m-b2"), "this counterparty"),       # the business wrote to Bob
+    (dict(source_handle="sig:gmail_biz:m-a1"), "business-side"),          # Alice wrote it
+    (dict(source_handle="sig:gmail_biz:m-b2"), "this counterparty"),       # the business wrote to Bob
     (dict(source_handle="owner:x"), "sig:"),
     (dict(contact_id="cid_nobody"), "rolodex"),
     (dict(status="pending"), "status"),
@@ -68,4 +68,4 @@ def test_refusals_write_nothing(conn, change, message) -> None:
 def test_the_counterparty_does_not_change(conn) -> None:
     promise(conn)
     with pytest.raises(CommitmentRefused, match="does not change"):
-        promise(conn, contact_id=BOB, source_handle="sig:m-b2")
+        promise(conn, contact_id=BOB, source_handle="sig:gmail_biz:m-b2")

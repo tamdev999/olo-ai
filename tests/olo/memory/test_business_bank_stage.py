@@ -72,6 +72,8 @@ class TwoBanks(Hindsight):
         self.models[(bank_id, model["id"])] = {**model, **generated}
         if self.model_error is not None:
             raise self.model_error
+        # As Hindsight: the operation the reply names can be polled.
+        self.ops[f"mm-{model['id']}"] = "completed"
         return {"operation_id": f"mm-{model['id']}"}
 
     def refresh_mental_model(self, model_id, bank_id=None):
@@ -108,7 +110,7 @@ def world(tmp_path):
     record_outcome(conn, "o1", contact_id=ALICE, action_type="calendar.move",
                    facets={"day_kind": "weekday", "local_time": "08:00", "notice": "next_day"},
                    proposal="Move Alice to Thursday 8:00", decision="rejected",
-                   result="not_executed", source_handle="sig:m-a1",
+                   result="not_executed", source_handle="sig:gmail_biz:m-a1",
                    decided_at="2026-12-09T15:30:00+00:00", recorded_at=NOW,
                    owner_reason="Too early")
     hs = TwoBanks()

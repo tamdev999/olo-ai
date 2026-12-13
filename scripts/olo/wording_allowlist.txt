@@ -2,7 +2,8 @@
 # case-normalised keyword test in olo/, with its technical purpose.  Reviewed at X0.5; the
 # multi-statement normalisation sites and pattern-module aliases were added and reviewed in
 # the X0.5 final remediation; the X1 memory and migration sites were added at X1, and the business bank's
-# identifier-normalisation sites in the X1 remediation.
+# identifier-normalisation sites in the X1 remediation; the canonical-signal migration, the
+# operations-table rebuild and the business bank's handle grammar in the X1 technical remediation.
 # path | scope | kind | count | category | purpose
 olo/activation.py | <module> | regex | 1 | identifier | business id syntax
 olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
@@ -106,14 +107,15 @@ olo/m3/synthetic/generator.py | _cid_from_signal_meta | normalised-text | 1 | ca
 olo/m3/synthetic/generator.py | _extract_temporal_ym | normalised-text | 2 | carried-forward | M3 synthetic corpus generator: month names in its own generated benchmark questions; imported by no product module
 olo/m3/synthetic/generator.py | _extract_temporal_ym | regex | 1 | carried-forward | M3 synthetic corpus generator: year-month in generated text
 olo/m3/synthetic/generator_v3.py | _add_delta_signals | keyword | 2 | carried-forward | M3 synthetic corpus generator: a signal kind (email.received)
-olo/memory/documents.py | <module> | regex | 4 | identifier | Olo's handles and contact ids (sig:, ledger:, bc:, outcome:, cid_); identifier and name tokens compared with the rolodex; digit runs with phone punctuation and phone-shaped identifier values, for comparing phone identifiers as digits
+olo/memory/documents.py | <module> | regex | 6 | identifier | Olo's handle grammar (sig:<source>:<id>, legacy:sig:, ledger:<id>:v<n>[:ended], bc:<id>:v<n>, cid_), scoped fact handles (fact:<id>:v<n>) and bc:/outcome: identifiers checked against the database; identifier and name tokens compared with the rolodex; digit runs with phone punctuation (Unicode dashes, minus signs and slashes included) and phone-shaped identifier values, for comparing phone identifiers as digits
 olo/memory/documents.py | _hold_reason | normalised-text | 1 | identifier | lower-cased item strings compared with the rolodex's contact ids, identifier values and names
-olo/memory/documents.py | _identifiers | regex | 1 | identifier | a phone identifier reduced to its digits
-olo/memory/documents.py | _phone_in | regex | 1 | identifier | a digit run in an item reduced to its digits, compared with phone identifiers
 olo/memory/outcomes.py | <module> | regex | 1 | format | a 24-hour HH:MM clock-time facet
 olo/memory/outcomes.py | _placeholders | regex | 1 | format | {name} placeholders of a vocabulary template
 olo/memory/schema.py | _business_refs | keyword | 1 | field | a stored table's column names (business_ref), during migration
+olo/memory/schema.py | _rebuild_outcome_records | keyword | 1 | field | a stored table's column names, copied when outcome_records is rebuilt during migration
 olo/memory/schema.py | _widen_bindings | keyword | 1 | field | a stored table's SQL definition (its binding names), during migration
+olo/memory/signal_migration.py | _associated | keyword | 1 | field | the table name whose rows have an associated signal source (provider_record_versions), during migration
+olo/memory/signal_migration.py | migrate_signal_references | keyword | 1 | identifier | stored references in the pre-canonical signal handle form (sig:), during migration
 olo/memory/timeline.py | <module> | regex | 1 | identifier | Olo's handle grammar (sig:, ledger:, bc:, outcome:, fact:)
 olo/memory/vault.py | _identity | normalised-text | 1 | identifier | a lower-cased email address checked for an @
 olo/message_state.py | _state_from_labels | keyword | 2 | identifier | Gmail's TRASH and SPAM system label ids
@@ -134,4 +136,5 @@ olo/signal_content.py | _is_attachment | normalised-text | 1 | mime | Content-Di
 olo/signal_content.py | _mime_body | normalised-text | 1 | mime | MIME type of a message part
 olo/signals.py | <module> | regex | 2 | identifier | source and kind syntax
 olo/signals.py | NormalizedSignal.__post_init__ | keyword | 1 | field | the sha256 field of a content reference
+olo/store.py | _widen_operation_kinds | keyword | 1 | format | the hindsight_operations table's stored SQL definition (its operation kinds), during migration
 olo/verified_reply.py | <module> | regex | 1 | identifier | Re:/Fwd: reply-subject prefixes (RFC 5322 3.6.5 convention) when threading a reply

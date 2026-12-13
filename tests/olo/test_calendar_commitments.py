@@ -336,9 +336,12 @@ class TestCalendarPipeline:
             assert cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
             assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
                              (cid,)) == [(carol,)]
-            # Alice stays in its history; the reassignment is a new version.
+            # Alice stays in its history; the reassignment is a new version, and the event's
+            # state the revision shows is recorded with it as Carol's own (Fable, X1 F2: a
+            # holder's state comes only from its own versions).
             assert self._contacts(cal, cid) == [("scheduled", alice),
-                                                ("counterparty_changed", carol)]
+                                                ("counterparty_changed", carol),
+                                                ("scheduled", carol)]
             state = cal.state(cid)
             assert state["contact_id"] == carol and state["scheduled_date"] == "2027-01-15"
             conn = connect(cal.db)
@@ -352,9 +355,11 @@ class TestCalendarPipeline:
             # The change is a memory in each customer's own timeline, never in both
             # (tests/olo/test_counterparty_records.py); v1 stays Alice's.
             docs = cal.hindsight.docs("olo-biz")
-            assert docs[f"ledger:{cid}:v2"]["tags"][0] == f"ent:{alice}"
-            assert docs[f"ledger:{cid}:v2:assigned"]["tags"][0] == f"ent:{carol}"
-            for doc in (f"ledger:{cid}:v1", f"ledger:{cid}:v2", f"ledger:{cid}:v2:assigned"):
+            assert docs[f"ledger:{cid}:v2:ended"]["tags"][0] == f"ent:{alice}"
+            assert docs[f"ledger:{cid}:v2"]["tags"][0] == f"ent:{carol}"
+            assert docs[f"ledger:{cid}:v3"]["tags"][0] == f"ent:{carol}"
+            for doc in (f"ledger:{cid}:v1", f"ledger:{cid}:v2:ended", f"ledger:{cid}:v2",
+                        f"ledger:{cid}:v3"):
                 assert len([t for t in docs[doc]["tags"] if t.startswith("ent:")]) == 1
             assert unprojected == 0
             # The next revision for the new customer applies as usual, to the same record.
@@ -392,7 +397,8 @@ class TestCalendarPipeline:
             cal.fake.calendar.expire_next_sync = True
             cal.run()                           # 410 → full resync delivers it again
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed",
+                                                                 "scheduled"]
 
     def test_a_deletion_stub_after_reassignment_cancels_for_the_current_customer(
             self, tmp_path) -> None:
@@ -410,7 +416,7 @@ class TestCalendarPipeline:
             assert cal.state(cid)["status"] == STATUS_CANCELLED
             assert self._contacts(cal, cid) == [
                 ("scheduled", self._contact_of(cal, ALICE)), ("counterparty_changed", carol),
-                ("cancelled", carol)]
+                ("scheduled", carol), ("cancelled", carol)]
             assert [o for _, o in cal.outcomes()] == ["applied", "applied", "applied"]
 
     def test_a_stub_left_without_a_customer_still_cancels_for_the_records(self, tmp_path) -> None:
@@ -450,7 +456,8 @@ class TestCalendarPipeline:
             assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
                              (cid,)) == [("",)]
             assert self._contacts(cal, cid) == [
-                ("scheduled", self._contact_of(cal, ALICE)), ("counterparty_changed", None)]
+                ("scheduled", self._contact_of(cal, ALICE)), ("counterparty_changed", None),
+                ("scheduled", None)]
             assert cal.state(cid)["contact_id"] is None
 
     def test_an_invitation_binds_only_once_accepted(self, tmp_path) -> None:
@@ -513,14 +520,16 @@ class TestCalendarPipeline:
             conn.commit()
             conn.close()
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed",
+                                                                 "scheduled"]
             assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
                              " WHERE signal_id=?", (held,)) == [("resolved", "applied")]
             assert cal.query("SELECT commitment_status, commitment_outcome FROM signal_resolution"
                              " WHERE signal_id='email-held'") == [
                 ("unresolved", "ledger_unresolved")]
             cal.run()
-            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed"]
+            assert [a for a, _ in self._contacts(cal, cid)] == ["scheduled", "counterparty_changed",
+                                                                 "scheduled"]
 
 # ── Recurring occurrences share the series' iCalUID (live Google, 2026-11-27) ─
 

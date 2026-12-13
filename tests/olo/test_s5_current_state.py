@@ -164,7 +164,7 @@ class TestProjectionCorrections:
         p = Pipeline(tmp_path)
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
               content("m2", sent=False, body=QUOTED_REPLY, day=2))
-        doc = p.hindsight.docs(p.bank)["sig:c:m2"]
+        doc = p.hindsight.docs(p.bank)["sig:gmail_biz:c:m2"]
         assert "Owner wrote" not in doc["content"] and "> Your order" not in doc["content"]
         assert "Could we move order ORD-1" in doc["content"]
         assert doc["metadata"]["text_scope"] == "authored"
@@ -177,7 +177,7 @@ class TestProjectionCorrections:
         conn.close()
         assert "> Your order ORD-1 is confirmed" in loaded.rendered      # evidence intact
         assert doc["metadata"]["content_sha256"] == loaded.sha256
-        assert "quoted_history" not in p.hindsight.docs(p.bank)["sig:c:m1"]["metadata"]
+        assert "quoted_history" not in p.hindsight.docs(p.bank)["sig:gmail_biz:c:m1"]["metadata"]
 
     def test_confirmation_reprojects_the_superseded_ledger_document(self, tmp_path) -> None:
         p = Pipeline(tmp_path)
@@ -234,7 +234,7 @@ class TestProjectionCorrections:
         detail = conn.execute(
             "SELECT detail FROM hindsight_operations WHERE status='cancelled'").fetchone()[0]
         conn.close()
-        assert "not a rollback" in detail and "sig:c:m1" in detail
+        assert "not a rollback" in detail and "sig:gmail_biz:c:m1" in detail
         assert "cancelled" in _ops(p).values()
 
     def test_cancellation_reports_absent_documents_as_absent(self, tmp_path) -> None:
@@ -250,4 +250,4 @@ class TestProjectionCorrections:
         detail = conn.execute(
             "SELECT detail FROM hindsight_operations WHERE status='cancelled'").fetchone()[0]
         conn.close()
-        assert "persisted on server none" in detail and "absent ['sig:c:m1']" in detail
+        assert "persisted on server none" in detail and "absent ['sig:gmail_biz:c:m1']" in detail

@@ -39,11 +39,20 @@ not confirmed: Hindsight writes the document row before its extraction
 finishes, so its presence does not prove it was processed.  Resubmission
 replaces it in place under the same id.
 
-One exception to "never deletes", for the business bank (X1): a business document the bank
-holds that olo.db does not want and the outbox does not track — an orphan outcome document
-whose identifier no record holds, for one — is queued in ``hindsight_pending_retirements``, and
-the projection stage deletes it (``olo.projection._retire``) and then owes a mental-model
-refresh.  Reconciliation itself still writes nothing to Hindsight.
+One exception to "never deletes", for the business bank (X1): every document the business bank
+holds that olo.db does not want and the outbox does not track is unauthorized, whatever its
+prefix (an orphan outcome document, a counterparty's ``sig:`` document that reached it) — it is
+queued in ``hindsight_pending_retirements``, the projection stage deletes it
+(``olo.projection._retire``) and then owes a mental-model refresh, and until then the bank is
+reported ``contaminated``, never ``ok`` (F7).  Reconciliation itself still writes nothing to
+Hindsight.
+
+The desired set is the whole business's (``olo.projection.desired_all``): every source's
+signals and the business-wide documents once, so a bank whose database holds no signal yet still
+recovers its owner facts and other documents.  The business bank's desired set depends on the
+executor configuration it renders: reconciliation uses the one the scheduled projection records
+(``projection_settings``), and refuses (``ReconcileRefused``) rather than classify
+``config:enforced`` as obsolete when it is not known.
 
 Bank isolation holds: only the business's bound bank is read.
 """
@@ -54,7 +63,13 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-__all__ = ["ReconcileReport", "mark_bank_lost", "reconcile_bank", "server_documents"]
+__all__ = ["ReconcileRefused", "ReconcileReport", "authoritative_enforced_config",
+           "mark_bank_lost", "reconcile_bank", "server_documents"]
+
+
+class ReconcileRefused(Exception):
+    """The bank's desired set cannot be established (its configuration is unknown or
+    unreadable); nothing was changed."""
 
 _DDL = """\
 CREATE TABLE IF NOT EXISTS hindsight_reconciliations (
@@ -79,11 +94,16 @@ class ReconcileReport:
     retired: list[str] = field(default_factory=list)     # confirmed, no longer desired, absent
     unexpected: list[str] = field(default_factory=list)   # on the server, not desired
     orphaned: list[str] = field(default_factory=list)     # business bank: queued for deletion
+    pending_retirements: int = 0                          # still to be deleted from the bank
 
     @property
     def status(self) -> str:
+        """bank_missing, contaminated (the bank holds documents olo.db does not want, or
+        deletions are still owed), recovered (documents resubmitted) or ok."""
         if self.bank_missing:
             return "bank_missing"
+        if self.unexpected or self.pending_retirements:
+            return "contaminated"
         return "recovered" if (self.missing or self.drifted) else "ok"
 
     def summary(self) -> dict[str, Any]:
@@ -91,7 +111,8 @@ class ReconcileReport:
                 "confirmed": self.confirmed, "missing": len(self.missing),
                 "drifted": len(self.drifted), "present_unconfirmed": len(self.present_unconfirmed),
                 "unexpected": len(self.unexpected), "retired": len(self.retired),
-                "orphaned": len(self.orphaned)}
+                "orphaned": len(self.orphaned),
+                "pending_retirements": self.pending_retirements}
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -144,17 +165,59 @@ def _role(conn: sqlite3.Connection, bank_id: str) -> str:
     return "business" if row else "counterparty"
 
 
+def authoritative_enforced_config(conn: sqlite3.Connection, given=None):
+    """The executor configuration the business bank renders, as the scheduled projection
+    recorded it (``projection_settings``): a Path, or None for none.  *given* (an operator's
+    explicit path) must be that same file.  Raises ReconcileRefused when it is not recorded, or
+    *given* names another file."""
+    from pathlib import Path
+    from olo.memory.schema import migrate as migrate_memory
+    migrate_memory(conn)
+    row = conn.execute("SELECT value FROM projection_settings WHERE name='enforced_config'"
+                       ).fetchone()
+    if row is None:
+        raise ReconcileRefused(
+            "the executor configuration the business bank renders is not recorded yet (the "
+            "scheduled projection records it); the business bank is not reconciled")
+    recorded = Path(row[0]) if row[0] else None
+    if given is not None and (recorded is None
+                              or Path(given).resolve() != recorded.resolve()):
+        raise ReconcileRefused(
+            f"--enforced-config {given} is not the configuration the scheduled projection "
+            f"renders ({row[0] or 'none'}); the business bank is not reconciled")
+    return recorded
+
+
 def _desired(conn: sqlite3.Connection, bank_id: str, await_commitment: bool,
              enforced_config=None) -> dict[str, tuple[dict, str]]:
-    from olo.projection import _fingerprint, desired_documents
+    """Every document the bank should hold, for the whole business (F7)."""
+    from olo.memory.documents import BusinessBankRefused
+    from olo.projection import _fingerprint, desired_all
     role = _role(conn, bank_id)
-    out: dict[str, tuple[dict, str]] = {}
-    sources = [r[0] for r in conn.execute("SELECT DISTINCT source FROM signals ORDER BY source")]
-    for source in (sources if role == "counterparty" else sources[:1] or [""]):
-        for item in desired_documents(conn, source, await_commitment=await_commitment,
-                                      role=role, enforced_config=enforced_config):
-            out[item["document_id"]] = (item, _fingerprint(item))
-    return out
+    if role == "business":
+        _check_configuration(conn, bank_id, enforced_config)
+    try:
+        items = desired_all(conn, role, await_commitment=await_commitment,
+                            enforced_config=enforced_config)
+    except BusinessBankRefused as exc:
+        raise ReconcileRefused(f"the business bank's documents cannot be established: {exc}"
+                               ) from exc
+    return {item["document_id"]: (item, _fingerprint(item)) for item in items}
+
+
+def _check_configuration(conn: sqlite3.Connection, bank_id: str, enforced_config) -> None:
+    """Refuse to reconcile the business bank without the configuration it renders: with none
+    named, ``config:enforced`` would be classified obsolete (F7)."""
+    if enforced_config is not None:
+        return
+    row = conn.execute("SELECT value FROM projection_settings WHERE name='enforced_config'"
+                       ).fetchone()
+    tracked = conn.execute("SELECT 1 FROM hindsight_projection WHERE bank_id=?"
+                           " AND signal_id='config:enforced'", (bank_id,)).fetchone()
+    if (row is not None and row[0]) or (row is None and tracked):
+        raise ReconcileRefused(
+            "the business bank renders an executor configuration that was not named; it is "
+            "not reconciled (config:enforced would be taken for obsolete)")
 
 
 def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: str, *,
@@ -162,6 +225,8 @@ def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: st
     """The bank was lost (recreated empty): every confirmed document olo.db
     still wants is missing.  Returns how many; the stage resubmits them."""
     migrate(conn)
+    from olo.memory.schema import migrate as migrate_memory
+    migrate_memory(conn)
     wanted = _desired(conn, bank_id, await_commitment, enforced_config)
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -192,6 +257,7 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
     migrate(conn)
     migrate_memory(conn)
     report = ReconcileReport()
+    desired = _desired(conn, bank_id, await_commitment, enforced_config)
     try:
         held = server_documents(client, bank_id)
     except Exception as exc:
@@ -206,7 +272,6 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
         report.bank_missing = True
         held = {}
     report.server_documents = len(held)
-    desired = _desired(conn, bank_id, await_commitment, enforced_config)
     outbox = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT signal_id, content_sha256, status FROM hindsight_projection WHERE bank_id=?",
         (bank_id,))}
@@ -240,14 +305,17 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
                 report.present_unconfirmed.append(doc)
         report.unexpected = sorted(d for d in held if d not in desired and d not in outbox)
         if _role(conn, bank_id) == "business":
-            from olo.projection import RETIRED_PREFIXES
-            report.orphaned = [d for d in report.unexpected
-                               if d.startswith(RETIRED_PREFIXES["business"])]
+            # Every unexpected document of the business bank is unauthorized, whatever its
+            # prefix: queued for deletion (F7).
+            report.orphaned = list(report.unexpected)
             for doc in report.orphaned:
                 conn.execute(
                     "INSERT OR IGNORE INTO hindsight_pending_retirements (bank_id, document_id,"
                     " reason, noted_at) VALUES (?,?,?,?)",
                     (bank_id, doc, "unwanted by olo.db, untracked (reconciliation)", now))
+        report.pending_retirements = conn.execute(
+            "SELECT COUNT(*) FROM hindsight_pending_retirements WHERE bank_id=?",
+            (bank_id,)).fetchone()[0]
         conn.execute(
             "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
             " VALUES (?,?,?,?,?)",

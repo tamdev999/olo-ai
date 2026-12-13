@@ -119,8 +119,9 @@ class TestRecordsWithoutCounterparty:
             cal.run()
             carol = contact_of(cal, CAROL)
             assert cal.query("SELECT id, contact_id FROM provider_records") == [(cid, carol)]
+            # The revision's state is recorded with the change, as Carol's own (Fable, X1 F2).
             assert holders(cal, cid) == [("scheduled", None), ("rescheduled", None),
-                                         ("counterparty_changed", carol)]
+                                         ("counterparty_changed", carol), ("scheduled", carol)]
             cal.put(event("n1", "2027-01-18", updated="2026-11-23T10:00:00.000Z",
                           guests=((CAROL, "accepted"),)))
             cal.run()
@@ -129,7 +130,7 @@ class TestRecordsWithoutCounterparty:
             cal.put(event("n1", "2027-01-18", updated="2026-11-24T10:00:00.000Z", guests=()))
             cal.run()
             assert cal.query("SELECT id, contact_id FROM provider_records") == [(cid, "")]
-            assert holders(cal, cid)[-1] == ("counterparty_changed", None)
+            assert holders(cal, cid)[-2:] == [("counterparty_changed", None), ("scheduled", None)]
             # Deleted: Google's stub cancels the record for its current counterparty (none).
             cal.put(cancelled("n1", updated="2026-11-25T10:00:00.000Z"))
             cal.run()
@@ -220,11 +221,12 @@ class TestSeriesWithoutCounterparty:
                                 CAROL))
             cal.run()
             carol = contact_of(cal, CAROL)
-            assert holders(cal, series) == [("scheduled", None), ("counterparty_changed", carol)]
+            assert holders(cal, series) == [("scheduled", None), ("counterparty_changed", carol),
+                                            ("scheduled", carol)]
             cal.put(_with_guest(shapes.revision(moved, updated="2026-11-30T22:00:01.000Z"),
                                 CAROL))
             cal.run()
-            assert holders(cal, occ)[-1] == ("counterparty_changed", carol)
+            assert holders(cal, occ)[-2:] == [("counterparty_changed", carol), ("scheduled", carol)]
             assert cal.state(occ)["scheduled_date"] == "2026-12-19"
             assert cal.query("SELECT COUNT(*) FROM provider_records") == [(2,)]
             assert processing_state(cal) == (NO_ONE_WAITING, 0)
@@ -233,7 +235,11 @@ class TestSeriesWithoutCounterparty:
 
     def test_a_reassigned_series_decides_its_new_customers_occurrences(self, tmp_path) -> None:
         """An occurrence revision naming Carol found no series of hers; the series becoming
-        Carol's, with no change of schedule, decides that revision again."""
+        Carol's, with no change of schedule, decides that revision again.  Carol's acceptance
+        of the series is her own version, from the revision that made her its counterparty
+        (Fable, X1 F2): a re-queued occurrence revision older than it cannot tell the
+        occurrence's state under it and fails closed; the occurrence's next revision is decided
+        under Carol's acceptance."""
         s1 = event_key("primary", shapes.S1)
         master = shapes.step("accepted")[0]                     # Alice's series, accepted
         carol_master = dict(shapes.revision(master, updated="2026-11-30T21:50:00.000Z"),
@@ -257,8 +263,18 @@ class TestSeriesWithoutCounterparty:
             cal.put(carol_master)
             cal.run()
             carol = contact_of(cal, CAROL)
-            assert holders(cal, series)[-1] == ("counterparty_changed", carol)
+            assert holders(cal, series)[-2:] == [("counterparty_changed", carol),
+                                                 ("scheduled", carol)]
             cal.run()                                   # the re-queued occurrence revision
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
+                             (occ_key,)) == [(0,)]
+            outcomes = [r[0] for r in cal.query(
+                "SELECT commitment_outcome FROM signal_resolution sr JOIN signals s"
+                " ON s.external_id=sr.signal_id AND s.source=sr.source"
+                " WHERE json_extract(s.payload, '$.event_id')=?", (moved["id"],))]
+            assert outcomes == ["stale_revision"]
+            cal.put(dict(moved, updated="2026-11-30T21:55:00.000Z"))
+            cal.run()
             occ = record_of(cal, moved["id"])
             assert [a for a, _ in holders(cal, occ)] == ["occurrence_covered", "response_awaited"]
             assert {c for _, c in holders(cal, occ)} == {carol}
@@ -288,39 +304,42 @@ class TestReassignmentProjection:
             cal.run()
             carol = contact_of(cal, CAROL)
             docs = ledger_docs(cal, cid)
-            assert sorted(docs) == [f"ledger:{cid}:v2"]
+            assert sorted(docs) == [f"ledger:{cid}:v2", f"ledger:{cid}:v3"]
             assigned = docs[f"ledger:{cid}:v2"]
             assert assigned["metadata"]["kind"] == "provider_record.counterparty"
             assert assigned["metadata"]["record_id"] == cid
             assert assigned["metadata"]["counterparty_role"] == "assigned"
             assert assigned["content"].startswith("COUNTERPARTY ASSIGNED")
-            assert "held by the business at 2027-01-15" in assigned["content"]
-            assert current_docs(docs) == [f"ledger:{cid}:v2"]
+            # Carol's state is her own version, recorded with the change (Fable, X1 F2).
+            assert "held by the business at 2027-01-15" in docs[f"ledger:{cid}:v3"]["content"]
+            assert current_docs(docs) == [f"ledger:{cid}:v3"]
             assert_isolated(docs)
-            assert named(assigned) == {carol}
+            assert named(assigned) == named(docs[f"ledger:{cid}:v3"]) == {carol}
 
     def test_reassignment_ends_one_customers_memory_and_begins_the_others(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
             cid, alice, carol = _reassigned(cal)
             docs = ledger_docs(cal, cid)
             assert sorted(docs) == [f"ledger:{cid}:v1", f"ledger:{cid}:v2",
-                                    f"ledger:{cid}:v2:assigned"]
+                                    f"ledger:{cid}:v2:ended", f"ledger:{cid}:v3"]
             assert_isolated(docs)
-            v1, ended, assigned = (docs[f"ledger:{cid}:v1"], docs[f"ledger:{cid}:v2"],
-                                   docs[f"ledger:{cid}:v2:assigned"])
-            # Alice keeps her history and learns that it ended; it is not CURRENT.
+            v1, ended, assigned = (docs[f"ledger:{cid}:v1"], docs[f"ledger:{cid}:v2:ended"],
+                                   docs[f"ledger:{cid}:v2"])
+            # Alice keeps her history and learns that it ended (``:ended``, Fable F2); it is
+            # not CURRENT, and the marker names nothing of the incoming side.
             assert named(v1) == named(ended) == {alice}
             assert LEDGER_CURRENT_TAG not in v1["tags"]
             assert v1["content"].startswith("ENDED: version 1")
+            assert "(that ended at version 2)" in v1["content"]
             assert v1["metadata"]["ledger_role"] == "ended"
-            assert v1["metadata"]["association_ended_version"] == "2"
             assert "current_version" not in v1["metadata"]
             assert ended["content"].startswith("COUNTERPARTY ENDED")
             assert ended["metadata"]["counterparty_role"] == "ended"
-            # Carol learns that it began, with the event's current state; hers is CURRENT.
-            assert named(assigned) == {carol}
-            assert current_docs(docs) == [f"ledger:{cid}:v2:assigned"]
-            assert "Current state (version 1)" in assigned["content"]
+            assert carol not in ended["content"] and "Supporting" not in ended["content"]
+            # Carol learns that it began (``ledger:<id>:v2``); her own state is CURRENT.
+            assert named(assigned) == named(docs[f"ledger:{cid}:v3"]) == {carol}
+            assert current_docs(docs) == [f"ledger:{cid}:v3"]
+            assert docs[f"ledger:{cid}:v3"]["content"].startswith("CURRENT: version 3")
             # Scoped recall finds each customer's own documents only.
             for mine, other in ((alice, carol), (carol, alice)):
                 found = cal.hindsight.recall("x", bank_id=BANK, tags=[f"ent:{mine}"])["results"]
@@ -344,27 +363,28 @@ class TestReassignmentProjection:
             # Alice's documents are exactly as they were when her association ended.
             assert {d: docs[d] for d in before} == before
             assert all("2027-01-2" not in item["content"] for item in before.values())
-            # Carol's timeline is current: v4 is CURRENT, v3 superseded, the assignment not.
-            assert current_docs(docs) == [f"ledger:{cid}:v4"]
-            assert docs[f"ledger:{cid}:v4"]["content"].startswith("CURRENT: version 4")
-            assert docs[f"ledger:{cid}:v3"]["content"].startswith("SUPERSEDED: version 3")
-            # The first state of Carol's span follows none of Alice's versions.
+            # Carol's timeline is current: v5 is CURRENT, v4 and v3 superseded, the assignment
+            # (which states no slot) unchanged.
+            assert current_docs(docs) == [f"ledger:{cid}:v5"]
+            assert docs[f"ledger:{cid}:v5"]["content"].startswith("CURRENT: version 5")
+            assert docs[f"ledger:{cid}:v4"]["content"].startswith("SUPERSEDED: version 4")
+            # The first state of Carol's own follows none of Alice's versions.
             assert "follows version" not in docs[f"ledger:{cid}:v3"]["content"]
             assert docs[f"ledger:{cid}:v3"]["metadata"]["previous_version"] == ""
             assert docs[f"ledger:{cid}:v4"]["metadata"]["previous_version"] == "3"
-            assert ("held by the business at 2027-01-22"
-                    in docs[f"ledger:{cid}:v2:assigned"]["content"])
-            assert cal.state(cid)["version"] == 4
-            # Back to Alice: a new span of hers; the first stays closed.
+            assert "2027-01-2" not in docs[f"ledger:{cid}:v2"]["content"]
+            assert cal.state(cid)["version"] == 5
+            # Back to Alice: her marker stays as it was; Carol's association ends.
             cal.put(event("e1", "2027-01-22", updated="2026-11-24T10:00:00.000Z"))
             cal.run()
             docs = ledger_docs(cal, cid)
             assert_isolated(docs)
-            assert {d: docs[d] for d in before} == before
-            assert named(docs[f"ledger:{cid}:v5"]) == {carol}           # Carol's ended
-            assert named(docs[f"ledger:{cid}:v5:assigned"]) == {alice}
-            assert current_docs(docs) == [f"ledger:{cid}:v5:assigned"]
-            assert docs[f"ledger:{cid}:v4"]["content"].startswith("ENDED: version 4")
+            assert docs[f"ledger:{cid}:v2:ended"] == before[f"ledger:{cid}:v2:ended"]
+            assert named(docs[f"ledger:{cid}:v6:ended"]) == {carol}     # Carol's ended
+            assert named(docs[f"ledger:{cid}:v6"]) == {alice}
+            assert named(docs[f"ledger:{cid}:v7"]) == {alice}
+            assert current_docs(docs) == [f"ledger:{cid}:v7"]
+            assert docs[f"ledger:{cid}:v5"]["content"].startswith("ENDED: version 5")
 
     def test_repeated_projection_changes_nothing(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
@@ -394,7 +414,7 @@ class TestReassignmentProjection:
                     docs[f"ledger:{cid}:v1"], content="CURRENT: version 1 is the latest",
                     tags=[f"ent:{alice}", "kind:ledger.state", LEDGER_CURRENT_TAG]),
             }
-            self._as_projected(cal, leaky, drop=[f"ledger:{cid}:v2:assigned"])
+            self._as_projected(cal, leaky, drop=[f"ledger:{cid}:v2:ended", f"ledger:{cid}:v3"])
             cal.run()
             assert ledger_docs(cal, cid) == docs
             assert_isolated(ledger_docs(cal, cid))
@@ -405,7 +425,7 @@ class TestReassignmentProjection:
         with calendar(tmp_path) as cal:
             cid, _, carol = _reassigned(cal)
             docs = ledger_docs(cal, cid)
-            good = docs[f"ledger:{cid}:v2"]
+            good = docs[f"ledger:{cid}:v2:ended"]                # Alice's marker
             cal.hindsight.retained[BANK].append(
                 dict(good, tags=[*good["tags"], f"ent:{carol}"]))
             for _ in range(2):
@@ -415,7 +435,7 @@ class TestReassignmentProjection:
                         client=cal.hindsight, bank_id=BANK, usage_guard=Guard(),
                         limits=ProjectionLimits(reconcile_every_hours=0)))
                 assert result.status == "succeeded", result.error
-            assert ledger_docs(cal, cid)[f"ledger:{cid}:v2"]["tags"] == good["tags"]
+            assert ledger_docs(cal, cid)[f"ledger:{cid}:v2:ended"]["tags"] == good["tags"]
             assert_isolated(ledger_docs(cal, cid))
 
     @staticmethod

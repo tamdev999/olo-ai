@@ -96,17 +96,18 @@ def test_reassignment_is_a_new_version_and_keeps_the_history(db) -> None:
     add_alias(db, "ical:e1@google.com", cid, "ical_uid", "gcal:e1@1", T)
     before = ledger_basis(db, cid)
     state_before = get_current_state(db, cid)
-    res = _reassign(db, cid, CAROL, notes="sig:e1@2")
+    res = _reassign(db, cid, CAROL, notes="sig:gcal_biz:e1@2")
     assert (res.outcome, res.record_id, res.version) == (OutcomeKind.UPDATED, cid, 2)
     assert counterparty(db, cid) == CAROL
     versions = get_all_versions(db, cid)
     assert [(v["version"], v["change"], v["contact_id"], v["in_force"]) for v in versions] == [
         (1, "scheduled", ALICE, True), (2, COUNTERPARTY_CHANGED, CAROL, None)]
-    # The schedule is the event's, unchanged; only the counterparty moved.
+    # Fable (X1 remediation, F2): current state comes only from the current counterparty's
+    # own versions, so Carol has none yet; Alice's schedule stays in Alice's history.
     after = get_current_state(db, cid)
     assert after["contact_id"] == CAROL and state_before["contact_id"] == ALICE
-    assert {k: v for k, v in after.items() if k != "contact_id"} == {
-        k: v for k, v in state_before.items() if k != "contact_id"}
+    assert (after["change"], after["scheduled_date"], after["version"]) == (None, None, None)
+    assert versions[0]["slot_date"] == state_before["scheduled_date"]
     # Aliases are kept; the record is still found by its key and its alias.
     assert db.execute("SELECT alias FROM provider_record_aliases WHERE record_id=?",
                       (cid,)).fetchall() == [("ical:e1@google.com",)]

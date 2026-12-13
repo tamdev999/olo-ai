@@ -47,6 +47,7 @@ __all__ = [
     "fact_history",
     "owner_identity",
     "retire_owner",
+    "source_resolvable",
     "state_fact",
     "state_profile",
     "time_zone_conflict",
@@ -140,29 +141,36 @@ def _approved(conn: sqlite3.Connection, approver: str, approval: str) -> str:
     return owner
 
 
-def _source(conn: sqlite3.Connection, handle: str) -> str:
-    """The handle a statement came from: ``owner:<reference>`` (stated to Olo directly) or
-    ``sig:<id>`` of a stored signal that no counterparty wrote."""
+def _source(conn: sqlite3.Connection, handle: str, scope: Optional[str] = None) -> str:
+    """The handle a statement came from: ``owner:<reference>`` (stated to Olo directly, the
+    reference not empty) or ``sig:<source>:<external id>`` of a stored signal that no
+    counterparty wrote — named by its source and external id together, so a signal of another
+    source with the same external id can never stand in for it (F8).  A legacy reference
+    (``legacy:sig:``) names no signal and authorises nothing.  A fact scoped to a counterparty
+    may not cite a signal verified as another counterparty's."""
+    from olo.store import signal_by_handle
     h = (handle or "").strip()
-    if not h.startswith(_SOURCE_PREFIXES) or len(h) <= 4:
-        raise VaultRefused("a source is owner:<reference> or sig:<signal id>")
+    if not h.startswith(_SOURCE_PREFIXES) or not h.partition(":")[2].strip():
+        raise VaultRefused("a source is owner:<reference> or sig:<source>:<signal id>")
     if h.startswith("sig:"):
-        row = conn.execute("SELECT kind, payload FROM signals WHERE external_id=?",
-                           (h[4:],)).fetchone()
+        row = signal_by_handle(conn, h)
         if row is None:
-            raise VaultRefused(f"{h} names no stored signal")
-        payload = json.loads(row[1]) if isinstance(row[1], str) else dict(row[1])
-        if signal_provenance(row[0], payload) == COUNTERPARTY_STATED:
+            raise VaultRefused(f"{h} names no stored signal (a signal is sig:<source>:<id>)")
+        payload = json.loads(row[6]) if isinstance(row[6], str) else dict(row[6])
+        if signal_provenance(row[3], payload) == COUNTERPARTY_STATED:
             raise VaultRefused("counterparty-authored text cannot be an owner-stated fact")
+        theirs = conn.execute(
+            "SELECT contact_id FROM signal_resolution WHERE source=? AND signal_id=?"
+            " AND identity_status='resolved'", (row[1], row[2])).fetchone()
+        if scope is not None and theirs and theirs[0] and theirs[0] != scope:
+            raise VaultRefused("a fact scoped to a counterparty cannot cite another "
+                               "counterparty's message")
     return h
 
 
 def _instant(value: str, what: str) -> str:
-    try:
-        dt = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise VaultRefused(f"{what} is an ISO-8601 instant with its offset") from None
-    if dt.utcoffset() is None:
+    from olo.memory.schema import checked_instant
+    if not checked_instant(value):
         raise VaultRefused(f"{what} is an ISO-8601 instant with its offset")
     return value
 
@@ -191,24 +199,32 @@ def state_fact(
         raise VaultRefused(f"a statement is 1-{MAX_STATEMENT} characters, kept verbatim")
     if not (author or "").strip():
         raise VaultRefused("a statement records its author")
+    _instant(recorded_at, "recorded_at")
     _approved(conn, approver, approval)
-    history = fact_history(conn, fact_id)
-    if not history and retract:
-        raise VaultRefused("only a stated fact can be retracted")
-    if retract and scope_contact_id is None and history:
-        # A retraction belongs where the fact did: a scoped fact's retraction stays in that
-        # counterparty's history (and timeline), never becoming a business-wide version.
-        scope_contact_id = history[-1].scope_contact_id
-    fields = (statement, "retracted" if retract else "stated", _scope(conn, scope_contact_id),
-              author.strip(), _identity(approver), approval.strip(),
-              _source(conn, source_handle), _instant(stated_at, "stated_at"))
-    if history and (history[-1].statement, history[-1].status, history[-1].scope_contact_id,
-                    history[-1].author, history[-1].approver, history[-1].approval,
-                    history[-1].source_handle, history[-1].stated_at) == fields:
-        return history[-1]
-    version = len(history) + 1
-    conn.execute("SAVEPOINT state_fact")
-    try:
+    from olo.memory.schema import write_transaction
+    with write_transaction(conn, "state_fact"):
+        history = fact_history(conn, fact_id)
+        if not history and retract:
+            raise VaultRefused("only a stated fact can be retracted")
+        if retract and history:
+            # A retraction belongs where the fact is: a scoped fact's retraction stays in that
+            # counterparty's history (and timeline), never another's, and never becomes a
+            # business-wide version (D1).
+            held = history[-1].scope_contact_id
+            if scope_contact_id is not None and scope_contact_id != held:
+                raise VaultRefused("a retraction is recorded in the scope of the fact it "
+                                   "retracts")
+            scope_contact_id = held
+        scope = _scope(conn, scope_contact_id)
+        fields = (statement, "retracted" if retract else "stated", scope,
+                  author.strip(), _identity(approver), approval.strip(),
+                  _source(conn, source_handle, scope), _instant(stated_at, "stated_at"))
+        if history and (history[-1].statement, history[-1].status,
+                        history[-1].scope_contact_id, history[-1].author, history[-1].approver,
+                        history[-1].approval, history[-1].source_handle,
+                        history[-1].stated_at) == fields:
+            return history[-1]
+        version = len(history) + 1
         if version == 1:
             conn.execute("INSERT INTO owner_facts (id, created_at) VALUES (?,?)",
                          (fact_id, recorded_at))
@@ -217,13 +233,15 @@ def state_fact(
             " scope_contact_id, author, approver, approval, source_handle, stated_at,"
             " recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (fact_id, version, *fields, recorded_at))
-    except BaseException:
-        conn.execute("ROLLBACK TO state_fact")
-        conn.execute("RELEASE state_fact")
-        raise
-    conn.execute("RELEASE state_fact")
-    conn.commit()
     return fact_history(conn, fact_id)[-1]
+
+
+def source_resolvable(handle: str) -> bool:
+    """A fact's stored source still names its origin: ``owner:<reference>`` or a canonical
+    signal handle.  A legacy reference (``legacy:sig:``) authorises no fact (F8)."""
+    from olo.signals import parse_signal_handle
+    h = handle or ""
+    return (h.startswith("owner:") and bool(h[6:].strip())) or parse_signal_handle(h) is not None
 
 
 def _fact(row) -> FactVersion:
@@ -266,18 +284,20 @@ def state_profile(
         raise VaultRefused("a business name is 1-200 characters")
     if not (author or "").strip():
         raise VaultRefused("a statement records its author")
+    _instant(recorded_at, "recorded_at")
     _approved(conn, approver, approval)
     fields = (name, _zone(time_zone), author.strip(), _identity(approver), approval.strip(),
               _source(conn, source_handle), _instant(stated_at, "stated_at"))
-    current = current_profile(conn)
-    if current and (current.name, current.time_zone, current.author, current.approver,
-                    current.approval, current.source_handle, current.stated_at) == fields:
-        return current
-    conn.execute(
-        "INSERT INTO business_profile_versions (version, name, time_zone, author, approver,"
-        " approval, source_handle, stated_at, recorded_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        ((current.version if current else 0) + 1, *fields, recorded_at))
-    conn.commit()
+    from olo.memory.schema import write_transaction
+    with write_transaction(conn, "state_profile"):
+        current = current_profile(conn)
+        if current and (current.name, current.time_zone, current.author, current.approver,
+                        current.approval, current.source_handle, current.stated_at) == fields:
+            return current
+        conn.execute(
+            "INSERT INTO business_profile_versions (version, name, time_zone, author, approver,"
+            " approval, source_handle, stated_at, recorded_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ((current.version if current else 0) + 1, *fields, recorded_at))
     return current_profile(conn)
 
 

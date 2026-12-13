@@ -143,11 +143,12 @@ from olo.ledger import (
     counterparty,
     get_all_versions,
     get_current_state,
+    holder_states,
     reassign,
     record,
     utc_instant,
 )
-from olo.signals import format_utc
+from olo.signals import format_utc, signal_handle
 
 __all__ = [
     "CALENDAR_EVENT_KINDS",
@@ -418,16 +419,15 @@ def _rule_in_force(conn: sqlite3.Connection, state: dict) -> Optional[tuple[str,
 
 
 def version_document(conn: sqlite3.Connection, notes: str) -> Optional[dict]:
-    """The calendar event resource a version cites (its notes, ``sig:<signal>``), or None
-    when it cites no stored signal."""
-    if not notes.startswith("sig:"):
-        return None
-    row = conn.execute("SELECT source, payload FROM signals WHERE external_id=? ORDER BY id LIMIT 1",
-                       (notes[4:],)).fetchone()
+    """The calendar event resource a version cites (its notes, ``sig:<source>:<signal>``), or
+    None when it cites no stored signal.  A signal is found by its source and external id
+    together, never by its external id alone (F8)."""
+    from olo.store import signal_by_handle
+    row = signal_by_handle(conn, notes)
     if row is None:
         return None
-    payload = json.loads(row[1]) if isinstance(row[1], str) else (row[1] or {})
-    return _event_document(conn, row[0], payload) or _document_from_payload(payload)
+    payload = json.loads(row[6]) if isinstance(row[6], str) else (row[6] or {})
+    return _event_document(conn, row[1], payload) or _document_from_payload(payload)
 
 
 def acceptance_in_force(versions: list[dict]) -> Optional[dict]:
@@ -465,7 +465,8 @@ def _series_cover(conn: sqlite3.Connection, rev: Revision, contact_id: str) -> O
     state = get_current_state(conn, rid) if rid else None
     if not state or state.get("status") != STATUS_SCHEDULED:
         return None
-    acceptance = acceptance_in_force(get_all_versions(conn, rid))
+    # Only this counterparty's applied versions: never another holder's (Fable, F2/F5).
+    acceptance = acceptance_in_force(holder_states(get_all_versions(conn, rid), contact_id))
     doc = version_document(conn, state.get("notes") or "")
     if acceptance is None or doc is None:
         return None
@@ -507,10 +508,11 @@ def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_
     return conn.execute(
         "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
         " commitment_reason='re-queued: ' || ?"
-        " WHERE COALESCE(contact_id, '')=? AND commitment_outcome IN (?, ?) AND signal_id IN ("
-        f"   SELECT external_id FROM signals WHERE kind IN ({marks})"
-        "    AND json_extract(payload, '$.recurring_event_id')=?"
-        "    AND json_extract(payload, '$.calendar_id')=?)",
+        " WHERE COALESCE(contact_id, '')=? AND commitment_outcome IN (?, ?) AND EXISTS ("
+        "   SELECT 1 FROM signals s WHERE s.source = signal_resolution.source"
+        f"    AND s.external_id = signal_resolution.signal_id AND s.kind IN ({marks})"
+        "    AND json_extract(s.payload, '$.recurring_event_id')=?"
+        "    AND json_extract(s.payload, '$.calendar_id')=?)",
         (now, why, contact_id, OUTCOME_NO_COMMITMENT, OUTCOME_STALE,
          *sorted(CALENDAR_EVENT_KINDS), payload.get("event_id"), payload.get("calendar_id"))
     ).rowcount
@@ -662,11 +664,13 @@ def _cover_occurrence(conn: sqlite3.Connection, rev: Revision, contact_id: str,
 
 
 def _series_applied(conn: sqlite3.Connection, rev: Revision, step: Step, record_id: str,
-                    payload: dict, contact_id: str, now: str) -> str:
+                    payload: dict, contact_id: str, now: str, *, requeued: bool = False) -> str:
     """Mark the series record; a new acceptance re-queues the occurrence revisions that found
-    no record.  Returns a note for the reason."""
+    no record (unless the change of counterparty already did).  Returns a note for the
+    reason."""
     add_alias(conn, f"{SERIES_ALIAS_PREFIX}{rev.key}", record_id, SERIES_BASIS, rev.doc_id, now)
-    if step.change not in (SCHEDULED, RESTORED, RESCHEDULED, RESPONSE_RESTORED, RECURRENCE_CHANGED):
+    if requeued or step.change not in (SCHEDULED, RESTORED, RESCHEDULED, RESPONSE_RESTORED,
+                                       RECURRENCE_CHANGED):
         return ""
     n = requeue_series_occurrences(conn, payload, contact_id, now,
                                    f"series {rev.key} accepted ({rev.doc_id})")
@@ -698,7 +702,7 @@ def process_calendar_signal(
     conn.execute("BEGIN IMMEDIATE")
     try:
         outcome, reason, record_id, version = _apply_revision(
-            conn, rev, signal_id, contact_id, kind, payload, now)
+            conn, rev, signal_handle(source, signal_id), contact_id, kind, payload, now)
         record_outcome(conn, source, signal_id, STATUS_OF[outcome], outcome, reason, now,
                        commitment_id=record_id, version=version, attempted=False)
         conn.execute("COMMIT")
@@ -708,10 +712,35 @@ def process_calendar_signal(
     return outcome
 
 
-def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, contact_id: str,
+def _carried(state: Optional[dict]) -> Optional[Step]:
+    """The state a revision shows, for the counterparty it makes the record's holder, when it
+    changes nothing else: the earlier holder's current state, now the new holder's own (Fable:
+    a reassignment and the state from the same revision are written in one transaction).  None
+    when the earlier holder had no state."""
+    if not state or state.get("status") is None:
+        return None
+    if state["status"] == STATUS_SCHEDULED:
+        return Step(OUTCOME_APPLIED, "the event as it stands, now this counterparty's",
+                    change=SCHEDULED, slot_date=state["scheduled_date"],
+                    slot_start=state["scheduled_start"])
+    if state["status"] == STATUS_AWAITING_RESPONSE:
+        return Step(OUTCOME_APPLIED, "the event as it stands, now this counterparty's; the "
+                    "business's response is awaited", change=RESPONSE_AWAITED,
+                    slot_date=state["slot_date"], slot_start=state["slot_start"])
+    return Step(OUTCOME_APPLIED, "the event as it stands, now this counterparty's: it holds no "
+                "slot", change=state["change"], slot_date=state["slot_date"],
+                slot_start=state["slot_start"])
+
+
+def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
                     kind: str, payload: dict,
                     now: str) -> tuple[str, str, Optional[str], Optional[int]]:
-    """``(outcome, reason, record, version)`` of one revision, written (no commit)."""
+    """``(outcome, reason, record, version)`` of one revision, written (no commit).  *handle*
+    is the revision's stored signal (``sig:<source>:<external id>``).
+
+    A change of counterparty and the state from the same revision are written together or not
+    at all: when the ledger refuses the state, the change of counterparty is rolled back too
+    (D4)."""
     mine = _record_of(conn, rev)
     if mine is not None and is_deletion_stub(payload):
         # A stub names nobody because Google omits its attendees: it acts for the record's
@@ -735,32 +764,50 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, con
                   f"occurrence's original slot {rev.original_start} (recorded as v1); {reason}")
         if step.outcome == OUTCOME_NO_CHANGE:
             outcome, version = OUTCOME_APPLIED, 1
+    reassigning = requeued = False
     if (mine is not None and step.outcome not in (OUTCOME_STALE, OUTCOME_NO_INPUT)
             and counterparty(conn, mine) != contact_id):
+        before = get_current_state(conn, mine)
+        conn.execute("SAVEPOINT calendar_reassign")
+        reassigning = True
         moved = reassign(conn, mine, contact_id, source_doc_id=f"{rev.doc_id}#counterparty",
                          source_kind=kind, occurred_at=rev.updated or "", recorded_at=now,
-                         notes=f"sig:{signal_id}")
+                         notes=handle)
         if moved.outcome == OutcomeKind.INVALID:
+            _undo(conn)
             return OUTCOME_LEDGER_INVALID, f"{step.reason}; reassign: {moved.message}", None, None
         record_id, version = mine, moved.version
         reason = f"{moved.message} (v{moved.version}); {reason}"
         if step.outcome in (OUTCOME_NO_CHANGE, OUTCOME_NO_COMMITMENT):
             outcome = OUTCOME_APPLIED
+        if step.change is None and moved.outcome == OutcomeKind.UPDATED:
+            carried = _carried(before)
+            if carried is not None:
+                step = replace(carried, reason=step.reason)
         if rev.series and moved.outcome == OutcomeKind.UPDATED:
             # The series is now the new counterparty's: its occurrences that found no record
             # under it are decided again, without waiting for a change of schedule.
             n = requeue_series_occurrences(conn, payload, contact_id, now,
                                            f"series {rev.key} reassigned ({rev.doc_id})")
+            requeued = True
             reason += f"; re-queued {n} occurrence revision(s) of the series" if n else ""
     if step.change is None:
+        if reassigning:
+            conn.execute("RELEASE calendar_reassign")
         return outcome, reason, record_id, version
     revision = ProviderRevision(
         provider_key=rev.key, contact_id=contact_id, change=step.change,
         source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
         slot_date=step.slot_date, slot_start=step.slot_start, organizer=rev.organiser,
-        notes=f"sig:{signal_id}")
+        notes=handle)
     # A linked record now holds the key as an alias, which the ledger resolves like a name.
     applied = record(conn, revision, recorded_at=now)
+    if reassigning:
+        if applied.outcome == OutcomeKind.INVALID:
+            _undo(conn)
+            return (OUTCOME_LEDGER_INVALID, f"{reason}; the change of counterparty is not "
+                    f"recorded without its state: {applied.message}", None, None)
+        conn.execute("RELEASE calendar_reassign")
     outcome = _LEDGER_OUTCOME[applied.outcome]
     reason = f"{reason}; {applied.outcome.value}: {applied.message}"
     record_id, version = applied.record_id, applied.version
@@ -772,5 +819,11 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, signal_id: str, con
             add_alias(conn, f"series:{rev.series_key}@{rev.original_start}",
                       record_id, OCCURRENCE_BASIS, rev.doc_id, now)
         if rev.series:
-            reason += _series_applied(conn, rev, step, record_id, payload, contact_id, now)
+            reason += _series_applied(conn, rev, step, record_id, payload, contact_id, now,
+                                      requeued=requeued)
     return outcome, reason, record_id, version
+
+
+def _undo(conn: sqlite3.Connection) -> None:
+    conn.execute("ROLLBACK TO calendar_reassign")
+    conn.execute("RELEASE calendar_reassign")

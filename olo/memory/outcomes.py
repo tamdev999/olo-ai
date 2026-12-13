@@ -81,6 +81,9 @@ RESULTS: dict[str, str] = {
 _AMENDED = " It was amended after the counterparty responded."
 #: Part of every business-bank outcome document's fingerprint.
 RENDER_VERSION = "1"
+#: The longest proposal and owner's reason kept; a longer one is refused, never truncated (D1).
+MAX_PROPOSAL = 4000
+MAX_REASON = 4000
 
 
 class OutcomeRefused(ValueError):
@@ -148,27 +151,31 @@ def record_outcome(
         raise OutcomeRefused(f"decision is one of {', '.join(DECISIONS)}")
     if result not in RESULTS:
         raise OutcomeRefused(f"result is one of {', '.join(RESULTS)}")
-    if not (proposal or "").strip():
-        raise OutcomeRefused("an outcome records what was proposed")
+    if not (proposal or "").strip() or len(proposal) > MAX_PROPOSAL:
+        raise OutcomeRefused(f"an outcome records what was proposed (1-{MAX_PROPOSAL} characters)")
+    if len(owner_reason or "") > MAX_REASON:
+        raise OutcomeRefused(f"the owner's reason is at most {MAX_REASON} characters")
     _source(conn, source_handle, contact_id)
+    from olo.memory.schema import checked_instant, new_business_ref, write_transaction
+    if not checked_instant(recorded_at):
+        raise OutcomeRefused("recorded_at is an ISO-8601 instant with its offset")
     row = (contact_id, action_type, json.dumps(clean, sort_keys=True), proposal, decision,
            owner_reason or "", result, int(bool(amended_after_counterparty)), source_handle,
            _instant(decided_at))
-    existing = conn.execute(
-        "SELECT contact_id, action_type, facets, proposal, decision, owner_reason, result,"
-        " amended_after_counterparty, source_handle, decided_at FROM outcome_records WHERE id=?",
-        (outcome_id,)).fetchone()
-    if existing is not None:
-        if tuple(existing) != row:
-            raise OutcomeRefused(f"outcome {outcome_id} is already recorded differently")
-    else:
-        from olo.memory.schema import new_business_ref
-        conn.execute(
-            "INSERT INTO outcome_records (id, contact_id, action_type, facets, proposal,"
-            " decision, owner_reason, result, amended_after_counterparty, source_handle,"
-            " decided_at, recorded_at, business_ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (outcome_id, *row, recorded_at, new_business_ref()))
-        conn.commit()
+    with write_transaction(conn, "record_outcome"):
+        existing = conn.execute(
+            "SELECT contact_id, action_type, facets, proposal, decision, owner_reason, result,"
+            " amended_after_counterparty, source_handle, decided_at FROM outcome_records"
+            " WHERE id=?", (outcome_id,)).fetchone()
+        if existing is not None:
+            if tuple(existing) != row:
+                raise OutcomeRefused(f"outcome {outcome_id} is already recorded differently")
+        else:
+            conn.execute(
+                "INSERT INTO outcome_records (id, contact_id, action_type, facets, proposal,"
+                " decision, owner_reason, result, amended_after_counterparty, source_handle,"
+                " decided_at, recorded_at, business_ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (outcome_id, *row, recorded_at, new_business_ref()))
     return outcomes_of(conn, outcome_id=outcome_id)[0]
 
 
@@ -176,7 +183,7 @@ def _source(conn: sqlite3.Connection, handle: str, contact_id: str) -> None:
     """Refuse a source the exact path cannot open, or one that is not this counterparty's: a
     signal resolved to them, or a provider-record version they held."""
     from olo.memory.timeline import UnknownHandle, read_handle
-    if not (handle or "").startswith(("sig:", "ledger:")):
+    if not (handle or "").startswith(("sig:", "ledger:")) or (handle or "").endswith(":ended"):
         raise OutcomeRefused("an outcome's source is a stored signal or a provider-record version")
     try:
         opened = read_handle(conn, handle)

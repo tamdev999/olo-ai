@@ -113,7 +113,7 @@ def _commit(home: Path, msg_id: str) -> None:
         provider_key=EVENT_KEY, contact_id=contact, change="scheduled",
         source_doc_id=f"{EVENT_KEY}@{at}", source_kind="calendar.event.changed",
         occurred_at=at, slot_date="2026-06-10", organizer="business",
-        notes=f"sig:c:{msg_id}"))
+        notes=f"sig:gmail_acme:c:{msg_id}"))
     assert done.outcome == OutcomeKind.CREATED, done.message
     conn.commit()
     conn.close()
@@ -151,9 +151,9 @@ def test_installed_scheduler_runs_the_whole_pipeline(home: Path, tmp_path: Path)
             " WHERE record_id=?", (cid,)).fetchone()
         conn.close()
         assert key_ == EVENT_KEY and tuple(version) == ("scheduled", "business", "2026-06-10", 1)
-        assert {"sig:c:m1", f"ledger:{cid}:v1"} <= set(hindsight.docs)
+        assert {"sig:gmail_acme:c:m1", f"ledger:{cid}:v1"} <= set(hindsight.docs)
         assert "ledger:current" in hindsight.docs[f"ledger:{cid}:v1"]["tags"]
-        assert hindsight.docs["sig:c:m1"]["tags"].count(f"ent:{contact}") == 1
+        assert hindsight.docs["sig:gmail_acme:c:m1"]["tags"].count(f"ent:{contact}") == 1
         assert hindsight.unknown_strategies == []
         assert _health(home) == {"ingest": "ok", "identity": "ok", "commitment": "ok",
                                  "projection": "ok", "operator": "ok"}
@@ -273,7 +273,7 @@ def test_spam_rescue_reaches_sqlite_and_hindsight_through_the_shim(home: Path, t
         conn.close()
         assert {"email.received", "email.content", "email.labels_removed"} <= kinds
         assert state == "active"
-        assert "sig:c:m2" in hindsight.docs and hindsight.errors == []
+        assert "sig:gmail_acme:c:m2" in hindsight.docs and hindsight.errors == []
 
 
 def test_subprocesses_import_this_repository(tmp_path: Path) -> None:

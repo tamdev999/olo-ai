@@ -282,7 +282,7 @@ def test_an_approved_move_on_a_superseded_record_is_refused_before_any_call(
     assert world.cal.query("SELECT COUNT(*) FROM provider_records") == [(1,)]
     assert [a for a, in world.cal.query(
         "SELECT change FROM provider_record_versions WHERE record_id=? ORDER BY version",
-        (world.record_id,))] == ["scheduled", "counterparty_changed"]
+        (world.record_id,))] == ["scheduled", "counterparty_changed", "scheduled"]
     proposed = list(world.gcal.calls)
     stale = world.execute(p["request_id"])
     assert not stale["ok"] and stale.get("code") == "stale", stale

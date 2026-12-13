@@ -87,12 +87,12 @@ def schedule(conn: sqlite3.Connection, contact: str = ALICE) -> str:
         provider_key=EVENT, contact_id=contact, change="scheduled",
         source_doc_id=f"{EVENT}@1", source_kind="calendar.event.changed",
         occurred_at="2026-12-05T10:00:00+00:00", slot_date="2026-12-20",
-        organizer="business", notes="sig:m-a2"), recorded_at=NOW)
+        organizer="business", notes="sig:gmail_biz:m-a2"), recorded_at=NOW)
     record(conn, ProviderRevision(
         provider_key=EVENT, contact_id=contact, change="rescheduled",
         source_doc_id=f"{EVENT}@2", source_kind="calendar.event.changed",
         occurred_at="2026-12-06T10:00:00+00:00", slot_date="2026-12-21",
-        organizer="business", notes="sig:m-a2"), recorded_at=NOW)
+        organizer="business", notes="sig:gmail_biz:m-a2"), recorded_at=NOW)
     conn.commit()
     return first.record_id
 

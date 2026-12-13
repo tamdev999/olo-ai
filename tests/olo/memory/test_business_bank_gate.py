@@ -42,7 +42,7 @@ def conn(tmp_path):
     record_outcome(c, "o1", contact_id=ALICE, action_type="calendar.move",
                    facets={"day_kind": "weekday", "local_time": "08:00", "notice": "next_day"},
                    proposal="Move Alice Archer to Thursday 8:00", decision="rejected",
-                   result="not_executed", source_handle="sig:m-a1",
+                   result="not_executed", source_handle="sig:gmail_biz:m-a1",
                    decided_at="2026-12-09T15:30:00+00:00", recorded_at=NOW,
                    owner_reason="Alice Archer hates early starts")
     yield c
@@ -82,7 +82,7 @@ def test_an_outcome_identifier_is_random_not_derived_from_the_outcome(conn, tmp_
     record_outcome(other, "o1", contact_id=ALICE, action_type="calendar.move",
                    facets={"day_kind": "weekday", "local_time": "08:00", "notice": "next_day"},
                    proposal="p", decision="rejected", result="not_executed",
-                   source_handle="sig:m-a1", decided_at="2026-12-09T15:30:00+00:00",
+                   source_handle="sig:gmail_biz:m-a1", decided_at="2026-12-09T15:30:00+00:00",
                    recorded_at=NOW)
     assert _ref(other) != ref
     # Rendering again reads the stored identifier; nothing regenerates it.
@@ -116,7 +116,7 @@ SYSTEMIC = {
     "counterparty provenance": lambda i: i["metadata"].update(provenance="counterparty_stated"),
     "provider-state provenance": lambda i: i["metadata"].update(provenance="provider_state"),
     "an unknown metadata key": lambda i: i["metadata"].update(sender="x"),
-    "a signal document id": lambda i: i.update(document_id="sig:m-b1"),
+    "a signal document id": lambda i: i.update(document_id="sig:gmail_biz:m-b1"),
     "another retain strategy": lambda i: i.update(strategy="prose"),
 }
 

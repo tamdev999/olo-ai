@@ -11,7 +11,7 @@ import pytest
 
 from olo.hermes_plugin import cli_hindsight
 from olo.memory.outcomes import record_outcome
-from olo.projection import ProjectionConfig, run_projection_stage
+from olo.projection import ProjectionConfig, run_business_projection, run_projection_stage
 from tests.olo.memory.test_business_bank_stage import TwoBanks
 from tests.olo.memory.world import ALICE, NOW, SOURCE, build, owner_fact
 from tests.olo.test_s5_pipeline import Guard
@@ -30,15 +30,18 @@ def world(tmp_path, monkeypatch):
     owner_fact(conn, "hours", "We open at nine.")
     record_outcome(conn, "o1", contact_id=ALICE, action_type="message.reply",
                    facets={"message_role": "answer"}, proposal="p", decision="approved",
-                   result="verified", source_handle="sig:m-a1",
+                   result="verified", source_handle="sig:gmail_biz:m-a1",
                    decided_at="2026-12-07T10:00:00+00:00", recorded_at=NOW)
     conn.execute("INSERT INTO olo_bindings VALUES ('business_id', 'biz', ?)", (NOW,))
     conn.commit()
     hs = TwoBanks()
-    for bank, role in ((CP, "counterparty"), (BIZ, "business")):
-        run_projection_stage(conn, SOURCE, ProjectionConfig(
-            client=hs, bank_id=bank, usage_guard=Guard(), role=role, await_commitment=False),
-            clock)
+    # Both banks through the scheduled entry point, which records the configuration the
+    # business bank renders (none here) for the manual commands.
+    run_business_projection(conn, SOURCE, ProjectionConfig(
+        client=hs, bank_id=CP, usage_guard=Guard(), await_commitment=False,
+        business=ProjectionConfig(client=hs, bank_id=BIZ, usage_guard=Guard(),
+                                  role="business", await_commitment=False)),
+        clock, owner="test")
     monkeypatch.setattr(cli_hindsight, "_conn", lambda: conn)
     monkeypatch.setattr("olo.hindsight.client.HindsightConfig.for_business",
                         staticmethod(lambda *a, **k: None))
@@ -63,6 +66,32 @@ def test_reconcile_covers_both_banks_and_finds_business_orphans(world, capsys) -
     assert banks == {CP, BIZ}
     cli_hindsight._cmd_reconcile(argparse.Namespace(bank="business", enforced_config=None))
     assert set(json.loads(capsys.readouterr().out.split("\nThe next")[0])) == {"business"}
+
+
+def test_reconcile_refuses_the_business_bank_without_its_recorded_configuration(world,
+                                                                               capsys) -> None:
+    """F7: with no configuration recorded by the scheduled projection, or another one named,
+    the business bank is refused (nothing classified obsolete); the counterparty bank is still
+    reconciled."""
+    conn, _ = world
+    conn.execute("DELETE FROM projection_settings")
+    conn.commit()
+    with pytest.raises(SystemExit):
+        cli_hindsight._cmd_reconcile(argparse.Namespace(bank="all", enforced_config=None))
+    out = json.loads(capsys.readouterr().out)
+    assert out["business"]["status"] == "refused" and out["counterparty"]["status"] != "refused"
+    assert conn.execute("SELECT COUNT(*) FROM hindsight_reconciliations WHERE bank_id=?",
+                        (BIZ,)).fetchone()[0] == 0
+
+
+def test_a_manual_command_reports_busy_while_a_projection_holds_the_lease(world) -> None:
+    from olo.hindsight.lease import projection_lease
+    conn, _ = world
+    with projection_lease(conn, "runner"):
+        with pytest.raises(SystemExit, match="projection busy"):
+            cli_hindsight._cmd_retry(argparse.Namespace(projection=True, bank="all"))
+        with pytest.raises(SystemExit, match="projection busy"):
+            cli_hindsight._cmd_reconcile(argparse.Namespace(bank="all", enforced_config=None))
 
 
 def test_retry_covers_both_banks(world, capsys) -> None:
@@ -103,7 +132,7 @@ def test_the_operator_resolves_a_business_outcome_identifier(world, capsys) -> N
     ref = conn.execute("SELECT business_ref FROM outcome_records").fetchone()[0]
     cli_hindsight._cmd_outcome(argparse.Namespace(document_id=f"bizoutcome:{ref}"))
     assert json.loads(capsys.readouterr().out) == {
-        "outcome_id": "o1", "counterparty": ALICE, "source": "sig:m-a1",
+        "outcome_id": "o1", "counterparty": ALICE, "source": "sig:gmail_biz:m-a1",
         "decided_at": "2026-12-07T10:00:00+00:00"}
     with pytest.raises(SystemExit, match="no outcome record"):
         cli_hindsight._cmd_outcome(argparse.Namespace(document_id="0" * 32))

@@ -373,9 +373,12 @@ _S5_RESOLUTION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("commitment_outcome", "TEXT"),
     ("commitment_attempts", "INTEGER NOT NULL DEFAULT 0"),
 )
-#: Hindsight operations are retains (documents) or bank consolidations.
+#: Hindsight operations are retains (documents), bank consolidations, mental-model creations
+#: and refreshes (X1 remediation, F6), and operations the server ran that olo.db did not record,
+#: cancelled at a budget stop (``server``).
 _S5_OPERATION_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("kind", "TEXT NOT NULL DEFAULT 'retain' CHECK (kind IN ('retain','consolidation'))"),
+    ("kind", "TEXT NOT NULL DEFAULT 'retain'"
+             " CHECK (kind IN ('retain','consolidation','mental_model','server'))"),
 )
 
 
@@ -386,6 +389,31 @@ def _add_missing_columns(
     for name, decl in columns:
         if name not in present:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
+def _widen_operation_kinds(conn: sqlite3.Connection) -> None:
+    """Admit the operation kinds of ``_S5_OPERATION_COLUMNS`` in a database whose ``kind``
+    CHECK predates them: SQLite cannot change a column's CHECK in place, so the table is
+    rebuilt once, every row kept in its order (rowid order is insertion order, which the
+    consolidation retry bound reads)."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table'"
+                       " AND name='hindsight_operations'").fetchone()[0]
+    if "'mental_model'" in sql:
+        return
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(hindsight_operations)")]
+    before = conn.execute("SELECT COUNT(*) FROM hindsight_operations").fetchone()[0]
+    conn.execute("ALTER TABLE hindsight_operations RENAME TO hindsight_operations_pre_x1r")
+    conn.execute(next(d for d in _DDL_STATEMENTS
+                      if d.startswith("CREATE TABLE IF NOT EXISTS hindsight_operations (")))
+    _add_missing_columns(conn, "hindsight_operations", _S5_OPERATION_COLUMNS)
+    names = ", ".join(columns)
+    conn.execute(f"INSERT INTO hindsight_operations ({names}) SELECT {names}"
+                 " FROM hindsight_operations_pre_x1r ORDER BY rowid")
+    if conn.execute("SELECT COUNT(*) FROM hindsight_operations").fetchone()[0] != before:
+        raise sqlite3.IntegrityError("hindsight_operations rows were not all kept")
+    conn.execute("DROP TABLE hindsight_operations_pre_x1r")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_hs_ops_bank_status"
+                 " ON hindsight_operations (bank_id, status)")
 
 
 def migrate(conn: Optional[sqlite3.Connection] = None,
@@ -409,6 +437,7 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
             conn.execute(stmt)
         _add_missing_columns(conn, "signal_resolution", _S5_RESOLUTION_COLUMNS)
         _add_missing_columns(conn, "hindsight_operations", _S5_OPERATION_COLUMNS)
+        _widen_operation_kinds(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:
@@ -937,6 +966,20 @@ def get_lease(source: str, conn: sqlite3.Connection) -> Optional[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM source_leases WHERE source = ?", (source,)
     ).fetchone()
+
+
+def signal_by_handle(conn: sqlite3.Connection, handle: str) -> Optional[sqlite3.Row]:
+    """The stored signal a canonical handle (``sig:<source>:<external_id>``) names, or None.
+
+    The only production lookup of a signal by handle: by source and external id together,
+    never by external id alone (F8).  A legacy or malformed reference names nothing."""
+    from olo.signals import parse_signal_handle
+    parsed = parse_signal_handle(handle)
+    if parsed is None:
+        return None
+    return conn.execute(
+        "SELECT id, source, external_id, kind, occurred_at, subject, payload, content_sha256,"
+        " schema_version FROM signals WHERE source=? AND external_id=?", parsed).fetchone()
 
 
 # ── Signal resolution helpers (S2) ───────────────────────────────────────────

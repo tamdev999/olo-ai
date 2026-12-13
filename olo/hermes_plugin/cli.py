@@ -230,8 +230,19 @@ def _s5_argv(args: argparse.Namespace, conn) -> list[str]:
         own_emails=tuple(args.own_email or ()), hindsight_registry=args.hindsight_registry,
         business_bank_id=args.business_bank_id, enforced_config=args.enforced_config,
     )
+    from olo.hindsight.lease import ProjectionBusy, projection_lease
     try:
-        activate(request, conn, format_utc(utc_now()))
+        # Activation binds this business's banks: projection bookkeeping, so it holds the
+        # business's projection lease (Fable F1).
+        if enable_p:
+            import getpass
+            with projection_lease(conn, f"operator:{getpass.getuser()}"):
+                activate(request, conn, format_utc(utc_now()))
+        else:
+            activate(request, conn, format_utc(utc_now()))
+    except ProjectionBusy as exc:
+        print(f"olo setup: projection busy: {exc}", file=sys.stderr)
+        sys.exit(1)
     except ActivationError as exc:
         print(f"olo setup: S5 activation refused: {exc}", file=sys.stderr)
         sys.exit(1)

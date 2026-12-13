@@ -241,6 +241,10 @@ def activate(
         from olo.hindsight.client import HindsightClient
         from olo.projection import ProjectionConfig, ProjectionLimits
         client = (hindsight_factory or HindsightClient)(hcfg)
+        # One budget and one set of document caps for the business: both banks are given the
+        # same values, and the projection counts each bank's spend and submissions against the
+        # other's (olo.projection.run_business_projection), so enabling the business bank
+        # never raises what the business may spend or submit (Fable F6).
         projection = ProjectionConfig(
             client=client,
             bank_id=req.bank_id,

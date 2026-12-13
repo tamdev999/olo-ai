@@ -23,7 +23,7 @@ def move(conn, oid="o1", **kw):
     args = dict(contact_id=ALICE, action_type="calendar.move",
                 facets={"day_kind": "weekday", "local_time": "08:00", "notice": "next_day"},
                 proposal="Move Alice Archer's consultation to Thursday 8:00 am",
-                decision="rejected", result="not_executed", source_handle="sig:m-a1",
+                decision="rejected", result="not_executed", source_handle="sig:gmail_biz:m-a1",
                 decided_at="2026-12-09T15:30:00+00:00", recorded_at=NOW, owner_reason=REASON)
     args.update(kw)
     return outcomes.record_outcome(conn, oid, **args)
@@ -41,7 +41,7 @@ def test_the_business_form_is_rendered_from_the_vocabulary_alone(conn) -> None:
 def test_the_counterparty_form_keeps_everything(conn) -> None:
     text = counterparty_text(move(conn))
     assert REASON in text and ALICE in text and "Thursday 8:00 am" in text
-    assert "sig:m-a1" in text
+    assert "sig:gmail_biz:m-a1" in text
 
 
 def test_amendment_and_result_are_fixed_sentences(conn) -> None:
@@ -66,7 +66,7 @@ def test_amendment_and_result_are_fixed_sentences(conn) -> None:
     (dict(source_handle="proposal:p1"), "stored signal or a provider-record version"),
     (dict(source_handle="sig:no-such-message"), "no stored record"),
     (dict(source_handle="ledger:no-such-record:v1"), "no stored record"),
-    (dict(source_handle="sig:m-b1"), "its counterparty's"),
+    (dict(source_handle="sig:gmail_biz:m-b1"), "its counterparty's"),
     (dict(contact_id="cid_nobody"), "rolodex"),
     (dict(decided_at="yesterday"), "decided_at"),
 ])

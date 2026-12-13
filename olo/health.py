@@ -41,7 +41,15 @@ PROJECTION_DEGRADED = (
     # X1: the bank's documents were refused (the business bank's gate, an unreadable
     # enforced configuration) or a retired document could not be deleted.
     "refused", "retire_failed",
+    # X1 remediation (F6, D2): mental-model work that did not complete or could not be served,
+    # an owed refresh held back by its cap, a budget-stop sweep that could not cancel.
+    "mental_model_failed", "mental_model_lost", "mental_model_cancelled",
+    "mental_models_unavailable", "mental_models_refresh_capped", "sweep_failed",
+    "sweep_unresolved",
 )
+#: The business bank's counters that also mean it is not healthy: documents olo.db does not
+#: want found in it, and deletions still owed (F7).
+BUSINESS_DEGRADED = ("reconcile_unexpected", "retire_pending")
 #: Ingest errors no retry will fix.
 _OPERATOR_ERRORS = (
     ("auth revoked or expired", "oauth: reconnect the Google account"),
@@ -88,7 +96,8 @@ def _nonzero(counts: dict, keys) -> dict:
     out = {k: counts[k] for k in keys if counts.get(k)}
     inner = counts.get("business_bank")
     if isinstance(inner, dict):
-        out.update({f"business_bank.{k}": inner[k] for k in keys if inner.get(k)})
+        out.update({f"business_bank.{k}": inner[k] for k in (*keys, *BUSINESS_DEGRADED)
+                    if inner.get(k)})
         out.update({f"business_bank.{k}": v for k, v in inner.items()
                     if k.endswith("_reason") and v})
     return out
@@ -194,11 +203,19 @@ def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
                   "   AND COALESCE(o.settled_at, o.submitted_at) > COALESCE((SELECT MAX(r.requeued_at)"
                   "       FROM hindsight_requeues r WHERE r.document_id=d.document_id"
                   "       AND r.bank_id=o.bank_id), '')"
-                  " GROUP BY d.document_id HAVING COUNT(*) >= 3)"),
+                  " GROUP BY o.bank_id, d.document_id HAVING COUNT(*) >= 3)"),
         # A business-bank document the gate holds (B3): only the owner's correction, scoping
         # or retraction releases it, so it counts as attention, like the items above.
         "business_bank_held": _scalar(conn, "SELECT COUNT(*) FROM business_bank_holds"),
+        # A stored signal reference that named no single signal when signals became
+        # source-qualified (F8): it authorises nothing until an operator resolves it.
+        "signal_references_unresolved": _unresolved_references(conn),
     }
+
+
+def _unresolved_references(conn: sqlite3.Connection) -> int:
+    from olo.memory.signal_migration import unresolved_references
+    return sum(unresolved_references(conn).values())
 
 
 def _ledger_unprojected(conn: sqlite3.Connection) -> int:
@@ -307,8 +324,18 @@ def _business_bank_conditions(conn: sqlite3.Connection) -> list[Condition]:
             + (f"; last error {error[:120]}" if error else "") + ")"))
     for bank, n in _rows(conn, "SELECT bank_id, COUNT(*) FROM hindsight_pending_retirements"
                                " GROUP BY bank_id"):
-        out.append(Condition("attention", "business_bank",
+        out.append(Condition("degraded", "business_bank",
                              f"bank {bank}: {n} unwanted document(s) waiting to be deleted"))
+    for bank, status, at in _rows(
+            conn, "SELECT r.bank_id, r.status, r.at FROM hindsight_reconciliations r"
+                  " JOIN olo_bindings b ON b.value = r.bank_id"
+                  "  AND b.name = 'hindsight_business_bank_id'"
+                  " WHERE r.id = (SELECT MAX(id) FROM hindsight_reconciliations"
+                  "               WHERE bank_id = r.bank_id)"):
+        if status == "contaminated":
+            out.append(Condition("degraded", "business_bank",
+                                 f"bank {bank}: its last reconciliation ({at}) found documents"
+                                 " olo.db does not want"))
     return out
 
 

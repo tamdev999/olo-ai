@@ -53,6 +53,35 @@ def canonical_json(obj: Any) -> str:
                       ensure_ascii=False, allow_nan=False)
 
 
+#: A stored signal's handle and Hindsight document id: ``sig:<source>:<external_id>``.  A
+#: source never holds a colon (``_SOURCE_RE``), so the first colon after ``sig:`` ends it and the
+#: external id is kept verbatim, colons and all.  A signal is never named by its external id
+#: alone: two sources may share one (Fable, F8).
+SIGNAL_HANDLE_PREFIX = "sig:"
+#: A reference stored before the canonical form that named no single signal (none or several
+#: sources share its external id).  The original text is kept after the marker; nothing opens
+#: it and it authorises nothing (olo.memory.signal_migration).
+LEGACY_SIGNAL_PREFIX = "legacy:sig:"
+
+
+def signal_handle(source: str, external_id: str) -> str:
+    """The canonical handle of the signal stored as (*source*, *external_id*)."""
+    if not _SOURCE_RE.match(source or "") or not external_id:
+        raise ValueError(f"no signal handle for source {source!r}, external id {external_id!r}")
+    return f"{SIGNAL_HANDLE_PREFIX}{source}:{external_id}"
+
+
+def parse_signal_handle(handle: str) -> tuple[str, str] | None:
+    """``(source, external_id)`` of a canonical signal handle, else None (a legacy reference,
+    another kind of handle, or malformed)."""
+    if not isinstance(handle, str) or not handle.startswith(SIGNAL_HANDLE_PREFIX):
+        return None
+    source, sep, external_id = handle[len(SIGNAL_HANDLE_PREFIX):].partition(":")
+    if not sep or not external_id or not _SOURCE_RE.match(source):
+        return None
+    return source, external_id
+
+
 def format_utc(dt: datetime) -> str:
     """Format *dt* as ``YYYY-MM-DDTHH:MM:SS.ffffffZ`` (always 6 fractional digits, always Z).
 

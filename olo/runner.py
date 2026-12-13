@@ -459,7 +459,9 @@ def run_source(
          ledger, with the outcome persisted in signal_resolution (olo.commitments).
       6. Projection stage (``projection``) — verified signals and ledger
          state to Hindsight through the hindsight_projection outbox
-         (olo.projection).
+         (olo.projection), both banks under the business's projection lease as
+         well (olo.hindsight.lease): when another source's run is projecting,
+         this one reports ``busy`` and projects nothing.
     With neither config, behaviour is unchanged and nothing is written to
     the ledger or Hindsight.
 
@@ -520,14 +522,14 @@ def run_source(
                 renew=lambda: renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl),
             )
         if projection is not None:
-            from olo.projection import run_projection_stage
+            # Both banks under the business's one projection lease (Fable F1): a run that
+            # finds another source projecting reports busy and projects nothing.
+            from olo.projection import run_business_projection
             ds["stage"] = "projection"
             renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl)
-            ds["projection"] = run_projection_stage(conn, source, projection, clock, _fault=_fault)
-            if projection.business is not None:
-                renew_lease(source, run_id, conn, clock=clock, ttl=lease_ttl)
-                ds["projection"]["business_bank"] = run_projection_stage(
-                    conn, source, projection.business, clock, _fault=_fault)
+            ds["projection"] = run_business_projection(
+                conn, source, projection, clock, owner=f"{effective_owner}:{source}",
+                _fault=_fault)
         ds["stage"] = None
         return ds["commitment"], ds["projection"]
 

@@ -99,6 +99,7 @@ __all__ = [
     "counterparty",
     "get_all_versions",
     "get_current_state",
+    "holder_states",
     "is_provider_key",
     "is_valid_iso_date",
     "latest_version",
@@ -107,6 +108,7 @@ __all__ = [
     "record",
     "record_for_key",
     "utc_instant",
+    "version_view",
 ]
 
 #: Provider keys minted from a provider's own record identity (a Google Calendar event id:
@@ -315,6 +317,10 @@ def migrate(conn: sqlite3.Connection, *, now: Optional[str] = None) -> dict:
             for ddl in _SCHEMA:
                 conn.execute(ddl)
         _require_indexes(conn)
+        # Versions moved from a pre-X1 ledger cite their signal by external id alone: give them
+        # the canonical handle now, in this transaction (F8).
+        from olo.memory.signal_migration import migrate_signal_references
+        migrate_signal_references(conn)
     except BaseException:
         conn.execute("ROLLBACK TO provider_records_migrate")
         conn.execute("RELEASE provider_records_migrate")
@@ -556,7 +562,11 @@ def _cited_revision(conn: sqlite3.Connection, v: dict):
     if not notes.startswith("sig:") or "signals" not in _tables(conn):
         return None
     from olo.calendar_commitments import read_revision, version_document
-    doc = version_document(conn, notes)
+    from olo.memory.signal_migration import resolve_reference
+    # A pre-X1 version names its signal by external id alone: only a single stored signal with
+    # that id is read (none or several: no revision is read, nothing is guessed).
+    handle = resolve_reference(conn, notes)
+    doc = version_document(conn, handle) if handle else None
     if doc is None:
         return None
     key = v.get("thread_id") or ""
@@ -644,6 +654,8 @@ def _validate(rev: ProviderRevision) -> Optional[str]:
         return "source_doc_id must not be empty"
     if utc_instant(rev.occurred_at) is None:
         return f"occurred_at must be an ISO 8601 timestamp with an offset (got {rev.occurred_at!r})"
+    if rev.notes and _signal_link(rev.notes) is None:
+        return f"notes must be '' or a signal handle sig:<source>:<external id> (got {rev.notes!r})"
     if rev.slot_date is not None and not is_valid_iso_date(rev.slot_date):
         return f"slot_date must be None or a YYYY-MM-DD date (got {rev.slot_date!r})"
     if rev.change not in ENDED_CHANGES and rev.slot_date is None:
@@ -659,6 +671,21 @@ def _validate(rev: ProviderRevision) -> Optional[str]:
         if start is None or local != rev.slot_date:
             return f"slot_start {rev.slot_start!r} must be an offset timestamp on {rev.slot_date}"
     return None
+
+
+def _signal_link(notes: str) -> Optional[tuple[str, str]]:
+    from olo.signals import parse_signal_handle
+    return parse_signal_handle(notes)
+
+
+def _newest_applied(conn: sqlite3.Connection, record_id: str) -> Optional[_dt.datetime]:
+    """The provider time of the newest revision applied to the record (late ones never are)."""
+    newest = None
+    for v in version_view(get_all_versions(conn, record_id)):
+        at = utc_instant(v["occurred_at"])
+        if not v["late"] and at is not None and (newest is None or at > newest):
+            newest = at
+    return newest
 
 
 def record_for_key(conn: sqlite3.Connection, provider_key: str) -> Optional[str]:
@@ -708,6 +735,10 @@ def record(conn: sqlite3.Connection, rev: ProviderRevision, *,
     creating change (the business holds the object) creates one; any other is refused.  A
     revision already recorded is UNCHANGED.  A revision naming another counterparty than the
     record's current one is refused: the change of counterparty is ``reassign``'s version.
+
+    A *late* revision — its provider time older than a revision already applied — is still
+    recorded, under the counterparty it names (whoever holds the record now), and never
+    reassigns the record or becomes its current state (``version_view``, Fable F2/F5).
     """
     recorded_at = recorded_at or _dt.datetime.now(_dt.UTC).isoformat()
     err = _validate(rev)
@@ -728,6 +759,12 @@ def record(conn: sqlite3.Connection, rev: ProviderRevision, *,
                      (record_id, rev.provider_key, rev.record_type, rev.contact_id, recorded_at))
         _insert_version(conn, record_id, rev, recorded_at)
         return ApplyResult(OutcomeKind.CREATED, record_id, 1, "record created")
+    newest = _newest_applied(conn, record_id)
+    if newest is not None and utc_instant(rev.occurred_at) < newest:
+        version = _insert_version(conn, record_id, rev, recorded_at)
+        return ApplyResult(OutcomeKind.UPDATED, record_id, version,
+                           "late revision recorded under the counterparty it names; it is "
+                           "history and never the current state")
     current = counterparty(conn, record_id)
     if current != rev.contact_id:
         return ApplyResult(
@@ -755,12 +792,22 @@ def reassign(conn: sqlite3.Connection, record_id: str, contact_id: str, *, sourc
     if source_kind not in PROVIDER_SOURCE_KINDS or utc_instant(occurred_at) is None:
         return ApplyResult(OutcomeKind.INVALID, None, None,
                            "a change of counterparty cites a provider revision with an offset timestamp")
+    if notes and _signal_link(notes) is None:
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           f"notes must be '' or a signal handle sig:<source>:<external id> "
+                           f"(got {notes!r})")
     done = conn.execute("SELECT version FROM provider_record_versions WHERE record_id=?"
                         " AND source_doc_id=?", (record_id, source_doc_id)).fetchone()
     if done is not None:
         return ApplyResult(OutcomeKind.UNCHANGED, record_id, done[0], "revision already recorded")
     if row[0] == contact_id:
         return ApplyResult(OutcomeKind.UNCHANGED, record_id, None, "counterparty unchanged")
+    newest = _newest_applied(conn, record_id)
+    if newest is not None and utc_instant(occurred_at) < newest:
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           "only a revision newer than the newest one applied changes the "
+                           "counterparty; a late revision is recorded by record() under the "
+                           "counterparty it names")
     version = (latest_version(conn, record_id) or 0) + 1
     conn.execute(
         "INSERT INTO provider_record_versions (record_id, version, change, in_force, contact_id,"
@@ -793,15 +840,49 @@ def get_all_versions(conn: sqlite3.Connection, record_id: str) -> list[dict]:
     return out
 
 
-def _states(versions: list[dict]) -> list[dict]:
-    """The state versions (not changes of counterparty), in provider order: UTC instant, then
-    version number."""
-    return sorted((v for v in versions if v["change"] != COUNTERPARTY_CHANGED),
-                  key=lambda v: (_order_key(v["occurred_at"]), v["version"]))
+def version_view(versions: list[dict]) -> list[dict]:
+    """Every version of one record in the order Olo applied them (version number), each with:
+
+    * ``late`` — a state version whose provider time is older than a revision applied before
+      it.  It is recorded under the counterparty it names but was never applied: it never
+      reassigned the record and is never its current state;
+    * ``holder_before`` — on a change of counterparty, the counterparty it ended ('' for none).
+
+    A version belongs to the counterparty recorded on it (``contact_id``), never to the one
+    whose span it happens to sort into (Fable, F2/F5).  A change of counterparty is applied by
+    definition (``reassign`` refuses a late one), so the holders are the first version's
+    counterparty and then each change's."""
+    out: list[dict] = []
+    newest: Optional[_dt.datetime] = None
+    holder: Optional[str] = None
+    for v in sorted(versions, key=lambda v: v["version"]):
+        at = utc_instant(v["occurred_at"])
+        w = dict(v)
+        w["late"] = (v["change"] != COUNTERPARTY_CHANGED and newest is not None
+                     and (at is None or at < newest))
+        if v["change"] == COUNTERPARTY_CHANGED:
+            w["holder_before"] = holder or ""
+            holder = v["contact_id"] or ""
+        elif holder is None:
+            holder = v["contact_id"] or ""
+        if not w["late"] and at is not None and (newest is None or at > newest):
+            newest = at
+        out.append(w)
+    return out
+
+
+def holder_states(versions: list[dict], holder: str) -> list[dict]:
+    """The state versions of *holder* ('' for none) that were applied, in the order Olo applied
+    them: what the record's current state is read from while *holder* holds it."""
+    return [v for v in version_view(versions)
+            if v["change"] != COUNTERPARTY_CHANGED and not v["late"]
+            and (v["contact_id"] or "") == (holder or "")]
 
 
 def get_current_state(conn: sqlite3.Connection, record_id: str) -> Optional[dict]:
-    """The record's current state, from its latest state version (None: no such record).
+    """The record's current state, from its current counterparty's latest applied state version
+    (None: no such record).  Only the current holder's own versions count: when it has none,
+    there is no state (``status`` None) — never an earlier holder's (Fable, F2/F5).
 
     ``status``: 'scheduled' (the business holds ``scheduled_date``/``scheduled_start``),
     'awaiting_response' (the provider shows the event at ``slot_date``/``slot_start`` and the
@@ -814,7 +895,7 @@ def get_current_state(conn: sqlite3.Connection, record_id: str) -> Optional[dict
                        " FROM provider_records WHERE id=?", (record_id,)).fetchone()
     if row is None:
         return None
-    states = _states(get_all_versions(conn, record_id))
+    states = holder_states(get_all_versions(conn, record_id), row[1] or "")
     latest = states[-1] if states else None
     held = next((v for v in reversed(states) if v["in_force"]), None)
     status: Optional[str] = None

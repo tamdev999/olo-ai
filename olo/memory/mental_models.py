@@ -15,6 +15,13 @@ create it could not generate: HTTP 500 with no model configured, verified live),
 never existed is never reported unchanged.  A Hindsight that cannot generate them is reported,
 never worked around (assumption A4).
 
+Creating, correcting or refreshing a model makes Hindsight run its model, so each is a
+model-triggering operation (F6): the projection passes ``allowed`` (its usage guard: nothing is
+requested once the budget is spent or usage cannot be read) and ``ops`` (its operation
+accounting: the intent is persisted before the request is sent, and the operation the server
+returns is recorded against it, so polling, timeout, cancellation and recovery cover it — a reply
+lost after the server accepted the request is found again by the projection, never assumed).
+
 ``refresh_mental_models`` asks Hindsight to regenerate each model and ``refreshed_since`` reads
 whether each has been regenerated after a moment.  The projection uses both to settle a refresh
 it owes after deleting a business-bank document (olo.projection._refresh_owed): the requirement
@@ -23,8 +30,9 @@ retired text does not stay in a model.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Optional, Protocol
 
 from olo.memory.documents import BUSINESS_SCOPE_TAG
 
@@ -45,6 +53,28 @@ MENTAL_MODELS: tuple[dict, ...] = (
 _DEFINED = ("name", "source_query", "tags", "max_tokens", "trigger")
 
 
+class Operations(Protocol):
+    """The projection's accounting of one model-triggering request (olo.projection)."""
+
+    def intent(self, model_id: str, action: str) -> str: ...
+    def sent(self, intent: str, reply: dict) -> Optional[str]: ...
+    def failed(self, intent: str, exc: BaseException) -> None: ...
+
+
+def _send(ops: Optional[Operations], model_id: str, action: str, call: Callable[[], Any]) -> dict:
+    """Run one model-triggering request with its intent persisted first (when *ops* is given)."""
+    if ops is None:
+        return call() or {}
+    intent = ops.intent(model_id, action)
+    try:
+        reply = call() or {}
+    except BaseException as exc:
+        ops.failed(intent, exc)
+        raise
+    ops.sent(intent, reply)
+    return reply
+
+
 def _differs(have: dict, want: dict) -> dict:
     out = {}
     for key in _DEFINED:
@@ -61,7 +91,12 @@ def _differs(have: dict, want: dict) -> dict:
     return out
 
 
-def ensure_mental_models(client: Any, bank_id: str) -> dict[str, str]:
+def ensure_mental_models(client: Any, bank_id: str, *,
+                         allowed: Optional[Callable[[], bool]] = None,
+                         ops: Optional[Operations] = None) -> dict[str, str]:
+    """Create a missing model and correct a definition that differs (see module).  A create or
+    a correction is requested only while *allowed* says the budget permits it; otherwise the
+    model is reported ``deferred: budget``."""
     from olo.hindsight.client import HindsightAPIError, HindsightError
     report: dict[str, str] = {}
     for model in MENTAL_MODELS:
@@ -72,11 +107,18 @@ def ensure_mental_models(client: Any, bank_id: str) -> dict[str, str]:
             except HindsightAPIError as exc:
                 if exc.status_code != 404:
                     raise
-                client.create_mental_model(dict(model), bank_id=bank_id)
+                if allowed is not None and not allowed():
+                    report[mid] = "deferred: budget"
+                    continue
+                _send(ops, mid, "create",
+                      lambda m=model: client.create_mental_model(dict(m), bank_id=bank_id))
                 report[mid] = "created"
                 continue
             changes = _differs(have, model)
             if changes:
+                if allowed is not None and not allowed():
+                    report[mid] = "deferred: budget"
+                    continue
                 client.update_mental_model(mid, changes, bank_id=bank_id)
             generated = bool(have.get("content")) and bool(have.get("last_refreshed_at"))
             report[mid] = ("updated" if changes else "unchanged") if generated else "not_generated"
@@ -85,14 +127,16 @@ def ensure_mental_models(client: Any, bank_id: str) -> dict[str, str]:
     return report
 
 
-def refresh_mental_models(client: Any, bank_id: str) -> dict[str, dict]:
+def refresh_mental_models(client: Any, bank_id: str, *,
+                          ops: Optional[Operations] = None) -> dict[str, dict]:
     """Ask Hindsight to regenerate each model: per model, ``operation_id`` (None when the reply
-    names none) or ``error``."""
+    names none) or ``error``.  The caller has passed its usage guard first."""
     from olo.hindsight.client import HindsightError
     report: dict[str, dict] = {}
     for model in MENTAL_MODELS:
         try:
-            reply = client.refresh_mental_model(model["id"], bank_id=bank_id) or {}
+            reply = _send(ops, model["id"], "refresh",
+                          lambda m=model: client.refresh_mental_model(m["id"], bank_id=bank_id))
             op = reply.get("operation_id")
             report[model["id"]] = {"operation_id": str(op) if op else None, "error": None}
         except HindsightError as exc:

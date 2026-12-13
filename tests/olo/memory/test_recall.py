@@ -49,19 +49,19 @@ def test_counterparty_recall_is_scoped_and_labelled(tmp_path) -> None:
     owner_fact(conn, "alice-terms", "Alice pays on 60-day terms.", scope=ALICE)
     owner_fact(conn, "hours", "Open nine to five.")
     client = Recaller([
-        item("sig:m-a1", [ENT_A]), item("sig:m-a2", [ENT_A]),
+        item("sig:gmail_biz:m-a1", [ENT_A]), item("sig:gmail_biz:m-a2", [ENT_A]),
         item(f"ledger:{rid}:v2", [ENT_A]), item("fact:alice-terms", [ENT_A]),
         observation("obs1", [ENT_A], "f-a1"),
-        item("sig:m-b1", [ENT_A]),            # Bob's message mis-tagged with Alice's scope
+        item("sig:gmail_biz:m-b1", [ENT_A]),            # Bob's message mis-tagged with Alice's scope
         item("fact:hours", [ENT_A]),          # an unscoped fact is not Alice's memory
-        item("sig:m-a1", [ENT_B]),            # Alice's message outside the requested scope
+        item("sig:gmail_biz:m-a1", [ENT_B]),            # Alice's message outside the requested scope
         item("gmail:raw", [ENT_A]),           # not a document Olo projected
-    ], {"f-a1": {"document_id": "sig:m-a1"}})
+    ], {"f-a1": {"document_id": "sig:gmail_biz:m-a1"}})
     got = recall_counterparty(conn, client, "olo-cp", ALICE, "what does she need?")
     assert client.calls[0]["tags"] == [ENT_A] and client.calls[0]["tags_match"] == "all_strict"
     assert client.calls[0]["include_source_facts"] is True
     assert [(i.document_id, i.provenance) for i in got.items] == [
-        ("sig:m-a1", "counterparty_stated"), ("sig:m-a2", "provider_state"),
+        ("sig:gmail_biz:m-a1", "counterparty_stated"), ("sig:gmail_biz:m-a2", "provider_state"),
         (f"ledger:{rid}:v2", "provider_state"), ("fact:alice-terms", "owner_stated"),
         (None, "learned")]
     assert got.dropped == 4
@@ -92,27 +92,29 @@ def test_another_counterpartys_later_version_is_refused_whatever_hindsight_says(
     stale = {"metadata": {"counterparty": ALICE}}
     client = Recaller([
         item(f"ledger:{rid}:v1", [ENT_A]), item(f"ledger:{rid}:v2", [ENT_A]),
-        item(f"ledger:{rid}:v3", [ENT_A]),                    # tells Alice it ended
+        item(f"ledger:{rid}:v3:ended", [ENT_A]),              # tells Alice it ended
+        item(f"ledger:{rid}:v3", [ENT_A]),                    # Bob's assignment: refused
         {**item(f"ledger:{rid}:v4", [ENT_A]), **stale},       # Bob's: refused
-        item(f"ledger:{rid}:v3:assigned", [ENT_A]),           # Bob's: refused
+        item(f"ledger:{rid}:v3:assigned", [ENT_A]),           # retired identifier: refused
     ])
     got = recall_counterparty(conn, client, "olo-cp", ALICE, "when is it?")
     assert [i.document_id for i in got.items] == [
-        f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3"]
-    assert got.dropped == 2
+        f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3:ended"]
+    assert got.dropped == 3
     bob = recall_counterparty(conn, Recaller([
-        item(f"ledger:{rid}:v3:assigned", [ENT_B]), item(f"ledger:{rid}:v4", [ENT_B]),
-        item(f"ledger:{rid}:v2", [ENT_B]), item(f"ledger:{rid}:v3", [ENT_B])]),
+        item(f"ledger:{rid}:v3", [ENT_B]), item(f"ledger:{rid}:v4", [ENT_B]),
+        item(f"ledger:{rid}:v2", [ENT_B]), item(f"ledger:{rid}:v3:ended", [ENT_B]),
+        item(f"ledger:{rid}:v3:assigned", [ENT_B])]),
         "olo-cp", BOB, "when is it?")
-    assert [i.document_id for i in bob.items] == [f"ledger:{rid}:v3:assigned", f"ledger:{rid}:v4"]
-    assert bob.dropped == 2
+    assert [i.document_id for i in bob.items] == [f"ledger:{rid}:v3", f"ledger:{rid}:v4"]
+    assert bob.dropped == 3
 
 
 def test_the_exact_timeline_keeps_the_history_recall_refuses(conn) -> None:
     from olo.memory.timeline import timeline
     rid = _reassigned(conn)
     assert [e.handle for e in timeline(conn, ALICE) if e.handle.startswith("ledger:")] == [
-        f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3"]
+        f"ledger:{rid}:v1", f"ledger:{rid}:v2", f"ledger:{rid}:v3:ended"]
 
 
 def test_a_retracted_or_rescoped_fact_is_refused_whatever_hindsight_says(conn) -> None:
@@ -135,7 +137,7 @@ def test_derived_memory_cannot_carry_what_its_sources_could_not(conn) -> None:
     rid = _reassigned(conn)
     owner_fact(conn, "alice-rel", "Alice is the owner's cousin.", scope=ALICE)
     owner_fact(conn, "alice-rel", "x", retract=True, stated_at="2026-12-11T09:00:00+00:00")
-    facts = {"fa": {"document_id": "sig:m-a1"}, "fb": {"document_id": "sig:m-b1"},
+    facts = {"fa": {"document_id": "sig:gmail_biz:m-a1"}, "fb": {"document_id": "sig:gmail_biz:m-b1"},
              "fv4": {"document_id": f"ledger:{rid}:v4"}, "fr": {"document_id": "fact:alice-rel"},
              "fnone": {}}
     client = Recaller([
@@ -151,24 +153,42 @@ def test_derived_memory_cannot_carry_what_its_sources_could_not(conn) -> None:
     assert [i.memory_id for i in got.items] == ["ok"] and got.dropped == 6
 
 
-def test_business_recall_admits_business_documents_only(conn) -> None:
+def _project_business(conn, config) -> None:
+    """Project the business bank once, so its documents are confirmed in the outbox (F3: a
+    business document is recalled only as the copy Olo confirmed)."""
+    from datetime import UTC, datetime
+    from olo.projection import ProjectionConfig, run_projection_stage
+    from tests.olo.memory.test_business_bank_stage import TwoBanks
+    from tests.olo.test_s5_pipeline import Guard
+    cfg = ProjectionConfig(client=TwoBanks(), bank_id="olo-biz", usage_guard=Guard(),
+                           role="business", enforced_config=config, await_commitment=False)
+    run_projection_stage(conn, "gmail_biz", cfg, lambda: datetime(2026, 12, 11, 12, tzinfo=UTC))
+
+
+def test_business_recall_admits_business_documents_only(conn, tmp_path) -> None:
+    from tests.olo.memory.test_vault import executor_config
     owner_fact(conn, "hours", "Open nine to five.")
     owner_fact(conn, "alice-terms", "Alice pays on 60-day terms.", scope=ALICE)
     record_outcome(conn, "o1", contact_id=ALICE, action_type="message.reply",
                    facets={"message_role": "answer"}, proposal="p", decision="approved",
-                   result="verified", source_handle="sig:m-a1",
+                   result="verified", source_handle="sig:gmail_biz:m-a1",
                    decided_at="2026-12-07T10:00:00+00:00", recorded_at=NOW)
     ref = "bizoutcome:" + conn.execute("SELECT business_ref FROM outcome_records").fetchone()[0]
+    config = executor_config(tmp_path)
+    _project_business(conn, config)
     tag = [BUSINESS_SCOPE_TAG]
     client = Recaller([
         item("fact:hours", tag), item("config:enforced", tag), item(ref, tag),
         observation("obs", tag, "fh"),
         item("fact:alice-terms", tag),        # scoped: never business memory
-        item("sig:m-a1", tag), item("bizoutcome:" + "0" * 32, tag), item("fact:hours", []),
+        item("sig:gmail_biz:m-a1", tag), item("bizoutcome:" + "0" * 32, tag), item("fact:hours", []),
         observation("obs-cp", tag, "fcp"),    # derived from a counterparty document
-    ], {"fh": {"document_id": "fact:hours"}, "fcp": {"document_id": "sig:m-a1"}})
-    got = recall_business(conn, client, "olo-biz", "how do we work?")
+    ], {"fh": {"document_id": "fact:hours"}, "fcp": {"document_id": "sig:gmail_biz:m-a1"}})
+    got = recall_business(conn, client, "olo-biz", "how do we work?", enforced_config=config)
     assert [(i.document_id, i.provenance) for i in got.items] == [
         ("fact:hours", "owner_stated"), ("config:enforced", "owner_stated"),
         (ref, "derived"), (None, "learned")]
     assert got.dropped == 5
+    # Without the configuration the business bank renders, config:enforced is not admitted.
+    assert "config:enforced" not in [
+        i.document_id for i in recall_business(conn, client, "olo-biz", "q").items]

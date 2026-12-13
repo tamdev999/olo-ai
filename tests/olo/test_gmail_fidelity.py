@@ -239,7 +239,7 @@ class TestEvidence:
                                                                       subject="Re: ORD-1", msg_id="m2")),
                              labels=["INBOX"], internal_ms="1712131200000")
         p.run(build_email_content_signal("gmail_biz", raw, "1"))
-        doc = p.hindsight.docs(p.bank)["sig:c:m2"]
+        doc = p.hindsight.docs(p.bank)["sig:gmail_biz:c:m2"]
         conn = connect(p.db)
         from olo.signal_content import load_prepared_signal
         prepared = load_prepared_signal(conn, "gmail_biz", "c:m2")

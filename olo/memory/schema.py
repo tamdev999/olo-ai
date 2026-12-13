@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 _DDL = """
 -- The owner: one verified identity at a time.  Retiring it and binding another is a deliberate
@@ -132,6 +134,15 @@ CREATE TABLE IF NOT EXISTS business_bank_holds (
     held_at      TEXT NOT NULL
 );
 
+-- What the scheduled projection uses, recorded by it under the projection lease so the manual
+-- commands use the same (``enforced_config``: the executor's configuration file the business
+-- bank renders, '' for none; olo.projection.run_business_projection).
+CREATE TABLE IF NOT EXISTS projection_settings (
+    name    TEXT NOT NULL PRIMARY KEY CHECK (name IN ('enforced_config')),
+    value   TEXT NOT NULL,
+    set_at  TEXT NOT NULL
+);
+
 -- An action's outcome and the owner's decision on it.  ``business_ref`` is the outcome's
 -- business-bank identifier: random (``secrets``), generated with the record, and the only
 -- link from the business bank's de-identified statement back to the record.
@@ -154,6 +165,41 @@ CREATE TABLE IF NOT EXISTS outcome_records (
     business_ref                TEXT NOT NULL UNIQUE CHECK (length(business_ref) = 32)
 );
 """
+
+@contextmanager
+def write_transaction(conn: sqlite3.Connection, name: str) -> Iterator[None]:
+    """One atomic write: the reads that choose a version and the write itself (D1).
+
+    Outside a transaction it is ``BEGIN IMMEDIATE``, so a concurrent worker process cannot pick
+    the same version number between the read and the write; inside the caller's transaction it
+    is a savepoint of it.  Rolled back on any error."""
+    if conn.in_transaction:
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+            raise
+        conn.execute(f"RELEASE {name}")
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def checked_instant(value: str) -> bool:
+    """*value* is an ISO-8601 instant with its offset (an authoritative record's timestamp)."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except (TypeError, ValueError):
+        return False
+
 
 #: Bytes of randomness in an outcome's business-bank identifier (32 hex characters).
 BUSINESS_REF_BYTES = 16
@@ -179,6 +225,8 @@ def migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(statement)
         _widen_bindings(conn)
         _business_refs(conn)
+        from olo.memory.signal_migration import migrate_signal_references
+        migrate_signal_references(conn)
     except BaseException:
         conn.execute("ROLLBACK TO memory_migrate")
         conn.execute("RELEASE memory_migrate")
@@ -208,13 +256,14 @@ def _widen_bindings(conn: sqlite3.Connection) -> None:
 
 def _business_refs(conn: sqlite3.Connection) -> None:
     """Give outcome records written before the column existed their random identifier, in this
-    transaction, and index it; refuse (raise) if any record is left without one."""
+    transaction, and enforce what a fresh database enforces: ``business_ref`` NOT NULL, UNIQUE,
+    32 characters (D5).  A table whose column was added by ALTER TABLE (nullable) is rebuilt
+    once with the fresh definition, every row kept as it is; refuse (raise) if any record is
+    left without an identifier."""
     columns = {r[1] for r in conn.execute("PRAGMA table_info(outcome_records)")}
     if "business_ref" not in columns:
         conn.execute("ALTER TABLE outcome_records ADD COLUMN business_ref TEXT"
                      " CHECK (business_ref IS NULL OR length(business_ref) = 32)")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_outcome_business_ref"
-                 " ON outcome_records (business_ref)")
     for (oid,) in conn.execute("SELECT id FROM outcome_records WHERE business_ref IS NULL"
                                ).fetchall():
         conn.execute("UPDATE outcome_records SET business_ref=? WHERE id=?",
@@ -222,3 +271,24 @@ def _business_refs(conn: sqlite3.Connection) -> None:
     if conn.execute("SELECT COUNT(*) FROM outcome_records WHERE business_ref IS NULL"
                     ).fetchone()[0]:
         raise sqlite3.IntegrityError("an outcome record has no business-bank identifier")
+    notnull = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(outcome_records)")}
+    if not notnull.get("business_ref"):
+        _rebuild_outcome_records(conn)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_outcome_business_ref"
+                 " ON outcome_records (business_ref)")
+
+
+def _rebuild_outcome_records(conn: sqlite3.Connection) -> None:
+    """Recreate ``outcome_records`` with the fresh definition (``_DDL``) and copy every row."""
+    ddl = _DDL[_DDL.index("CREATE TABLE IF NOT EXISTS outcome_records"):].split(";")[0]
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(outcome_records)")]
+    before = conn.execute("SELECT COUNT(*) FROM outcome_records").fetchone()[0]
+    conn.execute("DROP INDEX IF EXISTS uk_outcome_business_ref")
+    conn.execute("ALTER TABLE outcome_records RENAME TO outcome_records_pre_d5")
+    conn.execute(ddl)
+    names = ", ".join(columns)
+    conn.execute(f"INSERT INTO outcome_records ({names}) SELECT {names}"
+                 " FROM outcome_records_pre_d5")
+    if conn.execute("SELECT COUNT(*) FROM outcome_records").fetchone()[0] != before:
+        raise sqlite3.IntegrityError("outcome records were not all kept by the rebuild")
+    conn.execute("DROP TABLE outcome_records_pre_d5")

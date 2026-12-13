@@ -10,6 +10,11 @@ bank (``hindsight_bank_id``) and the business bank (``hindsight_business_bank_id
 through its own binding, or one with ``--bank``.  A role this database has not bound is
 skipped.  ``outcome`` resolves a business-bank outcome identifier to its record and source
 (olo.memory.outcomes.resolve_business_outcome), for the operator only.
+
+``reconcile`` and ``retry`` change the banks' bookkeeping, so each holds the business's
+projection lease (olo.hindsight.lease, Fable F1): while a projection holds it they report busy
+and exit.  ``reconcile`` renders the business bank with the executor configuration the scheduled
+projection records; it refuses that bank rather than guess when that is not known (F7).
 """
 from __future__ import annotations
 
@@ -144,38 +149,72 @@ def _cmd_supervise(args: argparse.Namespace) -> None:
             return
 
 
+def _operator() -> str:
+    import getpass
+    return f"operator:{getpass.getuser()}"
+
+
+def _leased(conn):
+    """The business's projection lease for a manual command (Fable F1); entering it raises
+    ProjectionBusy while a projection holds it."""
+    from olo.hindsight.lease import projection_lease
+    from olo.memory.schema import migrate as migrate_memory
+    migrate_memory(conn)
+    return projection_lease(conn, _operator(), clock=_now_dt)
+
+
 def _cmd_reconcile(args: argparse.Namespace) -> None:
     from hermes_constants import get_hermes_home
-    from olo.hindsight_reconcile import reconcile_bank
+    from olo.hindsight.lease import ProjectionBusy
+    from olo.hindsight_reconcile import (
+        ReconcileRefused,
+        authoritative_enforced_config,
+        reconcile_bank,
+    )
     from olo.hindsight.client import HindsightClient, HindsightConfig
-    from pathlib import Path
     conn = _conn()
     business = _bound(conn, "business_id")
     cfg = HindsightConfig.for_business(
         business, registry_path=str(get_hermes_home() / "hindsight_port_registry.json"))
     client = HindsightClient(cfg)
-    summaries, redo = {}, False
-    for role, bank in _banks(conn, args.bank).items():
-        report = reconcile_bank(
-            conn, client, bank, _now(), trigger="operator",
-            enforced_config=Path(args.enforced_config) if (
-                role == "business" and args.enforced_config) else None)
-        summaries[role] = report.summary()
-        redo = redo or bool(report.missing or report.drifted or report.orphaned)
+    summaries, redo, refused = {}, False, False
+    try:
+        with _leased(conn):
+            for role, bank in _banks(conn, args.bank).items():
+                try:
+                    config = (authoritative_enforced_config(conn, args.enforced_config)
+                              if role == "business" else None)
+                    report = reconcile_bank(conn, client, bank, _now(), trigger="operator",
+                                            enforced_config=config)
+                except ReconcileRefused as exc:
+                    summaries[role] = {"status": "refused", "reason": str(exc)}
+                    refused = True
+                    continue
+                summaries[role] = report.summary()
+                redo = redo or bool(report.missing or report.drifted or report.orphaned)
+    except ProjectionBusy as exc:
+        raise SystemExit(f"olo: projection busy: {exc}") from None
     print(json.dumps(summaries, indent=2, sort_keys=True))
     if redo:
         print("The next projection run resubmits unconfirmed documents and deletes orphaned"
               " ones.")
+    if refused:
+        raise SystemExit(1)
 
 
 def _cmd_retry(args: argparse.Namespace) -> None:
+    from olo.hindsight.lease import ProjectionBusy
     from olo.requeue import requeue_projection
     if not args.projection:
         raise SystemExit("olo: choose --projection")
     conn = _conn()
-    for role, bank in _banks(conn, args.bank).items():
-        n = requeue_projection(conn, bank, _now())
-        print(f"{role} bank: re-queued {n} document(s) out of retain attempts")
+    try:
+        with _leased(conn):
+            for role, bank in _banks(conn, args.bank).items():
+                n = requeue_projection(conn, bank, _now())
+                print(f"{role} bank: re-queued {n} document(s) out of retain attempts")
+    except ProjectionBusy as exc:
+        raise SystemExit(f"olo: projection busy: {exc}") from None
 
 
 def _cmd_outcome(args: argparse.Namespace) -> None:
@@ -220,7 +259,8 @@ def register(subs) -> None:
     rc = hs_subs.add_parser("reconcile", help="Compare each bank with olo.db now")
     rc.add_argument("--bank", choices=("all", *_ROLES), default="all", help=bank_help)
     rc.add_argument("--enforced-config",
-                    help="the executor's configuration file the business bank renders")
+                    help="the executor's configuration file the business bank renders; must be"
+                         " the one the scheduled projection records (default: that one)")
     rc.set_defaults(func=_cmd_reconcile)
     oc = hs_subs.add_parser("outcome", help="Resolve a business-bank outcome identifier to its"
                             " record and source (operator only)")

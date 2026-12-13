@@ -12,10 +12,17 @@ Hindsight fail closed:
   projects that exact document for them (olo.projection.ledger_document_owners): the versions of
   their span and the reassignment documents that tell them it began or ended — never another
   counterparty's later version of a reassigned record;
-* an owner fact only while its current version is stated and scoped to them (business: stated
-  and unscoped); a retracted fact is never recalled as one;
-* a business commitment or outcome only if olo.db records it for them; a business outcome only
-  under the identifier its record holds;
+* a signal by its canonical handle (``sig:<source>:<external id>``) only if that one signal is
+  verified as theirs — never by its external id alone (F8);
+* an owner fact only while its current version is stated, scoped to them and its source still
+  resolvable; a retracted fact is never recalled as one;
+* a business commitment or outcome only if olo.db records it for them;
+* in the business bank, only a document the business bank's own gate admits now
+  (olo.memory.documents.business_bank: a held document, a profile that does not exist, an
+  enforced configuration other than the one named, an outcome no record holds — none passes),
+  and only while the server's copy is the one Olo confirmed for that exact rendering (the
+  outbox's fingerprint), so a document a failed retirement left behind, or an older version,
+  never passes (F3);
 * a derived item (an observation, a mental model) only if it cites source memories and every
   one of them comes from a document that passes the same check — so derived memory cannot carry
   what its sources could not.
@@ -31,6 +38,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from olo.memory.documents import BUSINESS_SCOPE_TAG
@@ -76,26 +84,30 @@ class _Registry:
         return self._ledger.get(doc)
 
     def fact(self, fact_id: str) -> Optional[tuple[str, Optional[str]]]:
-        """The current version's (status, scope) of a fact."""
+        """The current version's (status, scope) of a fact; a fact whose source no longer
+        resolves (a legacy reference) is no fact (F8)."""
+        from olo.memory.vault import source_resolvable
         row = self.conn.execute(
-            "SELECT status, scope_contact_id FROM owner_fact_versions WHERE fact_id=?"
-            " ORDER BY version DESC LIMIT 1", (fact_id,)).fetchone()
-        return (row[0], row[1]) if row else None
+            "SELECT status, scope_contact_id, source_handle FROM owner_fact_versions"
+            " WHERE fact_id=? ORDER BY version DESC LIMIT 1", (fact_id,)).fetchone()
+        if row is None or not source_resolvable(row[2]):
+            return None
+        return (row[0], row[1])
 
 
 def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     """The provenance of *doc* when olo.db says it belongs to counterparty *cid*, else None."""
     conn = reg.conn
     if doc.startswith("sig:"):
-        row = conn.execute(
-            "SELECT s.kind, s.payload FROM signals s JOIN signal_resolution sr"
-            " ON sr.signal_id = s.external_id AND sr.source = s.source"
-            " WHERE s.external_id=? AND sr.identity_status='resolved' AND sr.contact_id=?",
-            (doc[4:], cid)).fetchone()
-        if row is None:
+        from olo.store import signal_by_handle
+        signal = signal_by_handle(conn, doc)
+        if signal is None or not conn.execute(
+                "SELECT 1 FROM signal_resolution WHERE source=? AND signal_id=?"
+                " AND identity_status='resolved' AND contact_id=?",
+                (signal[1], signal[2], cid)).fetchone():
             return None
-        payload = json.loads(row[1]) if isinstance(row[1], str) else dict(row[1])
-        return signal_provenance(row[0], payload)
+        payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
+        return signal_provenance(signal[3], payload)
     head, _, rest = doc.partition(":")
     if head == "ledger":
         return PROVIDER_STATE if reg.ledger_owner(doc) == cid else None
@@ -110,17 +122,27 @@ def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     return DERIVED
 
 
-def _business_label(reg: _Registry, doc: str) -> Optional[str]:
-    from olo.memory.outcomes import BUSINESS_PREFIX
-    if doc.startswith("fact:"):
-        return OWNER_STATED if reg.fact(doc[5:]) == ("stated", None) else None
-    if doc in ("profile:business", "config:enforced"):
-        return OWNER_STATED
-    if doc.startswith(BUSINESS_PREFIX):
-        held = reg.conn.execute("SELECT 1 FROM outcome_records WHERE business_ref=?",
-                                (doc[len(BUSINESS_PREFIX):],)).fetchone()
-        return DERIVED if held else None
-    return None
+class _BusinessAuthority:
+    """The business bank as olo.db states it now: each document its gate admits, with the
+    fingerprint of its rendering, and the copy the outbox confirmed on the server (F3)."""
+
+    def __init__(self, conn: sqlite3.Connection, bank_id: str,
+                 enforced_config: Optional[Path]) -> None:
+        from olo.memory.documents import business_bank
+        from olo.projection import _fingerprint
+        admitted = business_bank(conn, enforced_config=enforced_config).items
+        held = {r[0] for r in conn.execute("SELECT document_id FROM business_bank_holds")}
+        confirmed = {r[0]: r[1] for r in conn.execute(
+            "SELECT signal_id, content_sha256 FROM hindsight_projection WHERE bank_id=?"
+            " AND status='confirmed'", (bank_id,))}
+        self.labels = {
+            item["document_id"]: item["metadata"]["provenance"] for item in admitted
+            if item["document_id"] not in held
+            and confirmed.get(item["document_id"]) == _fingerprint(item)}
+
+    def label(self, doc: str) -> Optional[str]:
+        provenance = self.labels.get(doc)
+        return {OWNER_STATED: OWNER_STATED, DERIVED: DERIVED}.get(provenance)
 
 
 def _sources_pass(r: dict, source_facts: dict, label_of) -> bool:
@@ -170,10 +192,15 @@ def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, con
 
 
 def recall_business(conn: sqlite3.Connection, client: Any, bank_id: str, query: str, *,
+                    enforced_config: Optional[Path] = None,
                     max_tokens: int = 2000) -> RecallResult:
-    """Recall from the business bank: how the business operates and what Olo has learned."""
+    """Recall from the business bank: how the business operates and what Olo has learned.
+
+    *enforced_config* is the executor's configuration file the business bank renders (the one
+    the projection uses); without it, no ``config:enforced`` item passes.  A systemic failure
+    of the business bank's gate (BusinessBankRefused) admits nothing: it propagates."""
     resp = client.recall(query, tags=[BUSINESS_SCOPE_TAG], tags_match="all_strict",
                          max_tokens=max_tokens, trace=False, bank_id=bank_id,
                          include_source_facts=True)
-    reg = _Registry(conn)
-    return _label(resp, BUSINESS_SCOPE_TAG, lambda doc: _business_label(reg, doc))
+    authority = _BusinessAuthority(conn, bank_id, enforced_config)
+    return _label(resp, BUSINESS_SCOPE_TAG, authority.label)

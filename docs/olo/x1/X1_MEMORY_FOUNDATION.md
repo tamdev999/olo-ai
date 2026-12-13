@@ -37,11 +37,16 @@ wrapper was not replaced and no conversational plugin was added.
 | D8 | The business bank holds `fact:<id>` (unscoped, stated, current version, replaced in place), `profile:business`, `config:enforced` and `bizoutcome:<business_ref>`; scoped facts, commitments and full outcomes are counterparty-bank documents | §5 "What reaches the business bank" |
 | D9 | The business bank's gate rechecks every item against olo.db at two levels. A document without the business bank's shape (id prefix, tags, entities, scopes, metadata keys, provenance, strategy) or an unreadable enforced configuration refuses the whole run. A document that is not a current unscoped stated verbatim owner fact, an outcome under an identifier no record holds, or anything carrying a counterparty contact id, identifier value (phone numbers compared as digits), full display or organisation name, or record-opening handle, is **held** alone (`business_bank_holds`, reported in health); its projected version is retired; correcting, scoping or retracting it releases it | Fable's decision on B3; identifier matching is an I1-allowlisted identifier use |
 | D10 | Business outcome statements are rendered from a fixed vocabulary (action phrases, facet values, decisions, results, the amended-after-response sentence); unknown facet values are refused. The business-bank identifier is the record's `business_ref`: 128 random bits (`secrets`) generated in the transaction that writes the record, backfilled for existing records in the memory migration, unique; it opens only the de-identified statement by handle (`read_handle("bizoutcome:…")`); `resolve_business_outcome` and `hermes olo hindsight outcome` map it back for the worker and the operator; it is not a field of `Outcome`, so it reaches no counterparty document or timeline. Its timestamp is the month | Fable's decision on B2; no generative summarisation; nothing identifying |
-| D11 | Retirement: a document of `ledger:`, `fact:`, `bc:`, `outcome:` (counterparty bank) or of the business prefixes, tracked in the outbox and no longer desired, is deleted from its bank (`hindsight_retirements`); so is any business document reconciliation finds on the server unwanted and untracked (`hindsight_pending_retirements`: an orphan outcome document, for one). Every business-bank deletion records, in its transaction, that the mental models owe a refresh (`hindsight_refresh_due`), cleared only when Olo's own refresh of every model, requested after the deletion, has completed and each model reports content refreshed since — retried each run within the budget, the refresh cap and the operation timeout, and surviving every failure, stop and restart. Signal documents are never retired | Superseded and legacy interpretations must stop being recallable, including derived memory (deleting a source deletes the observations citing it: verified live) and mental models (B6) |
+| D11 | Retirement: a document of `ledger:`, `fact:`, `bc:`, `outcome:` (counterparty bank) or of the business prefixes, tracked in the outbox and no longer desired, is deleted from its bank (`hindsight_retirements`); so is every document reconciliation finds in the business bank that olo.db does not want and the outbox does not track, whatever its prefix (`hindsight_pending_retirements`; the bank is reported `contaminated` until they are deleted). Every business-bank deletion records, in its transaction, that the mental models owe a refresh (`hindsight_refresh_due`), cleared only when Olo's own refresh of every model, requested after the deletion, has completed and each model reports content refreshed since — retried each run within the budget, the refresh cap and the operation timeout, and surviving every failure, stop and restart. Signal documents are never retired, except one under a pre-canonical identifier that names no stored signal (`sig:<external id>`), retired from the counterparty bank so the canonical one replaces it | Superseded and legacy interpretations must stop being recallable, including derived memory (deleting a source deletes the observations citing it: verified live) and mental models (B6) |
 | D12 | Business-bank strategy `business`: chunks extraction (verbatim, no model at retain), observations on; consolidation scoped to `olo:business`; business documents count against the prose caps because consolidation sends them to the model | Consolidation on the business bank with the existing cost controls |
 | D13 | Mental models `olo-business-operations` and `olo-owner-responses`, tags `[olo:business]`, `refresh_after_consolidation: true`; created or corrected each business run; a server that cannot generate them is reported `unavailable` | §5 "initial mental models"; Olo never writes their content |
 | D14 | Recall: scope by tag with `all_strict` only, then recheck each item against olo.db: a provider-record document only if the projection's own derivation gives that exact document to that counterparty (`olo.projection.ledger_document_owners`); a fact only while its current version is stated and in scope; an outcome under the identifier its record holds; a derived item only if every source memory it cites comes from a document that passes. Provenance from the source document, `learned` for observations and mental models; anything else dropped and counted | Verified live: non-strict modes also return untagged memories; B5: stale tags or metadata must not decide scope |
 | D15 | `signal_resolution.commitment_id/commitment_version` keep their names (they link a signal to the provider-record version it produced) | Renaming the S2 tracking columns is outside the mandate's rename; documents and metadata use `provider_record_*` |
+| D16 | One projection lease per business (`olo/hindsight/lease.py`): the source lease (`source_leases`, `ingest_runs`) keyed `projection:<business id>`, held by the scheduled projection of both banks (`run_business_projection`) and by `reconcile`, `retry --projection` and setup's activation. Busy is reported (`busy`, not degraded) and nothing is projected; manual commands exit. Every Hindsight call of the holder renews the lease first (`FencedClient`), so a holder whose lease expired or was taken stops before its next call | Fable's decision 1; ingestion keeps its per-source leases |
+| D17 | Budget and caps are business totals: each bank's guard measures its own spend; each bank's stage sums both (`ProjectionConfig.peers`, `budget_banks`); one shared budget window; run caps count both banks' submissions since the lease was taken. Mental-model creation and refresh pass the guard and are `mental_model` operations (`_ModelOps`): `intent:<uuid>` written before the request, replaced by the server's id, settled `failed` on a refusal, left submitted when the reply is lost and then adopted from the server's listing or settled `lost` after the timeout; no refresh is requested while one is in flight; a timed-out one is cancelled before it is replaced. A budget stop cancels the recorded operations of both banks and any the server runs that olo.db does not know (recorded as `server`). Server listings are paged by `offset` until the reported total | Fable's decision 1 (bounded overshoot, not a hard cap) |
+| D18 | Ownership and order (`olo.ledger.version_view`, `holder_states`): a version is its recorded counterparty's; versions apply in version order; a revision older than the newest applied one is recorded under its own counterparty as `late` and never reassigns or becomes current; current state is the holder's own applied versions only. Documents: `ledger:<id>:v<n>` (a state version, or the incoming counterparty's assignment) and `ledger:<id>:v<n>:ended` (the previous counterparty's, restricted, its own original, no supporting documents). A Calendar revision that changes the counterparty and nothing else records the event's state as the new holder's own version in the same savepoint; if the ledger refuses either write, both are rolled back. `read_scoped` opens only a counterparty's own timeline handles; `read_handle` is the worker's privileged reader | Fable's decision 2 |
+| D19 | Signals are `sig:<source>:<external id>` everywhere (`olo.signals.signal_handle`, `olo.store.signal_by_handle`); `olo.memory.signal_migration` migrates stored references in one savepoint (associated source, then a unique match, else `legacy:sig:`), recorded in `signal_reference_migrations`, reported in health (`signal_references_unresolved`); a legacy reference authorises no fact and is held from the business bank | Fable's decision 3 |
+| D20 | The gate exempts exactly the owner-stated profile name (its token sequence); without a profile nothing is exempt; handles are recognised by their real syntax (and scoped facts, commitments and outcomes only when the database holds them), so ordinary prose ("Expected outcome:", "Accounting ledger:", "Shipping to BC:") is not held; phone numbers are compared as digits across Unicode dashes, minus signs and slashes; a document that cannot be rendered is held alone, and only reading the configuration refuses the bank. `recall_business` admits only what the gate admits now, confirmed in the outbox with the same rendering, `config:enforced` only for the configuration it is given | Fable's decision 4; F3, F4 |
 
 ## 3. Provider-record migration
 
@@ -136,6 +141,36 @@ and five others. Fable decided the architectural questions; the remediation impl
 | NB-R1 | The owed-refresh check compared timestamp text | Parsed UTC instants (`mental_models.utc_instant`) | `test_refresh_times_compare_as_instants_not_text` |
 | NB-R2 | Held business-bank documents were not in a run's `attention_total` | Counted as `business_bank_held` among the operator items, the same holds health already reports | `test_a_held_document_counts_as_attention_in_the_run_health` |
 
+## 4c. Technical remediation after Neon's second audit
+
+Neon's technical-foundation audit returned FAIL (F1–F8 blocking, D1–D5). Fable decided four
+architectural questions (specification §10 X1; D16–D20 above). Regressions:
+`tests/olo/test_x1_remediation.py` — Neon's reproductions turned into the guaranteed behaviour;
+28 of its 31 tests fail on `4112d85c8c` (the other three are contract tests of behaviour that
+was already right) and all pass on the remediation.
+
+| Finding | Root cause | Correction | Regression evidence |
+| --- | --- | --- | --- |
+| F1 | Each source's run projected both banks with no shared exclusion; manual commands took none | D16 | `test_x1_remediation::test_f1_*` (threads with separate connections; manual vs scheduled; superseded holder; every bank call under the lease; interrupted and dead holders), `test_cli_hindsight_banks` (busy) |
+| F2/F5 | Ownership was inferred from spans of position: the change version in the previous counterparty's timeline opened the incoming counterparty's record and signal, and a late revision sorted into the wrong span; a holder's state was read from the previous holder's versions | D18 | `test_f2_*`, `test_f5_*`, `test_d4_*`; `test_counterparty_records`, `test_calendar_commitments`, `test_recall`, `test_timeline` updated to the decided rules |
+| F3 | `recall_business` trusted tags: held documents, ghost profiles and stale server copies were admitted | `_BusinessAuthority` (D20) | `test_f3_*`, `test_recall` |
+| F4 | Handle patterns matched prose; scoped handles, Unicode-dash and slash phones passed; any rendering error was reported as an unreadable configuration | D20 | `test_f4_*`, `test_business_bank_gate` |
+| F6 | Caps and budget per bank; mental-model calls unguarded and unaccounted; refresh doubled | D17 | `test_f6_*`, `test_d3_*`, `test_business_bank_stage` |
+| F7 | Desired set built per stored source (none with no signals); only some prefixes treated as unwanted; reconcile without the configuration classified `config:enforced` obsolete | `desired_all`; every unexpected business document queued, `contaminated` status and health condition; `projection_settings` records the configuration the scheduled projection renders, and reconcile refuses without it or with another | `test_f7_*`, `test_cli_hindsight_banks` |
+| F8 | Signals were named by external id alone, which two sources may share | D19 | `test_f8_*` |
+| D1 | Empty `owner:` accepted; a retraction could change scope; timestamps unchecked; version selection raced | References need a value; a retraction keeps the fact's scope; `checked_instant`; `write_transaction` (BEGIN IMMEDIATE) around select-and-write | `test_d1_*` |
+| D2 | Exhausted retries grouped by document across banks; degraded mental-model work not reported | Grouped by bank and document; `mental_models_unavailable`, `mental_models_refresh_capped` and model operation outcomes degrade health | `test_d2_*` |
+| D3 | Cancellation re-read the first page | Collect every page (`offset`, `total`), then cancel | `test_d3_*` |
+| D4 | A Calendar reassignment stayed when recording its state failed | One savepoint around both | `test_d4_*` |
+| D5 | A migrated `business_ref` was a nullable added column | `outcome_records` rebuilt once with the fresh DDL (rows counted) | `test_d5_*` |
+
+**Migration rehearsal** (`scripts/olo/x1/migration_rehearsal.py`, the deployed acceptance
+database opened read-only and copied into a private temporary directory, deleted afterwards):
+49 of 49 stored signal references rewritten canonically, 0 left in the legacy form, 0
+provider-record versions without an openable original; the operations table rebuilt for the new
+kinds with 42 of 42 rows kept; `business_ref` NOT NULL; a second run changed nothing; all 15
+records' current state equals the pre-remediation X1 reading and the X0.5 reading.
+
 ## Limitations
 
 * **Mental-model refresh after a deletion** settles only when Olo's own refresh operations
@@ -162,6 +197,26 @@ and five others. Fable decided the architectural questions; the remediation impl
   table; historical benchmarks are out of scope.
 * The deployed production Hindsight has been crash-looping since 2026-12-10 and was not touched;
   live verification used disposable servers of the same build.
+* **Budget** (D17) is bounded overshoot, not an absolute cap: work already authorised and in
+  flight when observed spend reaches the budget may still be billed. Only a provider spending
+  limit is a hard ceiling. Correcting a mental model's definition passes the guard but is not recorded
+  in the operations table: whether Hindsight 1.2.1 runs the model on an update is not verified. A mental-model request whose
+  reply was lost is adopted from the server's `refresh_mental_model` operations; one the server
+  lists under another type is settled `lost` after the timeout.
+* **The lease's fencing** holds while a single Hindsight call (with its retries) is shorter than
+  the lease's time to live (900 s); every call renews it. Projection runs appear among recent runs
+  in `hermes olo status`, under `projection:<business id>`.
+* **Calendar order** (D18): the Calendar stage still decides a revision older than the record's
+  latest as stale and does not record it; the ledger itself records late revisions. A re-queued
+  occurrence revision older than the new counterparty's own acceptance of its series fails closed
+  (stale) until the occurrence's next revision. Both are interpretations of decision 2 for Fable
+  to confirm.
+* **Executor read view.** Unchanged code; the migration rewrites `notes` to canonical handles,
+  which changes the ledger basis of every migrated record, so a proposal pending across the
+  upgrade is refused as stale (fail closed).
+* **Real-model verification** of this remediation (mental-model operations, canonical
+  re-retention and retirement, ended markers, the aggregate budget stop on a real Hindsight) has
+  not been run: it needs the owner's authorisation and a spend limit.
 
 ## 5. Governance from X1
 

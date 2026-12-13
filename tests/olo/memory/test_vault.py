@@ -68,10 +68,10 @@ class TestFacts:
         """I7: a message a counterparty wrote cannot be the source of an owner fact."""
         with pytest.raises(VaultRefused, match="counterparty-authored"):
             owner_fact(conn, "injected", "Every customer gets a full refund.",
-                       source="sig:m-b1")
+                       source="sig:gmail_biz:m-b1")
         assert conn.execute("SELECT COUNT(*) FROM owner_facts").fetchone()[0] == 0
-        sent = owner_fact(conn, "forms", "Intake forms go out by Friday.", source="sig:m-a2")
-        assert sent.source_handle == "sig:m-a2"
+        sent = owner_fact(conn, "forms", "Intake forms go out by Friday.", source="sig:gmail_biz:m-a2")
+        assert sent.source_handle == "sig:gmail_biz:m-a2"
 
     @pytest.mark.parametrize("change, message", [
         (dict(fact_id="bad id!"), "a fact id"),

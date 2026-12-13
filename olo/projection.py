@@ -4,7 +4,8 @@ olo.db is authoritative; Hindsight is a derived, rebuildable projection.
 This stage computes the documents Hindsight should hold and drives them
 through the existing ``hindsight_projection`` outbox:
 
-* Signal documents (``sig:<signal_id>``) — built here (``_signal_item``) from
+* Signal documents (``sig:<source>:<external_id>``, the canonical signal handle: two sources
+  may share an external id, Fable F8) — built here (``_signal_item``) from
   content read through ``olo.signal_content.load_content``.  The entity link
   is the *verified* canonical contact from ``signal_resolution`` (never a
   guess), and its name comes from the canonical contacts; the provider-record
@@ -25,17 +26,17 @@ through the existing ``hindsight_projection`` outbox:
   re-renders the one it supersedes.  A provider record holds no request and
   no confirmation: a withdrawn acceptance is the event at its current slot
   awaiting the business's response.
-* Counterparty isolation (provider records, olo.ledger.reassign).  Every
-  provider-record document belongs to one counterparty: it names, tags and carries
-  that counterparty only.  A version recorded with no counterparty is no
-  one's memory.  A change of counterparty closes the earlier counterparty's
-  span: its documents are rendered from that span alone (its last state is
-  ``ENDED``, never ``CURRENT``) and nothing recorded later reaches them.  The
-  change itself is one ``kind:ledger.counterparty`` document per
-  counterparty: ``ledger:<id>:v<n>`` tells the earlier one that its
-  association ended, and the new one (``ledger:<id>:v<n>:assigned``, or
-  ``ledger:<id>:v<n>`` when there was none before) that it began, with the
-  event's current state (``ledger:current`` until a version of its own is).
+* Counterparty isolation (provider records, olo.ledger.reassign; Fable F2/F5).
+  Every provider-record document belongs to one counterparty: it names, tags
+  and carries that counterparty only.  A version belongs to the counterparty
+  recorded on it, never to the one whose span it sorts into; a version
+  recorded with no counterparty is no one's memory.  A late revision (older
+  than one already applied) is its counterparty's history, marked ``LATE``,
+  never current.  A counterparty's documents describe its own versions only.
+  A change of counterparty is the incoming counterparty's ``ledger:<id>:v<n>``
+  and the previous counterparty's ``ledger:<id>:v<n>:ended``: the record, the
+  provider time and that the association ended — no successor, no supporting
+  document from the incoming side, no later state.
 
 Change detection: the outbox's ``content_sha256`` column holds a fingerprint
 of the whole item, so a changed identity or commitment link re-projects the
@@ -104,7 +105,7 @@ import logging
 import sqlite3
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -128,7 +129,7 @@ from olo.memory.documents import (
     counterparty_documents,
 )
 from olo.memory.provenance import PROVIDER_STATE
-from olo.signals import format_utc
+from olo.signals import format_utc, signal_handle
 
 _log = logging.getLogger(__name__)
 
@@ -143,11 +144,13 @@ __all__ = [
     "ProjectionLimits",
     "ProjectionRefused",
     "bind_bank",
+    "desired_all",
     "desired_documents",
     "ledger_document_ids",
     "olo_strategies",
     "prepare_bank",
     "reconcile_documents",
+    "run_business_projection",
     "run_projection_stage",
 ]
 
@@ -228,6 +231,10 @@ class ProjectionConfig:
     enforced_config: Optional[Path] = None
     #: The business bank's stage, run after this (counterparty) one in the same run.
     business: Optional[ProjectionConfig] = None
+    #: The business's other bank, (bank_id, usage_guard): its spend and its submissions count
+    #: against this budget and these caps too — they are totals for the business (Fable F6).
+    #: Set by run_business_projection; a bank projected alone has none.
+    peers: tuple = ()
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -328,7 +335,7 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
     item: dict = {
         "content": content,
         "timestamp": row["occurred_at"],
-        "document_id": f"sig:{row['external_id']}",
+        "document_id": signal_handle(source, row["external_id"]),
         "entities": [],
         "resolve_entities": False,
         "tags": tags,
@@ -448,39 +455,9 @@ def _signal_documents(
 LEDGER_CURRENT_TAG = "ledger:current"
 LEDGER_SUPERSEDED_TAG = "ledger:superseded"
 #: Render contract of provider-record documents (part of every fingerprint).
-#:   1 — S5 part 2;  2 — current / superseded marking;  3 — X1: provider terms, every state.
-LEDGER_RENDER_VERSION = "3"
-
-
-@dataclass
-class _Span:
-    """The versions of a provider record while one counterparty held it (olo.ledger.reassign).
-
-    Each counterparty's documents are rendered from its own span only: once a span is closed
-    by a change of counterparty, nothing after it (the next counterparty's identity, or the
-    event's later states) reaches them."""
-    holder: str                           # '' while the provider names no counterparty
-    opened: Optional[dict] = None         # the counterparty_changed version that began it
-    closed: Optional[dict] = None         # the one that ended it (None: current)
-    states: list = field(default_factory=list)
-    final: Optional[dict] = None          # the record's last state version when it closed
-
-
-def _spans(versions: list[dict]) -> list[_Span]:
-    """*versions* (every version of one record, in provider order) as counterparty spans."""
-    from olo.ledger import COUNTERPARTY_CHANGED
-    first = min(versions, key=lambda v: v["version"])
-    spans, span, last = [], _Span(holder=first["contact_id"] or ""), None
-    for v in versions:
-        if v["change"] == COUNTERPARTY_CHANGED:
-            span.closed, span.final = v, last
-            spans.append(span)
-            span = _Span(holder=v["contact_id"] or "", opened=v)
-        else:
-            span.states.append(v)
-            last = v
-    spans.append(span)
-    return spans
+#:   1 — S5 part 2;  2 — current / superseded marking;  3 — X1: provider terms, every state;
+#:   4 — X1 remediation: a version is its own counterparty's, ended markers (Fable F2/F5).
+LEDGER_RENDER_VERSION = "4"
 
 
 def _slot(date: Optional[str], start: Optional[str]) -> str:
@@ -519,13 +496,24 @@ class _Record:
     key: str
     series: bool
     current: dict                         # olo.ledger.get_current_state
+    holder: str                           # the record's current counterparty ('' for none)
 
 
 def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
-    from olo.ledger import get_all_versions, get_current_state, utc_instant
+    """Every provider-record document, each in exactly one counterparty's memory (Fable, F2/F5):
+
+    * a state version belongs to the counterparty recorded on it (``contact_id``) — never to
+      the one whose span it sorts into — and is that counterparty's ``ledger:<id>:v<n>``;
+    * a change of counterparty is the incoming counterparty's ``ledger:<id>:v<n>``, and the
+      previous counterparty's ``ledger:<id>:v<n>:ended`` — the record, the provider time and
+      that the association ended, nothing of the counterparty that followed.
+
+    A counterparty's documents describe its own versions only: the current state is named only
+    to the current holder, from its own versions."""
+    from olo.ledger import COUNTERPARTY_CHANGED, get_all_versions, get_current_state, version_view
     try:
         records = conn.execute(
-            "SELECT id, provider_key FROM provider_records ORDER BY id").fetchall()
+            "SELECT id, provider_key, contact_id FROM provider_records ORDER BY id").fetchall()
     except sqlite3.OperationalError:
         return []                      # provider records not initialised yet
     from olo.series_state import series_records
@@ -533,149 +521,145 @@ def _ledger_documents(conn: sqlite3.Connection) -> list[dict]:
     # its occurrences are computed from olo.db only.
     series = series_records(conn)
     items: list[dict] = []
-    for rid, key in records:
-        versions = get_all_versions(conn, rid)
+    for rid, key, holder in records:
+        versions = version_view(get_all_versions(conn, rid))
         if not versions:
             continue
-        # The ledger's own reading of "current" (latest state version by UTC instant)
-        # decides which document is current — never this ordering.
-        record = _Record(rid, key, rid in series, get_current_state(conn, rid) or {})
-        ordered = sorted(versions, key=lambda v: (utc_instant(v["occurred_at"]) or _EARLIEST,
-                                                  v["version"]))
-        spans = _spans(ordered)
-        for i, span in enumerate(spans):
-            if span.opened is not None:
-                items.extend(_counterparty_documents(record, span, spans[i - 1]))
-            if span.holder:
-                items.extend(_span_state_documents(record, span))
+        record = _Record(rid, key, rid in series, get_current_state(conn, rid) or {}, holder or "")
+        for v in versions:
+            if v["change"] == COUNTERPARTY_CHANGED:
+                if v["holder_before"]:
+                    items.append(_ended_item(record, v))
+                if v["contact_id"]:
+                    items.append(_assigned_item(record, v))
+            elif v["contact_id"]:
+                items.append(_state_item(record, v, versions))
     return items
 
 
-def _span_state_documents(record: _Record, span: _Span) -> list[dict]:
-    """The state versions of one counterparty's span, in its timeline only."""
-    current_version = record.current.get("version")
-    items, previous, contact = [], None, span.holder
-    for v in span.states:
-        version, occurred = v["version"], v["occurred_at"]
-        is_current = span.closed is None and version == current_version
-        supporting = [d for d in (v["notes"], v["source_doc_id"]) if d]
-        supersedes = (f"follows version {previous['version']} "
-                      f"({_state_text(previous, record.series)})"
-                      if previous is not None
-                      else "the first state recorded while this counterparty held the event")
-        if span.closed is not None:
-            ended = span.closed["version"]
-            role = (
-                f"ENDED: version {version} is the last state recorded while counterparty "
-                f"{contact} was this calendar event's counterparty; that ended at version "
-                f"{ended}, so it is history, not the event's current state."
-                if v is span.states[-1] else
-                f"SUPERSEDED: version {version} is history, not the current state. Last state "
-                f"while this counterparty was the event's counterparty: "
-                f"{_state_text(span.states[-1], record.series)}; that ended at version {ended}."
-            )
-        else:
-            role = (
-                f"CURRENT: version {version} is this provider record's current state."
-                if is_current else
-                f"SUPERSEDED: version {version} is history, not the current state. Current "
-                f"state (version {current_version}): "
-                f"{_state_text(span.states[-1], record.series)}."
-            )
-        content = (
-            f"{role}\n"
-            f"Provider record (authoritative record: olo.db): a Google Calendar event, as "
-            f"Google Calendar states it.\n"
-            f"Record {record.rid} · key {record.key} · counterparty {contact}.\n"
-            f"State as of version {version}: {_state_text(v, record.series)}.\n"
-            f"{_version_line(v)}; {supersedes}.\n"
-            f"Supporting documents: {', '.join(supporting) or 'none'}."
-        )
-        ent_tag = f"ent:{contact}"
-        if span.closed is not None:
-            placement = {"ledger_role": "ended" if v is span.states[-1] else "superseded",
-                         "association_ended_version": str(span.closed["version"])}
-        else:
-            placement = {"ledger_role": "current" if is_current else "superseded",
-                         "current_version": str(current_version or "")}
-        items.append({
-            "content": content,
-            "timestamp": occurred,
-            "document_id": f"ledger:{record.rid}:v{version}",
-            "entities": [{"text": contact, "type": "person"}],
-            "resolve_entities": False,
-            "tags": [ent_tag, _ym_tag(occurred), "kind:provider_record.state",
-                     LEDGER_CURRENT_TAG if is_current else LEDGER_SUPERSEDED_TAG],
-            "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
-            "metadata": {
-                "kind": "provider_record.state",
-                "provenance": PROVIDER_STATE,
-                "record_id": record.rid,
-                "version": str(version),
-                "change": v["change"],
-                "in_force": "true" if v["in_force"] else "false",
-                "slot_date": v["slot_date"] or "",
-                **({"slot_start": v["slot_start"]} if v["slot_start"] else {}),
-                "organizer": v["organizer"] or "",
-                "previous_version": str(previous["version"]) if previous is not None else "",
-                **placement,
-                "supporting_documents": ",".join(supporting),
-                "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                "render_version": LEDGER_RENDER_VERSION,
-            },
-            "strategy": STRUCTURED_STRATEGY,
-        })
-        previous = v
-    return items
+def _own_states(versions: list[dict], owner: str) -> list[dict]:
+    """*owner*'s applied state versions, in the order Olo applied them."""
+    from olo.ledger import COUNTERPARTY_CHANGED
+    return [w for w in versions if w["change"] != COUNTERPARTY_CHANGED and not w["late"]
+            and (w["contact_id"] or "") == owner]
 
 
-def _counterparty_documents(record: _Record, span: _Span, before: _Span) -> list[dict]:
-    """The change of counterparty that began *span*, as one document per counterparty.
+def _last_ended(versions: list[dict], owner: str) -> Optional[dict]:
+    """The latest change of counterparty that ended *owner*'s association, if any."""
+    ended = [w for w in versions if w.get("holder_before") == owner
+             and (w["contact_id"] or "") != owner]
+    return ended[-1] if ended else None
 
-    The counterparty it ended for is told that its association ended, and the state the event
-    was in then; the one it began for is told that it began, and the state since.  Neither
-    document names, tags or carries the other counterparty.  The version's own document id
-    (``ledger:<record>:v<n>``) is the ended counterparty's document, else the new one's; a
-    version that both ends and begins one gives the new counterparty
-    ``ledger:<record>:v<n>:assigned``."""
-    opened = span.opened
-    number, occurred = opened["version"], opened["occurred_at"]
-    supporting = ", ".join(d for d in (opened["notes"], opened["source_doc_id"]) if d) or "none"
-    head = (f"Provider record (authoritative record: olo.db): a Google Calendar event.\n"
-            f"Record {record.rid} · key {record.key}.")
-    out = []
-    if before.holder:
-        content = (
-            f"COUNTERPARTY ENDED: version {number} records that counterparty {before.holder} "
-            f"is no longer this calendar event's verified counterparty, from {occurred}; the "
-            f"provider (Google Calendar) says so.  The event's later states are not this "
-            f"counterparty's.\n{head}  State when it ended: "
-            f"{_state_text(before.final, record.series)}.\nSupporting documents: {supporting}."
-        )
-        out.append(_counterparty_item(record, f"ledger:{record.rid}:v{number}", before.holder,
-                                      occurred, content, number, "ended", False))
-    if span.holder:
-        is_current = (span.closed is None and record.current.get("version")
-                      not in {v["version"] for v in span.states})
-        state = (f"Current state (version {record.current.get('version')}): "
-                 f"{_state_text(before.final if not span.states else span.states[-1], record.series)}."
-                 if span.closed is None else
-                 f"State when that ended at version {span.closed['version']}: "
-                 f"{_state_text(span.final, record.series)}.")
-        content = (
-            f"COUNTERPARTY ASSIGNED: version {number} records that counterparty {span.holder} "
-            f"became this calendar event's verified counterparty at {occurred}; the provider "
-            f"(Google Calendar) says so.\n{head}  {state}\n"
-            f"Supporting documents: {supporting}."
-        )
-        doc_id = f"ledger:{record.rid}:v{number}" + (":assigned" if before.holder else "")
-        out.append(_counterparty_item(record, doc_id, span.holder, occurred, content, number,
-                                      "assigned", is_current))
-    return out
+
+def _state_item(record: _Record, v: dict, versions: list[dict]) -> dict:
+    """One state version, in the memory of the counterparty recorded on it."""
+    owner, version, occurred = v["contact_id"], v["version"], v["occurred_at"]
+    own = _own_states(versions, owner)
+    holds = record.holder == owner
+    current_version = record.current.get("version") if holds else None
+    is_current = holds and not v["late"] and version == current_version
+    earlier = [w for w in own if w["version"] < version]
+    previous = earlier[-1] if earlier else None
+    supporting = [d for d in (v["notes"], v["source_doc_id"]) if d]
+    follows = (f"follows version {previous['version']} ({_state_text(previous, record.series)})"
+               if previous is not None
+               else "the first state recorded for this counterparty")
+    if v["late"]:
+        role, placement = (
+            f"LATE: version {version} records a Google Calendar revision older than one already "
+            f"applied; it is history and was never this provider record's current state."
+        ), "late"
+    elif is_current:
+        role, placement = f"CURRENT: version {version} is this provider record's current state.", \
+            "current"
+    elif holds:
+        role, placement = (
+            f"SUPERSEDED: version {version} is history, not the current state. Current state "
+            f"(version {current_version}): {_state_text(own[-1] if own else None, record.series)}."
+        ), "superseded"
+    else:
+        ended = _last_ended(versions, owner)
+        role, placement = (
+            f"ENDED: version {version} is history: counterparty {owner} is no longer this "
+            f"calendar event's counterparty"
+            + (f" (that ended at version {ended['version']})" if ended else "")
+            + f". Last state recorded for this counterparty: "
+              f"{_state_text(own[-1] if own else None, record.series)}."
+        ), "ended"
+    content = (
+        f"{role}\n"
+        f"Provider record (authoritative record: olo.db): a Google Calendar event, as "
+        f"Google Calendar states it.\n"
+        f"Record {record.rid} · key {record.key} · counterparty {owner}.\n"
+        f"State as of version {version}: {_state_text(v, record.series)}.\n"
+        f"{_version_line(v)}; {follows}.\n"
+        f"Supporting documents: {', '.join(supporting) or 'none'}."
+    )
+    ent_tag = f"ent:{owner}"
+    return {
+        "content": content,
+        "timestamp": occurred,
+        "document_id": f"ledger:{record.rid}:v{version}",
+        "entities": [{"text": owner, "type": "person"}],
+        "resolve_entities": False,
+        "tags": [ent_tag, _ym_tag(occurred), "kind:provider_record.state",
+                 LEDGER_CURRENT_TAG if is_current else LEDGER_SUPERSEDED_TAG],
+        "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
+        "metadata": {
+            "kind": "provider_record.state",
+            "provenance": PROVIDER_STATE,
+            "record_id": record.rid,
+            "version": str(version),
+            "change": v["change"],
+            "in_force": "true" if v["in_force"] else "false",
+            "slot_date": v["slot_date"] or "",
+            **({"slot_start": v["slot_start"]} if v["slot_start"] else {}),
+            "organizer": v["organizer"] or "",
+            "previous_version": str(previous["version"]) if previous is not None else "",
+            "ledger_role": placement,
+            **({"current_version": str(current_version or "")} if holds else {}),
+            "supporting_documents": ",".join(supporting),
+            "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "render_version": LEDGER_RENDER_VERSION,
+        },
+        "strategy": STRUCTURED_STRATEGY,
+    }
+
+
+def _assigned_item(record: _Record, v: dict) -> dict:
+    """A change of counterparty, in the incoming counterparty's memory: ``ledger:<id>:v<n>``,
+    with its own source (the revision that named them)."""
+    number, occurred = v["version"], v["occurred_at"]
+    supporting = ", ".join(d for d in (v["notes"], v["source_doc_id"]) if d) or "none"
+    content = (
+        f"COUNTERPARTY ASSIGNED: version {number} records that counterparty {v['contact_id']} "
+        f"became this calendar event's verified counterparty at {occurred}; the provider "
+        f"(Google Calendar) says so.\nProvider record (authoritative record: olo.db): a Google "
+        f"Calendar event.\nRecord {record.rid} · key {record.key}.\n"
+        f"Supporting documents: {supporting}."
+    )
+    return _counterparty_item(record, f"ledger:{record.rid}:v{number}", v["contact_id"],
+                              occurred, content, number, "assigned")
+
+
+def _ended_item(record: _Record, v: dict) -> dict:
+    """A change of counterparty, in the previous counterparty's memory:
+    ``ledger:<id>:v<n>:ended`` — the record, the provider time and that the association ended;
+    no successor, no supporting document from the incoming side, no later state."""
+    number, occurred = v["version"], v["occurred_at"]
+    content = (
+        f"COUNTERPARTY ENDED: version {number} records that counterparty {v['holder_before']} "
+        f"is no longer this calendar event's verified counterparty, from {occurred}; the "
+        f"provider (Google Calendar) says so.  The event's later states are not this "
+        f"counterparty's.\nProvider record (authoritative record: olo.db): a Google Calendar "
+        f"event.\nRecord {record.rid} · key {record.key}."
+    )
+    return _counterparty_item(record, f"ledger:{record.rid}:v{number}:ended", v["holder_before"],
+                              occurred, content, number, "ended")
 
 
 def _counterparty_item(record: _Record, doc_id: str, contact: str, occurred: str,
-                       content: str, number: int, role: str, is_current: bool) -> dict:
+                       content: str, number: int, role: str) -> dict:
     ent_tag = f"ent:{contact}"
     return {
         "content": content,
@@ -683,8 +667,7 @@ def _counterparty_item(record: _Record, doc_id: str, contact: str, occurred: str
         "document_id": doc_id,
         "entities": [{"text": contact, "type": "person"}],
         "resolve_entities": False,
-        "tags": [ent_tag, _ym_tag(occurred), "kind:provider_record.counterparty",
-                 *([LEDGER_CURRENT_TAG] if is_current else [])],
+        "tags": [ent_tag, _ym_tag(occurred), "kind:provider_record.counterparty"],
         "observation_scopes": [[ent_tag, "ym:*"], [ent_tag]],
         "metadata": {
             "kind": "provider_record.counterparty",
@@ -693,7 +676,6 @@ def _counterparty_item(record: _Record, doc_id: str, contact: str, occurred: str
             "version": str(number),
             "counterparty_role": role,
             "counterparty": contact,
-            **({"ledger_role": "current"} if is_current else {}),
             "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             "render_version": LEDGER_RENDER_VERSION,
         },
@@ -707,9 +689,9 @@ def ledger_document_ids(conn: sqlite3.Connection) -> set[str]:
 
 
 def ledger_document_owners(conn: sqlite3.Connection) -> dict[str, str]:
-    """Each ledger document's one counterparty, as olo.db states it now: the exact version (and
-    the ``:assigned`` document of a reassignment) in the span of the counterparty that held it,
-    by the same derivation that projects it.  Scoped recall checks a document against this."""
+    """Each ledger document's one counterparty, as olo.db states it now (the counterparty
+    recorded on the version; the incoming and previous counterparty of a change), by the same
+    derivation that projects it.  Scoped recall checks a document against this."""
     out: dict[str, str] = {}
     for item in _ledger_documents(conn):
         ents = [t[4:] for t in item["tags"] if t.startswith("ent:")]
@@ -729,6 +711,18 @@ def desired_documents(
         return business_bank(conn, enforced_config=enforced_config).items
     return (_signal_documents(conn, source, await_commitment) + _ledger_documents(conn)
             + counterparty_documents(conn, STRUCTURED_STRATEGY))
+
+
+def desired_all(conn: sqlite3.Connection, role: str, *, await_commitment: bool = True,
+                enforced_config: Optional[Path] = None) -> list[dict]:
+    """Every document the bank of *role* should hold for the whole business — every source's
+    signals and the business-wide documents once — whether or not any signal is stored yet
+    (reconciliation and recovery, olo.hindsight_reconcile; F7)."""
+    if role == "business":
+        return business_bank(conn, enforced_config=enforced_config).items
+    sources = [r[0] for r in conn.execute("SELECT DISTINCT source FROM signals ORDER BY source")]
+    items = [i for source in sources for i in _signal_documents(conn, source, await_commitment)]
+    return items + _ledger_documents(conn) + counterparty_documents(conn, STRUCTURED_STRATEGY)
 
 
 # ── Bank binding ──────────────────────────────────────────────────────────────
@@ -865,18 +859,37 @@ def prepare_bank(client: Any, bank_id: str, role: str = "counterparty") -> str:
 
 # ── Budget window (persisted) ─────────────────────────────────────────────────
 
+#: The business's one budget window, shared by both banks (``hindsight_budget_window``).
+BUSINESS_WINDOW = "business"
+
+
+def budget_banks(conn, cfg: ProjectionConfig) -> list[str]:
+    """Every bank whose spend and submissions count against the business's budget and caps:
+    this one, its peer, and every bank this database is bound to (Fable F6)."""
+    bound = [r[0] for r in conn.execute(
+        "SELECT value FROM olo_bindings WHERE name IN ('hindsight_bank_id',"
+        " 'hindsight_business_bank_id')")]
+    return sorted({cfg.bank_id, *(b for b, _ in cfg.peers), *bound})
+
+
 def _window(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> str:
-    """Start of this bank's current budget window (persisted in olo.db, so a
-    restart never opens a new window).  Opening one first proves the usage
-    statistics are readable (fails closed with StatsUnavailableError)."""
-    row = conn.execute(
+    """Start of the business's current budget window, one for both banks (persisted in olo.db,
+    so a restart never opens a new window; a window a bank opened before the windows were
+    shared is kept while it is open).  Opening one first proves the usage statistics are
+    readable (fails closed with StatsUnavailableError)."""
+    span = timedelta(hours=cfg.limits.window_hours)
+    starts = [r[0] for r in conn.execute(
         "SELECT window_start FROM hindsight_budget_window WHERE bank_id=?",
-        (cfg.bank_id,)).fetchone()
-    if row is not None:
-        start = datetime.fromisoformat(row[0])
-        if now_dt - start < timedelta(hours=cfg.limits.window_hours):
-            return row[0]
-    _observe_usage(conn, cfg, now)
+        (BUSINESS_WINDOW,))] or sorted(
+        r[0] for r in conn.execute(
+            f"SELECT window_start FROM hindsight_budget_window WHERE bank_id IN"
+            f" ({','.join('?' * len(budget_banks(conn, cfg)))})", budget_banks(conn, cfg))
+        if now_dt - datetime.fromisoformat(r[0]) < span)
+    if starts and now_dt - datetime.fromisoformat(starts[0]) < span:
+        start = starts[0]
+    else:
+        _observe_usage(conn, cfg, now)
+        start = now
     conn.execute("BEGIN IMMEDIATE")
     conn.execute(
         "INSERT INTO hindsight_budget_window"
@@ -884,9 +897,9 @@ def _window(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> str:
         " VALUES (?,?,0,0) ON CONFLICT(bank_id) DO UPDATE SET"
         "  window_start=excluded.window_start, baseline_input_tokens=0,"
         "  baseline_output_tokens=0",
-        (cfg.bank_id, now))
+        (BUSINESS_WINDOW, start))
     conn.execute("COMMIT")
-    return now
+    return start
 
 
 def _hour_key(value: str) -> str:
@@ -897,18 +910,21 @@ def _hour_key(value: str) -> str:
 
 
 def _observe_usage(conn, cfg: ProjectionConfig, now: str) -> None:
-    """Record every hour bucket the server reports, keeping each hour's
-    largest value: Hindsight drops trace rows after a day, Olo does not."""
-    hours = cfg.usage_guard.hourly_usage()
+    """Record every hour bucket the server reports for this bank and its peer, keeping each
+    hour's largest value: Hindsight drops trace rows after a day, Olo does not.  Usage stays
+    measured per bank; the budget decision sums the banks (``_spent``)."""
+    reported = [(bank, guard.hourly_usage())
+                for bank, guard in ((cfg.bank_id, cfg.usage_guard), *cfg.peers)]
     conn.execute("BEGIN IMMEDIATE")
-    for hour, snap in hours:
-        conn.execute(
-            "INSERT INTO hindsight_usage_hours (bank_id, hour, input_tokens, output_tokens, seen_at)"
-            " VALUES (?,?,?,?,?) ON CONFLICT(bank_id, hour) DO UPDATE SET"
-            "  input_tokens=MAX(input_tokens, excluded.input_tokens),"
-            "  output_tokens=MAX(output_tokens, excluded.output_tokens),"
-            "  seen_at=excluded.seen_at",
-            (cfg.bank_id, _hour_key(hour), snap.input_tokens, snap.output_tokens, now))
+    for bank, hours in reported:
+        for hour, snap in hours:
+            conn.execute(
+                "INSERT INTO hindsight_usage_hours (bank_id, hour, input_tokens, output_tokens,"
+                " seen_at) VALUES (?,?,?,?,?) ON CONFLICT(bank_id, hour) DO UPDATE SET"
+                "  input_tokens=MAX(input_tokens, excluded.input_tokens),"
+                "  output_tokens=MAX(output_tokens, excluded.output_tokens),"
+                "  seen_at=excluded.seen_at",
+                (bank, _hour_key(hour), snap.input_tokens, snap.output_tokens, now))
     conn.execute("COMMIT")
 
 
@@ -924,11 +940,27 @@ def window_spend(conn, bank_id: str, window_start: str):
     return TokenSnapshot(int(row[0]), int(row[1]))
 
 
-def _window_usage(conn, bank_id: str, window_start: str) -> tuple[int, int]:
+def _spent(conn, banks: list[str], window_start: str) -> float:
+    """The window's recorded spend, summed over the business's banks."""
+    return sum(window_spend(conn, b, window_start).cost_usd() for b in banks)
+
+
+def _usage_since(conn, banks: list[str], since: str) -> tuple[int, int]:
+    """Documents and prose documents submitted to any of *banks* since *since*."""
     row = conn.execute(
         "SELECT COALESCE(SUM(doc_count),0), COALESCE(SUM(prose_count),0)"
-        " FROM hindsight_operations WHERE bank_id=? AND submitted_at >= ?",
-        (bank_id, window_start)).fetchone()
+        f" FROM hindsight_operations WHERE bank_id IN ({','.join('?' * len(banks))})"
+        " AND submitted_at >= ?", (*banks, since)).fetchone()
+    return int(row[0]), int(row[1])
+
+
+def _usage_after(conn, banks: list[str], mark: int) -> tuple[int, int]:
+    """Documents and prose documents submitted to any of *banks* in operations recorded after
+    row *mark* of hindsight_operations."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(doc_count),0), COALESCE(SUM(prose_count),0)"
+        f" FROM hindsight_operations WHERE bank_id IN ({','.join('?' * len(banks))})"
+        " AND rowid > ?", (*banks, mark)).fetchone()
     return int(row[0]), int(row[1])
 
 
@@ -962,20 +994,27 @@ _CONSOLIDATION_OUTCOME = {"completed": "consolidation_completed",
                           "failed": "consolidation_failed",
                           "cancelled": "consolidation_cancelled",
                           "lost": "consolidation_lost"}
+#: Mental-model creation and refresh (kind ``mental_model``), counted per operation (F6).
+_MODEL_OUTCOME = {"completed": "mental_model_completed", "failed": "mental_model_failed",
+                  "cancelled": "mental_model_cancelled", "lost": "mental_model_lost"}
+_OPERATION_OUTCOME = {"consolidation": _CONSOLIDATION_OUTCOME, "mental_model": _MODEL_OUTCOME}
+#: An operation whose request was persisted before it was sent, and whose server id is not
+#: known yet (the reply was lost, or has not been recorded): ``intent:<uuid>``.
+INTENT_PREFIX = "intent:"
 
 
 def _record(out: dict[str, int], conn, bank_id: str, op: str, kind: str,
             status: str, now: str, detail: str = "") -> None:
     docs = _settle(conn, bank_id, op, status, now, detail)
-    if kind == "consolidation":
-        out[_CONSOLIDATION_OUTCOME[status]] += 1
+    if kind in _OPERATION_OUTCOME:
+        out[_OPERATION_OUTCOME[kind][status]] += 1
     else:
         out[_RETAIN_OUTCOME[status]] += docs
 
 
 def _outcome_counts() -> dict[str, int]:
     return {k: 0 for k in (*_RETAIN_OUTCOME.values(), *_CONSOLIDATION_OUTCOME.values(),
-                           "cancelled_persisted")}
+                           *_MODEL_OUTCOME.values(), "cancelled_persisted")}
 
 
 def reconcile_documents(client: Any, bank_id: str, document_ids: list[str]) -> dict:
@@ -1011,9 +1050,9 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
     status never reads as a rollback.
     """
     _record(out, conn, cfg.bank_id, op, kind, "cancelled", now, why)
-    if kind == "consolidation":
-        _note(conn, cfg.bank_id, op, f"{why}; cooperative cancel: observations written before "
-                                     "the stop are kept")
+    if kind in _OPERATION_OUTCOME:
+        _note(conn, cfg.bank_id, op, f"{why}; cooperative cancel: what the server wrote before "
+                                     "the stop is kept")
         return
     docs = [r[0] for r in conn.execute(
         "SELECT document_id FROM hindsight_operation_docs WHERE operation_id=? ORDER BY document_id",
@@ -1048,6 +1087,10 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
         "SELECT operation_id, submitted_at, kind FROM hindsight_operations"
         " WHERE bank_id=? AND status='submitted'", (cfg.bank_id,)).fetchall()
     for op, submitted_at, kind in rows:
+        if op.startswith(INTENT_PREFIX):
+            op = _resolve_intent(conn, cfg, op, submitted_at, now_dt, now, out)
+            if op is None:
+                continue
         try:
             state = (cfg.client.get_operation_status(op, bank_id=cfg.bank_id) or {}).get("status")
         except Exception as exc:
@@ -1074,17 +1117,84 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
     return out
 
 
+def _unrecorded(conn, cfg: ProjectionConfig, task_type: Optional[str]) -> list[str]:
+    """Operations (of *task_type*, None for any) the server is still running on this bank that
+    olo.db does not record, read through the server's paged listing."""
+    from olo.hindsight.client import iter_operations
+    known = {r[0] for r in conn.execute(
+        "SELECT operation_id FROM hindsight_operations WHERE bank_id=?", (cfg.bank_id,))}
+    found = []
+    for status in ("pending", "processing"):
+        for o in iter_operations(cfg.client, status=status, task_type=task_type,
+                                 bank_id=cfg.bank_id):
+            op = str(o.get("id") or o.get("operation_id") or "")
+            if op and op not in known and op not in found:
+                found.append(op)
+    return found
+
+
+def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
+                    now_dt: datetime, now: str, out: dict) -> Optional[str]:
+    """The server operation behind a persisted mental-model request whose reply was never
+    recorded: one the server is running that olo.db does not know is adopted (the intent row
+    takes its id); none, once the request is older than ``operation_timeout_minutes``, settles
+    it lost — never completed (the owed refresh still decides whether the models are fresh).
+    Returns the adopted id, or None to leave it for now."""
+    try:
+        running = _unrecorded(conn, cfg, "refresh_mental_model")
+    except Exception:  # health: allow BLE001 -- transient: looked for again next run
+        return None
+    if running:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE hindsight_operations SET operation_id=?, detail=?"
+                     " WHERE operation_id=? AND bank_id=?",
+                     (running[0], f"adopted for {intent}", intent, cfg.bank_id))
+        conn.execute("COMMIT")
+        return running[0]
+    if now_dt - datetime.fromisoformat(submitted_at) >= timedelta(
+            minutes=cfg.limits.operation_timeout_minutes):
+        _record(out, conn, cfg.bank_id, intent, "mental_model", "lost", now,
+                "no server operation found for the request")
+    return None
+
+
 def _cancel_in_flight(conn, cfg: ProjectionConfig, now: str, why: str) -> dict[str, int]:
-    """Cancel this bank's submitted operations (budget exhausted)."""
+    """Budget exhausted: cancel every operation in flight on the business's banks — the
+    submitted retains, consolidations and mental-model requests olo.db records, and any the
+    server is running that it does not (an automatic refresh after a consolidation, a request
+    whose reply was lost), which are recorded as they are cancelled (F6)."""
     out = _outcome_counts()
-    for op, kind in conn.execute(
-            "SELECT operation_id, kind FROM hindsight_operations"
-            " WHERE bank_id=? AND status='submitted'", (cfg.bank_id,)).fetchall():
+    for bank in [cfg.bank_id, *(b for b, _ in cfg.peers)]:
+        bank_cfg = replace(cfg, bank_id=bank, peers=())
+        for op, kind in conn.execute(
+                "SELECT operation_id, kind FROM hindsight_operations"
+                " WHERE bank_id=? AND status='submitted'", (bank,)).fetchall():
+            if op.startswith(INTENT_PREFIX):
+                continue                     # no server id: the sweep below cancels it
+            try:
+                bank_cfg.client.cancel_operation(op, bank_id=bank)
+            except Exception:
+                continue
+            _record_cancelled(out, conn, bank_cfg, op, kind, now, why)
         try:
-            cfg.client.cancel_operation(op, bank_id=cfg.bank_id)
-        except Exception:
+            running = _unrecorded(conn, bank_cfg, None)
+        except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
+            out["sweep_failed"] = out.get("sweep_failed", 0) + 1
             continue
-        _record_cancelled(out, conn, cfg, op, kind, now, why)
+        for op in running:
+            try:
+                bank_cfg.client.cancel_operation(op, bank_id=bank)
+            except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
+                out["sweep_unresolved"] = out.get("sweep_unresolved", 0) + 1
+                continue
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR IGNORE INTO hindsight_operations (operation_id, bank_id, source,"
+                " submitted_at, doc_count, prose_count, status, settled_at, detail, kind)"
+                " VALUES (?,?,'',?,0,0,'cancelled',?,?,'server')",
+                (op, bank, now, now, f"{why}: an operation olo.db did not record, cancelled"))
+            conn.execute("COMMIT")
+            out["swept_cancelled"] = out.get("swept_cancelled", 0) + 1
     return out
 
 
@@ -1094,12 +1204,13 @@ def _add(counts: dict[str, int], more: dict[str, int]) -> None:
 
 
 def _guard_stops(conn, cfg: ProjectionConfig, window_start: str, now: str, counts: dict) -> bool:
-    """True when the usage budget forbids more work; on overspend this bank's
-    in-flight operations (retains and consolidations) are cancelled.
+    """True when the usage budget forbids more work; on overspend every operation in flight
+    on the business's banks is cancelled (``_cancel_in_flight``).
 
-    Spend is the window's recorded hour buckets (``window_spend``), refreshed
-    from the server first, so it cannot shrink when the server ages trace
-    rows out.
+    The budget is the business's total (Fable F6): spend is the window's recorded hour
+    buckets of every bank of the business (``window_spend``, summed), each bank's refreshed
+    from the server first, so it cannot shrink when the server ages trace rows out.  With any
+    bank's usage unreadable nothing is submitted.
     """
     from olo.hindsight.budget import StatsUnavailableError
     try:
@@ -1107,7 +1218,7 @@ def _guard_stops(conn, cfg: ProjectionConfig, window_start: str, now: str, count
     except StatsUnavailableError:
         counts["stats_unavailable"] = 1
         return True
-    spent = window_spend(conn, cfg.bank_id, window_start).cost_usd()
+    spent = _spent(conn, budget_banks(conn, cfg), window_start)
     counts["window_spend_usd"] = round(spent, 6)
     if spent >= cfg.usage_guard.budget_usd:
         counts["budget_exceeded"] = 1
@@ -1297,12 +1408,56 @@ def _enqueue(conn, cfg: ProjectionConfig, source: str, op: str, now: str,
 
 # ── Stage ─────────────────────────────────────────────────────────────────────
 
+def run_business_projection(
+    conn: sqlite3.Connection,
+    source: str,
+    cfg: ProjectionConfig,
+    clock: Callable[[], datetime],
+    *,
+    owner: str,
+    _fault: Optional[Callable[[str], None]] = None,
+) -> dict:
+    """Both banks' stages under the business's one projection lease (Fable F1): the
+    counterparty bank, then the business bank.  Each counts the other's spend and submissions
+    against the business's one budget and caps (F6).  When another holder has the lease the
+    run projects nothing and reports ``busy`` — not a failure."""
+    from olo.hindsight.lease import ProjectionBusy, projection_lease
+    banks = cfg if cfg.business is None else replace(
+        cfg, peers=((cfg.business.bank_id, cfg.business.usage_guard),))
+    try:
+        with projection_lease(conn, owner, clock=clock) as lease:
+            counts = run_projection_stage(conn, source, banks, clock, lease=lease, _fault=_fault)
+            if cfg.business is not None:
+                business = replace(cfg.business, peers=((cfg.bank_id, cfg.usage_guard),))
+                _record_enforced_config(conn, business.enforced_config, format_utc(clock()))
+                counts["business_bank"] = run_projection_stage(
+                    conn, source, business, clock, lease=lease, _fault=_fault)
+            return counts
+    except ProjectionBusy as exc:
+        return {"busy": 1, "busy_holder": str(exc)[:200]}
+
+
+def _record_enforced_config(conn, path: Optional[Path], now: str) -> None:
+    """Record which executor configuration the scheduled business projection renders (''
+    for none), so manual reconciliation uses the same one (F7)."""
+    value = str(Path(path).resolve()) if path is not None else ""
+    row = conn.execute("SELECT value FROM projection_settings WHERE name='enforced_config'"
+                       ).fetchone()
+    if row is None or row[0] != value:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO projection_settings (name, value, set_at) VALUES"
+                     " ('enforced_config', ?, ?) ON CONFLICT(name) DO UPDATE SET"
+                     " value=excluded.value, set_at=excluded.set_at", (value, now))
+        conn.execute("COMMIT")
+
+
 def run_projection_stage(
     conn: sqlite3.Connection,
     source: str,
     cfg: ProjectionConfig,
     clock: Callable[[], datetime],
     *,
+    lease: Any = None,
     _fault: Optional[Callable[[str], None]] = None,
 ) -> dict[str, int]:
     """Bring Hindsight in line with olo.db for *source*, within budget.
@@ -1318,6 +1473,14 @@ def run_projection_stage(
 
     now_dt = clock()
     now = format_utc(now_dt)
+    if lease is not None:
+        # Every Hindsight call renews the business's lease first: a holder whose lease expired
+        # or was taken stops before its next call (olo.hindsight.lease, Fable F1).
+        from olo.hindsight.lease import FencedClient
+        cfg = replace(cfg, client=FencedClient(cfg.client, lease))
+    # The run's caps count what this lease's holder submitted to either bank: operations
+    # recorded after the mark taken when the lease was acquired (none for a bare stage run).
+    run_mark = lease.ops_mark if lease is not None else None
     bind_bank(conn, cfg.bank_id, now, cfg.role)
     counts: dict[str, Any] = {
         "submitted": 0, "unchanged": 0, "deferred": 0, "retries_exhausted": 0,
@@ -1353,16 +1516,22 @@ def run_projection_stage(
 
     if cfg.role == "business":
         from olo.memory.mental_models import ensure_mental_models
-        counts["mental_models"] = ensure_mental_models(cfg.client, cfg.bank_id)
-        _refresh_owed(conn, cfg, window_start, now, counts)
+        # Creating or correcting a model runs Hindsight's model: it passes the usage guard and
+        # is accounted as an operation like any other (F6).
+        counts["mental_models"] = ensure_mental_models(
+            cfg.client, cfg.bank_id, ops=_ModelOps(conn, cfg, source, now),
+            allowed=lambda: not _guard_stops(conn, cfg, window_start, now, counts))
+        _refresh_owed(conn, cfg, source, window_start, now, counts)
+        _model_health(counts)
 
     todo = _changed_documents(conn, cfg, desired, counts)
-    stopped = _submit(conn, cfg, source, todo, window_start, now, counts, _fault)
+    stopped = _submit(conn, cfg, source, todo, window_start, run_mark, now, counts, _fault)
     _add(counts, _poll_in_flight(conn, cfg, now_dt, now))
     if stopped:
         return counts
     # Work still running server-side is cancelled if spend went over.
-    in_flight = _submitted(conn, cfg.bank_id, "retain") + _submitted(conn, cfg.bank_id, "consolidation")
+    in_flight = sum(_submitted(conn, cfg.bank_id, k) for k in ("retain", "consolidation",
+                                                               "mental_model"))
     if in_flight and _guard_stops(conn, cfg, window_start, now, counts):
         return counts
     _consolidate(conn, cfg, source, window_start, now, counts)
@@ -1449,7 +1618,8 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
         " WHERE o.bank_id=? AND o.status='submitted'", (cfg.bank_id,))}
     tracked = {r[0]: "tracked" for r in conn.execute(
         "SELECT signal_id FROM hindsight_projection WHERE bank_id=? ORDER BY signal_id",
-        (cfg.bank_id,)) if r[0].startswith(RETIRED_PREFIXES[cfg.role])}
+        (cfg.bank_id,)) if r[0].startswith(RETIRED_PREFIXES[cfg.role])
+        or (cfg.role == "counterparty" and _obsolete_signal_document(conn, r[0]))}
     pending = {r[0]: "pending" for r in conn.execute(
         "SELECT document_id FROM hindsight_pending_retirements WHERE bank_id=?", (cfg.bank_id,))}
     for doc, why in sorted({**pending, **tracked}.items()):
@@ -1482,6 +1652,20 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
                 " reason=excluded.reason", (cfg.bank_id, now, f"retired {doc}"[:200]))
         conn.execute("COMMIT")
         counts["retired"] += 1
+    if cfg.role == "business":
+        # Deletions still owed (a failed delete retries next run): the bank is not healthy
+        # until they are done (F7).
+        counts["retire_pending"] = conn.execute(
+            "SELECT COUNT(*) FROM hindsight_pending_retirements WHERE bank_id=?",
+            (cfg.bank_id,)).fetchone()[0]
+
+
+def _obsolete_signal_document(conn, doc: str) -> bool:
+    """A signal document under an identifier that names no stored signal canonically: one
+    projected before signals were named by source and external id (``sig:<external id>``),
+    retired so it is not recallable under an identifier no reader can verify (F8)."""
+    from olo.store import signal_by_handle
+    return doc.startswith("sig:") and signal_by_handle(conn, doc) is None
 
 
 def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict) -> None:
@@ -1505,7 +1689,69 @@ def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict) -> None:
 _OP_WAITING = ("pending", "processing", "running", "queued")
 
 
-def _refresh_owed(conn, cfg: ProjectionConfig, window_start: str, now: str,
+class _ModelOps:
+    """The operation accounting of mental-model requests (olo.memory.mental_models.Operations;
+    F6).  The intent is a submitted ``mental_model`` operation (``intent:<uuid>``) before the
+    request is sent; the server's operation id replaces it when the reply names one, so polling,
+    timeout and cancellation cover it.  A request the server refused (HTTP 4xx) is a failed
+    operation; one whose outcome is unknown (the reply was lost) stays submitted, and polling
+    adopts the server's operation for it or settles it lost (``_resolve_intent``)."""
+
+    def __init__(self, conn, cfg: ProjectionConfig, source: str, now: str) -> None:
+        self.conn, self.cfg, self.source, self.now = conn, cfg, source, now
+
+    def intent(self, model_id: str, action: str) -> str:
+        op = f"{INTENT_PREFIX}{uuid.uuid4()}"
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.conn.execute(
+            "INSERT INTO hindsight_operations (operation_id, bank_id, source, submitted_at,"
+            " doc_count, prose_count, status, detail, kind)"
+            " VALUES (?,?,?,?,0,0,'submitted',?,'mental_model')",
+            (op, self.cfg.bank_id, self.source, self.now, f"{action} {model_id}"))
+        self.conn.execute("COMMIT")
+        return op
+
+    def sent(self, intent: str, reply: dict) -> Optional[str]:
+        op = reply.get("operation_id")
+        if not op:
+            _settle(self.conn, self.cfg.bank_id, intent, "completed", self.now,
+                    "the server named no operation")
+            return None
+        self.conn.execute("BEGIN IMMEDIATE")
+        known = self.conn.execute("SELECT 1 FROM hindsight_operations WHERE operation_id=?",
+                                  (str(op),)).fetchone()
+        if known:
+            self.conn.execute("DELETE FROM hindsight_operations WHERE operation_id=?", (intent,))
+        else:
+            self.conn.execute("UPDATE hindsight_operations SET operation_id=? WHERE"
+                              " operation_id=?", (str(op), intent))
+        self.conn.execute("COMMIT")
+        return str(op)
+
+    def failed(self, intent: str, exc: BaseException) -> None:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int) and 400 <= status < 500:
+            _settle(self.conn, self.cfg.bank_id, intent, "failed", self.now,
+                    f"refused: HTTP {status}")
+        else:
+            _note(self.conn, self.cfg.bank_id, intent,
+                  f"outcome unknown ({type(exc).__name__}); polling looks for it")
+
+
+def _model_health(counts: dict) -> None:
+    """Degraded mental-model work, as counters health reads (D2): a model Hindsight could not
+    serve, and an owed refresh the per-window cap holds back."""
+    states = counts.get("mental_models") or {}
+    unavailable = sum(1 for v in states.values() if str(v).startswith("unavailable"))
+    unavailable += sum(1 for v in (counts.get("mental_models_refreshed") or {}).values()
+                       if str(v).startswith("unavailable"))
+    if unavailable:
+        counts["mental_models_unavailable"] = unavailable
+    if counts.get("mental_models_refresh") == "capped":
+        counts["mental_models_refresh_capped"] = 1
+
+
+def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, now: str,
                   counts: dict) -> None:
     """Settle a mental-model refresh this bank owes (``hindsight_refresh_due``).
 
@@ -1545,6 +1791,11 @@ def _refresh_owed(conn, cfg: ProjectionConfig, window_start: str, now: str,
         if waiting and fresh:
             counts["mental_models_refresh"] = "requested"
             return
+    if _submitted(conn, cfg.bank_id, "mental_model"):
+        # A model request is still in flight (polling cancels one past its timeout first):
+        # never a second, uncontrolled request beside it (F6).
+        counts["mental_models_refresh"] = "waiting"
+        return
     made = conn.execute("SELECT COUNT(*) FROM hindsight_refresh_requests WHERE bank_id=?"
                         " AND requested_at >= ?", (cfg.bank_id, window_start)).fetchone()[0]
     if made >= cfg.limits.max_consolidations_per_window:
@@ -1552,7 +1803,8 @@ def _refresh_owed(conn, cfg: ProjectionConfig, window_start: str, now: str,
         return
     if _guard_stops(conn, cfg, window_start, now, counts):
         return
-    report = refresh_mental_models(cfg.client, cfg.bank_id)
+    report = refresh_mental_models(cfg.client, cfg.bank_id,
+                                   ops=_ModelOps(conn, cfg, source, now))
     counts["mental_models_refreshed"] = {
         m: f"unavailable: {r['error']}" if r["error"] else "refresh_requested"
         for m, r in report.items()}
@@ -1625,10 +1877,13 @@ def _next_batch(queue, cfg: ProjectionConfig, used: list[int]):
 
 
 def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
-            now: str, counts: dict, _fault) -> bool:
-    """Submit *todo* in batches; True when the usage guard stopped the run."""
-    win_docs, win_prose = _window_usage(conn, cfg.bank_id, window_start)
-    used = [0, 0, win_docs, win_prose]
+            run_mark: Optional[int], now: str, counts: dict, _fault) -> bool:
+    """Submit *todo* in batches; True when the usage guard stopped the run.  The run and window
+    caps count what every bank of the business submitted (Fable F6)."""
+    banks = budget_banks(conn, cfg)
+    run_docs, run_prose = (0, 0) if run_mark is None else _usage_after(conn, banks, run_mark)
+    win_docs, win_prose = _usage_since(conn, banks, window_start)
+    used = [run_docs, run_prose, win_docs, win_prose]
     queue = list(todo)
     stopped = False
     while queue:

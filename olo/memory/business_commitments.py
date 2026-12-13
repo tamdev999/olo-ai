@@ -56,20 +56,21 @@ def _due(value: Optional[str]) -> Optional[str]:
 
 
 def _business_side_source(conn: sqlite3.Connection, handle: str, contact_id: str) -> str:
-    """``sig:<id>`` of a stored message the business sent to this counterparty."""
-    if not handle.startswith("sig:"):
-        raise CommitmentRefused("a commitment's source is sig:<signal id>")
-    row = conn.execute(
-        "SELECT s.kind, s.payload, sr.identity_status, sr.contact_id FROM signals s"
-        " LEFT JOIN signal_resolution sr ON sr.signal_id = s.external_id AND sr.source = s.source"
-        " WHERE s.external_id=?", (handle[4:],)).fetchone()
-    if row is None:
-        raise CommitmentRefused(f"{handle} names no stored signal")
-    payload = json.loads(row[1]) if isinstance(row[1], str) else dict(row[1])
-    if row[0] not in ("email.sent", "email.content") or signal_provenance(
-            row[0], payload) == COUNTERPARTY_STATED:
+    """``sig:<source>:<id>`` of a stored message the business sent to this counterparty, named
+    by its source and external id together (F8)."""
+    from olo.store import signal_by_handle
+    signal = signal_by_handle(conn, handle or "")
+    if signal is None:
+        raise CommitmentRefused(f"{handle!r} names no stored signal (a commitment's source is "
+                                "sig:<source>:<signal id>)")
+    kind, payload = signal[3], signal[6]
+    payload = json.loads(payload) if isinstance(payload, str) else dict(payload)
+    if kind not in ("email.sent", "email.content") or signal_provenance(
+            kind, payload) == COUNTERPARTY_STATED:
         raise CommitmentRefused("a commitment comes from a business-side message")
-    if row[2] != "resolved" or row[3] != contact_id:
+    row = conn.execute("SELECT identity_status, contact_id FROM signal_resolution"
+                       " WHERE source=? AND signal_id=?", (signal[1], signal[2])).fetchone()
+    if row is None or row[0] != "resolved" or row[1] != contact_id:
         raise CommitmentRefused("the source message is not verified as this counterparty's")
     return handle
 
@@ -92,17 +93,19 @@ def record_commitment(
         raise CommitmentRefused(f"status is one of {', '.join(STATUSES)}")
     if not (derived_by or "").strip():
         raise CommitmentRefused("a commitment records what derived it")
+    from olo.memory.schema import checked_instant, write_transaction
+    if not checked_instant(recorded_at):
+        raise CommitmentRefused("recorded_at is an ISO-8601 instant with its offset")
     fields = (promise, _due(due_at), status, _business_side_source(conn, source_handle, contact_id),
               DERIVED, derived_by.strip())
-    current = current_commitment(conn, commitment_id)
-    if current is not None:
-        if current.contact_id != contact_id:
-            raise CommitmentRefused("a commitment's counterparty does not change")
-        if (current.promise, current.due_at, current.status, current.source_handle,
-                current.provenance, current.derived_by) == fields:
-            return current
-    conn.execute("SAVEPOINT record_commitment")
-    try:
+    with write_transaction(conn, "record_commitment"):
+        current = current_commitment(conn, commitment_id)
+        if current is not None:
+            if current.contact_id != contact_id:
+                raise CommitmentRefused("a commitment's counterparty does not change")
+            if (current.promise, current.due_at, current.status, current.source_handle,
+                    current.provenance, current.derived_by) == fields:
+                return current
         if current is None:
             conn.execute("INSERT INTO business_commitments (id, contact_id, created_at)"
                          " VALUES (?,?,?)", (commitment_id, contact_id, recorded_at))
@@ -111,12 +114,6 @@ def record_commitment(
             " status, source_handle, provenance, derived_by, recorded_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
             (commitment_id, (current.version if current else 0) + 1, *fields, recorded_at))
-    except BaseException:
-        conn.execute("ROLLBACK TO record_commitment")
-        conn.execute("RELEASE record_commitment")
-        raise
-    conn.execute("RELEASE record_commitment")
-    conn.commit()
     return current_commitment(conn, commitment_id)
 
 
