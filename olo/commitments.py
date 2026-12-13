@@ -30,8 +30,9 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
   no_change           resolved    calendar revision leaves the meeting date as is
   ledger_invalid      skipped     the ledger refused the revision (permanent; see
                                   olo.health)
-  stale_revision      skipped     an occurrence revision not newer than the
-                                  business's acceptance of its series (a late
+  stale_revision      skipped     an occurrence revision not newer than the start
+                                  of the business's uninterrupted acceptance of
+                                  its series, across holders (a late
                                   revision of a record is recorded as history:
                                   applied / no_change)
   (recurring_series)  skipped     before A2: a calendar series master; such
@@ -50,7 +51,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from olo.calendar_commitments import CALENDAR_EVENT_KINDS, process_calendar_signal
+from olo.calendar_commitments import (
+    CALENDAR_EVENT_KINDS,
+    process_calendar_signal,
+    requeue_misjudged_occurrences,
+)
 from olo.ledger import migrate as migrate_ledger
 from olo.signal_content import PROSE_KINDS
 from olo.signals import format_utc
@@ -187,6 +192,7 @@ def run_commitment_stage(
     content_enabled = _full_content_enabled(conn)
     counts: dict[str, int] = {}
     reopen_calendar_signals(conn, source, format_utc(clock()))
+    requeue_misjudged_occurrences(conn, source, format_utc(clock()))
 
     for row in _candidates(conn, source):
         if renew is not None:

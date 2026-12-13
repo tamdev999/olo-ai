@@ -103,7 +103,9 @@ No occurrence record was created. The stored signal and its content are kept. Th
 applied only if Google sends a later revision of that occurrence. Before the remediation it was
 decided against Alice's acceptance and applied.
 
-Which acceptance should govern is open for Fable (X1 record, Limitations).
+Which acceptance should govern was left open for Fable. Fable has since decided it (the
+business's uninterrupted acceptance), and the X1 final correction implements that decision
+(X1 record, section 4c, "D18 (recurring)").
 
 ## Spend
 

@@ -73,16 +73,20 @@ force, at read time, in a bounded window.
 
 Google returns each moved or cancelled occurrence as its own event
 (``recurringEventId`` + ``originalStartTime``), recorded as its own record under
-the occurrence's id.  When the counterparty's series record is in force and its
-current rule produces the occurrence's original slot, the business already
-held that slot: the occurrence's record starts with ``occurrence_covered`` at
-the original slot, cited to the series acceptance (``<series version
-document>#<original start>``), and the occurrence's own revision then applies
-like any event's.  An occurrence revision not newer than the business's
-current acceptance of the series is not applied (stale_revision): Google
-re-sends occurrences with a later acceptance, and until then the read view
-shows the occurrence unsettled, never in force.  Each new acceptance of a
-series re-queues its occurrence revisions that found no record.
+the occurrence's id and owned by the counterparty its own revision names.  When
+the business's acceptance of the series was in force at the revision's time and
+the rule in force then produces the occurrence's original slot, the business
+already held that slot: the occurrence's record starts with
+``occurrence_covered`` at the original slot, stamped with the start of the
+business's uninterrupted acceptance and citing a series version of the
+occurrence's own counterparty (``<series version document>#<original start>``),
+and the occurrence's own revision then applies like any event's (Fable's
+recurring provider-record decision, ``_series_cover``).  The acceptance is the
+series record's as a whole: a change of counterparty does not interrupt it; a
+cancellation, decline or awaited response does.  An occurrence revision not
+newer than its start is not applied (stale_revision).  An occurrence naming a
+counterparty with no series version yet waits; each new acceptance of a series
+re-queues its occurrence revisions that found no record.
 
 A series and all its occurrences share one iCalendar UID (confirmed against
 live Google, 2026-11-27), so for them the UID names the series, not a meeting:
@@ -152,7 +156,6 @@ from olo.ledger import (
     counterparty,
     get_all_versions,
     get_current_state,
-    holder_states,
     state_of,
     version_view,
     reassign,
@@ -171,6 +174,7 @@ __all__ = [
     "is_deletion_stub",
     "process_calendar_signal",
     "read_revision",
+    "requeue_misjudged_occurrences",
 ]
 
 CALENDAR_EVENT_KINDS: frozenset[str] = PROVIDER_SOURCE_KINDS
@@ -494,56 +498,105 @@ def acceptance_in_force(versions: list[dict]) -> Optional[dict]:
 
 @dataclass(frozen=True)
 class SeriesCover:
-    """The counterparty's series acceptance that covers one occurrence."""
+    """The business's series acceptance that covers one occurrence (Fable's recurring
+    provider-record decision): when the acceptance began, record-wide, and the occurrence's own
+    counterparty's series version that the coverage cites."""
     record_id: str
-    acceptance: dict          # the version that began the acceptance in force
+    since: str                # the start of the business's uninterrupted acceptance (an instant)
+    cite: dict                # a series version owned by the occurrence's counterparty
 
 
-def series_record(conn: sqlite3.Connection, contact_id: str, series_key: str) -> Optional[str]:
-    row = conn.execute("SELECT id FROM provider_records WHERE contact_id=? AND provider_key=?",
-                       (contact_id, series_key)).fetchone()
-    return row[0] if row else None
+def _by_time(versions: list[dict]) -> list[dict]:
+    return sorted(versions, key=lambda v: (utc_instant(v["occurred_at"]) or _EPOCH, v["version"]))
+
+
+def _holder_at(versions: list[dict], at: datetime) -> Optional[str]:
+    """Who held the series at provider time *at* ('' for none; None before its first
+    version): the first version's counterparty, then each applied change of counterparty's."""
+    holder: Optional[str] = None
+    for v in _by_time([v for v in versions if not v["late"]]):
+        if (utc_instant(v["occurred_at"]) or _EPOCH) > at:
+            break
+        if holder is None or v["change"] == COUNTERPARTY_CHANGED:
+            holder = v["contact_id"] or ""
+    return holder
+
+
+def _cited(versions: list[dict], contact_id: str, since: datetime,
+           at: datetime) -> Optional[dict]:
+    """The series version an occurrence of *contact_id* cites: that counterparty's version in
+    force at *at* when it held the series then, otherwise its first in-force version of the
+    business's current acceptance; None until it has one (the occurrence then waits and the
+    series' re-queue decides it later).  Never another holder's version."""
+    states = _by_time([v for v in versions if v["change"] != COUNTERPARTY_CHANGED
+                       and not v["late"]])
+    before = [v for v in states if (utc_instant(v["occurred_at"]) or _EPOCH) <= at]
+    if (_holder_at(versions, at) == contact_id and before
+            and (before[-1]["contact_id"] or "") == contact_id
+            and before[-1]["change"] in IN_FORCE_CHANGES):
+        return before[-1]
+    return next((v for v in states if (v["contact_id"] or "") == contact_id
+                 and v["change"] in IN_FORCE_CHANGES
+                 and (utc_instant(v["occurred_at"]) or _EPOCH) >= since), None)
 
 
 def _series_cover(conn: sqlite3.Connection, rev: Revision, contact_id: str) -> Optional[SeriesCover]:
-    """The series acceptance covering *rev*'s original slot: the counterparty's series record
-    is in force and its rule in force produces that slot."""
+    """The series acceptance covering *rev*'s original slot, evaluated at the revision's time.
+
+    Continuity is judged on the series record as a whole: the business's acceptance began at
+    the first applied in-force version since its last cancellation, decline or awaited
+    response, whoever held the series — a change of counterparty is no interruption, and late
+    versions never count.  The recurrence rule is the one in force at the revision's time (at
+    the acceptance's start, for a revision older than it, which is stale).  Only an instant
+    crosses holders: what the coverage cites is the occurrence's own counterparty's version
+    (``_cited``).  None: no acceptance in force, no eligible version of that counterparty yet,
+    or a rule that does not produce the slot."""
     from olo.recurrence import read_series
     if not rev.series_key or not rev.original_start or rev.original_date is None:
         return None
-    rid = series_record(conn, contact_id, rev.series_key)
-    state = get_current_state(conn, rid) if rid else None
-    if not state or state.get("status") != STATUS_SCHEDULED:
+    row = conn.execute("SELECT id FROM provider_records WHERE provider_key=?",
+                       (rev.series_key,)).fetchone()
+    if row is None:
         return None
-    # Only this counterparty's applied versions: never another holder's (Fable, F2/F5).
-    acceptance = acceptance_in_force(holder_states(get_all_versions(conn, rid), contact_id))
-    doc = version_document(conn, state.get("notes") or "")
-    if acceptance is None or doc is None:
+    versions = version_view(get_all_versions(conn, row[0]))
+    acceptance = acceptance_in_force([v for v in versions
+                                      if v["change"] != COUNTERPARTY_CHANGED and not v["late"]])
+    since = utc_instant(acceptance["occurred_at"]) if acceptance else None
+    if since is None:
+        return None
+    at = max(utc_instant(rev.updated) or since, since)
+    cite = _cited(versions, contact_id, since, at)
+    in_force = [v for v in _by_time(versions) if v["change"] != COUNTERPARTY_CHANGED
+                and not v["late"] and (utc_instant(v["occurred_at"]) or _EPOCH) <= at]
+    doc = version_document(conn, in_force[-1]["notes"] or "") if in_force else None
+    if cite is None or doc is None:
         return None
     rule = read_series(doc)
     if rule.error or not rule.includes(rev.original_start):
         return None
-    return SeriesCover(rid, acceptance)
+    return SeriesCover(row[0], acceptance["occurred_at"], cite)
 
 
 def _covered(rev: Revision, cover: SeriesCover, contact_id: str) -> ProviderRevision:
-    """The occurrence's original slot, as the series acceptance held it."""
-    a = cover.acceptance
+    """The occurrence's original slot as the business's acceptance held it: stamped with when
+    that acceptance began, citing only the occurrence's own counterparty's series version."""
+    c = cover.cite
     return ProviderRevision(
         provider_key=rev.key, contact_id=contact_id, change=OCCURRENCE_COVERED,
-        source_doc_id=f"{a['source_doc_id']}#{rev.original_start}", source_kind=a["source_kind"],
-        occurred_at=a["occurred_at"], slot_date=rev.original_date,
-        slot_start=_start_time({"dateTime": rev.original_start}), organizer=a["organizer"],
-        notes=a["notes"])
+        source_doc_id=f"{c['source_doc_id']}#{rev.original_start}", source_kind=c["source_kind"],
+        occurred_at=cover.since, slot_date=rev.original_date,
+        slot_start=_start_time({"dateTime": rev.original_start}), organizer=c["organizer"],
+        notes=c["notes"])
 
 
 def _not_after_acceptance(rev: Revision, cover: SeriesCover) -> bool:
-    """*rev* cannot tell the occurrence's state under the acceptance in force.
+    """*rev* cannot tell the occurrence's state under the business's acceptance.
 
-    An occurrence revision older than the acceptance predates it; one at the same instant
-    that is neither accepted nor ended would be ordered after the acceptance it coincides
-    with only by its version number, not by the provider."""
-    inst, since = utc_instant(rev.updated), utc_instant(cover.acceptance["occurred_at"])
+    An occurrence revision older than the start of the business's uninterrupted acceptance
+    predates it (stale); one at the same instant that is neither accepted nor ended would be
+    ordered after the acceptance it coincides with only by its version number, not by the
+    provider."""
+    inst, since = utc_instant(rev.updated), utc_instant(cover.since)
     if inst is None or since is None or inst < since:
         return True
     return inst == since and not (rev.bound or rev.declined or rev.status == "cancelled")
@@ -566,6 +619,45 @@ def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_
         (now, why, contact_id, OUTCOME_NO_COMMITMENT, OUTCOME_STALE,
          *sorted(CALENDAR_EVENT_KINDS), payload.get("event_id"), payload.get("calendar_id"))
     ).rowcount
+
+
+def requeue_misjudged_occurrences(conn: sqlite3.Connection, source: str, now: str) -> int:
+    """Re-queue, through the series' own re-queue, the occurrence revisions decided
+    ``stale_revision`` under the earlier rule that read the business's acceptance from the
+    current holder's versions alone (Fable's recurring provider-record decision).
+
+    Only a revision the record-level acceptance no longer finds stale is re-queued, so each
+    misjudged revision is re-queued once (deciding it changes its outcome) and a genuinely
+    stale one never is.  One whose counterparty has no eligible series version yet is left to
+    the re-queue that version's arrival makes.  Returns how many rows were re-queued."""
+    marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
+    rows = conn.execute(
+        "SELECT sr.contact_id, s.payload FROM signal_resolution sr JOIN signals s"
+        " ON s.source = sr.source AND s.external_id = sr.signal_id"
+        f" WHERE sr.source=? AND sr.commitment_outcome=? AND sr.commitment_status <> 'pending'"
+        f"   AND s.kind IN ({marks})"
+        "   AND json_extract(s.payload, '$.recurring_event_id') IS NOT NULL",
+        (source, OUTCOME_STALE, *sorted(CALENDAR_EVENT_KINDS))).fetchall()
+    series: set[tuple[str, str, str]] = set()
+    for contact, raw in rows:
+        payload = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        doc = _event_document(conn, source, payload) or _document_from_payload(payload)
+        rev = read_revision(doc, str(payload.get("calendar_id") or ""))
+        if _record_of(conn, rev) is not None:
+            continue          # its occurrence has a record now: that record decides it
+        cover = _series_cover(conn, rev, contact or "")
+        if cover is not None and not _not_after_acceptance(rev, cover):
+            series.add((str(payload.get("recurring_event_id")),
+                        str(payload.get("calendar_id") or ""), contact or ""))
+    n = 0
+    for event_id, calendar_id, contact in sorted(series):
+        conn.execute("BEGIN IMMEDIATE")
+        n += requeue_series_occurrences(
+            conn, {"event_id": event_id, "calendar_id": calendar_id}, contact, now,
+            "the business's acceptance of the series continued across its change of "
+            "counterparty")
+        conn.execute("COMMIT")
+    return n
 
 
 def _record_of(conn: sqlite3.Connection, rev: Revision) -> Optional[str]:
@@ -702,8 +794,8 @@ def _cover_occurrence(conn: sqlite3.Connection, rev: Revision, contact_id: str,
     if _not_after_acceptance(rev, cover):
         return None, Step(
             OUTCOME_STALE, f"this revision of an occurrence of series {rev.series_key} is not "
-            f"newer than the business's acceptance in force "
-            f"({cover.acceptance['source_doc_id']}); a later revision of the occurrence decides it")
+            f"newer than the start of the business's uninterrupted acceptance ({cover.since}); a "
+            f"later revision of the occurrence decides it")
     covered = _covered(rev, cover, contact_id)
     applied = record(conn, covered, recorded_at=now)
     if applied.outcome != OutcomeKind.CREATED or not applied.record_id:

@@ -569,6 +569,15 @@ Fable's decisions on Neon's technical-foundation audit (X1 technical remediation
 * **Canonical signal identity.** Every signal is `sig:<source>:<external_id>` (sources contain no colon; external ids are kept verbatim); no production reader resolves a signal by external id alone. Stored references are migrated in one transaction: an authoritative associated source wins; otherwise exactly one matching signal is rewritten canonically; none or several become a marked legacy form (`legacy:sig:…`) that health reports and that authorises nothing. Old Hindsight identifiers are retired and canonical ones retained.
 * **Business organisation identity.** In the business bank's gate exactly the owner-stated profile name is exempt; nothing else, and no exemption without a profile. Employees' names, emails and phone numbers stay protected; no role field exists.
 
+Fable's decision on recurring provider records (X1 final correction), with its clarification:
+
+* **Coverage follows the business's uninterrupted acceptance of the series.** Continuity is judged on the series record as a whole: the acceptance in force begins at the first applied in-force version since the last cancellation, decline or awaited response, whichever counterparty held the series. A change of counterparty is not an interruption; late versions never count. An occurrence revision is stale only if it is not newer than that start.
+* **An occurrence belongs to the counterparty its own revision names.** It is a separate provider record. Reassigning the series never changes an occurrence's owner; an occurrence revision writes only to its own record, never to the series' owner, current state or versions.
+* **Coverage is evaluated as of the occurrence revision's time:** the business's acceptance in force then, and the recurrence rule in force then producing the original slot (the rule is a property of the series and may be read from any version).
+* **Only an instant crosses holders.** The coverage version is stamped with the start of the business's acceptance; its source and notes come from a series version of the occurrence's own counterparty — their version in force at the revision's time if they held the series then, otherwise their first in-force version. It never carries another holder's handle, notes or identity. The one disclosure accepted: that instant may precede the counterparty's own association with the series.
+* **An occurrence naming a counterparty with no eligible series version waits** (no record), and the existing re-queue applies it once that counterparty acquires one. Occurrence revisions marked stale under the earlier, holder-only reading are re-queued once through the same re-queue.
+* **The counterparty-scoped series read view (D18) is unchanged:** what a counterparty is shown as its acceptance is its own. Only the staleness test and the coverage timestamp use the record-level acceptance.
+
 |  |  |
 | --- | --- |
 | Objective | The four information layers and the authority rules of section 5, usable by everything built after |

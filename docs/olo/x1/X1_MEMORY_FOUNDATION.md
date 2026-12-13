@@ -165,6 +165,7 @@ was already right) and all pass on the remediation.
 | D5 | A migrated `business_ref` was a nullable added column | `outcome_records` rebuilt once with the fresh DDL (rows counted) | `test_d5_*` |
 | D18 (follow-up) | The Calendar stage decided a revision older than the record's newest as `stale_revision` and never offered it to the ledger, so a late revision was lost from its counterparty's history, contrary to decision 2 | A late Calendar revision is judged against what its own counterparty held at its provider time (`_current_as_of`) and recorded through the ledger's late path: history only, never current, no reassignment, alias or re-queue; the series read view takes the acceptance from the holder's own versions; the activity log labels late versions | `test_calendar_records_a_late_revision_under_its_own_counterparty`, `test_calendar_late_revision_is_judged_against_its_counterpartys_own_history`, `test_calendar_commitments::test_older_revision_delivered_late_never_rolls_back` (updated to the decided rule) |
 | F1 (follow-up) | The fencing guarantee assumed a call shorter than the lease, but the Hindsight timeout is configurable and nothing enforced it | `request_bound_s` and the refusal in `FencedClient` | `test_fencing_refuses_a_request_bound_not_shorter_than_the_lease`; measured against a server that never answers (section 4d) |
+| D18 (recurring) | After a reassignment an occurrence revision was decided against the business's acceptance of its series as the current holder's own versions showed it, so one dated between the original acceptance and the reassignment was `stale_revision`, applied only if Google sent another revision (characterised in section 4d) | Fable's recurring provider-record decision (specification, section X1): `_series_cover` reads the business's uninterrupted acceptance record-wide, the rule in force at the revision's time, and cites only the occurrence's own counterparty's series version (`_cited`); stamped with the acceptance's start. `requeue_misjudged_occurrences` re-queues, through `requeue_series_occurrences`, each revision the earlier reading left stale and the record-level one does not; the series read view is unchanged | `test_counterparty_records::test_a_reassigned_series_decides_its_new_customers_occurrences` (the characterised case, updated to the decision), `TestRecurringAcceptanceAcrossCounterparties` (holder's version cited, genuine interruption before and across a reassignment, rule in force at the revision's time, re-queued once) |
 | F6 (follow-up) | A lost reply was adopted only while its server operation still ran, from any model's operations; and the owed refresh recorded no request for it, so after adoption both models were refreshed again (seen live, section 4d) | Adoption matches the server's `refresh_mental_model` operation by model id and creation time, in any status; the lost request's intent stands in the owed refresh until replaced by the adopted id; an HTTP error answer is a failed request, only no answer is unknown | `test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished`, `test_f6_a_refresh_whose_reply_was_lost_settles_what_is_owed`; real-model run 2 (2 refresh requests, not 4) |
 
 **Migration rehearsal** (`scripts/olo/x1/migration_rehearsal.py`, the deployed acceptance
@@ -243,14 +244,16 @@ never answers (about 33 s at the default 30 s timeout).
   keeps running after a holder stops, and the successor finds it in the operations table.
   Usage-statistics reads (the guards) are not fenced: they change nothing. Projection runs
   appear among recent runs in `hermes olo status`, under `projection:<business id>`.
-* **Series occurrences across a change of counterparty** (D18, open for decision): an occurrence
-  revision is decided against the business's acceptance of its series as the *current holder's
-  own* versions show it. After a reassignment that acceptance is the holder's carried version, so
-  an occurrence revision dated between the business's original acceptance and the reassignment
-  is `stale_revision` and is applied only if Google later sends another revision of that
-  occurrence; its signal and content are kept and every later acceptance re-queues it, but it is
-  never decided on its own (verified: section 4d). Before the remediation it was decided against
-  the previous holder's acceptance. Which acceptance should govern is a question for Fable.
+* **Recurring series across a change of counterparty** (decided by Fable, section 4c
+  "D18 (recurring)"). The coverage stamp may precede the occurrence's counterparty's own
+  association with the series; Fable accepted this disclosure. The recurrence rule in force at
+  an occurrence revision's time is read from the newest applied series version at or before it,
+  whoever held the series. An occurrence whose counterparty held the series only before a
+  genuine interruption has no eligible version: it is decided as an event of its own and waits
+  for that counterparty's next series version, whose acceptance re-queues it. The one-time
+  re-queue of revisions stale under the earlier reading re-examines, at each commitment stage,
+  the occurrence revisions still `stale_revision` with no record of their own; a genuinely
+  stale one is never re-queued.
 * **Executor read view.** Unchanged code; the migration rewrites `notes` to canonical handles,
   which changes the ledger basis of every migrated record, so a proposal pending across the
   upgrade is refused as stale (fail closed).

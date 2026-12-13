@@ -21,7 +21,7 @@ import pytest
 
 from olo.calendar_commitments import event_key
 from olo.commitments import CommitmentStageConfig
-from olo.ledger import STATUS_CANCELLED, get_all_versions
+from olo.ledger import STATUS_CANCELLED, get_all_versions, get_current_state, utc_instant
 from olo.projection import (
     LEDGER_CURRENT_TAG,
     ProjectionConfig,
@@ -57,6 +57,52 @@ def holders(cal, cid: str) -> list[tuple]:
 
 def record_of(cal, eid: str) -> str:
     return cal.record(eid)
+
+
+def series_versions(cal, cid: str) -> list[dict]:
+    conn = connect(cal.db)
+    try:
+        return get_all_versions(conn, cid)
+    finally:
+        conn.close()
+
+
+def occurrence_outcomes(cal, eid: str) -> list[str]:
+    return [r[0] for r in cal.query(
+        "SELECT commitment_outcome FROM signal_resolution sr JOIN signals s"
+        " ON s.external_id=sr.signal_id AND s.source=sr.source"
+        " WHERE json_extract(s.payload, '$.event_id')=? ORDER BY s.id", (eid,))]
+
+
+def series_view_of(cal, cid: str, contact_id: str) -> dict:
+    from datetime import UTC, datetime
+
+    from olo.series_state import series_view
+    conn = connect(cal.db)
+    try:
+        return series_view(conn, cid, get_current_state(conn, cid), contact_id,
+                           datetime(2026, 12, 1, tzinfo=UTC), 60)
+    finally:
+        conn.close()
+
+
+def assert_carries_nothing_of(cal, occ: str, other: str, other_email: str, series: str) -> None:
+    """The occurrence record, its timeline and its Hindsight documents carry no handle, note
+    or identity of *other* (another holder of the series): only an instant crosses holders."""
+    theirs = [v for v in series_versions(cal, series) if v["contact_id"] == other]
+    handles = {v["source_doc_id"] for v in theirs} | {v["notes"] for v in theirs if v["notes"]}
+    for v in series_versions(cal, occ):
+        assert v["contact_id"] != other
+        text = json.dumps(v)
+        assert other not in text and other_email not in text
+        assert not any(h and h in text for h in handles), v
+    docs = ledger_docs(cal, occ)
+    assert docs
+    assert_isolated(docs)
+    for item in docs.values():
+        text = json.dumps(item)
+        assert other not in text and other_email not in text
+        assert not any(h and h in text for h in handles)
 
 
 def ledger_docs(cal, cid: str) -> dict[str, dict]:
@@ -234,50 +280,51 @@ class TestSeriesWithoutCounterparty:
                 assert_isolated(ledger_docs(cal, cid))
 
     def test_a_reassigned_series_decides_its_new_customers_occurrences(self, tmp_path) -> None:
-        """An occurrence revision naming Carol found no series of hers; the series becoming
-        Carol's, with no change of schedule, decides that revision again.  Carol's acceptance
-        of the series is her own version, from the revision that made her its counterparty
-        (Fable, X1 F2): a re-queued occurrence revision older than it cannot tell the
-        occurrence's state under it and fails closed; the occurrence's next revision is decided
-        under Carol's acceptance."""
+        """Fable's recurring provider-record decision, the characterized case: Alice's series
+        accepted at 21:40, an occurrence revision naming Carol at 21:45, the series reassigned
+        to Carol at 21:50.  The occurrence waits until Carol holds the series, then the
+        reassignment's re-queue applies it with no newer Google revision: owned by Carol,
+        stamped with the business's acceptance (21:40), citing only Carol's series version."""
         s1 = event_key("primary", shapes.S1)
-        master = shapes.step("accepted")[0]                     # Alice's series, accepted
+        master = shapes.step("accepted")[0]                     # Alice's series, 21:40:09
         carol_master = dict(shapes.revision(master, updated="2026-11-30T21:50:00.000Z"),
                             organizer={"email": CAROL}, creator={"email": CAROL})
         moved = dict(shapes.step("moved")[1], organizer={"email": CAROL},
-                     creator={"email": CAROL})
+                     creator={"email": CAROL}, updated="2026-11-30T21:45:00.000Z")
         with calendar(tmp_path) as cal:
             cal.put(master)
             cal.run()
             series = cal.query("SELECT id FROM provider_records WHERE provider_key=?", (s1,))[0][0]
-            cal.put(dict(moved, updated="2026-11-30T21:45:00.000Z"))
+            cal.put(moved)
             cal.run()
             occ_key = event_key("primary", moved["id"])
+            # Carol holds no series version yet: the occurrence waits.
             assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
                              (occ_key,)) == [(0,)]
-            [(outcome,)] = cal.query(
-                "SELECT commitment_outcome FROM signal_resolution sr JOIN signals s"
-                " ON s.external_id=sr.signal_id WHERE json_extract(s.payload, '$.event_id')=?",
-                (moved["id"],))
-            assert outcome == "no_commitment"
+            assert occurrence_outcomes(cal, moved["id"]) == ["no_commitment"]
             cal.put(carol_master)
             cal.run()
-            carol = contact_of(cal, CAROL)
+            carol, alice = contact_of(cal, CAROL), contact_of(cal, ALICE)
             assert holders(cal, series)[-2:] == [("counterparty_changed", carol),
                                                  ("scheduled", carol)]
+            series_before = (series_versions(cal, series), cal.state(series))
             cal.run()                                   # the re-queued occurrence revision
-            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
-                             (occ_key,)) == [(0,)]
-            outcomes = [r[0] for r in cal.query(
-                "SELECT commitment_outcome FROM signal_resolution sr JOIN signals s"
-                " ON s.external_id=sr.signal_id AND s.source=sr.source"
-                " WHERE json_extract(s.payload, '$.event_id')=?", (moved["id"],))]
-            assert outcomes == ["stale_revision"]
-            cal.put(dict(moved, updated="2026-11-30T21:55:00.000Z"))
-            cal.run()
+            assert occurrence_outcomes(cal, moved["id"]) == ["applied"]
             occ = record_of(cal, moved["id"])
-            assert [a for a, _ in holders(cal, occ)] == ["occurrence_covered", "response_awaited"]
-            assert {c for _, c in holders(cal, occ)} == {carol}
+            assert holders(cal, occ) == [("occurrence_covered", carol), ("response_awaited", carol)]
+            [covered, _] = series_versions(cal, occ)
+            assert utc_instant(covered["occurred_at"]) == utc_instant(master["updated"])  # 21:40
+            carols = [v for v in series_versions(cal, series)
+                      if v["contact_id"] == carol and v["change"] == "scheduled"]
+            assert covered["source_doc_id"] == f"{carols[0]['source_doc_id']}#{moved['originalStartTime']['dateTime']}"
+            assert covered["notes"] == carols[0]["notes"]
+            # The series' owner, current state and versions are untouched by the occurrence.
+            assert (series_versions(cal, series), cal.state(series)) == series_before
+            assert_carries_nothing_of(cal, occ, alice, ALICE, series)
+            # The read view stays counterparty-scoped (D18): Carol's acceptance is her own.
+            accepted_at = series_view_of(cal, series, carol)["acceptance"]["accepted_at"]
+            assert utc_instant(accepted_at) == utc_instant(carol_master["updated"])
+
 
 
 # ── B2: projection keeps each counterparty's memory its own ──────────────────
@@ -476,3 +523,189 @@ def test_executor_basis_moves_with_every_counterparty_change(tmp_path, guests) -
             assert ledger_basis(conn, cid) != before
         finally:
             conn.close()
+
+
+# ── Fable's recurring provider-record decision: the business's uninterrupted acceptance ──
+
+def _as(base: dict, email: str, updated: str, **changes) -> dict:
+    """A revision of a series shape whose organiser (its counterparty) is *email*."""
+    return dict(shapes.revision(base, updated=updated, **changes),
+                organizer={"email": email}, creator={"email": email})
+
+
+def _occurrence(email: str, updated: str, original: str = "2026-12-18T16",
+                start: str = "2026-12-19T16") -> dict:
+    return _as(shapes.occurrence(shapes.S1, original, updated=updated, response="needsAction",
+                                 start=start, created="2026-11-30T21:39:24.000Z"),
+               email, updated)
+
+
+def _source(cal) -> str:
+    [(src,)] = cal.query("SELECT DISTINCT source FROM signal_resolution")
+    return src
+
+
+def _resolution(cal, eid: str) -> list[tuple]:
+    return cal.query(
+        "SELECT sr.commitment_status, sr.commitment_outcome, sr.updated_at FROM signal_resolution sr"
+        " JOIN signals s ON s.external_id=sr.signal_id AND s.source=sr.source"
+        " WHERE json_extract(s.payload, '$.event_id')=? ORDER BY s.id", (eid,))
+
+
+def _requeue(cal) -> int:
+    from olo.calendar_commitments import requeue_misjudged_occurrences
+    conn = connect(cal.db)
+    try:
+        return requeue_misjudged_occurrences(conn, _source(cal), "2026-12-01T00:00:00.000000Z")
+    finally:
+        conn.close()
+
+
+class TestRecurringAcceptanceAcrossCounterparties:
+    def test_the_holders_own_version_is_cited_when_it_held_the_series_then(self, tmp_path) -> None:
+        """Carol held the series at the occurrence revision's time: the coverage cites that
+        version of hers, and is stamped with the business's acceptance (Alice's 21:40)."""
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            series = cal.record(shapes.S1)
+            cal.put(_as(master, CAROL, "2026-11-30T21:42:00.000Z"))
+            cal.run()
+            cal.put(_as(master, CAROL, "2026-11-30T21:44:00.000Z", summary="Weekly, renamed"))
+            cal.run()
+            moved = _occurrence(CAROL, "2026-11-30T21:43:00.000Z")
+            cal.put(moved)
+            cal.run()
+            carol, alice = contact_of(cal, CAROL), contact_of(cal, ALICE)
+            occ = record_of(cal, moved["id"])
+            [covered, *_] = series_versions(cal, occ)
+            assert covered["change"] == "occurrence_covered" and covered["contact_id"] == carol
+            assert utc_instant(covered["occurred_at"]) == utc_instant(master["updated"])
+            [in_force_then] = [v for v in series_versions(cal, series)
+                               if v["contact_id"] == carol and v["change"] != "counterparty_changed"
+                               and utc_instant(v["occurred_at"]) <= utc_instant(moved["updated"])]
+            assert covered["source_doc_id"].startswith(in_force_then["source_doc_id"] + "#")
+            assert_carries_nothing_of(cal, occ, alice, ALICE, series)
+
+    def test_an_occurrence_older_than_a_genuine_interruption_stays_stale(self, tmp_path) -> None:
+        """A decline interrupts the business's acceptance: an occurrence revision older than the
+        re-acceptance is stale, and one after it applies."""
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            cal.put(shapes.revision(master, updated="2026-11-30T21:42:00.000Z", response="declined"))
+            cal.run()
+            cal.put(shapes.revision(master, updated="2026-11-30T21:44:00.000Z", response="accepted"))
+            cal.run()
+            older = _occurrence(ALICE, "2026-11-30T21:43:00.000Z")
+            cal.put(older)
+            cal.run()
+            assert occurrence_outcomes(cal, older["id"]) == ["stale_revision"]
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
+                             (event_key("primary", older["id"]),)) == [(0,)]
+            newer = _occurrence(ALICE, "2026-11-30T21:46:00.000Z")
+            cal.put(newer)
+            cal.run()
+            occ = record_of(cal, newer["id"])
+            [covered, *_] = series_versions(cal, occ)
+            assert utc_instant(covered["occurred_at"]) == utc_instant("2026-11-30T21:44:00.000Z")
+
+    def test_an_interruption_before_a_reassignment_still_makes_it_stale(self, tmp_path) -> None:
+        """Alice declined at 21:42, the series became Carol's (accepted) at 21:50: Carol's 21:45
+        occurrence revision waits for Carol's version, then is stale — and stays stale, never
+        re-queued again by the correction, however often the stage runs."""
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            cal.put(shapes.revision(master, updated="2026-11-30T21:42:00.000Z", response="declined"))
+            cal.run()
+            moved = _occurrence(CAROL, "2026-11-30T21:45:00.000Z")
+            cal.put(moved)
+            cal.run()
+            assert occurrence_outcomes(cal, moved["id"]) == ["no_commitment"]
+            cal.put(_as(master, CAROL, "2026-11-30T21:50:00.000Z", response="accepted"))
+            cal.run()
+            cal.run()
+            assert occurrence_outcomes(cal, moved["id"]) == ["stale_revision"]
+            settled = _resolution(cal, moved["id"])
+            assert _requeue(cal) == 0
+            cal.run()
+            cal.run()
+            assert _resolution(cal, moved["id"]) == settled
+            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
+                             (event_key("primary", moved["id"]),)) == [(0,)]
+
+    def test_coverage_uses_the_recurrence_rule_in_force_at_the_revisions_time(self, tmp_path) -> None:
+        """The series was shortened at 21:41:24 (UNTIL drops the 1 January occurrence).  A
+        revision of that occurrence from 21:41:00, when the four-week rule was in force, is
+        covered; one from after the shortening is not."""
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            cal.put(shapes.step("shortened")[0])
+            cal.run()
+            then = _occurrence(ALICE, "2026-11-30T21:41:00.000Z", original="2027-01-01T16",
+                               start="2027-01-02T16")
+            cal.put(then)
+            cal.run()
+            assert occurrence_outcomes(cal, then["id"]) == ["applied"]
+            assert holders(cal, record_of(cal, then["id"]))[0][0] == "occurrence_covered"
+
+    def test_a_revision_after_the_rule_dropped_the_slot_is_not_covered(self, tmp_path) -> None:
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            cal.put(shapes.step("shortened")[0])
+            cal.run()
+            after = _occurrence(ALICE, "2026-11-30T21:42:00.000Z", original="2027-01-01T16",
+                                start="2027-01-02T16")
+            cal.put(after)
+            cal.run()
+            versions = cal.query(
+                "SELECT v.change FROM provider_record_versions v JOIN provider_records r"
+                " ON r.id=v.record_id WHERE r.provider_key=?",
+                (event_key("primary", after["id"]),))
+            assert ("occurrence_covered",) not in versions
+
+    def test_a_misjudged_stale_occurrence_is_re_queued_once(self, tmp_path) -> None:
+        """An occurrence revision the earlier rule left ``stale_revision`` (Carol's acceptance
+        read from her own versions) is re-queued once through the series' re-queue and applied;
+        further runs re-queue nothing and change nothing."""
+        master = shapes.step("accepted")[0]
+        with calendar(tmp_path) as cal:
+            cal.put(master)
+            cal.run()
+            series = cal.record(shapes.S1)
+            moved = _occurrence(CAROL, "2026-11-30T21:45:00.000Z")
+            cal.put(moved)
+            cal.run()
+            cal.put(_as(master, CAROL, "2026-11-30T21:50:00.000Z"))
+            cal.run()
+            # As the earlier rule decided it (a deployment upgraded from 8b4cfa5ea2).
+            conn = connect(cal.db)
+            with conn:
+                conn.execute("UPDATE signal_resolution SET commitment_status='skipped',"
+                             " commitment_outcome='stale_revision' WHERE signal_id IN (SELECT"
+                             " external_id FROM signals WHERE json_extract(payload, '$.event_id')=?)",
+                             (moved["id"],))
+            conn.close()
+            assert occurrence_outcomes(cal, moved["id"]) == ["stale_revision"]
+            series_before = (series_versions(cal, series), cal.state(series))
+            assert _requeue(cal) == 1
+            assert _requeue(cal) == 0                      # already pending
+            cal.run()
+            assert occurrence_outcomes(cal, moved["id"]) == ["applied"]
+            occ = record_of(cal, moved["id"])
+            versions = series_versions(cal, occ)
+            settled = _resolution(cal, moved["id"])
+            for _ in range(3):
+                assert _requeue(cal) == 0
+                cal.run()
+            assert series_versions(cal, occ) == versions
+            assert _resolution(cal, moved["id"]) == settled
+            assert (series_versions(cal, series), cal.state(series)) == series_before
