@@ -1292,6 +1292,9 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     # the business agent started on a customer's new request (M4, ACTION_BOUNDARY §12)
     from olo.hermes_plugin.cli_trigger import register as _register_trigger
     _register_trigger(subs)
+    # the owner's entry route to the business vault: owner / fact / profile (X1)
+    from olo.hermes_plugin.cli_owner import register as _register_owner
+    _register_owner(subs)
 
 
 def handler(args: argparse.Namespace) -> None:
@@ -1321,7 +1324,8 @@ def handler(args: argparse.Namespace) -> None:
         sys.exit(1)
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
-              "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions,agent-trigger}",
+              "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions,agent-trigger,"
+              "owner,fact,profile}",
               file=sys.stderr)
         sys.exit(1)
     func(args)

@@ -197,6 +197,7 @@ A provider record mirrors something that exists in a provider, such as a Calenda
 - **History is preserved.** Earlier versions keep the counterparty they had. The previous counterparty's timeline shows the record up to the reassignment, and the reassignment itself.
 - **Identity is untouched.** Reassignment never merges or edits contacts. Aliases such as an iCalendar UID belong to the record and stay with it. A revision with several plausible counterparties follows the existing ambiguous-identity rule; one with none is recorded with no counterparty.
 - **Freshness follows.** The record's version increases, so any proposal whose basis includes that record is refused, whichever counterparty it was prepared for.
+- **Amended by decision A (product owner, 2026-12-13; X1 section, built in X2):** a provider record has at most one counterparty; an event with several outside attendees is recorded with none, not held for an operator.
 
 ### Hindsight: two banks
 
@@ -268,6 +269,7 @@ Code prepares a canonical signal before any model sees anything. These are rules
 - **Automated senders** get no rolodex contact. Their messages are signals with no counterparty.
 - **Ambiguous identity.** The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled.
 - **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry.
+- **Amended by decision A (product owner, 2026-12-13; X1 section, built in X2 and X3):** a signal has participants, not one counterparty. Several participants is not ambiguous identity; ambiguous means only one address claimed by more than one contact.
 
 ### Candidate gathering
 
@@ -578,6 +580,29 @@ Fable's decision on recurring provider records (X1 final correction), with its c
 * **An occurrence naming a counterparty with no eligible series version waits** (no record), and the existing re-queue applies it once that counterparty acquires one. Occurrence revisions marked stale under the earlier, holder-only reading are re-queued once through the same re-queue.
 * **The counterparty-scoped series read view (D18) is unchanged:** what a counterparty is shown as its acceptance is its own. Only the staleness test and the coverage timestamp use the record-level acceptance.
 
+Owner operator commands (the final X1 addition; Fable's scope):
+
+* **The owner's entry route in this phase** is three commands under `hermes olo`, thin wrappers over the business vault's existing functions (`olo/hermes_plugin/cli_owner.py`): `owner bind|retire|show` (`bind_owner`, `retire_owner`, `owner_identity`; a binding records that it was made on the operator command line); `fact state|correct|retract|list|history` (`state_fact` for every write — a correction is a new version of the same fact id, a retraction inherits the fact's scope; optional counterparty scope by contact id; the statement stored verbatim, its source `owner:<reference>`); and `profile set|show` (`state_profile`, name and IANA time zone).
+* Author and approver are the bound owner identity; with none bound, or after it is retired, every write is refused and no command binds one implicitly. The vault's refusals are reported as they are; the commands add no validation of statement wording. Timestamps come from the clock. The commands write olo.db through the existing operator commands' connection, as the worker (I4), and never call Hindsight: the next scheduled projection carries the change. No change to the vault, schema, gate, projection or executor.
+* **Accepted limit: the command line trusts that its user is the owner.** Whoever runs it as the worker's user is taken to be the owner. A verified owner-facing channel is deferred until an owner surface exists.
+
+Decisions approved by the product owner on 2026-12-13 (recorded here; built where stated):
+
+* **A. A signal has participants, not one counterparty.** Amends the ambiguous-identity rule (section 6) and the several-counterparties rule for provider records (section 5). Built in X2 and X3; nothing of it is built in X1.
+  - Every outside address is resolved on its own by the existing exact-identifier rule; the signal carries the set of contacts.
+  - Several participants is not "ambiguous" and does not go to the operator. Ambiguous means only one address claimed by more than one contact.
+  - The signal appears in each participant's timeline and counterparty memory. Nothing else about one participant reaches another. A Bcc recipient is never shown to others.
+  - A provider record has at most one counterparty; an event with several outside attendees is recorded with none, not held for an operator.
+  - X2: candidates are gathered per participant and per thread; same-matter stays Jev's question; a work item opened from such a signal carries the participant set.
+  - X3: a work item with several participants is prepared from shared context only: signals all of them are on, linked provider records, the business vault and bank.
+* **B. Worker generative calls** (closes assumption A1, and the outstanding decision on A1's partial result). Built in X2.
+  - One provider-neutral client inside Olo behind a single seam; OpenAI-compatible chat completions; base URL, model and key file from configuration; no provider named in code.
+  - Every call has a maximum output size, a timeout and a recorded spending budget.
+  - Structured output validated by code; a failed or invalid call leaves the signal unprocessed for retry.
+  - Reason: Hermes's plugin model access does not forward the output limit, enforces no budget and is not given to scheduled no-agent jobs (X0.5 experiment). Revisit if upstream closes these. The preparation agent keeps Hermes's model configuration.
+* **C. Owner entry route.** Built in X1: the three operator commands above.
+  - Limit: the command line trusts that its user is the owner; a verified owner-facing channel is deferred until an owner surface exists.
+
 |  |  |
 | --- | --- |
 | Objective | The four information layers and the authority rules of section 5, usable by everything built after |
@@ -798,3 +823,18 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 - Further integrations, including Stripe and QuickBooks.
 - Hindsight recall in Jev's state, further Jev questions, and capability ordering.
 - Production deployment, provider verification and credential administration.
+
+### Known limitations
+
+- The provider-record store is shaped for calendar events (slot date, slot start, organiser; Calendar sources only). A second provider record type needs a decision before it is built.
+- Quote stripping recognises mail-client markers and attribution lines in six languages; in others, quoted history is retained as authored text in learned memory. Originals are unaffected.
+- Automated-sender detection matches substrings of the address; corrected in X2.
+- A bank rebuild from olo.db is not demonstrated; required before any Hindsight upgrade.
+- No Hermes upgrade procedure or rehearsal exists.
+- The owner operator commands trust that the command line's user is the owner (decision C); a verified owner-facing channel is deferred until an owner surface exists.
+
+### Carry-forwards
+
+- **X2:** the model client and seam (decision B); participants in the canonical signal contract (decision A); automated-sender detection by whole tokens; a neutral name for the model key setting; the processed-signal record does not inherit the legacy `commitment_*` column names.
+- **X3:** outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+- **Housekeeping, unscheduled:** split `olo/projection.py` and remove its size waiver.

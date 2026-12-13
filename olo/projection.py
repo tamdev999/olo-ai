@@ -72,13 +72,13 @@ prepared receives nothing: ledger-state documents would otherwise fall back
 to LLM extraction.
 
 Consolidation: auto-consolidation is off, so observations form only when the
-stage asks for them.  Prose documents with a verified customer carry the
+stage asks for them.  Prose documents with a verified counterparty carry the
 ``olo:prose`` tag and consolidation is scoped to it.  The request scope only
-selects candidates: each memory's own observation_scopes (per customer,
+selects candidates: each memory's own observation_scopes (per counterparty,
 per month and cross-month) still decide batching, related-observation lookup
 and the observations written — verified live with two customers in one bank
 (docs/olo/m3/S5_PREFLIGHT_EVIDENCE.md).  Unlinked prose is not tagged: with
-no customer scope Hindsight would pool every unverified sender of a month
+no counterparty scope Hindsight would pool every unverified sender of a month
 into shared observations.  Hindsight 1.2.1 counts
 and consolidates structured memories too (a retain strategy's
 ``enable_observations`` is not applied per memory — verified live), so a
