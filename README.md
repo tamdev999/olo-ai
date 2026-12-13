@@ -63,7 +63,7 @@ Olo is one loop: observe, decide whether there is work, prepare it, get approval
 
 Development follows the specification's roadmap (section 10): X0 → X0.5 → X1 (memory foundation) → X2 (work discovery) → X3 (generic preparation and the action registry) → X4 (approval, execution and verified outcomes) → X5 (Gmail and Calendar proofs of concept; acceptance). Each milestone ends in an independent audit.
 
-The current work is **X0.5, foundation realignment and remediation**: a clean, audited baseline. Collection, identity, storage, provider records, projection to Hindsight and the approval-gated executor exist today; work discovery, Jev, generic preparation and the action registry do not.
+X0.5 (the audited baseline) and X1 (the memory foundation) are accepted. The current work is **X1.1, foundation refinalization**: corrections from X1's final adversarial reviews and a consolidated specification, awaiting independent verification and the product owner's acceptance; X2 does not start before it. Collection, identity, storage, provider records, the counterparty and business memory banks with their authority rules, and the approval-gated executor exist today; work discovery, Jev, generic preparation and the action registry do not.
 
 Developer documentation: [`docs/olo/README.md`](docs/olo/README.md).
 

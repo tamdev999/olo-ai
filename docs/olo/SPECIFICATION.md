@@ -1,8 +1,10 @@
 # Olo — Definitive Architectural Specification
 
-Dec 11, 2026 · @Matt
+Dec 11, 2026 · @Matt · consolidated Dec 13, 2026 (X1.1)
 
 This document is the single source of truth for Olo's architecture and its development roadmap. It replaces the architectural investigation, the native-foundation investigation and every amendment made in conversation. Implementation prompts and audits work from this document alone.
+
+Every approved amendment is written into the section it changes, marked with its name, and listed in the amendments register in section 11. Where a decision record in section 10 and a rule elsewhere differ, the rule as amended here governs; the decision records keep their original wording as history.
 
 ## 1. Product vision and governing principles
 
@@ -41,7 +43,7 @@ Olo extends Hermes and Hindsight. It is not an application that merely calls the
 Olo is one loop: observe, decide whether there is work, prepare it, get approval, act, and learn the outcome by observing again.
 
 1. **Collect.** Adapters, run by Hermes cron, turn provider changes into signals and store the originals. Provider-authoritative state is recorded as it is.
-2. **Identify.** Each signal is resolved to a counterparty in the rolodex from verified identifiers.
+2. **Identify.** Each outside address on a signal is resolved to a rolodex contact from verified identifiers; a signal has participants, not one counterparty (decision A). An identifier claimed by more than one contact, or in recorded dispute, stays ambiguous.
 3. **Canonicalize and gather.** Code reduces raw records to canonical signals and gathers candidates for each: the counterparty's open and recently finished work items, open commitments, same-thread history and linked provider records. It interprets nothing.
 4. **Decide attention.** Jev answers a small fixed set of typed questions: is this work, which existing work item does it concern, how urgent is it, and does a business-side message make a promise.
 5. **Resolve uncertainty.** Anything Jev is not confident about goes to one generative triage call. Nothing uncertain is dismissed.
@@ -76,7 +78,7 @@ Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage
 | Component | Kind | Responsibility |
 | --- | --- | --- |
 | Adapters | Code, per integration | Fetch provider changes; emit signals; store originals; state each record's provider ID, counterparty identifiers and any provider-given times |
-| Identity | Code | Resolve signals to rolodex contacts; create contacts for new counterparties; keep automated senders out of the rolodex |
+| Identity | Code | Resolve signals to rolodex contacts; create contacts for new counterparties, never for an identifier claimed by another contact or in dispute; never change an existing contact's data from a signal; keep automated senders out of the rolodex |
 | Provider recorders | Code | Keep provider-keyed records and their versions, deterministically |
 | Signal contract | Code | Produce one canonical signal per real event; recognise Olo's own effects; ensure each signal is processed once |
 | Candidate gatherer | Code | Retrieve, by hard keys only, what a decision might need |
@@ -97,7 +99,8 @@ Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage
 
 | Decision | Owner |
 | --- | --- |
-| Which counterparty a signal belongs to | Code, from verified identifiers |
+| Which counterparty a signal belongs to | Code, from verified identifiers; an operator's identity decision when they are ambiguous or absent |
+| Which counterparty a provider record belongs to | Code, from the provider's verified identifiers; or, when the record has none, an operator's identity decision on the signal that produced its newest revision (amendment A3, section 5) |
 | Whether records are the same real event | Code, by provider IDs |
 | Whether a signal is work | Jev; the generative model when Jev is unsure |
 | Whether a signal belongs to existing work | Jev; the generative model when Jev is unsure |
@@ -148,7 +151,7 @@ Three patterns are adopted from Kanban's design without adopting Kanban: an idem
 
 | Question | Native candidate | Rule until verified |
 | --- | --- | --- |
-| Worker-side generative calls | Hermes `ctx.llm`, which offers structured output validated against a schema, host-owned credentials, a provider allowlist and a registrable task that can be routed to a chosen model | The target is `ctx.llm`. Nothing in the baseline makes a worker-side generative call, so the unused DeepSeek module is removed in X0.5. The first such call is built in X2, once `ctx.llm` is shown to work from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist. If it does not, a small provider-neutral client is written in X2 |
+| Worker-side generative calls | Hermes `ctx.llm`, which offers structured output validated against a schema, host-owned credentials, a provider allowlist and a registrable task that can be routed to a chosen model | **Decided (decision B, product owner, 2026-12-13), closing assumption A1:** the X0.5 experiment found `ctx.llm` unsuitable from the scheduled path (no supported `ctx` in a no-agent shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only). The first worker-side call, built in X2, goes through one provider-neutral client inside Olo, as decision B specifies. Revisit if upstream closes these gaps |
 | Capability playbooks | Hermes skills | The target is a Hermes skill per capability. The preparation profile currently disables skills. Playbooks stay as files owned by each capability until read-only skill loading is shown to work without exposing skill-management tools |
 | Olo's HTTP wrapper for Hindsight | The official `hindsight-client` library | Replace only if the library keeps the loopback-only, no-redirect guarantees. Not required for any milestone |
 
@@ -197,7 +200,10 @@ A provider record mirrors something that exists in a provider, such as a Calenda
 - **History is preserved.** Earlier versions keep the counterparty they had. The previous counterparty's timeline shows the record up to the reassignment, and the reassignment itself.
 - **Identity is untouched.** Reassignment never merges or edits contacts. Aliases such as an iCalendar UID belong to the record and stay with it. A revision with several plausible counterparties follows the existing ambiguous-identity rule; one with none is recorded with no counterparty.
 - **Freshness follows.** The record's version increases, so any proposal whose basis includes that record is refused, whichever counterparty it was prepared for.
-- **Amended by decision A (product owner, 2026-12-13; X1 section, built in X2):** a provider record has at most one counterparty; an event with several outside attendees is recorded with none, not held for an operator.
+- **At most one counterparty (decision A, built in X2).** An event with several outside attendees is recorded with none, not held for an operator.
+- **Ordering and ownership (Fable, X1 technical remediation; the full rule is in section 10, X1).** A version belongs to the counterparty recorded on it. Only a revision newer than the newest applied one can change the counterparty; a late revision is recorded under its own counterparty and never becomes current. Current state comes only from the current holder's versions. The previous holder keeps an ended marker that names nothing of the incoming side.
+- **Recurring records (Fable, X1 final correction; full rule in section 10, X1).** A series and each occurrence are separate records; an occurrence belongs to the counterparty its own revision names, and reassigning the series never changes an occurrence's owner.
+- **Operator-established ownership (amendment A3, Fable, X1.1).** A second, explicitly labelled source of a record's counterparty, beside the provider's verified identifiers: an operator's identity decision on a signal, which is already a permitted reason for work to reach a person. The decision changes no existing version — not its counterparty, state or source. It reaches the record only when the signal produced the record's newest applied revision and the record has no counterparty. Then, in the same transaction as the identity decision, one ownership version is appended (change `counterparty_changed`, source the operator decision, time the decision time, so it never makes a later provider revision look stale) and the current state is restated as the new holder's own version; if the ledger refuses either write, both and the identity decision roll back. Otherwise the record is unchanged, the signal is still resolved, and the decision states why: a later revision exists (assign that one), or the provider names a counterparty (the provider fact stands). Historical versions stay no one's; the holder's history of the record begins at the ownership version. A later revision naming a counterparty prevails as for any reassignment; one naming no one does not end an operator-established association, and its state is recorded under the holder; a provider-established association ends as before. It applies to exactly the record the signal produced: a series and its occurrences are assigned independently, and the series re-queue runs as for any change of its counterparty. Projection follows the versions with no special case and writes no ended marker, since there was no previous holder. The record's version increases, so pending proposals on it are refused.
 
 ### Hindsight: two banks
 
@@ -206,7 +212,7 @@ A provider record mirrors something that exists in a provider, such as a Calenda
 | Counterparty bank | What each counterparty said and what happened with them, tagged by counterparty | Canonical signals, provider records, commitments, outcomes | Anything presented as business policy |
 | Business bank | How the business operates and what Olo has learned | Owner-stated facts, enforced configuration as documents, and outcome records: action type, approver decision and reason, de-identified and rendered by code | Counterparty-authored text |
 
-A document derived from counterparty-authored text can never target the business bank, and nothing in the business bank identifies a counterparty, because the business bank is recalled in every counterparty's run. The projection fails closed on any attempt.
+A document derived from counterparty-authored text can never target the business bank, and nothing in the business bank identifies a counterparty, because the business bank is recalled in every counterparty's run. The projection fails closed on any attempt. Its gate compares identifiers and names Unicode-normalised, reads only a document's identifying content (never its own structural markers, such as the business tag), and matches counterparties' full names only — the weakest control in the design (section 11, known limitations).
 
 ### What reaches the business bank
 
@@ -247,7 +253,8 @@ Olo writes no code that detects, scores or learns patterns. Features that act on
 
 ### Rules
 
-- **Provenance is recorded, not inferred.** Every fact and every recalled item carries one of owner-stated, counterparty-stated, provider state, derived, or learned, set by code from where it came from.
+- **Provenance is recorded, not inferred.** Every fact and every recalled item carries one of owner-stated, counterparty-stated, provider state, derived, or learned, set by code from where it came from. A signal is provider state only if its kind is declared so; any other kind is counterparty-stated (fails closed), so it can never authorise an owner fact.
+- **Only the current authoritative form is recalled.** A projected document is recalled for a counterparty only as the copy Olo confirmed for the rendering its authoritative record produces now. A corrected owner fact or an updated commitment is never presented in an earlier form, and neither is learned memory derived from that form.
 - **Derived memory flows one way.** Nothing in Hindsight writes back into the four layers. A learned pattern becomes a fact or a rule only through an owner-approved change.
 - **Every derived memory links to its source** by the handle of the original.
 - **One copy of each rule.** The agent reads the same configuration the executor enforces.
@@ -267,13 +274,13 @@ Code prepares a canonical signal before any model sees anything. These are rules
 - **Olo's own effects are recognised.** A sent reply or provider change made by the executor is matched by provider ID to its work item. It records the outcome and is checked for promises. It does not open new work.
 - **Business-side activity is visible.** Messages the business sends by hand and changes it makes directly in a provider are signals like any other.
 - **Automated senders** get no rolodex contact. Their messages are signals with no counterparty.
-- **Ambiguous identity.** The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled.
+- **Participants (decision A, built in X2 and X3).** A signal has participants, not one counterparty: every outside address is resolved on its own by the exact-identifier rule. The signal appears in each participant's timeline and counterparty memory; nothing else about one participant reaches another, and a Bcc recipient is never shown to others. Several participants is not ambiguous identity.
+- **Ambiguous identity.** Only one address claimed by more than one contact, or in recorded dispute, is ambiguous; it stays ambiguous through every stage, and no contact is created around it. The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled.
 - **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry.
-- **Amended by decision A (product owner, 2026-12-13; X1 section, built in X2 and X3):** a signal has participants, not one counterparty. Several participants is not ambiguous identity; ambiguous means only one address claimed by more than one contact.
 
 ### Candidate gathering
 
-For each canonical signal, code retrieves by hard keys only: the signal's authored text and sender; the counterparty's one-line summary; work items that are open, plus those finished within a configurable window (30 days by default) or in the same thread; open commitments; earlier messages in the same thread; provider records linked by ID; the business profile; and every relevant time fact computed and stated in words. Sharing a counterparty or a thread makes something a candidate. It never decides that two things are the same matter.
+For each canonical signal, code retrieves by hard keys only, per participant and per thread (decision A): the signal's authored text and sender; the counterparty's facts as code can state them — name, organisation, first and last interaction dates, and any owner facts scoped to that counterparty, verbatim (Fable, before X2; this replaces an earlier "one-line summary" that nothing produced); work items that are open, plus those finished within a configurable window (30 days by default) or in the same thread; open commitments; earlier messages in the same thread; provider records linked by ID; the business profile; and every relevant time fact computed and stated in words. Sharing a counterparty or a thread makes something a candidate. It never decides that two things are the same matter.
 
 ### Jev
 
@@ -286,7 +293,7 @@ Jev is TypeSafe AI's decision model. It evaluates typed questions against a supp
 | Context | 64k tokens per request, 32k per question | State is small and selected by code |
 | Price | $0.042 per million input tokens; output free | Every signal can be judged |
 | Weaknesses | Literal reading; dates treated as text; counting, arithmetic, multi-step inference; accuracy falls with irrelevant state; injected content can sway it; Choice favours the first option | Code states time facts in words; questions are plain and positive; one Noul per candidate, not one Choice; uncertainty goes to the generative model |
-| Calibration | Trained to be calibrated across groups; thresholds to be tested on one's own data | Thresholds are set on an Olo calibration set |
+| Calibration | Trained to be calibrated across groups; thresholds to be tested on one's own data | Thresholds are set on an Olo calibration set. Who supplies the labelled calibration and held-out material is unresolved (section 11) |
 
 The model is pinned to a named version, `jev-1.14.0` at the time of writing, never to a moving alias.
 
@@ -448,7 +455,7 @@ Adding an integration or a capability adds parts in six known places and nothing
 
 A capability must not add or change any of the following: the signal contract, candidate gathering, Jev's questions, triage, the work-item model, the dispatcher, the preparation loop, the core prompt, the proposal format, the validation core, approval, or the memory layers.
 
-**The extensibility test.** A test adds a dummy action type with a declaration and a playbook only. If anything outside the six places must change, the boundary has been drawn wrongly.
+**The extensibility test.** A test adds a dummy action type with a declaration and a playbook only. If anything outside the six places must change, the boundary has been drawn wrongly. As specified it proves one of the six places: it adds no adapter or provider record type, and the provider-record store is today shaped for calendar events (section 11). Whether the test is widened is an outstanding decision, needed before X5 acceptance.
 
 The per-integration cost on the discovery side is the adapter alone. Discovery, correlation, context and routing are shared.
 
@@ -499,14 +506,15 @@ Calibration material and independent evaluation material are always separate. No
 
 ## 10. Development roadmap
 
-Seven milestones take Olo from the current cut to the complete generic architecture with its two proofs of concept. Every earlier roadmap is superseded. Each milestone ends in one checkpoint, and the next does not start until that checkpoint passes.
+Seven milestones take Olo from the current cut to the complete generic architecture with its two proofs of concept, with one corrective successor (X1.1) to the memory foundation. Every earlier roadmap is superseded. Each milestone ends in one checkpoint, and the next does not start until that checkpoint passes.
 
 | Milestone | Delivers | Depends on | Checkpoint, by the auditor |
 | --- | --- | --- | --- |
 | X0 | Initial architectural cut | Nothing | Audited; approved through X0.5 |
 | X0.5 | Clean, audited development baseline | X0 | Audit and alignment review |
 | X1 | Memory foundation and information authority | X0.5 | Audit and alignment review |
-| X2 | Work discovery | X1 | Audit and alignment review |
+| X1.1 | Foundation refinalization: corrections from the final adversarial reviews; this consolidation | X1 | Independent technical and architectural verification; product-owner acceptance |
+| X2 | Work discovery | X1.1 | Audit and alignment review |
 | X3 | Generic preparation and the action registry | X2 | Audit and alignment review |
 | X4 | Approval, execution and verified outcomes | X3 | Audit and alignment review, with the execution boundary in depth |
 | X5 | Gmail and Calendar proofs of concept; acceptance | X4 | Full audit and held-out evaluation |
@@ -519,7 +527,7 @@ Rules for every milestone: the Hermes core is untouched; each invariant in secti
 
 ### X0: Initial architectural cut
 
-**Status: implemented on branch `X0` at commit `976efe0e75`; audited; not approved.**
+**Status: implemented on branch `X0` at commit `976efe0e75`; audited; approved through X0.5.**
 
 |  |  |
 | --- | --- |
@@ -535,6 +543,8 @@ Rules for every milestone: the Hermes core is untouched; each invariant in secti
 Both defects and the other findings are resolved in X0.5, as specified below.
 
 ### X0.5: Foundation realignment and remediation
+
+**Status: accepted; tagged `X0.5` at `c24a7c713c`.**
 
 |  |  |
 | --- | --- |
@@ -610,6 +620,8 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 * **C. Owner entry route.** Built in X1: the three operator commands above.
   - Limit: the command line trusts that its user is the owner; a verified owner-facing channel is deferred until an owner surface exists.
 
+Decisions A and B are written into sections 2, 3, 4, 5 and 6 (amendments register, section 11).
+
 |  |  |
 | --- | --- |
 | Objective | The four information layers and the authority rules of section 5, usable by everything built after |
@@ -622,15 +634,32 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 | Acceptance | The exact path answers 100% of known-answer questions. Any timeline entry opens its original. Invariant I7 is demonstrated by a test that attempts to break it. Business-local time is available with no capability configured. Owner-stated facts appear in the business bank, a mental model refreshes after consolidation on the deployed Hindsight version, and nothing in the business bank identifies a counterparty. The semantic path's miss rate is measured. Clarification to the acceptance line 'any timeline entry opens its original'. For an ended marker, the original is the marker's own restricted record. Full source traceability stays with the worker and the incoming counterparty. |
 | Checkpoint | Audit and alignment review by the auditor |
 
+### X1.1: Foundation refinalization
+
+**Status: implemented on branch `X1.1-UNAPPROVED` from the frozen baseline `1d5820785c` (`X1-FINAL`); awaiting independent technical and architectural verification and product-owner acceptance. Not accepted. Corrections: five commits, `9e16b06b7e` (identity) to `c16f1a801a` (operator ownership), on `1d5820785c`.**
+
+|  |  |
+| --- | --- |
+| Objective | Correct the defects found by the final adversarial reviews of X1 (Neon technical and architectural, Astra memory, Fable architectural) without architectural expansion. The architecture of X1 stays approved |
+| Identity (Neon A1, A4) | A disputed identifier stays ambiguous through production ingestion: contact creation runs in one transaction that re-reads disputes and claims, so neither a stale index nor a concurrently committed dispute or claim lets it through, and a signal never renames, relinks or re-sources an existing contact. A source that revoked an identifier can assign it again to another contact; an active claim by another contact is still a conflict |
+| Supervision (Neon A2) | Every start, by an operator or the supervisor, gets its start-up grace until the new process has been healthy; process lifecycle operations are serialised per database |
+| Operator ownership (Neon A3) | Amendment A3 (section 5), as Fable decided it |
+| Memory (Astra; Neon architectural) | The business bank's gate compares Unicode-normalised text and never reads its own structural markers as a counterparty's name; counterparty recall admits only the confirmed copy of the current rendering (section 5); an undeclared signal kind is counterparty-stated |
+| Hardening | Malformed or null usage statistics fail closed; an unhashable executor operation is a protocol refusal and the scheduling rules see sub-minute ends and microsecond starts (the two authorised executor changes); consolidation discovery reads every page; the owner commands initialise the contact tables on a fresh database and close their connections; reconciliation reports a document whose retirement failed as obsolete, not confirmed; manual retry and setup writes are fenced by the projection lease |
+| Excluded | Everything deferred below and in the carry-forwards: participants, the generative client, Jev and all other X2 work; automated-sender changes; projection modularisation and broad test restructuring; retrieval performance and resource management; generic provider-record restructuring; internal-only owner facts; new adapters, broader preparation scopes, proactive outreach. The projection's size waiver stands |
+| Acceptance | Each defect reproduced on `1d5820785c` by a behavioural test that fails there and passes on X1.1; Fable's A3 conditions demonstrated (rollback, unchanged historical versions, later revisions, recurring records, projection); the full Olo Linux suite, supervisor and committed-tree build checks pass; executor guarantees and every earlier X1 correction intact |
+| Checkpoint | Independent technical and architectural verification; product-owner acceptance. X2 does not start before it |
+
 ### X2: Work discovery
 
 |  |  |
 | --- | --- |
 | Objective | Every observed event and elapsed time becomes a work item or a recorded decision that none exists |
-| Introduce | The canonical signal contract and processed-signal record. Candidate gathering. The Jev client, pinned, with an endpoint allowlist, key file, and call and token budgets. The four questions. A calibration set that includes cold signals, kept separate from all held-out material. Generative triage and the commitment writer through the model-access seam. Work items with the full lifecycle. The clock. The dispatcher's claim and queue |
+| First step, isolated | Participants (decision A) through the signal contract, timeline, recall, projection and provenance, which today assume one contact per signal. It is built first, as its own step, and passes its own independent isolation verification before any discovery code is written (Fable) |
+| Introduce | The canonical signal contract and processed-signal record. Candidate gathering, with the counterparty facts of section 6. The provider-neutral model client (decision B). The Jev client, pinned, with an endpoint allowlist, key file, and call and token budgets. The four questions. A calibration set that includes cold signals, kept separate from all held-out material. Generative triage and the commitment writer through the model-access seam. Work items with the full lifecycle. The clock. The dispatcher's claim and queue |
 | Extend | `agent_trigger.py`, reduced to claim-once, budgets and queueing. Health and activity reporting, to show work items and the four justified owner categories |
 | Remove | What remains of legacy routing and prose-commitment handling. Automated-sender detection as a filter on work; it keeps its role in the rolodex only |
-| Depends on | X1; the X0.5 verification results for `ctx.llm` and Jev |
+| Depends on | X1.1; the X0.5 verification results for `ctx.llm` (closed by decision B) and Jev |
 | Excluded | Preparation, proposals, execution, any capability logic, Hindsight recall in Jev's state, additional Jev questions |
 | Acceptance | 100% of canonical signals and clock firings receive a recorded decision. Dismissal is disabled until thresholds are calibrated and documented. Miss and false-work rates are reported on labelled material including cold signals. On fixtures: a reply attaches to its item, a finished item reopens, two items merge, Olo's own sent reply opens no work, a retry after a crash creates no duplicate. A business-side promise yields one commitment and a repeat does not duplicate it. An unanswered thread yields exactly one due signal |
 | Checkpoint | Audit and alignment review by the auditor |
@@ -645,6 +674,7 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 | Retain | Handle mechanics, quote verification, code-rendered local times |
 | Depends on | X2 |
 | Excluded | Executor changes; proposals are validated and captured but not executed. Capability tools and playbooks beyond what the extensibility test needs |
+| Decide first | Whether owner facts carry an internal-only marker (section 11). How the provider-record store stops taking its shape from calendar events, with I10 |
 | Acceptance | A counterparty question yields a message proposal or a reasoned handoff. A false-positive work item ends as nothing needed. No accepted proposal references a foreign, stale or fabricated handle or an unverifiable quote. The dummy-action test passes. Invariants I5, I6, I10 and I14 are demonstrated. Preparation outcomes are measured on labelled material |
 | Checkpoint | Audit and alignment review by the auditor |
 
@@ -659,6 +689,7 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 | Retain | Identity-checked sockets, approval by hash, the basis check, at-most-once effects, reconciliation, and every assertion in their tests |
 | Depends on | X3 |
 | Excluded | Messages to several recipients or in new threads; earned autonomy; any owner-facing front end |
+| Risk | Larger than it reads: the executor has three hard-coded operations, each tied to a provider record, and making it registry-driven reworks the most security-critical component (Fable) |
 | Acceptance | A proposal travels queue, approval, execution, verified outcome and work item `done`, with the approver recorded. A proposal on a superseded or merged work item cannot execute. With the policy approver off, nothing executes. The outcome appears on the timeline and as a business-bank record with no counterparty identifiers |
 | Checkpoint | Audit and alignment review by the auditor, with the approval and execution boundary in depth |
 
@@ -670,6 +701,7 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 | Introduce | Gmail correspondence: answering questions from the vault, clarifications, follow-ups, and time-based follow-up. Calendar rescheduling: a playbook, a free-slot read tool, a move action declaration, and verification from the provider record |
 | Depends on | X4 |
 | Excluded | Any other Calendar action, any other integration, production deployment |
+| Decide first | Whether the extensibility test also adds an adapter and a provider record type (section 8) |
 | Acceptance | Every criterion in section 9, measured by the auditor on held-out material. The pipeline runs unattended on test accounts with the policy approver on. No code for either capability exists outside its six places |
 | Checkpoint | Full audit and held-out evaluation by the auditor |
 
@@ -693,6 +725,8 @@ Nothing below was established by running anything.
 | Hindsight 1.2 mental models are generated by reflect from a source query, can be scoped by tags and refreshed after consolidation, and have no documented way to set content verbatim | [Hindsight 1.2 documentation](https://hindsight.ai/oss/1.2/developer/api/mental-models) |
 | Jev's primitives, context limits, price and documented weaknesses, as stated in section 6 | [TypeSafe documentation](https://docs.typesafe.ai/models.md), read from stored copies |
 | The X0 branch's removed and added modules, as stated in section 10 | File lists and search at `976efe0e75` |
+
+Fable's architectural review of X1 (2026-12-13, by reading at `1d5820785c`; nothing run) found that Hermes's tool dispatch already passes a session identity to plugin handlers as part of its plugin contract, and that each turn is its own process, so a launch-time binding is also available. This bears on assumption A8; it is not yet verified by running.
 
 The auditor's findings on X0 were established differently: by independent inspection of the diff and by running the retained test suites at `976efe0e75`. They include the two reachable paths that still write unresolved matches, both arising from a Calendar event whose verified counterparty changes; that every other branch writing them is unreachable. Separately, the architect read in the repository that Hermes's tool dispatch function carries session, turn and task identities; whether they reach Olo's handlers is assumption A8.
 
@@ -795,7 +829,7 @@ After Neon's second audit and Fable's four decisions. Two runs with `deepseek-fl
 
 | # | Assumption | Verified in | If false |
 | --- | --- | --- | --- |
-| A1 | `ctx.llm` is reachable from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist | X0.5 | A small provider-neutral client is written in X2, behind the same seam |
+| A1 | `ctx.llm` is reachable from the worker's scheduled command path, under the worker's identity, with structured output, budgets and a provider allowlist | X0.5: partially verified; closed by decision B, which takes the "if false" path | A small provider-neutral client is written in X2, behind the same seam |
 | A2 | Jev's live behaviour matches its documentation for limits, billing, batching and question isolation, at acceptable latency | X0.5 | Question design or batching is adjusted before X2 |
 | A3 | A Hermes skill can be loaded read-only in the preparation profile without exposing skill-management tools | X0.5 | Playbooks stay as files owned by each capability |
 | A4 | The deployed Hindsight version supports a second bank and mental models as documented | X1: supported, with a configured model; verified with a real model in the X1 remediation (above) | Business memory uses consolidation and recall only until it does |
@@ -815,9 +849,13 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Who counts as the owner for provenance: one verified identity or the enrolled approvers | X1 | Product owner. Decided in the X1 mandate: one verified owner identity for now, not a permanent restriction; approval authority over actions confers no authority over facts |
 | Whether sending counterparty content to two outside model providers is acceptable, and on what terms | Before any non-test data is used | Product owner |
 | Whether Olo is English-only by intent | Before X5 evaluation material is written | Product owner |
-| Whether A1's partial result (no supported `ctx` in a scheduled shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only) takes A1's "if false" path | X2 | Architect |
+| Whether A1's partial result (no supported `ctx` in a scheduled shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only) takes A1's "if false" path | X2 | Architect. Decided by decision B (product owner, 2026-12-13): it does; a provider-neutral client inside Olo |
 | How a capability's skill is referenced, since only a per-launch or per-job reference loads it in the restricted profile | X3 | Architect |
 | Whether Jev's unobservable billing terms (charged price, output tokens, refused requests) need confirming from the console or invoice | Before X2 relies on cost | Product owner |
+| Who supplies the labelled calibration material and the held-out evaluation material, which the implementer must not see. A process requirement, not a design decision; X2's acceptance depends on it | Before X2 acceptance | Unassigned |
+| Whether owner facts carry an internal-only marker. Today every unscoped fact is recalled in every run and may be stated to any counterparty; a person approving catches a disclosure, a policy approver does not (Fable) | Before X3 | Architect |
+| How the provider-record store stops taking its shape from calendar events (a breach of section 1, not only a limitation) | X3, with I10 | Architect |
+| Whether the extensibility test also adds an adapter and a provider record type | Before X5 acceptance | Architect |
 
 ### Explicitly deferred
 
@@ -830,10 +868,21 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 - Further integrations, including Stripe and QuickBooks.
 - Hindsight recall in Jev's state, further Jev questions, and capability ordering.
 - Production deployment, provider verification and credential administration.
+- Work that spans counterparties. A run sees one counterparty and business memory holds nothing identifying, so a supplier's delay affecting a customer's order ends in a handoff. The data is in olo.db; a wider internal run scope can be added later without rework.
+- Initiation: through X5 Olo replies in an existing thread to one recipient; proactive outreach is not built.
+- Broader preparation scopes and new adapters beyond the two proofs of concept.
+- Internal-only owner facts (decision before X3, above).
+- Generic provider-record restructuring (X3, with I10, above).
+- Retrieval performance and resource management in recall (Astra, X1.1 review): not scheduled.
+- Splitting `olo/projection.py` and broad test restructuring (housekeeping; the size waiver stands).
 
 ### Known limitations
 
-- The provider-record store is shaped for calendar events (slot date, slot start, organiser; Calendar sources only). A second provider record type needs a decision before it is built.
+- The provider-record store is shaped for calendar events (slot date, slot start, organiser; Calendar sources only), and shared code reads those fields. This is a deficiency against section 1, which says no part may take its shape from rescheduling, not only a limitation (Fable). A second provider record type needs a decision before it is built; due in X3 with I10.
+- The business bank's privacy gate matches counterparties' full names only, after Unicode normalisation; a partial name, nickname or description passes. It remains the weakest control in the design (Fable). A counterparty whose name is a word of the profile document's fixed wording (for example "Business") holds that document: the failure is towards holding, not disclosure.
+- Business-wide learning is thin by design: only closed-vocabulary facets reach the business bank, and an owner's reason generalises only if restated as an owner fact. Much of the business bank pays off only after X4, and modestly.
+- No owner-facing surface: approval and fact entry are operator commands.
+- The deployed Hindsight has been crash-looping since 2026-12-10 (X1 record); all X1 and X1.1 verification used disposable servers. X2 does not need it; X3 does.
 - Quote stripping recognises mail-client markers and attribution lines in six languages; in others, quoted history is retained as authored text in learned memory. Originals are unaffected.
 - Automated-sender detection matches substrings of the address; corrected in X2.
 - A bank rebuild from olo.db is not demonstrated; required before any Hindsight upgrade.
@@ -842,6 +891,24 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 
 ### Carry-forwards
 
-- **X2:** the model client and seam (decision B); participants in the canonical signal contract (decision A); automated-sender detection by whole tokens; a neutral name for the model key setting; the processed-signal record does not inherit the legacy `commitment_*` column names.
-- **X3:** outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+- **X2:** participants first, isolated and independently verified (decision A); the counterparty facts replacing the one-line summary (section 6); the model client and seam (decision B); automated-sender detection by whole tokens; a neutral name for the model key setting; the processed-signal record does not inherit the legacy `commitment_*` column names.
+- **X3:** the internal-only owner-fact decision; the provider-record shape (I10); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+- **X4:** the registry-driven executor, planned as the security-critical rework it is.
+- **Before X5 acceptance:** the extensibility test's scope.
 - **Housekeeping, unscheduled:** split `olo/projection.py` and remove its size waiver.
+
+### Amendments register
+
+Approved changes to this document since it was first committed, and where each is written. The decision records in section 10 keep their original wording.
+
+| Amendment | Approved | Written into |
+| --- | --- | --- |
+| X1 remediation: opaque outcome identifiers; per-fact isolation holds; the executor's configuration read in place (Fable) | Product owner, X1 | Section 10, X1 |
+| X1 technical remediation: one projection lease and a business-total budget; reassignment, ordering and ownership; canonical signal identity; business organisation identity (Fable) | Product owner, X1 | Sections 5 and 10, X1 |
+| Recurring provider records (Fable) | Product owner, X1 | Sections 5 and 10, X1 |
+| Decision A: participants | Product owner, 2026-12-13 | Sections 2, 5 and 6; built in X2 and X3 |
+| Decision B: worker generative calls; closes A1 | Product owner, 2026-12-13 | Sections 4 and 11; built in X2 |
+| Decision C: owner entry route | Product owner, 2026-12-13 | Section 10, X1; built in X1 |
+| A3: operator-established ownership of a provider record (Fable) | X1.1 mandate | Sections 3 and 5; built in X1.1 |
+| Counterparty facts replace the one-line summary (Fable) | X1.1 mandate | Section 6; built in X2 |
+| Participants first, with its own isolation verification (Fable) | X1.1 mandate | Section 10, X2 |
