@@ -94,7 +94,8 @@ def _cmd_resolve_identity(args: argparse.Namespace) -> None:
     conn = _conn()
     did = assign_signal_identity(conn, _grant(conn, args.operator), args.source, args.signal,
                                  args.contact, reason=args.reason, now=_now())
-    print(f"Decision {did}: {args.source}/{args.signal} → {args.contact}")
+    result = conn.execute("SELECT result FROM operator_decisions WHERE id=?", (did,)).fetchone()[0]
+    print(f"Decision {did}: {args.source}/{args.signal} → {args.contact} ({result})")
 
 
 def _cmd_resolve_identifier(args: argparse.Namespace) -> None:

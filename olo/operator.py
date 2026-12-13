@@ -391,12 +391,17 @@ def _candidate_contacts(conn: sqlite3.Connection, source: str, kind: str,
 
 def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, source: str,
                            signal_id: str, contact_id: str, *, reason: str, now: str) -> int:
-    """Settle an ambiguous signal's customer; returns the decision id.
+    """Settle an ambiguous or unresolved signal's customer; returns the decision id.
 
     The contact must be one the signal itself names (see
-    _candidate_contacts); the commitment stage then processes the signal on
-    the next run as for any verified identity.
+    _candidate_contacts); the commitment stage then processes a pending signal
+    on the next run as for any verified identity.  A calendar signal already
+    recorded on a provider record reaches that record only as Fable's A3
+    decision allows (olo.calendar_commitments.assignment_plan): in the same
+    transaction, or the whole decision is refused and recorded as refused.
+    The decision's result says what happened to the record.
     """
+    from olo.calendar_commitments import AssignmentRefused, assign_record, assignment_plan
     migrate(conn)
     if not reason.strip():
         raise ValueError("a reason is required")
@@ -420,14 +425,25 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
             conn.execute("COMMIT")
             raise AuthorizationError(
                 f"{contact_id!r} is not a party signal {signal_id!r} names (decision {did})")
+        plan = assignment_plan(conn, source, signal_id)
         did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
-                     "assign", contact_id, reason, "applied")
+                     "assign", contact_id, reason,
+                     "applied" + (f"; {plan.reason}" if plan.reason else ""))
         conn.execute(
             "UPDATE signal_resolution SET identity_status='resolved', contact_id=?,"
             " identity_reason=?, processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
             (contact_id, f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
              signal_id, source))
+        assign_record(conn, plan, source, signal_id, contact_id, decision_id=did, now=now)
         conn.execute("COMMIT")
+    except AssignmentRefused as exc:
+        conn.execute("ROLLBACK")
+        conn.execute("BEGIN IMMEDIATE")
+        did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
+                     "assign", contact_id, reason, f"refused: the ledger refused: {exc}")
+        conn.execute("COMMIT")
+        raise ValueError(f"the identity is not assigned (decision {did}): the ledger refused "
+                         f"the record's assignment: {exc}") from None
     except AuthorizationError:
         raise
     except BaseException:

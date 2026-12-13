@@ -83,6 +83,7 @@ __all__ = [
     "CREATING_CHANGES",
     "ENDED_CHANGES",
     "IN_FORCE_CHANGES",
+    "OPERATOR_DECISION",
     "PROVIDER_KEY_PREFIX",
     "PROVIDER_SOURCE_KINDS",
     "RESPONSE_AWAITED",
@@ -96,6 +97,7 @@ __all__ = [
     "ProviderRevision",
     "add_alias",
     "alias_target",
+    "assign_by_operator",
     "counterparty",
     "get_all_versions",
     "get_current_state",
@@ -119,6 +121,10 @@ PROVIDER_KEY_PREFIX: str = "gcal:"
 PROVIDER_SOURCE_KINDS: frozenset[str] = frozenset({
     "calendar.event.changed", "calendar.event.cancelled",
 })
+#: The source kind of a change of counterparty an operator's identity decision made (Fable's
+#: A3 decision): never a provider revision, so its time (the decision's) orders no provider
+#: revision and makes none late.
+OPERATOR_DECISION: str = "operator.identity_decision"
 #: The record type of a Google Calendar event (or one occurrence of a series).
 CALENDAR_EVENT: str = "calendar.event"
 
@@ -702,11 +708,13 @@ def _signal_link(notes: str) -> Optional[tuple[str, str]]:
 
 
 def _newest_applied(conn: sqlite3.Connection, record_id: str) -> Optional[_dt.datetime]:
-    """The provider time of the newest revision applied to the record (late ones never are)."""
+    """The provider time of the newest revision applied to the record (late ones never are; an
+    operator decision's time is not a provider time)."""
     newest = None
     for v in version_view(get_all_versions(conn, record_id)):
         at = utc_instant(v["occurred_at"])
-        if not v["late"] and at is not None and (newest is None or at > newest):
+        if (not v["late"] and at is not None and v["source_kind"] != OPERATOR_DECISION
+                and (newest is None or at > newest)):
             newest = at
     return newest
 
@@ -843,6 +851,43 @@ def reassign(conn: sqlite3.Connection, record_id: str, contact_id: str, *, sourc
                        f"counterparty {row[0] or 'none'} -> {contact_id or 'none'}")
 
 
+def assign_by_operator(conn: sqlite3.Connection, record_id: str, contact_id: str, *,
+                       decision_id: int, decided_at: str, recorded_at: str,
+                       notes: str) -> ApplyResult:
+    """Record that an operator's identity decision made *contact_id* the counterparty of a
+    record that has none (Fable's A3 decision): one ``counterparty_changed`` version whose
+    source is the decision (``operator:decision:<id>``, kind OPERATOR_DECISION) and whose time is
+    the decision's, and the record's current counterparty set to it.  No existing version is
+    touched.  INVALID when the record has a counterparty.  No commit."""
+    row = conn.execute("SELECT contact_id FROM provider_records WHERE id=?",
+                       (record_id,)).fetchone()
+    if row is None:
+        return ApplyResult(OutcomeKind.INVALID, None, None, f"record {record_id!r} not found")
+    if not contact_id.startswith(_CID_PREFIX):
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           f"contact_id must start with {_CID_PREFIX!r} (got {contact_id!r})")
+    if row[0]:
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           f"record {record_id!r} already has counterparty {row[0]}; an operator "
+                           "decision assigns only a record with none")
+    if utc_instant(decided_at) is None:
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           f"decided_at must be an offset timestamp (got {decided_at!r})")
+    if _signal_link(notes) is None:
+        return ApplyResult(OutcomeKind.INVALID, None, None,
+                           f"notes must be the decided signal's handle (got {notes!r})")
+    version = (latest_version(conn, record_id) or 0) + 1
+    conn.execute(
+        "INSERT INTO provider_record_versions (record_id, version, change, in_force, contact_id,"
+        " source_doc_id, source_kind, occurred_at, recorded_at, notes)"
+        " VALUES (?,?,?,NULL,?,?,?,?,?,?)",
+        (record_id, version, COUNTERPARTY_CHANGED, contact_id,
+         f"operator:decision:{decision_id}", OPERATOR_DECISION, decided_at, recorded_at, notes))
+    conn.execute("UPDATE provider_records SET contact_id=? WHERE id=?", (contact_id, record_id))
+    return ApplyResult(OutcomeKind.UPDATED, record_id, version,
+                       f"counterparty none -> {contact_id} (operator decision {decision_id})")
+
+
 # ── Read helpers ──────────────────────────────────────────────────────────────
 
 _VERSION_FIELDS = ("version", "change", "slot_date", "slot_start", "in_force", "organizer",
@@ -888,7 +933,9 @@ def version_view(versions: list[dict]) -> list[dict]:
             holder = v["contact_id"] or ""
         elif holder is None:
             holder = v["contact_id"] or ""
-        if not w["late"] and at is not None and (newest is None or at > newest):
+        # Only a provider's time orders provider revisions: an operator decision's never does.
+        if (not w["late"] and at is not None and v.get("source_kind") != OPERATOR_DECISION
+                and (newest is None or at > newest)):
             newest = at
         out.append(w)
     return out

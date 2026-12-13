@@ -120,6 +120,18 @@ yet); no contact is created for it.  A deletion stub names nobody because
 Google omits its attendees, not because the event has none: it acts for the
 record's current counterparty (``inherited_contact``).
 
+Operator assignment (Fable's A3 decision).  An operator's identity decision on a calendar
+signal reaches its record only through the record's newest applied revision: when that
+signal produced it and the record has no counterparty, one ``counterparty_changed`` version
+labelled as the operator's (olo.ledger.assign_by_operator: its source the decision, its time
+the decision's) and the event's current state restated as the new holder's own version are
+written with the identity decision, or nothing is (``assign_record``).  No existing version
+changes.  Otherwise the record is untouched and the decision says why (``assignment_plan``).
+An association an operator established is not ended by a later revision naming no one (it says
+nothing about the counterparty): that revision acts for the current holder.  A revision naming
+a counterparty decides as always, and a provider-established association still ends when a
+revision drops its counterparty.
+
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records versions and outcomes.
 """
@@ -138,6 +150,7 @@ from olo.ledger import (
     DECLINED,
     IN_FORCE_CHANGES,
     OCCURRENCE_COVERED,
+    OPERATOR_DECISION,
     PROVIDER_KEY_PREFIX,
     PROVIDER_SOURCE_KINDS,
     RECURRENCE_CHANGED,
@@ -153,6 +166,7 @@ from olo.ledger import (
     ProviderRevision,
     add_alias,
     alias_target,
+    assign_by_operator,
     counterparty,
     get_all_versions,
     get_current_state,
@@ -166,8 +180,12 @@ from olo.signals import format_utc, signal_handle
 
 __all__ = [
     "CALENDAR_EVENT_KINDS",
+    "AssignmentPlan",
+    "AssignmentRefused",
     "Revision",
     "Step",
+    "assign_record",
+    "assignment_plan",
     "decide",
     "event_key",
     "inherited_contact",
@@ -894,6 +912,23 @@ def _identify(conn: sqlite3.Connection, rev: Revision, contact_id: str, payload:
     return mine, contact_id, None, False
 
 
+def _operator_established(conn: sqlite3.Connection, record_id: str) -> bool:
+    """The record's latest change of counterparty came from an operator's decision."""
+    row = conn.execute(
+        "SELECT source_kind FROM provider_record_versions WHERE record_id=? AND change=?"
+        " ORDER BY version DESC LIMIT 1", (record_id, COUNTERPARTY_CHANGED)).fetchone()
+    return row is not None and row[0] == OPERATOR_DECISION
+
+
+def _acting_for(conn: sqlite3.Connection, record_id: Optional[str], contact_id: str) -> str:
+    """The counterparty a revision that is not late acts for: one naming no one keeps an
+    association an operator established (see module, "Operator assignment")."""
+    if record_id is None or contact_id:
+        return contact_id
+    holder = counterparty(conn, record_id)
+    return holder if holder and _operator_established(conn, record_id) else contact_id
+
+
 def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
                     kind: str, payload: dict,
                     now: str) -> tuple[str, str, Optional[str], Optional[int]]:
@@ -907,6 +942,7 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
     if early is None and mine is not None and step.outcome == OUTCOME_STALE:
         return _record_late(conn, rev, handle, contact_id, kind, mine, now)
+    contact_id = _acting_for(conn, mine, contact_id)
     record_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
     version: Optional[int] = None
     reason, outcome = step.reason, step.outcome
@@ -978,3 +1014,103 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
 def _undo(conn: sqlite3.Connection) -> None:
     conn.execute("ROLLBACK TO calendar_reassign")
     conn.execute("RELEASE calendar_reassign")
+
+
+# ── Operator assignment (Fable's A3 decision) ─────────────────────────────────
+
+class AssignmentRefused(ValueError):
+    """The ledger refused the operator's assignment; nothing of it is written."""
+
+
+@dataclass(frozen=True)
+class AssignmentPlan:
+    """What an operator's identity decision on one signal does to a provider record: assign
+    ``record_id`` (None: no record changes), and why."""
+    record_id: Optional[str]
+    reason: str
+
+
+def _newest_revision(conn: sqlite3.Connection, record_id: str) -> Optional[dict]:
+    """The record's newest applied provider version (late ones never are)."""
+    applied = [v for v in version_view(get_all_versions(conn, record_id))
+               if not v["late"] and v["source_kind"] in CALENDAR_EVENT_KINDS]
+    return max(applied, key=lambda v: (utc_instant(v["occurred_at"]) or _EPOCH, v["version"]),
+               default=None)
+
+
+def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str) -> AssignmentPlan:
+    """Whether an operator's assignment of this signal reaches a provider record (read only).
+
+    Only a calendar signal the commitment stage already recorded on a record can; the record is
+    assigned when it has no counterparty and this signal produced its newest applied revision.
+    A signal still pending is recorded by the commitment stage under the assigned counterparty.
+    """
+    row = conn.execute(
+        "SELECT s.kind, sr.commitment_status, sr.commitment_id FROM signal_resolution sr"
+        " JOIN signals s ON s.external_id=sr.signal_id AND s.source=sr.source"
+        " WHERE sr.signal_id=? AND sr.source=?", (signal_id, source)).fetchone()
+    if row is None or row[0] not in CALENDAR_EVENT_KINDS:
+        return AssignmentPlan(None, "")
+    if row[1] == "pending":
+        return AssignmentPlan(None, "the commitment stage records the revision under the "
+                                    "assigned counterparty")
+    record_id = row[2]
+    if not record_id or conn.execute("SELECT 1 FROM provider_records WHERE id=?",
+                                     (record_id,)).fetchone() is None:
+        return AssignmentPlan(None, "the signal produced no provider record; none is changed")
+    if counterparty(conn, record_id):
+        return AssignmentPlan(None, f"record {record_id} unchanged: the provider names a "
+                                    "counterparty for it (the provider fact stands)")
+    newest = _newest_revision(conn, record_id)
+    if newest is None or newest["notes"] != signal_handle(source, signal_id):
+        return AssignmentPlan(None, f"record {record_id} unchanged: a later revision of it "
+                                    "exists (assign that one)")
+    return AssignmentPlan(record_id, f"record {record_id} assigned")
+
+
+def assign_record(conn: sqlite3.Connection, plan: AssignmentPlan, source: str, signal_id: str,
+                  contact_id: str, *, decision_id: int, now: str) -> str:
+    """Write *plan* inside the caller's transaction: the operator's ownership version, then the
+    event's current state restated as *contact_id*'s own version (from the newest revision,
+    with its provider time), as for any change of counterparty; a series re-queues its
+    occurrences as on any change of its counterparty.  Raises AssignmentRefused with nothing
+    written when the ledger refuses either version.  Returns a note for the decision."""
+    record_id = plan.record_id
+    if record_id is None:
+        return plan.reason
+    newest = _newest_revision(conn, record_id)
+    before = get_current_state(conn, record_id)
+    handle = signal_handle(source, signal_id)
+    conn.execute("SAVEPOINT operator_assign")
+    moved = assign_by_operator(conn, record_id, contact_id, decision_id=decision_id,
+                               decided_at=now, recorded_at=now, notes=handle)
+    if moved.outcome == OutcomeKind.INVALID:
+        conn.execute("ROLLBACK TO operator_assign")
+        conn.execute("RELEASE operator_assign")
+        raise AssignmentRefused(moved.message)
+    note = f"{plan.reason} ({moved.message}, v{moved.version})"
+    carried = _carried(before)
+    if carried is not None and newest is not None:
+        applied = record(conn, ProviderRevision(
+            provider_key=_named(conn, record_id), contact_id=contact_id, change=carried.change,
+            source_doc_id=f"{newest['source_doc_id']}#operator:{decision_id}",
+            source_kind=newest["source_kind"], occurred_at=newest["occurred_at"],
+            slot_date=carried.slot_date, slot_start=carried.slot_start,
+            organizer=(before or {}).get("organizer") or "", notes=handle), recorded_at=now)
+        if applied.outcome == OutcomeKind.INVALID:
+            conn.execute("ROLLBACK TO operator_assign")
+            conn.execute("RELEASE operator_assign")
+            raise AssignmentRefused(f"the event's state is not restated: {applied.message}")
+        note += f"; its current state restated as v{applied.version}"
+    payload = json.loads(conn.execute(
+        "SELECT payload FROM signals WHERE source=? AND external_id=?",
+        (source, signal_id)).fetchone()[0])
+    rev = read_revision(_event_document(conn, source, payload) or _document_from_payload(payload),
+                        str(payload.get("calendar_id") or ""))
+    if rev.series:
+        n = requeue_series_occurrences(conn, payload, contact_id, now,
+                                       f"series {rev.key} assigned by operator decision "
+                                       f"{decision_id}")
+        note += f"; re-queued {n} occurrence revision(s) of the series" if n else ""
+    conn.execute("RELEASE operator_assign")
+    return note

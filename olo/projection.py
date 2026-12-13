@@ -120,7 +120,7 @@ from olo.signal_content import (
     load_content,
     prepare_signal,
 )
-from olo.ledger import PROVIDER_SOURCE_KINDS, utc_instant
+from olo.ledger import OPERATOR_DECISION, PROVIDER_SOURCE_KINDS, utc_instant
 from olo.memory.documents import (
     BUSINESS_SCOPE_TAG,
     BUSINESS_STRATEGY,
@@ -633,13 +633,14 @@ def _state_item(record: _Record, v: dict, versions: list[dict]) -> dict:
 
 def _assigned_item(record: _Record, v: dict) -> dict:
     """A change of counterparty, in the incoming counterparty's memory: ``ledger:<id>:v<n>``,
-    with its own source (the revision that named them)."""
-    number, occurred = v["version"], v["occurred_at"]
+    with its own source (the revision that named them, or the operator's decision: Fable A3)."""
+    number, occurred, by = v["version"], v["occurred_at"], v["source_kind"] == OPERATOR_DECISION
     supporting = ", ".join(d for d in (v["notes"], v["source_doc_id"]) if d) or "none"
     content = (
         f"COUNTERPARTY ASSIGNED: version {number} records that counterparty {v['contact_id']} "
-        f"became this calendar event's verified counterparty at {occurred}; the provider "
-        f"(Google Calendar) says so.\nProvider record (authoritative record: olo.db): a Google "
+        f"became this calendar event's verified counterparty at {occurred}; " + ("an operator's "
+        "identity decision says so" if by else "the provider (Google Calendar) says so") +
+        ".\nProvider record (authoritative record: olo.db): a Google "
         f"Calendar event.\nRecord {record.rid} · key {record.key}.\n"
         f"Supporting documents: {supporting}."
     )
