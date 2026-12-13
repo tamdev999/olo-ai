@@ -93,7 +93,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from typing import Optional
 
 _log = logging.getLogger(__name__)
@@ -343,53 +343,13 @@ def create_verified_contact(
         contact_id string (``cid_...``) or ``""`` for unknown identity.
     """
     now = clock().isoformat() if clock else datetime.now(timezone.utc).isoformat()
-
-    # Normalize identifiers before touching the DB
-    normalized: list[tuple[str, str]] = []
-    for id_type, id_value in identifiers:
-        v = id_value.strip()
-        if not v:
-            continue
-        if id_type == "email":
-            v = v.lower()
-        elif id_type == "phone":
-            try:
-                v = normalize_phone(v, default_region)
-            except PhoneNormalizationError:
-                _log.warning(
-                    "create_verified_contact: skipping invalid phone %r", id_value
-                )
-                continue
-        normalized.append((id_type, v))
-
+    normalized = _normalized_identifiers(identifiers, default_region)
     if not normalized:
         return ""  # no valid identifiers — unknown identity, do not fabricate
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        # Discover any existing active contacts for these identifiers
-        existing_cids: set[str] = set()
-        for id_type, id_value in normalized:
-            # Use fetchall so that multiple contacts claiming the same identifier
-            # are ALL collected.  fetchone would silently ignore the second
-            # claimant and let the len(existing_cids) > 1 guard below pass,
-            # allowing a resolved contact to be returned even under conflict.
-            claimant_rows = conn.execute(
-                "SELECT contact_id FROM contact_identifiers"
-                " WHERE identifier_type = ? AND identifier_value = ?"
-                "   AND revoked_at IS NULL",
-                (id_type, id_value),
-            ).fetchall()
-            for r in claimant_rows:
-                existing_cids.add(r[0])
-
-        if len(existing_cids) > 1:
-            conn.execute("ROLLBACK")
-            raise IdentityResolutionError(
-                f"create_verified_contact: identifiers map to multiple existing "
-                f"contacts {sorted(existing_cids)}.  Resolve the conflict before "
-                "creating or linking this contact."
-            )
+        existing_cids = _claimants(conn, normalized, "create_verified_contact")
 
         org_id = make_org_id(org_name) if org_name else None
         if org_id and org_name:
@@ -453,6 +413,102 @@ def create_verified_contact(
             conn.execute("ROLLBACK")
         except Exception:
             pass
+        raise
+
+
+def _normalized_identifiers(identifiers: list,
+                            default_region: Optional[str]) -> list[tuple[str, str]]:
+    """The identifiers as stored: email lower-case, phone E.164; invalid phones skipped."""
+    normalized: list[tuple[str, str]] = []
+    for id_type, id_value in identifiers:
+        v = id_value.strip()
+        if not v:
+            continue
+        if id_type == "email":
+            v = v.lower()
+        elif id_type == "phone":
+            try:
+                v = normalize_phone(v, default_region)
+            except PhoneNormalizationError:
+                _log.warning("skipping invalid phone %r", id_value)
+                continue
+        normalized.append((id_type, v))
+    return normalized
+
+
+def _claimants(conn: sqlite3.Connection, normalized: list[tuple[str, str]],
+               caller: str) -> set[str]:
+    """The active contacts these identifiers belong to, read inside the caller's write
+    transaction.  Raises IdentityResolutionError (the transaction rolled back) when any
+    identifier is disputed (an unresolved ownership conflict: P1, it attributes to no one until
+    an operator resolves it) or when the identifiers belong to more than one contact."""
+    existing: set[str] = set()
+    for id_type, id_value in normalized:
+        disputed = conn.execute(
+            "SELECT 1 FROM identifier_conflicts WHERE identifier_type = ?"
+            " AND identifier_value = ? AND resolved_contact_id IS NULL LIMIT 1",
+            (id_type, id_value)).fetchone()
+        if disputed:
+            conn.execute("ROLLBACK")
+            raise IdentityResolutionError(
+                f"{caller}: {id_type} identifier is disputed between contacts (an unresolved "
+                "identifier conflict); it is attributed to no one until an operator resolves it")
+        # fetchall: every claimant counts, so two claimants are never read as one.
+        existing.update(r[0] for r in conn.execute(
+            "SELECT contact_id FROM contact_identifiers"
+            " WHERE identifier_type = ? AND identifier_value = ? AND revoked_at IS NULL",
+            (id_type, id_value)).fetchall())
+    if len(existing) > 1:
+        conn.execute("ROLLBACK")
+        raise IdentityResolutionError(
+            f"{caller}: identifiers map to multiple existing contacts {sorted(existing)}.  "
+            "Resolve the conflict before creating or linking this contact.")
+    return existing
+
+
+def observed_contact(
+    display_name: str,
+    id_type: str,
+    id_value: str,
+    conn: sqlite3.Connection,
+    source: str,
+    clock=None,
+) -> str:
+    """The contact a signal's single genuine counterparty belongs to, created only when none
+    exists (signal ingestion: the identity stage).
+
+    The index the stage read may be stale, so the identifier is checked again inside one write
+    transaction.  A disputed identifier, or one claimed by several contacts, raises
+    IdentityResolutionError: the signal is ambiguous.  An identifier an existing contact holds
+    returns that contact unchanged: a signal payload never renames, relinks or re-sources an
+    established contact (its name, organisation and source stay the CRM's).  Otherwise a new
+    contact is created with the payload's display name and no organisation.  Returns "" when
+    the identifier is not valid.
+    """
+    now = clock().isoformat() if clock else datetime.now(UTC).isoformat()
+    normalized = _normalized_identifiers([(id_type, id_value)], None)
+    if not normalized:
+        return ""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        existing = _claimants(conn, normalized, "observed_contact")
+        if existing:
+            conn.execute("COMMIT")
+            return next(iter(existing))
+        contact_id = mint_contact_id()
+        conn.execute(
+            "INSERT INTO contacts (id, organization_id, display_name, source, created_at,"
+            " updated_at) VALUES (?, NULL, ?, ?, ?, ?)",
+            (contact_id, display_name, source, now, now))
+        for t, v in normalized:
+            _upsert_identifier(t, v, contact_id, source, now, conn)
+        conn.execute("COMMIT")
+        return contact_id
+    except IdentityResolutionError:
+        raise
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
 
 
@@ -927,11 +983,17 @@ def _upsert_identifier(
                 (now, id_type, id_value, contact_id),
             )
     else:
-        # New assignment.
+        # New assignment.  The key is (type, value, source): a row this source revoked from
+        # another contact is taken over (no active claim exists, checked above); the
+        # revocation stays in identifier_ownership_history.
         conn.execute(
             "INSERT INTO contact_identifiers"
             " (identifier_type, identifier_value, contact_id, source, verified_at)"
-            " VALUES (?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (identifier_type, identifier_value, source) DO UPDATE SET"
+            "  contact_id = excluded.contact_id, verified_at = excluded.verified_at,"
+            "  revoked_at = NULL, revocation_source = NULL"
+            " WHERE contact_identifiers.revoked_at IS NOT NULL",
             (id_type, id_value, contact_id, source, now),
         )
         _record_ownership_event(

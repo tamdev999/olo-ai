@@ -188,6 +188,41 @@ def _default_owner() -> str:
 
 # ── Identity resolution stage (S2) ───────────────────────────────────────────
 
+class _IndexWatch:
+    """The rolodex index the identity stage resolves against, kept honest against other
+    writers (A1): read when the stage starts, and read again — inside the write transaction
+    that records an attribution — whenever another connection has committed since
+    (``PRAGMA data_version``), so an identifier disputed, revoked or reassigned after the index
+    was read never attributes a signal.  The caller's map is updated in place."""
+
+    def __init__(self, conn: sqlite3.Connection, identifier_map: dict) -> None:
+        self.conn, self.map = conn, identifier_map
+        self.refresh()
+
+    def _version(self) -> int:
+        return self.conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def refresh(self) -> None:
+        from olo.adapters.contacts import load_contact_index
+        self.version = self._version()        # before the read: a later commit is seen
+        fresh, _ = load_contact_index(self.conn)
+        self.map.clear()
+        self.map.update(fresh)
+
+    def holds(self, sig, contact_id: str, identity, own_identifiers) -> bool:
+        """Inside the write transaction: the rolodex as it stands still attributes *sig* to
+        *contact_id* (only an attribution read from identifiers is checked)."""
+        from olo.adapters.contacts import IDENTITY_NEW, IDENTITY_RESOLVED, resolve_signal_identity
+        if identity is None or identity.status not in (IDENTITY_RESOLVED, IDENTITY_NEW):
+            return True
+        if self._version() == self.version:
+            return True
+        self.refresh()
+        now = resolve_signal_identity(sig.kind, sig.payload, self.map,
+                                      own_identifiers=own_identifiers)
+        return now.status == IDENTITY_RESOLVED and now.contact_id == contact_id
+
+
 def _run_identity_stage(
     conn: sqlite3.Connection,
     signals: list,
@@ -223,15 +258,16 @@ def _run_identity_stage(
         IDENTITY_NONE,
         IDENTITY_RESOLVED,
         IdentityResolutionError,
-        create_verified_contact,
+        observed_contact,
         resolve_signal_identity,
     )
     from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact, is_deletion_stub
     from olo.signals import format_utc
     resolved = unresolved = failed = 0
     now_str = format_utc(clock())
+    watch = _IndexWatch(conn, identifier_map)
 
-    # Process per-signal (no outer transaction) so create_verified_contact can
+    # Process per-signal (no outer transaction) so observed_contact can
     # open its own BEGIN IMMEDIATE without nesting conflicts.
     for sig in signals:
         # Read status outside any transaction
@@ -277,20 +313,14 @@ def _run_identity_stage(
             if counterparty is not None:
                 id_type, id_value, display_name = counterparty
                 try:
-                    # create_verified_contact opens its own transaction
-                    contact_id = create_verified_contact(
-                        display_name,
-                        "",                       # org_name: populated by CRM sync later
-                        [(id_type, id_value)],
-                        conn,
-                        source,
-                        clock,
-                    )
+                    # Its own transaction; an existing contact is returned unchanged.
+                    contact_id = observed_contact(
+                        display_name, id_type, id_value, conn, source, clock)
                     if contact_id:
                         # Keep identifier_map current for subsequent signals
                         identifier_map[(id_type, id_value)] = contact_id
                 except IdentityResolutionError as exc:
-                    # Two identifiers map to different contacts — record as ambiguous.
+                    # A disputed identifier, or one claimed by several contacts: ambiguous.
                     # Manual resolution remains DenyAll; do not auto-merge.
                     ambiguous = True
                     error_reason = str(exc)
@@ -315,6 +345,10 @@ def _run_identity_stage(
                     ),
                 )
                 failed += 1
+            elif contact_id and not watch.holds(sig, contact_id, identity, own_identifiers):
+                # Another writer changed the rolodex: left pending, resolved by the next run.
+                conn.execute("ROLLBACK")
+                continue
             elif contact_id:
                 record_identity_resolved(conn, sig.external_id, source, contact_id, now_str)
                 resolved += 1
