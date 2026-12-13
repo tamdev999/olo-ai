@@ -556,7 +556,14 @@ This is the complete X0.5 inventory. It consists of the auditor's findings, the 
 
 ### X1: Memory foundation
 
-**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); Fable's recurring provider-record decision was implemented; Neon's technical re-audit returned FAIL on stage-level fencing only (R1) and R1–R4 were corrected; awaiting re-audit, then the rest of the governance chain above. Not accepted; X1 remains unapproved. Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`, `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.**
+**Status: implemented on branch `X0` from baseline `c24a7c713c` (tag `X0.5`); Neon's audit returned FAIL and was remediated after Fable's decisions (below); Neon's second, technical-foundation audit returned FAIL and was remediated after Fable's four further decisions (below); Fable's recurring provider-record decision was implemented; Neon's technical re-audit returned FAIL on stage-level fencing only (R1) and R1–R4 were corrected; the owner operator commands (decision C) were added. Accepted by the product owner on 2026-12-13, following independent technical and architectural approval. Approved implementation: `9c4bf62f59295bb4dd8415fc59872aa3392c6205`; frozen as branch and annotated tag `X1-FINAL` (documentation-only finalization on top of it). Decisions and evidence: `docs/olo/x1/X1_MEMORY_FOUNDATION.md`; live Hindsight: `docs/olo/x1/HINDSIGHT_PROBE_BEFORE.md`, `docs/olo/x1/HINDSIGHT_PROBE_AFTER.md`, `docs/olo/x1/HINDSIGHT_PROBE_REAL_MODEL.md`, `docs/olo/x1/HINDSIGHT_PROBE_REMEDIATION.md`.**
+
+Final review verdicts:
+
+* **Technical (Neon, two independent audits): PASS** on the X1 foundation at `ee174733096dfb74a3cf30bd57829c63205937fd`.
+* **Architectural (Fable): PASS** on the same foundation; Fable's three decisions (A, B, C, below) approved by the product owner.
+* **Owner operator commands** (`9c4bf62f59`): independently verified, technically and architecturally, before acceptance.
+* **Product owner: X1 accepted, 2026-12-13.** Approved implementation `9c4bf62f59295bb4dd8415fc59872aa3392c6205`; at that commit the full Olo Linux suite passed (2487 passed, 0 failed, 2 environment-gated skips) and the committed-tree build checks added no findings against `X0.5`.
 
 Fable's decisions on the audit (X1 remediation):
 
