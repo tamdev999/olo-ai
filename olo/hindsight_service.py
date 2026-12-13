@@ -30,6 +30,16 @@ A pass probes the server, then acts:
                              operator starts it again
   =========================  ===================================================
 
+The start grace covers every start: a server is ``starting`` until it has
+answered healthy *since it was started* (a healthy check before a restart does
+not end the next start's grace).
+
+``start``, ``stop`` and ``supervise_once`` hold one lifecycle lock for the
+whole operation (``_lifecycle``: an exclusive lock on a file beside olo.db,
+released by the operating system if the holder dies), so two passes, or a pass
+and an operator command, never both find the server down and both launch it.
+An operation that cannot take the lock within ``LIFECYCLE_WAIT`` raises.
+
 Timestamps are canonical UTC (olo.signals.format_utc), like the projection
 stage's, so they order correctly as text.
 
@@ -47,7 +57,10 @@ from __future__ import annotations
 import http.client
 import sqlite3
 import subprocess
-from collections.abc import Callable
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,6 +73,9 @@ START_GRACE = timedelta(minutes=3)
 UNHEALTHY_AFTER = 3
 MAX_RESTARTS = 5
 RESTART_WINDOW = timedelta(hours=1)
+#: How long a lifecycle operation waits for another to finish (a stop waits up to twice its
+#: timeout for the server and again for the embedded database).
+LIFECYCLE_WAIT = timedelta(minutes=2)
 
 _DDL = """\
 CREATE TABLE IF NOT EXISTS hindsight_service (
@@ -257,10 +273,56 @@ def _save(conn: sqlite3.Connection, now: str, **fields) -> None:
          merged["failures"] or 0, now, merged["last_healthy_at"], merged["detail"] or ""))
 
 
+def _lock_path(conn: sqlite3.Connection) -> Path:
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if row is None or not row[2]:
+        raise ValueError("the Hindsight lifecycle lock needs olo.db on disk")
+    return Path(row[2] + ".hindsight-lifecycle.lock")
+
+
+def _try_lock(fh) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import errno
+    import fcntl
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+    return True
+
+
+@contextmanager
+def _lifecycle(conn: sqlite3.Connection, wait: timedelta = LIFECYCLE_WAIT) -> Iterator[None]:
+    """Hold this business's Hindsight lifecycle lock for the block (see module)."""
+    with open(_lock_path(conn), "a+b") as fh:
+        fh.seek(0)
+        deadline = time.monotonic() + wait.total_seconds()
+        while not _try_lock(fh):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("another Hindsight start, stop or supervision pass is still "
+                                   f"running (waited {wait})")
+            time.sleep(0.1)
+        yield                   # closing the file releases the lock
+
+
 def start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
           spawn: Callable[[ServiceSpec], tuple[int, float]] = _spawn,
           event: str = "started") -> int:
     """Start the server (refused while the recorded process is alive)."""
+    with _lifecycle(conn):
+        return _start(conn, spec, now, spawn=spawn, event=event)
+
+
+def _start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
+           spawn: Callable[[ServiceSpec], tuple[int, float]], event: str) -> int:
     migrate(conn)
     st = _state(conn)
     if _alive(st["pid"], st["create_time"]):
@@ -330,6 +392,12 @@ def stop(conn: sqlite3.Connection, now: str, *, reason: str = "operator",
     running; the supervisor's restart of an unhealthy server passes none and
     keeps the database.  True when anything was stopped.
     """
+    with _lifecycle(conn):
+        return _stop(conn, now, reason=reason, timeout=timeout, home=home)
+
+
+def _stop(conn: sqlite3.Connection, now: str, *, reason: str, timeout: float = 15.0,
+          home: Optional[Path] = None) -> bool:
     import psutil
     migrate(conn)
     st = _state(conn)
@@ -374,6 +442,16 @@ def supervise_once(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime
                    restart_window: timedelta = RESTART_WINDOW,
                    start_grace: timedelta = START_GRACE) -> str:
     """One supervision pass; returns the resulting status (module table)."""
+    with _lifecycle(conn):
+        return _supervise(conn, spec, now_dt, check=check, spawn=spawn,
+                          unhealthy_after=unhealthy_after, max_restarts=max_restarts,
+                          restart_window=restart_window, start_grace=start_grace)
+
+
+def _supervise(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
+               check: Callable[[ServiceSpec], Probe],
+               spawn: Callable[[ServiceSpec], tuple[int, float]], unhealthy_after: int,
+               max_restarts: int, restart_window: timedelta, start_grace: timedelta) -> str:
     from olo.signals import format_utc
     migrate(conn)
     now = format_utc(now_dt)
@@ -397,7 +475,10 @@ def supervise_once(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime
     if st["status"] in ("crashloop", "stopped"):
         return save(st["status"])           # an operator starts it again
     started = datetime.fromisoformat(st["started_at"]) if st["started_at"] else None
-    if alive and started is not None and now_dt - started < start_grace and not st["last_healthy_at"]:
+    # Healthy since this start, not ever: a restarted server warms up again (A2).
+    healthy_since_start = (started is not None and st["last_healthy_at"] is not None
+                           and datetime.fromisoformat(st["last_healthy_at"]) >= started)
+    if alive and started is not None and now_dt - started < start_grace and not healthy_since_start:
         return save("starting", detail=result.detail)
     failures = (st["failures"] or 0) + 1
     if alive and failures < unhealthy_after:
@@ -407,8 +488,9 @@ def supervise_once(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime
                     detail=f"{max_restarts} restarts within {restart_window}; start it manually "
                            "after fixing the cause (see hindsight.log)")
     if alive:
-        stop(conn, now, reason=f"unhealthy for {failures} checks: {result.detail}")
-    start(conn, spec, now, spawn=spawn, event="restarted" if st["pid"] or st["started_at"] else "started")
+        _stop(conn, now, reason=f"unhealthy for {failures} checks: {result.detail}")
+    _start(conn, spec, now, spawn=spawn,
+           event="restarted" if st["pid"] or st["started_at"] else "started")
     return "restarting"
 
 
