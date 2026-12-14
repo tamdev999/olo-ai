@@ -636,7 +636,13 @@ Decisions A and B are written into sections 2, 3, 4, 5, 6 and 7 (amendments regi
 
 ### X1.1: Foundation refinalization
 
-**Status: implemented on branch `X1.1-UNAPPROVED` from the frozen baseline `1d5820785c` (`X1-FINAL`); passed by all three independent reviewers (technical, architectural, memory) at `050ae30518`, with the final corrections below; awaiting product-owner acceptance. Not accepted. Corrections: five commits, `9e16b06b7e` (identity) to `c16f1a801a` (operator ownership), on `1d5820785c`; final corrections from the X1.1 reviews: `f005b14a22`.**
+**Status: accepted by the product owner on 2026-12-14, following independent technical and architectural approval. Approved candidate: `17c0ba172b22242445ceca316ad481232383553d`, built on the frozen baseline `1d5820785c` (`X1-FINAL`); frozen as branch and annotated tag `X1.1-FINAL` (documentation-only finalization on top of it). Corrections: five commits, `9e16b06b7e` (identity) to `c16f1a801a` (operator ownership); final corrections from the X1.1 reviews: `f005b14a22`.**
+
+Final review verdicts:
+
+* **All three independent reviewers (technical, architectural, memory): PASS** on X1.1 at `050ae3051811fe8462cec1c7d5a14bc19d2d0b4a`. Fable's architectural pass confirmed the operator-ownership decision is implemented exactly and asked for one documentation correction (decision A in sections 6 and 7), made in `17c0ba172b`.
+* **Final corrections** (D1, D2, D4, D5; D3 deferred) in `f005b14a22`, with the specification correction in `17c0ba172b`: approved with the candidate.
+* **Product owner: X1.1 accepted, 2026-12-14.** On the approved candidate's code (`f005b14a22`; `17c0ba172b` changes documentation only) the full Olo Linux suite passed (2576 passed, 0 failed, 2 environment-gated skips); each X1.1 regression test was shown failing on the commit it corrects; the committed-tree build checks passed (removed-components 0, wording 0, build-check tests 35/35, no Hermes core change); and `scripts/check` reported the same findings as the accepted X1 implementation in every check.
 
 |  |  |
 | --- | --- |
