@@ -6,6 +6,7 @@
 # operations-table rebuild and the business bank's handle grammar in the X1 technical remediation.
 # X1.1: the business bank's item strings are compared through Unicode folding
 # (olo.memory.documents._fold: NFKC, format characters removed, casefold), not lower-casing.
+# X2: the participant model's email-address sites (olo.participants, decision A).
 # path | scope | kind | count | category | purpose
 olo/activation.py | <module> | regex | 1 | identifier | business id syntax
 olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
@@ -13,7 +14,6 @@ olo/activity.py | Feed.status_line | keyword | 2 | identifier | source ids (gmai
 olo/activity.py | _duration | regex | 1 | format | the --since duration argument (15m, 2h, 1d)
 olo/activity.py | _runner_lane | keyword | 2 | identifier | source ids (gmail, gcal) in an audit actor
 olo/adapters/contacts.py | _addr_list | normalised-text | 1 | identifier | a lower-cased email address checked for an @
-olo/adapters/contacts.py | _calendar_counterparties | normalised-text | 2 | identifier | lower-cased organiser and attendee email addresses checked for an @
 olo/adapters/contacts.py | _pick_calendar_emails | normalised-text | 1 | identifier | a lower-cased attendee email address checked for an @
 olo/adapters/contacts.py | _pick_emails_from_gmail | normalised-text | 1 | identifier | a lower-cased header email address checked for an @
 olo/adapters/contacts.py | is_automated_sender | normalised-text | 1 | identifier | the local part of an email address against automated-sender prefixes (noreply@, mailer-daemon@)
@@ -120,6 +120,9 @@ olo/memory/signal_migration.py | migrate_signal_references | keyword | 1 | ident
 olo/memory/timeline.py | <module> | regex | 1 | identifier | Olo's handle grammar (sig:, ledger:, bc:, outcome:, fact:)
 olo/memory/vault.py | _identity | normalised-text | 1 | identifier | a lower-cased email address checked for an @
 olo/message_state.py | _state_from_labels | keyword | 2 | identifier | Gmail's TRASH and SPAM system label ids
+olo/participants.py | _attendee_visible | normalised-text | 1 | identifier | a lower-cased attendee email address against the viewer's own addresses
+olo/participants.py | _own_entries | normalised-text | 1 | identifier | a lower-cased Bcc email address against the viewer's own addresses
+olo/participants.py | _parsed | normalised-text | 1 | identifier | a lower-cased header or attendee email address checked for an @
 olo/projection.py | _descriptor | normalised-text | 2 | identifier | the invoice's source system name (stripe, qbo) in a document descriptor
 olo/quotes.py | <module> | regex | 1 | format | whitespace in quoted-text comparison
 olo/recurrence.py | <module> | regex | 1 | format | RRULE NAME=VALUE parts (RFC 5545)

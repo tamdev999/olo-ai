@@ -295,6 +295,17 @@ _DDL_STATEMENTS = [
     PRIMARY KEY (signal_id, source)
 )""",
     "CREATE INDEX IF NOT EXISTS idx_signal_resolution_status ON signal_resolution (source, identity_status, commitment_status)",
+    # X2 decision A: a signal's participants (olo.participants), one row per resolved contact.
+    """CREATE TABLE IF NOT EXISTS signal_participants (
+    source      TEXT NOT NULL,
+    signal_id   TEXT NOT NULL,
+    contact_id  TEXT NOT NULL,
+    role        TEXT NOT NULL CHECK (role IN
+        ('from','to','cc','bcc','organizer','attendee','counterparty')),
+    PRIMARY KEY (source, signal_id, contact_id)
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_signal_participants_contact"
+    " ON signal_participants (contact_id)",
     # S5 part 3: Hindsight operation tracking, persisted budget window and
     # business/bank binding (additive; see olo.projection and olo.activation).
     """CREATE TABLE IF NOT EXISTS hindsight_operations (
@@ -372,6 +383,9 @@ _DDL_STATEMENTS = [
 _S5_RESOLUTION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("commitment_outcome", "TEXT"),
     ("commitment_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    # X2 decision A: 1 once the row's participants are settled (olo.participants); NULL for a
+    # row settled under the one-counterparty rule, read as its contact until migrated.
+    ("participants_rule", "INTEGER"),
 )
 #: Hindsight operations are retains (documents), bank consolidations, mental-model creations
 #: and refreshes (X1 remediation, F6), and operations the server ran that olo.db did not record,
@@ -1049,16 +1063,17 @@ def record_identity_resolved(
     conn: sqlite3.Connection,
     signal_id: str,
     source: str,
-    contact_id: str,
+    contact_id: Optional[str],
     now_str: str,
-) -> None:
-    """Record a successful identity resolution."""
-    conn.execute(
+) -> int:
+    """Record a successful identity resolution: *contact_id* is the sole participant, None
+    when there are several (olo.participants).  Returns the rows changed (0: not pending)."""
+    return conn.execute(
         "UPDATE signal_resolution"
         " SET identity_status='resolved', contact_id=?, processed_at=?, updated_at=?"
         " WHERE signal_id=? AND source=? AND identity_status='pending'",
         (contact_id, now_str, now_str, signal_id, source),
-    )
+    ).rowcount
 
 
 def record_identity_unresolved(
@@ -1067,15 +1082,15 @@ def record_identity_unresolved(
     source: str,
     reason: Optional[str],
     now_str: str,
-) -> None:
-    """Record that no matching contact was found for this signal."""
-    conn.execute(
+) -> int:
+    """Record that no matching contact was found for this signal; returns the rows changed."""
+    return conn.execute(
         "UPDATE signal_resolution"
         " SET identity_status='unresolved', identity_reason=?,"
         "     processed_at=?, updated_at=?"
         " WHERE signal_id=? AND source=? AND identity_status='pending'",
         (reason, now_str, now_str, signal_id, source),
-    )
+    ).rowcount
 
 
 def record_identity_failed(

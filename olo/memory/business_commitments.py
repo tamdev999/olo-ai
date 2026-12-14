@@ -56,8 +56,9 @@ def _due(value: Optional[str]) -> Optional[str]:
 
 
 def _business_side_source(conn: sqlite3.Connection, handle: str, contact_id: str) -> str:
-    """``sig:<source>:<id>`` of a stored message the business sent to this counterparty, named
-    by its source and external id together (F8)."""
+    """``sig:<source>:<id>`` of a stored message the business sent to this counterparty (one of
+    its participants, decision A), named by its source and external id together (F8)."""
+    from olo.participants import is_participant
     from olo.store import signal_by_handle
     signal = signal_by_handle(conn, handle or "")
     if signal is None:
@@ -68,9 +69,7 @@ def _business_side_source(conn: sqlite3.Connection, handle: str, contact_id: str
     if kind not in ("email.sent", "email.content") or signal_provenance(
             kind, payload) == COUNTERPARTY_STATED:
         raise CommitmentRefused("a commitment comes from a business-side message")
-    row = conn.execute("SELECT identity_status, contact_id FROM signal_resolution"
-                       " WHERE source=? AND signal_id=?", (signal[1], signal[2])).fetchone()
-    if row is None or row[0] != "resolved" or row[1] != contact_id:
+    if not is_participant(conn, signal[1], signal[2], contact_id):
         raise CommitmentRefused("the source message is not verified as this counterparty's")
     return handle
 

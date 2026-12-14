@@ -10,8 +10,9 @@ through the existing ``hindsight_projection`` outbox:
   content read through ``olo.signal_content.load_content``.  The entity link
   is the *verified* canonical contact from ``signal_resolution`` (never a
   guess), and its name comes from the canonical contacts; the provider-record
-  link (id + version) is added to the metadata.  A signal is projected once its
-  identity is settled and, with the commitment stage enabled, once its
+  link (id + version) is added to the metadata.  A signal with several participants is
+  projected once per participant, as their own copy (olo.participants).  A signal is
+  projected once its identity is settled and, with the commitment stage enabled, once its
   commitment outcome is settled.  Metadata copies of
   Gmail messages superseded by full content are not projected.
   Email prose is retained as its author's own text only (quoted replies and
@@ -130,6 +131,7 @@ from olo.memory.documents import (
     counterparty_documents,
 )
 from olo.memory.provenance import PROVIDER_STATE
+from olo.participants import document_owners, email_context, superseded_document
 from olo.signals import format_utc, signal_handle
 from olo.store import LeaseLost
 
@@ -300,12 +302,8 @@ def _email_direction(kind: str, payload: dict) -> str | None:
     return _EMAIL_DIRECTIONS.get(kind)
 
 
-#: Who sent an email and who received it, in its retain context.  The business is named as
-#: such; the counterparty by its verified canonical contact, or not at all when none is linked.
-_EMAIL_ROLES: dict[str, str] = {
-    "sent": "Email sent · sender: the business · recipient: {who}",
-    "received": "Email received · sender: {who} · recipient: the business",
-}
+#: Who sent an email and who received it, in its retain context (olo.participants.email_context):
+#: the business as such, the participant by its verified canonical contact, else not identified.
 _UNLINKED = "not identified"
 
 
@@ -322,8 +320,8 @@ def _descriptor(kind: str, payload: dict) -> str:
 
 
 def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, source: str,
-                 contact_id: str, contact_info: dict, extra_metadata: dict) -> dict:
-    """One Hindsight retain item for a stored signal.
+                 contact_id: str, contact_info: dict, extra_metadata: dict, role: str = "") -> dict:
+    """One Hindsight retain item for a stored signal (for *contact_id* in *role*, decision A).
 
     The entity link is the verified canonical contact (*contact_id*, '' when none) and its
     display name and company come from the canonical contacts (*contact_info*), never from a
@@ -369,7 +367,7 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
         # Sender and recipient stated, so a model reading the business's own first-person
         # words does not attribute them to the counterparty (Neon's re-audit).
         item["metadata"]["render_version"] = EMAIL_RENDER_VERSION
-        parts = [_EMAIL_ROLES[direction].format(who=who or _UNLINKED), row["subject"] or ""]
+        parts = [email_context(direction, role, who or _UNLINKED), row["subject"] or ""]
     else:
         parts = [_descriptor(kind, payload), who, row["subject"] or ""]
     context = " · ".join(p for p in parts if p)
@@ -434,19 +432,19 @@ def _signal_documents(
                 extra["quoted_history"] = "omitted"
         if not content.strip():
             continue
-        contact = row["contact_id"] if row["identity_status"] == "resolved" else ""
         if row["commitment_id"]:
             extra.update({"provider_record_id": row["commitment_id"],
                           "provider_record_version": str(row["commitment_version"] or "")})
-        item = _signal_item(row, payload, content, sha, source=source, contact_id=contact,
-                            contact_info=contact_info, extra_metadata=extra)
-        # Only prose with a verified customer scope is consolidated.  Unlinked
-        # prose has no observation_scopes, so Hindsight would consolidate it in
-        # "combined" mode over its own tags ({ym:YYYY-MM}) — pooling every
-        # unverified sender of a month into shared observations.
-        if _is_prose(item) and item.get("observation_scopes"):
-            item["tags"] = [*item["tags"], PROSE_SCOPE_TAG]
-        items.append(item)
+        for contact, role, doc in document_owners(conn, source, row["external_id"]):
+            item = _signal_item(row, payload, content, sha, source=source, contact_id=contact,
+                                contact_info=contact_info, extra_metadata=extra, role=role)
+            item["document_id"] = doc   # one per participant of several (olo.participants)
+            # Only prose with a verified customer scope is consolidated.  Unlinked prose has
+            # no observation_scopes, so Hindsight would consolidate it in "combined" mode over
+            # its own tags ({ym:YYYY-MM}) — pooling every unverified sender of a month.
+            if _is_prose(item) and item.get("observation_scopes"):
+                item["tags"] = [*item["tags"], PROSE_SCOPE_TAG]
+            items.append(item)
     return items
 
 
@@ -1754,9 +1752,11 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
 def _obsolete_signal_document(conn, doc: str) -> bool:
     """A signal document under an identifier that names no stored signal canonically: one
     projected before signals were named by source and external id (``sig:<external id>``),
-    retired so it is not recallable under an identifier no reader can verify (F8)."""
+    retired so it is not recallable under an identifier no reader can verify (F8); or one its
+    signal's participant set no longer matches (decision A: olo.participants)."""
     from olo.store import signal_by_handle
-    return doc.startswith("sig:") and signal_by_handle(conn, doc) is None
+    return (doc.startswith("sig:") and signal_by_handle(conn, doc) is None
+            or superseded_document(conn, doc))
 
 
 def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict, lease: Any = None) -> None:

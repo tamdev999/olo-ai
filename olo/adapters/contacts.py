@@ -474,34 +474,13 @@ def observed_contact(
     source: str,
     clock=None,
 ) -> str:
-    """The contact a signal's single genuine counterparty belongs to, created only when none
-    exists (signal ingestion: the identity stage).
-
-    The index the stage read may be stale, so the identifier is checked again inside one write
-    transaction.  A disputed identifier, or one claimed by several contacts, raises
-    IdentityResolutionError: the signal is ambiguous.  An identifier an existing contact holds
-    returns that contact unchanged: a signal payload never renames, relinks or re-sources an
-    established contact (its name, organisation and source stay the CRM's).  Otherwise a new
-    contact is created with the payload's display name and no organisation.  Returns "" when
-    the identifier is not valid.
-    """
+    """The contact a signal's genuine counterparty belongs to, created only when none exists
+    (signal ingestion: the identity stage), in its own write transaction (observed_within).
+    Returns "" when the identifier is not valid."""
     now = clock().isoformat() if clock else datetime.now(UTC).isoformat()
-    normalized = _normalized_identifiers([(id_type, id_value)], None)
-    if not normalized:
-        return ""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        existing = _claimants(conn, normalized, "observed_contact")
-        if existing:
-            conn.execute("COMMIT")
-            return next(iter(existing))
-        contact_id = mint_contact_id()
-        conn.execute(
-            "INSERT INTO contacts (id, organization_id, display_name, source, created_at,"
-            " updated_at) VALUES (?, NULL, ?, ?, ?, ?)",
-            (contact_id, display_name, source, now, now))
-        for t, v in normalized:
-            _upsert_identifier(t, v, contact_id, source, now, conn)
+        contact_id = observed_within(conn, display_name, id_type, id_value, source, now)
         conn.execute("COMMIT")
         return contact_id
     except IdentityResolutionError:
@@ -510,6 +489,34 @@ def observed_contact(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+
+
+def observed_within(conn: sqlite3.Connection, display_name: str, id_type: str, id_value: str,
+                    source: str, now: str) -> str:
+    """observed_contact inside the caller's write transaction.
+
+    The index the caller read may be stale, so the identifier is checked again here.  A
+    disputed identifier, or one claimed by several contacts, rolls the transaction back and
+    raises IdentityResolutionError: the signal is ambiguous.  An identifier an existing contact
+    holds returns that contact unchanged: a signal payload never renames, relinks or re-sources
+    an established contact (its name, organisation and source stay the CRM's).  Otherwise a new
+    contact is created with the payload's display name and no organisation.  Returns "" when
+    the identifier is not valid.
+    """
+    normalized = _normalized_identifiers([(id_type, id_value)], None)
+    if not normalized:
+        return ""
+    existing = _claimants(conn, normalized, "observed_contact")
+    if existing:
+        return next(iter(existing))
+    contact_id = mint_contact_id()
+    conn.execute(
+        "INSERT INTO contacts (id, organization_id, display_name, source, created_at,"
+        " updated_at) VALUES (?, NULL, ?, ?, ?, ?)",
+        (contact_id, display_name, source, now, now))
+    for t, v in normalized:
+        _upsert_identifier(t, v, contact_id, source, now, conn)
+    return contact_id
 
 
 # ---------------------------------------------------------------------------
@@ -1562,9 +1569,9 @@ def resolve_contact_from_signal(
     Returns the contact_id string (``cid_...``) or ``""`` when no verified
     mapping exists for this signal.
 
-    S1–S4 hardening: email and calendar signals resolve through
-    resolve_signal_identity and return ``""`` when more than one distinct
-    plausible customer is present (never the first match).
+    S1–S4 hardening, decision A: email and calendar signals resolve through
+    resolve_signal_identity and return ``""`` unless the signal has exactly
+    one participant and the index holds it (never the first match).
     """
     if kind in _EMAIL_SIGNAL_KINDS or kind in _CALENDAR_SIGNAL_KINDS:
         ident = resolve_signal_identity(
@@ -1703,9 +1710,9 @@ def extract_counterparty(
     Returns:
         ``(id_type, id_value, display_name)`` or ``None``.
 
-    S1–S4 hardening: for email and calendar signals, returns None when more
-    than one distinct plausible counterparty is present (never the first),
-    and never returns the sender of the business's own sent mail.
+    S1–S4 hardening, decision A: for email and calendar signals, returns None
+    unless the signal's one participant is unknown (never the first of
+    several), and never returns the sender of the business's own sent mail.
     """
     if kind in _EMAIL_SIGNAL_KINDS or kind in _CALENDAR_SIGNAL_KINDS:
         ident = resolve_signal_identity(kind, payload, {}, default_region=default_region)
@@ -1785,7 +1792,7 @@ def extract_counterparty(
 
 IDENTITY_RESOLVED:  str = "resolved"   # exactly one known customer
 IDENTITY_NEW:       str = "new"        # exactly one genuine, not-yet-known counterparty
-IDENTITY_AMBIGUOUS: str = "ambiguous"  # more than one distinct plausible customer
+IDENTITY_AMBIGUOUS: str = "ambiguous"  # a contested address (recorded by olo.runner)
 IDENTITY_NONE:      str = "none"       # no plausible counterparty
 
 _EMAIL_SIGNAL_KINDS: frozenset[str] = frozenset({"email.received", "email.sent", "email.content"})
@@ -1797,15 +1804,20 @@ _CALENDAR_SIGNAL_KINDS: frozenset[str] = frozenset({
 
 @dataclass(frozen=True)
 class SignalIdentity:
-    """Fail-closed identity of a signal's counterparty.
+    """Fail-closed identity of a signal (resolve_signal_identity).
 
-    ``contact_id`` is set only for IDENTITY_RESOLVED; ``counterparty``
-    ``(id_type, id_value, display_name)`` only for IDENTITY_NEW.
+    ``contact_id`` is set only for IDENTITY_RESOLVED with one participant; ``counterparty``
+    ``(id_type, id_value, display_name)`` only for IDENTITY_NEW with one, unknown, participant.
+    For email and calendar signals ``participants`` holds ``(contact id, role)`` of each
+    participant the index attributes and ``unknown`` the outside addresses it does not hold
+    (olo.participants.Address).
     """
     status: str
     contact_id: str = ""
     counterparty: Optional[tuple[str, str, str]] = None
     reason: str = ""
+    participants: tuple = ()
+    unknown: tuple = ()
 
 
 def _addr_list(value: object) -> list[tuple[str, str]]:
@@ -1827,29 +1839,6 @@ def _signal_own_emails(kind: str, payload: dict) -> set[str]:
     return set()
 
 
-def _email_counterparties(kind: str, payload: dict) -> list[tuple[str, str]]:
-    hdr = payload.get("headers") or {}
-    if kind == "email.received":
-        return _addr_list(payload.get("from") or hdr.get("from"))
-    if kind == "email.sent":
-        return _addr_list(payload.get("to") or hdr.get("to"))
-    direction = payload.get("direction", "received")
-    return _addr_list(payload.get("to") if direction == "sent" else payload.get("from"))
-
-
-def _calendar_counterparties(payload: dict) -> list[tuple[str, str]]:
-    org = (payload.get("organizer_email") or "").strip().lower()
-    if org and "@" in org and not payload.get("organizer_self", False):
-        return [(org, (payload.get("organizer_display_name") or "").strip())]
-    out: list[tuple[str, str]] = []
-    for att in payload.get("attendees") or []:
-        if isinstance(att, dict) and not att.get("self"):
-            e = (att.get("email") or "").strip().lower()
-            if e and "@" in e:
-                out.append((e, (att.get("displayName") or att.get("display_name") or "").strip()))
-    return out
-
-
 def resolve_signal_identity(
     kind: str,
     payload: dict,
@@ -1858,29 +1847,22 @@ def resolve_signal_identity(
     own_identifiers: Iterable[tuple[str, str]] = (),
     default_region: Optional[str] = None,
 ) -> SignalIdentity:
-    """Identify a signal's counterparty without ever guessing between people.
+    """Identify a signal's participants from the rolodex index alone (read only), never
+    guessing between people.
 
-    * The business's own identifiers — ``own_identifiers`` from trusted
-      configuration or stored sent mail, plus the From address of sent mail —
-      are never counterparties.
-    * Automated senders are not plausible customers.
-    * Every remaining email address (To for sent mail, From for received,
-      the non-self organiser/attendees for calendar events) is a plausible
-      customer.  Known addresses count once per distinct contact; each
-      unknown address counts as its own party.  More than one party is
-      IDENTITY_AMBIGUOUS — the first is never selected.
-
-    Phone (call.transcript) and invoice signals keep their single-customer
-    lookup via resolve_contact_from_signal.
+    * Email and calendar signals (decision A, olo.participants): every outside address —
+      never the business's own identifiers (``own_identifiers`` from trusted configuration or
+      stored sent mail, plus the From address of sent mail) nor an automated sender — is
+      looked up on its own.  IDENTITY_RESOLVED when the index holds every one
+      (``participants``; ``contact_id`` the sole one), IDENTITY_NEW when it holds none for some
+      (``unknown``; ``counterparty`` when that address is the only one), IDENTITY_NONE when the
+      signal has no outside address.  Several participants is not ambiguous; an address the
+      index leaves out because it is contested looks unknown here, and the identity stage
+      checks it before creating any contact (olo.runner).
+    * Phone (call.transcript) and invoice signals keep their single-customer lookup via
+      resolve_contact_from_signal.
     """
-    own = {(t, v.strip().lower()) for t, v in own_identifiers}
-    own |= {("email", e) for e in _signal_own_emails(kind, payload)}
-
-    if kind in _EMAIL_SIGNAL_KINDS:
-        raw = _email_counterparties(kind, payload)
-    elif kind in _CALENDAR_SIGNAL_KINDS:
-        raw = _calendar_counterparties(payload)
-    else:
+    if kind not in _EMAIL_SIGNAL_KINDS and kind not in _CALENDAR_SIGNAL_KINDS:
         cid = resolve_contact_from_signal(kind, payload, identifier_map, default_region)
         if cid:
             return SignalIdentity(IDENTITY_RESOLVED, contact_id=cid)
@@ -1889,32 +1871,19 @@ def resolve_signal_identity(
             return SignalIdentity(IDENTITY_NEW, counterparty=cp)
         return SignalIdentity(IDENTITY_NONE, reason=f"no counterparty for {kind}")
 
-    seen: set[str] = set()
-    known: dict[str, str] = {}               # contact_id -> email
-    unknown: list[tuple[str, str]] = []
-    for email, name in raw:
-        if email in seen or ("email", email) in own or is_automated_sender(email):
-            continue
-        seen.add(email)
-        cid = identifier_map.get(("email", email))
-        if cid:
-            known.setdefault(cid, email)
-        else:
-            unknown.append((email, name))
-
-    parties = len(known) + len(unknown)
-    if parties == 0:
+    from olo.participants import known_participants, outside_addresses
+    found = outside_addresses(kind, payload, own_identifiers)
+    if not found:
         return SignalIdentity(IDENTITY_NONE, reason=f"no plausible counterparty for {kind}")
-    if parties > 1:
-        names = sorted(known.values()) + sorted(e for e, _ in unknown)
-        return SignalIdentity(
-            IDENTITY_AMBIGUOUS,
-            reason=f"{parties} distinct plausible customers: {', '.join(names)}"[:500],
-        )
-    if known:
-        return SignalIdentity(IDENTITY_RESOLVED, contact_id=next(iter(known)))
-    email, name = unknown[0]
-    return SignalIdentity(IDENTITY_NEW, counterparty=("email", email, name))
+    known = known_participants(found, identifier_map)
+    unknown = tuple(a for a in found if ("email", a.email) not in identifier_map)
+    participants = tuple(sorted(known.items()))
+    if not unknown:
+        return SignalIdentity(IDENTITY_RESOLVED, contact_id=participants[0][0]
+                              if len(participants) == 1 else "", participants=participants)
+    only = unknown[0] if len(unknown) == 1 and not known else None
+    return SignalIdentity(IDENTITY_NEW, counterparty=("email", only.email, only.name)
+                          if only else None, participants=participants, unknown=unknown)
 
 
 def plausible_customer_emails(
@@ -1922,21 +1891,13 @@ def plausible_customer_emails(
     payload: dict,
     own_identifiers: Iterable[tuple[str, str]] = (),
 ) -> list[str]:
-    """The addresses resolve_signal_identity weighs as plausible customers.
+    """The signal's outside addresses (olo.participants.outside_addresses).
 
     Used to check an operator's identity decision: the chosen contact must
     own one of them.  Empty for kinds without email counterparties.
     """
-    own = {(t, v.strip().lower()) for t, v in own_identifiers}
-    own |= {("email", e) for e in _signal_own_emails(kind, payload)}
-    if kind in _EMAIL_SIGNAL_KINDS:
-        raw = _email_counterparties(kind, payload)
-    elif kind in _CALENDAR_SIGNAL_KINDS:
-        raw = _calendar_counterparties(payload)
-    else:
-        return []
-    return sorted({email for email, _ in raw
-                   if ("email", email) not in own and not is_automated_sender(email)})
+    from olo.participants import outside_addresses
+    return sorted(a.email for a in outside_addresses(kind, payload, own_identifiers))
 
 
 def load_own_identifiers(conn: sqlite3.Connection) -> frozenset[tuple[str, str]]:

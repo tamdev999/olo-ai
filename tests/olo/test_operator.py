@@ -145,14 +145,23 @@ class TestIdentityDecisions:
     TWO = "Dear both, your delivery is confirmed for 2024-04-10."
 
     def test_an_ambiguous_signal_is_assigned_only_to_a_party_it_names(self, tmp_path) -> None:
+        # Decision A (X2): two recipients are two participants; only a contested address
+        # (here Alice's, in recorded dispute) makes a signal ambiguous.
         p = Pipeline(tmp_path)
         p.run(content("m0", sent=False, body="hello", day=1, frm="Alice <alice@x.com>"),
-              content("m9", sent=False, body="hi", day=1, frm="Carol <carol@z.com>"),
-              content("m1", sent=True, body=self.TWO, day=2,
+              content("m9", sent=False, body="hi", day=1, frm="Carol <carol@z.com>"))
+        res = p.resolution()
+        alice, carol = res["c:m0"]["contact_id"], res["c:m9"]["contact_id"]
+        conn = connect(p.db)
+        conn.execute("INSERT INTO identifier_conflicts (identifier_type, identifier_value,"
+                     " existing_contact_id, new_contact_id, source, detected_at)"
+                     " VALUES ('email', 'alice@x.com', ?, ?, 'crm', 'x')", (alice, carol))
+        conn.commit()
+        conn.close()
+        p.run(content("m1", sent=True, body=self.TWO, day=2,
                       to="Alice <alice@x.com>, Bob <bob@y.com>"))
         res = p.resolution()
         assert res["c:m1"]["identity_status"] == "ambiguous"
-        alice, carol = res["c:m0"]["contact_id"], res["c:m9"]["contact_id"]
         conn = connect(p.db)
         enroll(conn, "ops", PASS, now=NOW)
         g = authorize(conn, "ops", PASS, now=NOW)
@@ -162,7 +171,17 @@ class TestIdentityDecisions:
                                reason="Bob was copied for information", now=NOW)
         conn.close()
         res = p.resolution()
-        assert (res["c:m1"]["identity_status"], res["c:m1"]["contact_id"]) == ("resolved", alice)
+        # Alice by the decision; Bob, whose address no contact held, joins as the identity stage
+        # would have made him: two participants, no one counterparty (decision A).
+        assert (res["c:m1"]["identity_status"], res["c:m1"]["contact_id"]) == ("resolved", None)
+        conn = connect(p.db)
+        found = {r[0] for r in conn.execute(
+            "SELECT i.identifier_value FROM signal_participants sp JOIN contact_identifiers i"
+            " ON i.contact_id = sp.contact_id WHERE sp.signal_id='c:m1'")}
+        assert alice in {r[0] for r in conn.execute(
+            "SELECT contact_id FROM signal_participants WHERE signal_id='c:m1'")}
+        conn.close()
+        assert found == {"alice@x.com", "bob@y.com"}
         assert res["c:m1"]["commitment_status"] == "pending"   # processed on the next run
 
     def test_an_identifier_conflict_is_resolved_for_a_claimant_only(self, db) -> None:

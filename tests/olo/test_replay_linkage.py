@@ -40,8 +40,12 @@ class TestAuxiliaryIdentity:
 
     def test_records_tracked_before_are_settled_and_real_ambiguity_stays(self, tmp_path) -> None:
         from olo.runner import retry_identity_resolution
+        from tests.olo.test_hindsight_recovery import _dispute
         with FakeGoogleServer(email=OWNER) as fake:
             b = Biz(fake, tmp_path)
+            # Real ambiguity: Bob's address is in recorded dispute (decision A: two
+            # recipients alone are two participants, not ambiguous).
+            _dispute(b.db, "bob@other.example")
             b.invite("m1", "Alice has invited you to Site visit.", gf.google_ics(UID))
             payload = gf.with_headers(gf.text_part("Hello both."), gf.message_headers(
                 frm=f"Owner <{OWNER}>", to=f"Alice <{ALICE}>, Bob <bob@other.example>",

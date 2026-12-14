@@ -474,8 +474,10 @@ class TestProjection:
         assert v3["entities"] == [{"text": contact, "type": "person"}]
 
     def test_unverified_identity_is_projected_without_link(self, tmp_path) -> None:
+        # An automated recipient is no counterparty (several recipients, since X2, are
+        # several verified participants: tests/olo/test_x2_participants.py).
         p = Pipeline(tmp_path)
-        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1, to="alice@x.com, bob@y.com"))
+        p.run(content("m1", sent=True, body=COMMIT_BODY, day=1, to="noreply@x.com"))
         doc = p.hindsight.docs(p.bank)["sig:gmail_biz:c:m1"]
         assert doc["entities"] == [] and "observation_scopes" not in doc
 
@@ -541,7 +543,7 @@ class TestEmailRoles:
         p = Pipeline(tmp_path)
         p.run(content("m1", sent=True, body=COMMIT_BODY, day=1),
               content("m2", sent=False, body=REQUEST_BODY, day=2),
-              content("m3", sent=True, body=COMMIT_BODY, day=3, to="alice@x.com, bob@y.com"),
+              content("m3", sent=True, body=COMMIT_BODY, day=3, to="noreply@x.com"),
               commitment=False)
         docs = p.hindsight.docs(p.bank)
         who = self._who(p, "c:m1")

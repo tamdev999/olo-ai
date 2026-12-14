@@ -1,7 +1,8 @@
 """The exact retrieval path (§5, "Two retrieval paths"): a counterparty's complete timeline, read
 from olo.db, and any original by its handle.
 
-``timeline(conn, contact_id)`` lists, oldest first, everything olo.db holds for one counterparty:
+``timeline(conn, contact_id)`` lists, oldest first, everything olo.db holds for one counterparty
+(a signal is on the timeline of each of its participants, decision A: olo.participants):
 
   ==============================  ===============================================  ==============
   handle                          entry                                            provenance
@@ -32,7 +33,8 @@ repaired.  Nothing here is semantic: the same database gives the same timeline e
 ``read_handle`` is the privileged reader (the worker and the operator's tooling): it opens any
 stored record by handle.  ``read_scoped`` is the counterparty-scoped reader: it opens only the
 handles and originals of that counterparty's own timeline, so no chain of handles from it reaches
-another counterparty's identity, signal or content.
+another counterparty's identity, signal or content; a signal shared with other participants
+opens as this participant may see it — never another's Bcc, never the raw stored original.
 
 A business-bank outcome handle (``bizoutcome:<ref>``) is not a counterparty's entry and opens to
 its de-identified statement only: no record, counterparty or source.  The worker and the
@@ -74,16 +76,12 @@ class Entry:
     original: str
 
 
-def _resolved_to(conn: sqlite3.Connection, source: str, external_id: str) -> str:
-    row = conn.execute("SELECT contact_id FROM signal_resolution WHERE source=? AND signal_id=?"
-                       " AND identity_status='resolved'", (source, external_id)).fetchone()
-    return (row[0] or "") if row else ""
-
-
 def _version_original(conn: sqlite3.Connection, rid: str, v: dict) -> str:
     """The stored signal a provider-record version came from — its own link (``notes``), else
-    the signal recorded on that version — and only when that signal is not another
-    counterparty's: the version's own counterparty, or none."""
+    the signal recorded on that version — and only when that signal is not only other
+    counterparties': the version's own counterparty is among its participants, or it has
+    none (decision A)."""
+    from olo.participants import participants_of
     from olo.store import signal_by_handle
     owner = v["contact_id"] or ""
     candidates = []
@@ -94,7 +92,8 @@ def _version_original(conn: sqlite3.Connection, rid: str, v: dict) -> str:
         "SELECT source, signal_id FROM signal_resolution WHERE commitment_id=?"
         " AND commitment_version=? ORDER BY source, signal_id", (rid, v["version"]))]
     for source, external_id in candidates:
-        if _resolved_to(conn, source, external_id) in ("", owner):
+        found = participants_of(conn, source, external_id)
+        if not found or owner in found:
             return signal_handle(source, external_id)
     return ""
 
@@ -106,7 +105,11 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
             "SELECT s.source, s.external_id, s.kind, s.occurred_at, s.subject, s.payload"
             " FROM signals s JOIN signal_resolution sr"
             "   ON sr.signal_id = s.external_id AND sr.source = s.source"
-            " WHERE sr.identity_status='resolved' AND sr.contact_id=?", (contact_id,)):
+            " WHERE sr.identity_status='resolved' AND ("
+            "   (sr.participants_rule IS NULL AND sr.contact_id=?)"
+            "   OR EXISTS (SELECT 1 FROM signal_participants p WHERE p.source=sr.source"
+            "              AND p.signal_id=sr.signal_id AND p.contact_id=?))",
+            (contact_id, contact_id)):
         data = json.loads(payload) if isinstance(payload, str) else dict(payload)
         handle = signal_handle(source, ext)
         entries.append(Entry(handle, kind, occurred, signal_provenance(kind, data),
@@ -168,13 +171,16 @@ def _utc(value: str) -> str:
 
 def read_scoped(conn: sqlite3.Connection, contact_id: str, handle: str) -> dict:
     """The record *handle* names, for *contact_id*'s scope: only a handle or an original of that
-    counterparty's own timeline opens (anything else raises UnknownHandle)."""
+    counterparty's own timeline opens (anything else raises UnknownHandle), and a signal opens
+    as that participant may see it (olo.participants.participant_view: no other participant's
+    Bcc, no hidden guest list)."""
+    from olo.participants import participant_view
     allowed = set()
     for e in timeline(conn, contact_id):
         allowed.update((e.handle, e.original))
     if handle not in allowed:
         raise UnknownHandle(handle)
-    return read_handle(conn, handle)
+    return participant_view(conn, contact_id, read_handle(conn, handle))
 
 
 def read_handle(conn: sqlite3.Connection, handle: str) -> dict:

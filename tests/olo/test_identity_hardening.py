@@ -5,10 +5,11 @@ Regression tests for the reproduced audit cases (baseline 7e0a56d324):
   R1  sent mail to two known customers resolved to the first recipient
   R2  counterparty extraction considered only the first recipient
 
-Plus: the business's own identifiers are never counterparties, and the
-signal worker records several plausible customers as 'ambiguous' without
-creating a contact.  Existing conflict and DenyAll behaviour is covered by
-the S3 and identity-safety suites, which are unchanged.
+Plus: the business's own identifiers are never counterparties.  Since X2
+(decision A) several outside addresses are several participants, each looked
+up on its own — never the first of them, and never "ambiguous": only a
+contested address is (tests/olo/test_x2_participants.py).  Existing conflict
+and DenyAll behaviour is covered by the S3 and identity-safety suites.
 """
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ from pathlib import Path
 import pytest
 
 from olo.adapters.contacts import (
-    IDENTITY_AMBIGUOUS,
     IDENTITY_NEW,
     IDENTITY_NONE,
     IDENTITY_RESOLVED,
@@ -51,26 +51,30 @@ def _received(sender: str) -> dict:
     return {"headers": {"from": _addrs(sender), "to": _addrs(OWNER)}}
 
 
-# ── R1 / R2: several plausible customers are ambiguous ────────────────────────
+# ── R1 / R2: several customers are several participants, never the first ──────
 
 class TestMultipleCustomers:
-    def test_r1_two_known_customers_are_ambiguous(self) -> None:
+    def test_r1_two_known_customers_are_both_participants(self) -> None:
         ident = resolve_signal_identity("email.sent", _sent("alice@x.com", "bob@y.com"), IMAP)
-        assert ident.status == IDENTITY_AMBIGUOUS and ident.contact_id == ""
-        assert "alice@x.com" in ident.reason and "bob@y.com" in ident.reason
+        assert ident.status == IDENTITY_RESOLVED and ident.contact_id == ""
+        assert ident.participants == (("cid_alice", "to"), ("cid_bob", "to"))
 
     def test_r1_legacy_lookup_fails_closed(self) -> None:
         assert resolve_contact_from_signal(
             "email.sent", _sent("alice@x.com", "bob@y.com"), IMAP) == ""
 
-    def test_r2_two_unknown_counterparties_are_ambiguous(self) -> None:
+    def test_r2_two_unknown_counterparties_are_each_unknown(self) -> None:
         payload = _sent("carol@z.com", "dave@w.com")
-        assert resolve_signal_identity("email.sent", payload, {}).status == IDENTITY_AMBIGUOUS
+        ident = resolve_signal_identity("email.sent", payload, {})
+        assert ident.status == IDENTITY_NEW and ident.counterparty is None
+        assert [a.email for a in ident.unknown] == ["carol@z.com", "dave@w.com"]
         assert extract_counterparty("email.sent", payload) is None
 
-    def test_known_plus_unknown_is_ambiguous(self) -> None:
+    def test_known_plus_unknown_keeps_both(self) -> None:
         ident = resolve_signal_identity("email.sent", _sent("alice@x.com", "carol@z.com"), IMAP)
-        assert ident.status == IDENTITY_AMBIGUOUS
+        assert ident.status == IDENTITY_NEW and ident.counterparty is None
+        assert ident.participants == (("cid_alice", "to"),)
+        assert [a.email for a in ident.unknown] == ["carol@z.com"]
 
     def test_two_addresses_of_one_contact_resolve(self) -> None:
         ident = resolve_signal_identity(
@@ -91,19 +95,22 @@ class TestMultipleCustomers:
             "email.sent", _sent("alice@x.com", "noreply@x.com"), IMAP)
         assert ident.status == IDENTITY_RESOLVED and ident.contact_id == "cid_alice"
 
-    def test_calendar_with_two_external_attendees_is_ambiguous(self) -> None:
+    def test_calendar_with_two_external_attendees_has_two_participants(self) -> None:
         payload = {"organizer_email": OWNER, "organizer_self": True, "attendees": [
             {"email": "alice@x.com", "self": False}, {"email": "bob@y.com", "self": False},
             {"email": OWNER, "self": True}]}
-        assert resolve_signal_identity(
-            "calendar.event.created", payload, IMAP).status == IDENTITY_AMBIGUOUS
+        ident = resolve_signal_identity("calendar.event.created", payload, IMAP)
+        assert ident.status == IDENTITY_RESOLVED
+        assert ident.participants == (("cid_alice", "attendee"), ("cid_bob", "attendee"))
         assert resolve_contact_from_signal("calendar.event.created", payload, IMAP) == ""
 
-    def test_calendar_external_organizer_resolves(self) -> None:
+    def test_calendar_external_organizer_is_one_participant_of_several(self) -> None:
+        # Decision A: the organiser is no longer the event's only party.
         payload = {"organizer_email": "bob@y.com", "organizer_self": False,
                    "attendees": [{"email": "alice@x.com", "self": False}]}
-        assert resolve_contact_from_signal(
-            "calendar.event.changed", payload, IMAP) == "cid_bob"
+        ident = resolve_signal_identity("calendar.event.changed", payload, IMAP)
+        assert ident.participants == (("cid_alice", "attendee"), ("cid_bob", "organizer"))
+        assert resolve_contact_from_signal("calendar.event.changed", payload, IMAP) == ""
 
 
 # ── Own identifiers are never counterparties ──────────────────────────────────
@@ -183,14 +190,16 @@ class TestWorkerAmbiguity:
         conn.row_factory = sqlite3.Row
         return result, conn
 
-    def test_two_recipients_recorded_ambiguous_without_contacts(self, tmp_path) -> None:
+    def test_two_recipients_are_two_participants_with_no_one_counterparty(self, tmp_path) -> None:
         result, conn = self._run(tmp_path, _sent("carol@z.com", "dave@w.com"))
-        assert result.status == "succeeded" and result.identity_resolved == 0
-        row = conn.execute("SELECT identity_status, contact_id, identity_reason"
+        assert result.status == "succeeded" and result.identity_resolved == 1
+        row = conn.execute("SELECT identity_status, contact_id"
                            " FROM signal_resolution WHERE signal_id='sig-1'").fetchone()
-        assert row["identity_status"] == "ambiguous" and row["contact_id"] is None
-        assert "carol@z.com" in row["identity_reason"]
-        assert conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 0
+        assert row["identity_status"] == "resolved" and row["contact_id"] is None
+        assert sorted(r[0] for r in conn.execute(
+            "SELECT i.identifier_value FROM signal_participants p JOIN contact_identifiers i"
+            " ON i.contact_id = p.contact_id WHERE p.signal_id='sig-1'")) == [
+                "carol@z.com", "dave@w.com"]
 
     def test_single_recipient_still_creates_contact(self, tmp_path) -> None:
         result, conn = self._run(tmp_path, _sent("carol@z.com", OWNER))

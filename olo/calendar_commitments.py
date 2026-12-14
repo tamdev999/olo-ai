@@ -107,14 +107,17 @@ nothing then records nothing.
 Counterparty (the provider-record rule).  The event is one record whatever its
 counterparty: its identity is its provider key alone.  The counterparty is a
 versioned attribute, the event's single verified counterparty (identity stage)
-at each revision.  A newer revision whose verified counterparty differs from
-the record's current one is applied to the same record: first a
+at each revision: its one outside participant, or none (decision A).  A newer
+revision whose verified counterparty differs from the record's current one is
+applied to the same record: first a
 ``counterparty_changed`` version (olo.ledger.reassign), then the revision's own
 change, if any.  Nothing is skipped and nothing waits for an operator; earlier
 versions keep the counterparty they had, and the record's version increases,
 so anything based on the earlier version is stale.  A revision with several
-plausible counterparties is 'ambiguous' in the identity stage and is not
-applied until that is settled.  A revision naming no counterparty is recorded
+outside participants (decision A, olo.participants) is recorded with none and
+never held for an operator; only a contested address makes a revision
+'ambiguous' in the identity stage, applied once that is settled.  A revision
+naming no counterparty is recorded
 with none (an owner-only block, a hold booked by phone, a series with no guest
 yet); no contact is created for it.  A deletion stub names nobody because
 Google omits its attendees, not because the event has none: it acts for the
@@ -129,8 +132,9 @@ written with the identity decision, or nothing is (``assign_record``).  No exist
 changes.  Otherwise the record is untouched and the decision says why (``assignment_plan``).
 An association an operator established is not ended by a later revision naming no one (it says
 nothing about the counterparty): that revision acts for the current holder.  A revision naming
-a counterparty decides as always, and a provider-established association still ends when a
-revision drops its counterparty.
+a counterparty decides as always, one with several outside participants is recorded with none
+(decision A), and a provider-established association still ends when a revision drops its
+counterparty.  A decision that leaves its signal several participants reaches no record.
 
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records versions and outcomes.
@@ -176,6 +180,7 @@ from olo.ledger import (
     record,
     utc_instant,
 )
+from olo.participants import participants_of
 from olo.signals import format_utc, signal_handle
 
 __all__ = [
@@ -729,13 +734,18 @@ def inherited_contact(conn: sqlite3.Connection, source: str, payload: dict) -> t
             return row[0], ""
     ids = sorted({event_id, payload.get("recurring_event_id") or event_id})
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
-    contacts = sorted({r[0] for r in conn.execute(
+    # A revision with several participants has no counterparty (decision A): the event then
+    # has none to inherit.
+    found = {r[0] for r in conn.execute(
         "SELECT sr.contact_id FROM signals s JOIN signal_resolution sr"
         "  ON sr.signal_id = s.external_id AND sr.source = s.source"
         f" WHERE s.source=? AND s.kind IN ({marks}) AND sr.identity_status='resolved'"
         f"   AND json_extract(s.payload, '$.event_id') IN ({','.join('?' * len(ids))})"
         "   AND json_extract(s.payload, '$.calendar_id')=?",
-        (source, *sorted(CALENDAR_EVENT_KINDS), *ids, calendar_id))})
+        (source, *sorted(CALENDAR_EVENT_KINDS), *ids, calendar_id))}
+    if None in found:
+        return "", ""
+    contacts = sorted(found)
     if len(contacts) > 1:
         return "", (f"earlier revisions of calendar event {event_id} name "
                     f"{len(contacts)} counterparties: {', '.join(contacts)}")
@@ -849,7 +859,9 @@ def process_calendar_signal(
 ) -> str:
     """Record one verified calendar signal on its provider record; return its outcome.
 
-    ``contact_id`` is the revision's verified counterparty, '' when it names none.
+    ``contact_id`` is the revision's verified counterparty, '' when it names none or has
+    several outside participants (decision A: an event with several outside attendees is
+    recorded with none).
     ``record_outcome(conn, source, signal_id, status, outcome, reason, now, *, commitment_id,
     version, attempted)`` persists the outcome; it runs in the same transaction as the write.
     """
@@ -862,7 +874,8 @@ def process_calendar_signal(
     conn.execute("BEGIN IMMEDIATE")
     try:
         outcome, reason, record_id, version = _apply_revision(
-            conn, rev, signal_handle(source, signal_id), contact_id, kind, payload, now)
+            conn, rev, signal_handle(source, signal_id), contact_id, kind, payload, now,
+            len(participants_of(conn, source, signal_id)) > 1)
         record_outcome(conn, source, signal_id, STATUS_OF[outcome], outcome, reason, now,
                        commitment_id=record_id, version=version, attempted=False)
         conn.execute("COMMIT")
@@ -920,20 +933,23 @@ def _operator_established(conn: sqlite3.Connection, record_id: str) -> bool:
     return row is not None and row[0] == OPERATOR_DECISION
 
 
-def _acting_for(conn: sqlite3.Connection, record_id: Optional[str], contact_id: str) -> str:
+def _acting_for(conn: sqlite3.Connection, record_id: Optional[str], contact_id: str,
+                several: bool) -> str:
     """The counterparty a revision that is not late acts for: one naming no one keeps an
-    association an operator established (see module, "Operator assignment")."""
-    if record_id is None or contact_id:
+    association an operator established (see module, "Operator assignment"); one with
+    *several* outside participants acts for none (decision A)."""
+    if record_id is None or contact_id or several:
         return contact_id
     holder = counterparty(conn, record_id)
     return holder if holder and _operator_established(conn, record_id) else contact_id
 
 
 def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
-                    kind: str, payload: dict,
-                    now: str) -> tuple[str, str, Optional[str], Optional[int]]:
+                    kind: str, payload: dict, now: str,
+                    several: bool) -> tuple[str, str, Optional[str], Optional[int]]:
     """``(outcome, reason, record, version)`` of one revision, written (no commit).  *handle*
-    is the revision's stored signal (``sig:<source>:<external id>``).
+    is the revision's stored signal (``sig:<source>:<external id>``); *several*: it has more
+    than one outside participant, so its counterparty is none (decision A).
 
     A change of counterparty and the state from the same revision are written together or not
     at all: when the ledger refuses the state, the change of counterparty is rolled back too
@@ -942,7 +958,7 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
     if early is None and mine is not None and step.outcome == OUTCOME_STALE:
         return _record_late(conn, rev, handle, contact_id, kind, mine, now)
-    contact_id = _acting_for(conn, mine, contact_id)
+    contact_id = _acting_for(conn, mine, contact_id, several)
     record_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
     version: Optional[int] = None
     reason, outcome = step.reason, step.outcome
@@ -1038,12 +1054,15 @@ def _newest_revision(conn: sqlite3.Connection, record_id: str) -> Optional[dict]
                default=None)
 
 
-def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str) -> AssignmentPlan:
+def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str, *,
+                    several: bool = False) -> AssignmentPlan:
     """Whether an operator's assignment of this signal reaches a provider record (read only).
 
     Only a calendar signal the commitment stage already recorded on a record can; the record is
     assigned when it has no counterparty and this signal produced its newest applied revision.
     A signal still pending is recorded by the commitment stage under the assigned counterparty.
+    A signal that has *several* participants once assigned reaches no record: an event with
+    several outside attendees is recorded with none (decision A).
     """
     row = conn.execute(
         "SELECT s.kind, sr.commitment_status, sr.commitment_id FROM signal_resolution sr"
@@ -1051,6 +1070,10 @@ def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str) -> As
         " WHERE sr.signal_id=? AND sr.source=?", (signal_id, source)).fetchone()
     if row is None or row[0] not in CALENDAR_EVENT_KINDS:
         return AssignmentPlan(None, "")
+    if several:
+        return AssignmentPlan(None, "the event has several outside participants, so its "
+                                    "provider record has no counterparty (decision A); no record "
+                                    "is changed")
     if row[1] == "pending":
         return AssignmentPlan(None, "the commitment stage records the revision under the "
                                     "assigned counterparty")

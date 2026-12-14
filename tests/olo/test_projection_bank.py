@@ -232,8 +232,10 @@ class TestConsolidation:
         """Unlinked prose has no customer scope; Hindsight would consolidate it
         over its own tags ({ym:YYYY-MM}), pooling different senders."""
         p = Pipeline(tmp_path)
-        r = p.run(content("m1", sent=True, day=1, to="alice@x.com, bob@y.com", body="Group note."),
-                  content("m2", sent=True, day=2, to="carol@z.com, dan@w.com", body="Other note."),
+        # Automated recipients are no counterparty (several customers, since X2, are several
+        # verified participants, each consolidated in their own scope).
+        r = p.run(content("m1", sent=True, day=1, to="noreply@x.com", body="Group note."),
+                  content("m2", sent=True, day=2, to="mailer-daemon@z.com", body="Other note."),
                   clock=clock)
         docs = p.hindsight.docs(p.bank)
         for sig in ("sig:gmail_biz:c:m1", "sig:gmail_biz:c:m2"):

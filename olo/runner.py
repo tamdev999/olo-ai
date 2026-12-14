@@ -209,18 +209,156 @@ class _IndexWatch:
         self.map.clear()
         self.map.update(fresh)
 
-    def holds(self, sig, contact_id: str, identity, own_identifiers) -> bool:
+    def holds(self, sig, participants: dict, own_identifiers) -> bool:
         """Inside the write transaction: the rolodex as it stands still attributes *sig* to
-        *contact_id* (only an attribution read from identifiers is checked)."""
-        from olo.adapters.contacts import IDENTITY_NEW, IDENTITY_RESOLVED, resolve_signal_identity
-        if identity is None or identity.status not in (IDENTITY_RESOLVED, IDENTITY_NEW):
-            return True
-        if self._version() == self.version:
+        exactly these *participants* (only participants read from identifiers are checked)."""
+        if not participants or self._version() == self.version:
             return True
         self.refresh()
-        now = resolve_signal_identity(sig.kind, sig.payload, self.map,
-                                      own_identifiers=own_identifiers)
-        return now.status == IDENTITY_RESOLVED and now.contact_id == contact_id
+        now = _from_identifiers(sig, self.map, own_identifiers)
+        return now is None or now == participants
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """One signal's identity (decision A): its participants (contact id → role, olo.participants),
+    or why it has none — ``ambiguous`` with its reason, or a failure's reason alone."""
+    participants: dict = field(default_factory=dict)
+    ambiguous: bool = False
+    reason: Optional[str] = None
+
+
+def _from_identifiers(sig, identifier_map: dict, own_identifiers) -> Optional[dict]:
+    """The participants the index alone attributes *sig* to; None when its identity is not read
+    from identifiers (a calendar deletion stub inherits its event's)."""
+    from olo.adapters.contacts import IDENTITY_NONE, IDENTITY_RESOLVED, resolve_signal_identity
+    from olo.participants import PARTICIPANT_KINDS
+    now = resolve_signal_identity(sig.kind, sig.payload, identifier_map,
+                                  own_identifiers=own_identifiers)
+    if sig.kind in PARTICIPANT_KINDS:
+        return None if now.status == IDENTITY_NONE else dict(now.participants)
+    return {now.contact_id: "counterparty"} if now.status == IDENTITY_RESOLVED else {}
+
+
+def _observe(conn, name: str, id_type: str, id_value: str, source: str, clock,
+             identifier_map: dict) -> str:
+    """The contact an identifier belongs to, created when none exists (olo.adapters.contacts
+    .observed_contact; a contested identifier raises IdentityResolutionError)."""
+    from olo.adapters.contacts import observed_contact
+    contact_id = observed_contact(name, id_type, id_value, conn, source, clock)
+    if contact_id:
+        identifier_map[(id_type, id_value)] = contact_id   # current for the next signals
+    return contact_id
+
+
+def _identify_single(conn, sig, source, identifier_map, clock, own_identifiers) -> _Outcome:
+    """A call or an invoice: its one customer, by the single-customer lookup."""
+    from olo.adapters.contacts import IDENTITY_NEW, IDENTITY_RESOLVED, resolve_signal_identity
+    identity = resolve_signal_identity(sig.kind, sig.payload, identifier_map,
+                                       own_identifiers=own_identifiers)
+    if identity.status == IDENTITY_RESOLVED:
+        return _Outcome({identity.contact_id: "counterparty"})
+    if identity.status != IDENTITY_NEW or identity.counterparty is None:
+        return _Outcome()
+    id_type, id_value, name = identity.counterparty
+    cid = _observe(conn, name, id_type, id_value, source, clock, identifier_map)
+    return _Outcome({cid: "counterparty"} if cid else {})
+
+
+def _identify_participants(conn, sig, source, identifier_map, clock,
+                           own_identifiers) -> _Outcome:
+    """An email or a calendar event: every outside address resolved on its own (decision A).
+    Several is not ambiguous; a contested address is, and then the whole signal is presented
+    without counterparty-scoped context and no contact is created around it."""
+    from olo.adapters.contacts import IDENTITY_NONE, resolve_signal_identity
+    from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact, is_deletion_stub
+    from olo.participants import contested, strongest
+    identity = resolve_signal_identity(sig.kind, sig.payload, identifier_map,
+                                       own_identifiers=own_identifiers)
+    if (identity.status == IDENTITY_NONE and sig.kind in CALENDAR_EVENT_KINDS
+            and is_deletion_stub(sig.payload)):
+        # A deleted event's stub names nobody because Google omits its attendees; it
+        # belongs to the event's record (olo.calendar_commitments: the provider-record rule).
+        cid, why = inherited_contact(conn, source, sig.payload)
+        if why:
+            return _Outcome(ambiguous=True, reason=why)
+        return _Outcome({cid: "counterparty"} if cid else {})
+    disputed = contested(conn, [a.email for a in identity.unknown])
+    if disputed:
+        return _Outcome(ambiguous=True, reason=(
+            f"{len(disputed)} contested address(es), claimed by more than one contact or in "
+            f"recorded dispute: {', '.join(disputed)}")[:500])
+    roles = dict(identity.participants)
+    for a in identity.unknown:
+        cid = _observe(conn, a.name, "email", a.email, source, clock, identifier_map)
+        if cid:
+            strongest(roles, cid, a.role)
+    return _Outcome(roles)
+
+
+def _identify(conn, sig, source, identifier_map, clock, own_identifiers) -> _Outcome:
+    from olo.adapters.contacts import IdentityResolutionError
+    from olo.participants import PARTICIPANT_KINDS
+    how = _identify_participants if sig.kind in PARTICIPANT_KINDS else _identify_single
+    try:
+        return how(conn, sig, source, identifier_map, clock, own_identifiers)
+    except IdentityResolutionError as exc:
+        # A disputed identifier, or one claimed by several contacts: ambiguous.  Manual
+        # resolution remains DenyAll; never auto-merged.
+        return _Outcome(ambiguous=True, reason=str(exc)[:500])
+    except Exception as exc:  # health: allow BLE001 -- recorded as the signal's failure
+        return _Outcome(reason=str(exc) or type(exc).__name__)
+
+
+def _status_of(outcome: _Outcome) -> str:
+    if outcome.ambiguous:
+        return "ambiguous"
+    return "resolved" if outcome.participants else "unresolved"
+
+
+def _settle_pending(conn, signal_id: str, source: str, kind: str, outcome: _Outcome,
+                    now_str: str) -> int:
+    status = _status_of(outcome)
+    if status == "resolved":
+        sole = next(iter(outcome.participants)) if len(outcome.participants) == 1 else None
+        return record_identity_resolved(conn, signal_id, source, sole, now_str)
+    if status == "unresolved":
+        return record_identity_unresolved(
+            conn, signal_id, source, reason=f"no CRM match or counterparty for {kind}",
+            now_str=now_str)
+    return conn.execute(
+        "UPDATE signal_resolution SET identity_status='ambiguous', identity_reason=?,"
+        " processed_at=?, updated_at=? WHERE signal_id=? AND source=?"
+        " AND identity_status='pending'",
+        ((outcome.reason or "")[:500], now_str, now_str, signal_id, source)).rowcount
+
+
+def _restate_legacy(conn, signal_id: str, source: str, kind: str, outcome: _Outcome,
+                    now_str: str) -> int:
+    """A row settled under the one-counterparty rule, restated in place: its reason is kept
+    when its status is."""
+    status = _status_of(outcome)
+    reason = {"ambiguous": (outcome.reason or "")[:500],
+              "unresolved": f"no CRM match or counterparty for {kind}"}.get(status)
+    return conn.execute(
+        "UPDATE signal_resolution SET identity_reason = CASE WHEN identity_status=?"
+        " THEN identity_reason ELSE ? END, identity_status=?, updated_at=?"
+        " WHERE signal_id=? AND source=? AND participants_rule IS NULL"
+        " AND identity_status IN ('resolved','unresolved','ambiguous')",
+        (status, reason, status, now_str, signal_id, source)).rowcount
+
+
+def _record_outcome(conn, signal_id: str, source: str, kind: str, outcome: _Outcome,
+                    now_str: str, *, legacy: bool = False) -> bool:
+    """Write a settled identity and its participant set (inside the caller's transaction): a
+    pending row is settled; with *legacy*, a row settled before decision A is restated.  False
+    when the row was not in that state."""
+    from olo.participants import record_participants
+    write = _restate_legacy if legacy else _settle_pending
+    changed = write(conn, signal_id, source, kind, outcome, now_str)
+    if changed:
+        record_participants(conn, source, signal_id, outcome.participants)
+    return bool(changed)
 
 
 def _run_identity_stage(
@@ -233,35 +371,20 @@ def _run_identity_stage(
 ) -> tuple[int, int, int]:
     """Attempt identity resolution for signals with identity_status='pending'.
 
-    S1–S4 hardening: identity comes from resolve_signal_identity — the
-    business's own identifiers (``own_identifiers`` plus the From address of
-    sent mail) are excluded, and a signal with more than one distinct
-    plausible customer is recorded 'ambiguous' instead of taking the first.
+    Decision A (olo.participants): every outside address of an email or a calendar event —
+    never the business's own identifiers (``own_identifiers`` plus the From address of sent
+    mail) nor an automated sender — is resolved on its own to a rolodex contact, created when
+    none exists (S3); the signal's participants are all of them.  Several participants is not
+    ambiguous: only an address claimed by more than one contact, or in recorded dispute, is
+    (the whole signal is then 'ambiguous'; manual resolution remains DenyAll).  A call or an
+    invoice keeps its single-customer lookup.
 
-    For each signal in *signals*:
-    - Calls resolve_contact_from_signal (read-only Rolodex lookup; never creates contacts).
-    - Records the outcome in signal_resolution.
-    - Errors are caught per-signal, recorded, and never re-raised.
+    Each signal's outcome is recorded in signal_resolution and signal_participants in its own
+    transaction; errors are caught per signal, recorded, and never re-raised.
 
-    Returns (resolved_count, unresolved_count, failed_count).
-
-    S3: Creates contacts for genuine counterparties when no existing match is found.
-    Automated senders (noreply@, bounce@, etc.) are skipped — no contact created.
-    Identity conflicts raise IdentityResolutionError and are recorded as 'ambiguous'.
-    Manual conflict resolution remains DenyAll (unchanged from S1/S2).
-
-    NOTE: customer-cancel bug (now fixed in S3 — see ledger.py).
+    Returns (resolved_count, unresolved_count, failed_count); an ambiguous signal counts as
+    failed.
     """
-    from olo.adapters.contacts import (
-        IDENTITY_AMBIGUOUS,
-        IDENTITY_NEW,
-        IDENTITY_NONE,
-        IDENTITY_RESOLVED,
-        IdentityResolutionError,
-        observed_contact,
-        resolve_signal_identity,
-    )
-    from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact, is_deletion_stub
     from olo.signals import format_utc
     resolved = unresolved = failed = 0
     now_str = format_utc(clock())
@@ -270,7 +393,6 @@ def _run_identity_stage(
     # Process per-signal (no outer transaction) so observed_contact can
     # open its own BEGIN IMMEDIATE without nesting conflicts.
     for sig in signals:
-        # Read status outside any transaction
         row = conn.execute(
             "SELECT identity_status FROM signal_resolution"
             " WHERE signal_id=? AND source=?",
@@ -278,98 +400,94 @@ def _run_identity_stage(
         ).fetchone()
         if row is None or row["identity_status"] != "pending":
             continue
-
-        contact_id = ""
-        ambiguous = False
-        error_reason: Optional[str] = None
-
-        # Step 1: read-only, fail-closed Rolodex lookup
-        identity = None
-        try:
-            identity = resolve_signal_identity(
-                sig.kind, sig.payload, identifier_map, own_identifiers=own_identifiers,
-            )
-        except Exception as exc:
-            error_reason = str(exc)
-
-        if identity is not None and identity.status == IDENTITY_RESOLVED:
-            contact_id = identity.contact_id
-        elif identity is not None and identity.status == IDENTITY_AMBIGUOUS:
-            # Several distinct plausible customers: never pick one.
-            ambiguous = True
-            error_reason = identity.reason
-        elif (identity is not None and identity.status == IDENTITY_NONE
-              and sig.kind in CALENDAR_EVENT_KINDS and is_deletion_stub(sig.payload)):
-            # A deleted event's stub names nobody because Google omits its attendees; it
-            # belongs to the event's record (olo.calendar_commitments: the provider-record
-            # rule).  Any other revision naming nobody has no counterparty.
-            contact_id, why = inherited_contact(conn, source, sig.payload)
-            if why:
-                ambiguous, error_reason = True, why
-
-        # Step 2 (S3): create contact for the single genuine counterparty
-        if identity is not None and identity.status == IDENTITY_NEW and error_reason is None:
-            counterparty = identity.counterparty
-            if counterparty is not None:
-                id_type, id_value, display_name = counterparty
-                try:
-                    # Its own transaction; an existing contact is returned unchanged.
-                    contact_id = observed_contact(
-                        display_name, id_type, id_value, conn, source, clock)
-                    if contact_id:
-                        # Keep identifier_map current for subsequent signals
-                        identifier_map[(id_type, id_value)] = contact_id
-                except IdentityResolutionError as exc:
-                    # A disputed identifier, or one claimed by several contacts: ambiguous.
-                    # Manual resolution remains DenyAll; do not auto-merge.
-                    ambiguous = True
-                    error_reason = str(exc)
-                except Exception as exc:
-                    error_reason = str(exc)
-
-        # Step 3: record outcome in its own transaction
+        outcome = _identify(conn, sig, source, identifier_map, clock, own_identifiers)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            if error_reason and not ambiguous:
-                record_identity_failed(conn, sig.external_id, source, error_reason, now_str)
+            if outcome.reason and not outcome.ambiguous:
+                record_identity_failed(conn, sig.external_id, source, outcome.reason, now_str)
                 failed += 1
-            elif ambiguous:
-                conn.execute(
-                    "UPDATE signal_resolution"
-                    " SET identity_status='ambiguous', identity_reason=?,"
-                    "     processed_at=?, updated_at=?"
-                    " WHERE signal_id=? AND source=? AND identity_status='pending'",
-                    (
-                        (error_reason or "")[:500], now_str, now_str,
-                        sig.external_id, source,
-                    ),
-                )
-                failed += 1
-            elif contact_id and not watch.holds(sig, contact_id, identity, own_identifiers):
+            elif not watch.holds(sig, outcome.participants, own_identifiers):
                 # Another writer changed the rolodex: left pending, resolved by the next run.
                 conn.execute("ROLLBACK")
                 continue
-            elif contact_id:
-                record_identity_resolved(conn, sig.external_id, source, contact_id, now_str)
-                resolved += 1
-            else:
-                record_identity_unresolved(
-                    conn, sig.external_id, source,
-                    reason=f"no CRM match or counterparty for {sig.kind}",
-                    now_str=now_str,
-                )
-                unresolved += 1
+            elif _record_outcome(conn, sig.external_id, source, sig.kind, outcome, now_str):
+                if outcome.ambiguous:
+                    failed += 1
+                elif outcome.participants:
+                    resolved += 1
+                else:
+                    unresolved += 1
             conn.execute("COMMIT")
-        except Exception:
-            try:
+        except Exception:  # health: allow BLE001 -- the row stays pending; next run resumes it
+            if conn.in_transaction:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            # Not recorded: the row stays 'pending' (never marked complete) and
-            # the next run's recovery resumes it.  Counted as a failure here.
             failed += 1
 
     return resolved, unresolved, failed
+
+
+def _operator_decided(conn: sqlite3.Connection, source: str, signal_id: str) -> str:
+    """The contact an operator's applied identity decision settled this signal on, or ''."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
+                        " AND name='operator_decisions'").fetchone():
+        return ""
+    row = conn.execute(
+        "SELECT target FROM operator_decisions WHERE subject_kind='signal_identity'"
+        " AND subject=? AND decision='assign' AND result LIKE 'applied%'"
+        " ORDER BY id DESC LIMIT 1", (f"{source}/{signal_id}",)).fetchone()
+    return row[0] if row else ""
+
+
+def _settle_legacy_participants(
+    conn: sqlite3.Connection, source: str, identifier_map: dict,
+    clock: Callable[[], datetime], own_identifiers: frozenset,
+) -> int:
+    """Decision A migration: restate, in place, each identity settled under the earlier
+    one-counterparty rule (``participants_rule`` NULL) as its participant set.
+
+    The identity is resolved again exactly as the stage resolves a new signal; a signal an
+    operator settled keeps the decided contact among its participants.  A row is never reset
+    to pending (that would withdraw its projected memory and its place in the commitment
+    stage); a failure leaves it as it was, for the next run.  Idempotent: a restated row is
+    never read again.  Returns how many rows were restated."""
+    from olo.participants import participants_with_decision
+    from olo.signals import format_utc
+    rows = conn.execute(
+        "SELECT sr.signal_id, sr.identity_status, s.kind, s.payload FROM signal_resolution sr"
+        " JOIN signals s ON s.external_id = sr.signal_id AND s.source = sr.source"
+        " WHERE sr.source=? AND sr.participants_rule IS NULL"
+        "   AND sr.identity_status IN ('resolved','unresolved','ambiguous') ORDER BY s.id",
+        (source,)).fetchall()
+    if not rows:
+        return 0
+    watch = _IndexWatch(conn, identifier_map)
+    restated = 0
+    for signal_id, status, kind, raw in rows:
+        sig = _StoredSignal(signal_id, kind, json.loads(raw) if isinstance(raw, str) else raw)
+        decided = _operator_decided(conn, source, signal_id) if status == "resolved" else ""
+        outcome = None if decided else _identify(conn, sig, source, identifier_map, clock,
+                                                 own_identifiers)
+        if outcome is not None and outcome.reason and not outcome.ambiguous:
+            continue
+        now = format_utc(clock())
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if decided:
+                watch.refresh()
+                outcome = _Outcome(participants_with_decision(
+                    conn, kind, sig.payload, identifier_map, own_identifiers, decided,
+                    source=source, now=now))
+            elif not watch.holds(sig, outcome.participants, own_identifiers):
+                conn.execute("ROLLBACK")
+                continue
+            restated += _record_outcome(conn, signal_id, source, kind, outcome, now,
+                                        legacy=True)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    return restated
 
 
 # ── Recoverable identity (S3) ─────────────────────────────────────────────────
@@ -599,6 +717,9 @@ def run_source(
         )
         resumed = r + u + f
         id_resolved, id_unresolved, id_failed = r, u, f
+        # Identities settled under the one-counterparty rule, restated as participant sets
+        # (decision A; idempotent: nothing is read twice).
+        _settle_legacy_participants(conn, source, identifier_map, clock, own_identifiers)
 
         # 3. Main loop
         for _ in range(max_batches):

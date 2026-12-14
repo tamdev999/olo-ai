@@ -1,8 +1,9 @@
 """olo/operator.py — authorized operator decisions on what Olo will not guess.
 
-Olo leaves two kinds of identity question for a person: a signal with more
-than one plausible customer (``identity_status='ambiguous'``) and an
-identifier two contacts claim (``identifier_conflicts``).  Until post-audit batch 3 the only
+Olo leaves two kinds of identity question for a person: a signal with a
+contested address (``identity_status='ambiguous'``; several participants are
+not ambiguous, decision A) and an identifier two contacts claim
+(``identifier_conflicts``).  Until post-audit batch 3 the only
 resolution entry points were DenyAll stubs taking an ``OperatorToken`` anyone
 could construct; the one left (olo.adapters.contacts) stays DenyAll.  This
 module is the concrete, authorized mechanism.
@@ -369,8 +370,8 @@ def authorize(conn: sqlite3.Connection, actor: str, passphrase: str, *, now: str
 def _candidate_contacts(conn: sqlite3.Connection, source: str, kind: str,
                         payload: dict) -> set[str]:
     """Contacts an operator may assign this signal to: the owners of its
-    plausible customer addresses (and, for a calendar stub, the customers of
-    the event's earlier revisions)."""
+    outside addresses (and, for a calendar stub, the customers of the event's
+    earlier revisions)."""
     from olo.adapters.contacts import load_own_identifiers, plausible_customer_emails
     from olo.calendar_commitments import CALENDAR_EVENT_KINDS
     emails = plausible_customer_emails(kind, payload, load_own_identifiers(conn))
@@ -389,12 +390,24 @@ def _candidate_contacts(conn: sqlite3.Connection, source: str, kind: str,
     return found
 
 
+def _participants(conn: sqlite3.Connection, kind: str, payload: dict, contact_id: str,
+                  source: str, now: str) -> dict[str, str]:
+    """The signal's participants once the operator settles it on *contact_id*, inside the
+    decision's transaction (decision A: olo.participants.participants_with_decision)."""
+    from olo.adapters.contacts import load_contact_index, load_own_identifiers
+    from olo.participants import participants_with_decision
+    index, _ = load_contact_index(conn)
+    return participants_with_decision(conn, kind, payload, index, load_own_identifiers(conn),
+                                      contact_id, source=source, now=now)
+
+
 def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, source: str,
                            signal_id: str, contact_id: str, *, reason: str, now: str) -> int:
     """Settle an ambiguous or unresolved signal's customer; returns the decision id.
 
     The contact must be one the signal itself names (see
-    _candidate_contacts); the commitment stage then processes a pending signal
+    _candidate_contacts); the signal's other outside addresses the rolodex attributes stay
+    its participants beside it (decision A).  The commitment stage then processes a pending signal
     on the next run as for any verified identity.  A calendar signal already
     recorded on a provider record reaches that record only as Fable's A3
     decision allows (olo.calendar_commitments.assignment_plan): in the same
@@ -402,6 +415,7 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
     The decision's result says what happened to the record.
     """
     from olo.calendar_commitments import AssignmentRefused, assign_record, assignment_plan
+    from olo.participants import record_participants
     migrate(conn)
     if not reason.strip():
         raise ValueError("a reason is required")
@@ -425,7 +439,8 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
             conn.execute("COMMIT")
             raise AuthorizationError(
                 f"{contact_id!r} is not a party signal {signal_id!r} names (decision {did})")
-        plan = assignment_plan(conn, source, signal_id)
+        found = _participants(conn, row[0], payload, contact_id, source, now)
+        plan = assignment_plan(conn, source, signal_id, several=len(found) > 1)
         did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
                      "assign", contact_id, reason,
                      "applied" + (f"; {plan.reason}" if plan.reason else ""))
@@ -434,6 +449,7 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
             " identity_reason=?, processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
             (contact_id, f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
              signal_id, source))
+        record_participants(conn, source, signal_id, found)
         assign_record(conn, plan, source, signal_id, contact_id, decision_id=did, now=now)
         conn.execute("COMMIT")
     except AssignmentRefused as exc:

@@ -164,6 +164,24 @@ def test_permanent_failures_stay_visible_until_requeued(tmp_path) -> None:
     assert set(p.hindsight.docs(BANK)) >= _desired(p)
 
 
+def _dispute(db, email: str) -> None:
+    """A recorded, unresolved dispute over *email* (decision A: only a contested address makes
+    a signal ambiguous)."""
+    from olo.adapters.contacts import migrate_contacts
+    from olo.store import migrate
+    conn = connect(db)
+    try:
+        migrate(conn)
+        migrate_contacts(conn)
+        conn.execute("INSERT INTO identifier_conflicts (identifier_type, identifier_value,"
+                     " existing_contact_id, new_contact_id, source, detected_at)"
+                     " VALUES ('email', ?, 'cid_a0000000000000000000', 'cid_b0000000000000000000',"
+                     " 'crm2', 'x')", (email,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def test_only_ambiguous_identity_awaits_an_operator(tmp_path) -> None:
     """X0.5: an event whose verified customer changed is reassigned on its one record (I15)
     and waits for nobody (I13); an email naming two customers is still an identity question."""
@@ -178,14 +196,17 @@ def test_only_ambiguous_identity_awaits_an_operator(tmp_path) -> None:
                                 SOURCE, datetime(2024, 3, 1, 9, tzinfo=UTC), "primary")
     p = Pipeline(tmp_path)
     p.run(revision(gcal.ALICE, "2024-03-01T09:00:00.000Z"))
+    _dispute(p.db, "carol@z.com")
     p.run(revision(gcal.BOB, "2024-03-02T09:00:00.000Z"),         # the event's customer changed
           content("m9", sent=True, body=CANCEL_BODY, day=3,
-                  to="Alice <alice@x.com>, Bob <bob@y.com>"))         # two customers
+                  to="Alice <alice@x.com>, Bob <bob@y.com>"),         # two participants
+          content("m8", sent=True, body=CANCEL_BODY, day=3,
+                  to="Carol <carol@z.com>"))                          # a contested address
     conn = connect(p.db)
     waiting = processing(conn)["awaiting_operator"]
     records = conn.execute("SELECT COUNT(*) FROM provider_records").fetchone()[0]
     conn.close()
-    assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 0}
+    assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 1}   # m8 and its dispute
     assert records == 1
 
 

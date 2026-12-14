@@ -192,7 +192,9 @@ class TestRecordsWithoutCounterparty:
                 f"ent:{carol}"}
             assert cal.query("SELECT COUNT(*) FROM contacts") == [(1,)]      # Carol's only
 
-    def test_a_revision_with_several_customers_still_waits_for_identity(self, tmp_path) -> None:
+    def test_a_revision_with_several_customers_is_recorded_with_none(self, tmp_path) -> None:
+        """Decision A (X2): an event with several outside attendees is recorded with no
+        counterparty, not held for an operator."""
         with calendar(tmp_path) as cal:
             cal.put(event("n1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", guests=()))
             cal.run()
@@ -202,12 +204,12 @@ class TestRecordsWithoutCounterparty:
             cal.run()
             assert holders(cal, cid) == [("scheduled", None)]    # never a guess
             waiting, _ = processing_state(cal)
-            assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 0}
+            assert waiting == NO_ONE_WAITING
             cal.put(event("a1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
                           guests=((ALICE, "accepted"), (BOB, "accepted"))))
             cal.run()
-            assert cal.query("SELECT COUNT(*) FROM provider_records WHERE provider_key=?",
-                             (event_key("primary", "a1"),)) == [(0,)]
+            assert holders(cal, record_of(cal, "a1")) == [("scheduled", None)]
+            assert processing_state(cal)[0] == NO_ONE_WAITING
 
     def test_a_revision_skipped_as_no_counterparty_is_recorded_once(self, tmp_path) -> None:
         """At X0.5's first commit a new event naming no one was skipped ('no_counterparty');

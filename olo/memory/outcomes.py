@@ -181,8 +181,9 @@ def record_outcome(
 
 def _source(conn: sqlite3.Connection, handle: str, contact_id: str) -> None:
     """Refuse a source the exact path cannot open, or one that is not this counterparty's: a
-    signal resolved to them, or a provider-record version they held."""
+    signal they are a participant of (decision A), or a provider-record version they held."""
     from olo.memory.timeline import UnknownHandle, read_handle
+    from olo.participants import is_participant
     if not (handle or "").startswith(("sig:", "ledger:")) or (handle or "").endswith(":ended"):
         raise OutcomeRefused("an outcome's source is a stored signal or a provider-record version")
     try:
@@ -191,10 +192,7 @@ def _source(conn: sqlite3.Connection, handle: str, contact_id: str) -> None:
         raise OutcomeRefused(f"no stored record has the handle {handle!r}") from None
     if handle.startswith("sig:"):
         record = opened["record"]
-        theirs = conn.execute(
-            "SELECT 1 FROM signal_resolution WHERE source=? AND signal_id=?"
-            " AND identity_status='resolved' AND contact_id=?",
-            (record["source"], record["external_id"], contact_id)).fetchone()
+        theirs = is_participant(conn, record["source"], record["external_id"], contact_id)
     else:
         theirs = opened["record"].get("contact_id") == contact_id
     if not theirs:

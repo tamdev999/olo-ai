@@ -13,7 +13,10 @@ Hindsight fail closed:
   their span and the reassignment documents that tell them it began or ended — never another
   counterparty's later version of a reassigned record;
 * a signal by its canonical handle (``sig:<source>:<external id>``) only if that one signal is
-  verified as theirs — never by its external id alone (F8);
+  verified as theirs alone — never by its external id alone (F8) — and a signal with several
+  participants only by their own copy of it (``sigfor:<contact id>:sig:...``, decision A,
+  olo.participants): never another participant's copy, and never a representation the
+  participant set no longer matches;
 * an owner fact only while its current version is stated, scoped to them and its source still
   resolvable; a retracted fact is never recalled as one;
 * a business commitment or outcome only if olo.db records it for them;
@@ -116,19 +119,27 @@ class _Registry:
         return (row[0], row[1])
 
 
+def _signal_label(conn: sqlite3.Connection, doc: str, cid: str) -> Optional[str]:
+    """A signal's document is *cid*'s only as the participant set projects it now (decision A,
+    olo.participants): ``sig:`` when *cid* is its one participant, ``sigfor:<cid>:`` when *cid*
+    is one of several; any other representation — superseded, or another participant's copy —
+    is no one's here."""
+    from olo.participants import document_owners, owner_of_document
+    from olo.store import signal_by_handle
+    owner, handle = owner_of_document(doc)
+    signal = signal_by_handle(conn, handle)
+    if signal is None or (owner and owner != cid) or (cid, doc) not in {
+            (c, d) for c, _, d in document_owners(conn, signal[1], signal[2])}:
+        return None
+    payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
+    return signal_provenance(signal[3], payload)
+
+
 def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     """The provenance of *doc* when olo.db says it belongs to counterparty *cid*, else None."""
     conn = reg.conn
-    if doc.startswith("sig:"):
-        from olo.store import signal_by_handle
-        signal = signal_by_handle(conn, doc)
-        if signal is None or not conn.execute(
-                "SELECT 1 FROM signal_resolution WHERE source=? AND signal_id=?"
-                " AND identity_status='resolved' AND contact_id=?",
-                (signal[1], signal[2], cid)).fetchone():
-            return None
-        payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
-        return signal_provenance(signal[3], payload)
+    if doc.startswith(("sig:", "sigfor:")):
+        return _signal_label(conn, doc, cid)
     head, _, rest = doc.partition(":")
     if head == "ledger":
         label = PROVIDER_STATE if reg.ledger_owner(doc) == cid else None

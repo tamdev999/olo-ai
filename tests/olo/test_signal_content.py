@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from olo.adapters.contacts import IDENTITY_AMBIGUOUS, resolve_signal_identity
+from olo.adapters.contacts import resolve_signal_identity
 from olo.adapters.gmail import GmailAdapter
 from olo.adapters.gmail_full import GMAIL_MSG_MEDIA_TYPE, build_email_content_signal
 from olo.signal_content import (
@@ -177,12 +177,13 @@ class TestMetadataAndParticipants:
         assert p.status == PREP_READY and p.actor_role == "business"
         assert p.full_text == "Subject: Delivery on 2024-04-10"
 
-    def test_ambiguous_participants_are_flagged_not_guessed(self) -> None:
+    def test_several_participants_are_each_kept_not_guessed(self) -> None:
         sig = _content_signal(sent=True, to="alice@x.com, bob@y.com", frm=OWNER,
                               subject="Schedule", plain="Delivery confirmed for 2024-04-10.")
         assert _prepare(sig).actor_role == "business"
         ident = resolve_signal_identity(sig.kind, sig.payload, {})
-        assert ident.status == IDENTITY_AMBIGUOUS
+        assert ident.counterparty is None      # never the first of several (decision A)
+        assert [a.email for a in ident.unknown] == ["alice@x.com", "bob@y.com"]
 
 
 # ── One path: synthetic corpus shape and production share preparation ─────────

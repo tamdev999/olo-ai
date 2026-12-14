@@ -147,7 +147,9 @@ def _source(conn: sqlite3.Connection, handle: str, scope: Optional[str] = None) 
     counterparty wrote — named by its source and external id together, so a signal of another
     source with the same external id can never stand in for it (F8).  A legacy reference
     (``legacy:sig:``) names no signal and authorises nothing.  A fact scoped to a counterparty
-    may not cite a signal verified as another counterparty's."""
+    may not cite a signal verified as only other counterparties' (decision A: one it is a
+    participant of, or one with no participant)."""
+    from olo.participants import participants_of
     from olo.store import signal_by_handle
     h = (handle or "").strip()
     if not h.startswith(_SOURCE_PREFIXES) or not h.partition(":")[2].strip():
@@ -159,10 +161,8 @@ def _source(conn: sqlite3.Connection, handle: str, scope: Optional[str] = None) 
         payload = json.loads(row[6]) if isinstance(row[6], str) else dict(row[6])
         if signal_provenance(row[3], payload) == COUNTERPARTY_STATED:
             raise VaultRefused("counterparty-authored text cannot be an owner-stated fact")
-        theirs = conn.execute(
-            "SELECT contact_id FROM signal_resolution WHERE source=? AND signal_id=?"
-            " AND identity_status='resolved'", (row[1], row[2])).fetchone()
-        if scope is not None and theirs and theirs[0] and theirs[0] != scope:
+        theirs = participants_of(conn, row[1], row[2])
+        if scope is not None and theirs and scope not in theirs:
             raise VaultRefused("a fact scoped to a counterparty cannot cite another "
                                "counterparty's message")
     return h

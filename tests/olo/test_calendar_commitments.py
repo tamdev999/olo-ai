@@ -224,7 +224,9 @@ class TestCalendarPipeline:
             [(n,)] = cal.query("SELECT COUNT(*) FROM signals WHERE kind LIKE 'calendar.event.%'")
             assert n == 4
 
-    def test_a_second_customer_on_the_invite_never_moves_the_record(self, tmp_path) -> None:
+    def test_a_second_customer_on_the_invite_leaves_the_record_with_none(self, tmp_path) -> None:
+        """Decision A (X2): an event with several outside attendees is recorded with no
+        counterparty, never held for an operator, and never guessed."""
         with calendar(tmp_path) as cal:
             cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z"))
             cal.run()
@@ -232,11 +234,14 @@ class TestCalendarPipeline:
                           guests=((ALICE, "accepted"), (BOB, "needsAction"))))
             cal.run()
             cid = cal.record("e1")
-            assert cal.versions(cid) == [("scheduled", "2027-01-15")]
-            [(status,)] = cal.query(
-                "SELECT identity_status FROM signal_resolution sr JOIN signals s"
+            assert [v[0] for v in cal.versions(cid)] == [
+                "scheduled", "counterparty_changed", "rescheduled"]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (cid,)) == [("",)]
+            [(status, contact)] = cal.query(
+                "SELECT identity_status, contact_id FROM signal_resolution sr JOIN signals s"
                 " ON s.external_id=sr.signal_id WHERE s.occurred_at LIKE '2026-11-21%'")
-            assert status == "ambiguous"          # waits for an operator, never a guess
+            assert (status, contact) == ("resolved", None)
 
     def test_unrelated_events_on_the_same_day_stay_distinct(self, tmp_path) -> None:
         with calendar(tmp_path) as cal:
