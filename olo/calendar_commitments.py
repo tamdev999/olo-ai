@@ -134,7 +134,9 @@ An association an operator established is not ended by a later revision naming n
 nothing about the counterparty): that revision acts for the current holder.  A revision naming
 a counterparty decides as always, one with several outside participants is recorded with none
 (decision A), and a provider-established association still ends when a revision drops its
-counterparty.  A decision that leaves its signal several participants reaches no record.
+counterparty.  A decision that leaves its signal several participants reaches no record,
+and so does one on a revision naming any outside party: only a revision naming none lets an
+operator's decision establish ownership (Fable, X2).
 
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records versions and outcomes.
@@ -180,7 +182,7 @@ from olo.ledger import (
     record,
     utc_instant,
 )
-from olo.participants import participants_of
+from olo.participants import names_outside_party, participants_of
 from olo.signals import format_utc, signal_handle
 
 __all__ = [
@@ -1062,7 +1064,9 @@ def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str, *,
     assigned when it has no counterparty and this signal produced its newest applied revision.
     A signal still pending is recorded by the commitment stage under the assigned counterparty.
     A signal that has *several* participants once assigned reaches no record: an event with
-    several outside attendees is recorded with none (decision A).
+    several outside attendees is recorded with none (decision A); nor does one whose revision
+    names any outside party (amendment A3: only a revision naming none lets an operator's
+    decision establish ownership).
     """
     row = conn.execute(
         "SELECT s.kind, sr.commitment_status, sr.commitment_id FROM signal_resolution sr"
@@ -1077,6 +1081,10 @@ def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str, *,
     if row[1] == "pending":
         return AssignmentPlan(None, "the commitment stage records the revision under the "
                                     "assigned counterparty")
+    if names_outside_party(conn, source, signal_id):
+        return AssignmentPlan(None, "the revision names an outside party, so an operator's "
+                                    "decision establishes no ownership (amendment A3); no "
+                                    "record is changed")
     record_id = row[2]
     if not record_id or conn.execute("SELECT 1 FROM provider_records WHERE id=?",
                                      (record_id,)).fetchone() is None:

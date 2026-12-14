@@ -5,19 +5,18 @@ olo.db is authoritative; Hindsight is a derived, rebuildable projection.
 This stage computes the documents Hindsight should hold and drives them
 through the existing ``hindsight_projection`` outbox:
 
-* Signal documents (``sig:<source>:<external_id>``, the canonical signal handle: two sources
-  may share an external id, Fable F8) — built here (``_signal_item``) from
-  content read through ``olo.signal_content.load_content``.  The entity link
-  is the *verified* canonical contact from ``signal_resolution`` (never a
-  guess), and its name comes from the canonical contacts; the provider-record
-  link (id + version) is added to the metadata.  A signal with several participants is
-  projected once per participant, as their own copy (olo.participants).  A signal is
+* Signal documents (``sig:<source>:<external_id>``, the canonical signal handle: two sources may
+  share an external id, Fable F8) — built here (``_signal_item``) from content read through
+  ``olo.signal_content.load_content``.  The entity link is the *verified* canonical contact from
+  ``signal_resolution`` (never a guess), and its name comes from the canonical contacts; the
+  provider-record link (id + version) is added to the metadata.  A signal with several
+  participants is projected once per participant, as their own copy, and an event names no
+  attendee but the organiser, the business and that participant (olo.participants).  A signal is
   projected once its identity is settled and, with the commitment stage enabled, once its
-  commitment outcome is settled.  Metadata copies of
-  Gmail messages superseded by full content are not projected.
-  Email prose is retained as its author's own text only (quoted replies and
-  forwarded history omitted, ``text_scope=authored``); the full original
-  stays immutable in olo.db.
+  commitment outcome is settled.  Metadata copies of Gmail messages superseded by full content
+  are not projected.  Email prose is retained as its author's own text only (quoted replies and
+  forwarded history omitted, ``text_scope=authored``); the full original stays immutable in
+  olo.db.
 * Provider-record documents (``ledger:<record_id>:v<version>``) — one per
   state version of a provider record (olo.ledger), in the provider's terms:
   the event's state and slot as of that version, what the revision changed,
@@ -40,26 +39,23 @@ through the existing ``hindsight_projection`` outbox:
   provider time and that the association ended — no successor, no supporting
   document from the incoming side, no later state.
 
-Change detection: the outbox's ``content_sha256`` column holds a fingerprint
-of the whole item, so a changed identity or commitment link re-projects the
-document under the same document_id (verified live on Hindsight 1.2.1 for
-structured documents: content, tags and metadata are replaced and the old
-fact removed — see docs/olo/m3/S5_PART3_EVIDENCE.md).
+Change detection: the outbox's ``content_sha256`` column holds a fingerprint of the whole item,
+so a changed identity or commitment link re-projects the document under the same document_id
+(verified live on Hindsight 1.2.1 for structured documents: content, tags and metadata are
+replaced and the old fact removed — see docs/olo/m3/S5_PART3_EVIDENCE.md).
 
-Bounded work (S5 part 3): every submission is an operation in
-``hindsight_operations`` driven to completed / failed / cancelled / lost;
-in-flight documents are never resubmitted; stale operations are cancelled;
-a document stops being retried after ``max_attempts_per_doc``.  Submissions
-stop when the per-run or per-window document caps (persisted in olo.db) or
-the ``usage_guard`` budget are reached.  Spend is the server-reported LLM
-usage of each hour of the window, recorded in olo.db at its largest value
-(``hindsight_usage_hours``): Hindsight ages trace rows out after a day, so a
-cumulative total minus a stored baseline lost spend; the guard's stop cancels this bank's in-flight
-operations.  These are client-side controls, not a server-enforced monetary
-cap: work already accepted by Hindsight runs until it completes or is
-cancelled.  Without readable usage statistics nothing is submitted.  Each
-submission holds one retain strategy: Hindsight 1.2.1 rejects an
-operation_id whose items resolve to several strategies (HTTP 400).
+Bounded work (S5 part 3): every submission is an operation in ``hindsight_operations`` driven to
+completed / failed / cancelled / lost; in-flight documents are never resubmitted; stale
+operations are cancelled; a document stops being retried after ``max_attempts_per_doc``.
+Submissions stop when the per-run or per-window document caps (persisted in olo.db) or the
+``usage_guard`` budget are reached. Spend is the server-reported LLM usage of each hour of the
+window, recorded in olo.db at its largest value (``hindsight_usage_hours``): Hindsight ages
+trace rows out after a day, so a cumulative total minus a stored baseline lost spend; the
+guard's stop cancels this bank's in-flight operations. These are client-side controls, not a
+server-enforced monetary cap: work already accepted by Hindsight runs until it completes or is
+cancelled. Without readable usage statistics nothing is submitted. Each submission holds one
+retain strategy: Hindsight 1.2.1 rejects an operation_id whose items resolve to several
+strategies (HTTP 400).
 
 Bank preparation (S5 preflight): before anything is retained the bank is
 created if missing, Olo's ``structured-no-llm`` retain strategy (chunks
@@ -131,7 +127,8 @@ from olo.memory.documents import (
     counterparty_documents,
 )
 from olo.memory.provenance import PROVIDER_STATE
-from olo.participants import document_owners, email_context, superseded_document
+from olo.participants import (CALENDAR_KINDS, document_owners, email_context,
+                              rendered_content, superseded_document)
 from olo.signals import format_utc, signal_handle
 from olo.store import LeaseLost
 
@@ -271,6 +268,7 @@ BANK_CONFIG_OVERRIDES: dict = {
     },
 }
 
+CALENDAR_RENDER_VERSION = "2"   # names only the organiser, the business and its owner
 #: An email document's rendering: 2 states its sender and recipient in the context.  A change
 #: here changes the metadata reconciliation compares, so an email rendered before is caught.
 EMAIL_RENDER_VERSION = "2"
@@ -302,8 +300,7 @@ def _email_direction(kind: str, payload: dict) -> str | None:
     return _EMAIL_DIRECTIONS.get(kind)
 
 
-#: Who sent an email and who received it, in its retain context (olo.participants.email_context):
-#: the business as such, the participant by its verified canonical contact, else not identified.
+#: An unlinked email's party, in its retain context (olo.participants.email_context).
 _UNLINKED = "not identified"
 
 
@@ -347,7 +344,7 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
             "source": payload.get("source", source),
             "kind": payload.get("kind", row["kind"]),
             "content_sha256": sha256,
-            "render_version": "1",
+            "render_version": CALENDAR_RENDER_VERSION if row["kind"] in CALENDAR_KINDS else "1",
             "is_llm_eligible": str(llm),
         },
         "strategy": strategy,
@@ -378,7 +375,7 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
 
 
 def _signal_documents(
-    conn: sqlite3.Connection, source: str, await_commitment: bool,
+    conn: sqlite3.Connection, source: str, await_commitment: bool, only: str = "",
 ) -> list[dict]:
     from olo.adapters.contacts import load_contact_index
     from olo.blobs import get_blob_raw
@@ -391,9 +388,9 @@ def _signal_documents(
         "       sr.commitment_outcome, sr.commitment_id, sr.commitment_version"
         " FROM signals s JOIN signal_resolution sr"
         "   ON sr.signal_id = s.external_id AND sr.source = s.source"
-        f" WHERE s.source = ? AND sr.identity_status IN ({marks})"
+        f" WHERE s.source = ? AND sr.identity_status IN ({marks}) AND ? IN ('', s.external_id)"
         " ORDER BY s.id",
-        (source, *_IDENTITY_SETTLED),
+        (source, *_IDENTITY_SETTLED, only),
     ).fetchall()
     items: list[dict] = []
     for row in rows:
@@ -436,12 +433,15 @@ def _signal_documents(
             extra.update({"provider_record_id": row["commitment_id"],
                           "provider_record_version": str(row["commitment_version"] or "")})
         for contact, role, doc in document_owners(conn, source, row["external_id"]):
-            item = _signal_item(row, payload, content, sha, source=source, contact_id=contact,
+            mine = content if not sha else rendered_content(   # a stored event: scoped
+                conn, source, row["external_id"], row["kind"], contact, content)
+            if mine is None:
+                continue
+            item = _signal_item(row, payload, mine, sha, source=source, contact_id=contact,
                                 contact_info=contact_info, extra_metadata=extra, role=role)
             item["document_id"] = doc   # one per participant of several (olo.participants)
-            # Only prose with a verified customer scope is consolidated.  Unlinked prose has
-            # no observation_scopes, so Hindsight would consolidate it in "combined" mode over
-            # its own tags ({ym:YYYY-MM}) — pooling every unverified sender of a month.
+            # Only prose with a verified customer scope is consolidated: unlinked prose would be
+            # consolidated over its own tags ({ym:YYYY-MM}), pooling every unverified sender.
             if _is_prose(item) and item.get("observation_scopes"):
                 item["tags"] = [*item["tags"], PROSE_SCOPE_TAG]
             items.append(item)
@@ -1752,8 +1752,8 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
 def _obsolete_signal_document(conn, doc: str) -> bool:
     """A signal document under an identifier that names no stored signal canonically: one
     projected before signals were named by source and external id (``sig:<external id>``),
-    retired so it is not recallable under an identifier no reader can verify (F8); or one its
-    signal's participant set no longer matches (decision A: olo.participants)."""
+    retired so it is not recallable under an identifier no reader can verify (F8); or one
+    its signal's participant set no longer matches (decision A: olo.participants)."""
     from olo.store import signal_by_handle
     return (doc.startswith("sig:") and signal_by_handle(conn, doc) is None
             or superseded_document(conn, doc))

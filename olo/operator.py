@@ -390,35 +390,78 @@ def _candidate_contacts(conn: sqlite3.Connection, source: str, kind: str,
     return found
 
 
-def _participants(conn: sqlite3.Connection, kind: str, payload: dict, contact_id: str,
-                  source: str, now: str) -> dict[str, str]:
-    """The signal's participants once the operator settles it on *contact_id*, inside the
-    decision's transaction (decision A: olo.participants.participants_with_decision)."""
-    from olo.adapters.contacts import load_contact_index, load_own_identifiers
-    from olo.participants import participants_with_decision
-    index, _ = load_contact_index(conn)
-    return participants_with_decision(conn, kind, payload, index, load_own_identifiers(conn),
-                                      contact_id, source=source, now=now)
+def _contested_target(conn: sqlite3.Connection, source: str, signal_id: str, contact_id: str,
+                      address: Optional[str]) -> tuple[str, str]:
+    """``(address, refusal)``: the one contested address of this signal *contact_id* is a
+    claimant of (*address* names it when there are several), or why the decision is refused."""
+    from olo.participants import contested_addresses, is_claimant
+    mine = [e for e in contested_addresses(conn, source, signal_id)
+            if is_claimant(conn, contact_id, e)]
+    if address is not None:
+        address = address.strip().lower()
+        return (address, "") if address in mine else (
+            "", "the contact is not a claimant of that contested address on the signal")
+    if len(mine) == 1:
+        return mine[0], ""
+    return "", ("the contact is not a claimant of any contested address on the signal"
+                if not mine else f"the contact claims {len(mine)} contested addresses on the "
+                                 "signal; name the address")
+
+
+def _settled_by_decision(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
+                         payload: dict, contact_id: str, now: str) -> tuple[dict, tuple]:
+    """Inside the decision's transaction: the signal settled under the ordinary rule
+    (olo.participants.settle) once no address on it is contested — ``(participants,
+    contested)``; the decided contact joins as its counterparty when it holds none of its
+    addresses (a calendar deletion stub)."""
+    from olo.adapters.contacts import load_own_identifiers
+    from olo.participants import settle
+    (occurred,) = conn.execute("SELECT occurred_at FROM signals WHERE source=? AND external_id=?",
+                               (source, signal_id)).fetchone()
+    settled = settle(conn, source=source, signal_id=signal_id, kind=kind, payload=payload,
+                     occurred_at=occurred, own_identifiers=load_own_identifiers(conn), now=now,
+                     status="pending")
+    found = dict(settled.participants)
+    if not settled.contested and contact_id not in found:
+        found[contact_id] = "counterparty"
+    return found, settled.contested
 
 
 def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, source: str,
-                           signal_id: str, contact_id: str, *, reason: str, now: str) -> int:
-    """Settle an ambiguous or unresolved signal's customer; returns the decision id.
+                           signal_id: str, contact_id: str, *, reason: str, now: str,
+                           address: Optional[str] = None) -> int:
+    """Record an operator's identity decision on an ambiguous or unresolved signal; returns
+    the decision id.
 
-    The contact must be one the signal itself names (see
-    _candidate_contacts); the signal's other outside addresses the rolodex attributes stay
-    its participants beside it (decision A).  The commitment stage then processes a pending signal
-    on the next run as for any verified identity.  A calendar signal already
-    recorded on a provider record reaches that record only as Fable's A3
-    decision allows (olo.calendar_commitments.assignment_plan): in the same
-    transaction, or the whole decision is refused and recorded as refused.
-    The decision's result says what happened to the record.
+    Ambiguous (specification §6, Ambiguous identity; Fable, X2): the decision settles, for this
+    signal only, the one contested address *contact_id* is a claimant of (*address* names it
+    when it claims several).  It is recorded on the address and survives; the signal stays
+    ambiguous while another address on it is contested, and each stays listed in review.  Once
+    none is, the signal is settled in the same transaction under the ordinary rule
+    (olo.participants.settle): its participants recorded and its unknown addresses treated as
+    for any signal.  The decision itself creates no contact.
+
+    Unresolved: the contact must be one the signal names (_candidate_contacts); the addresses
+    on it that contact holds become theirs on this signal, or it joins as its counterparty.
+
+    The commitment stage then processes a pending signal on the next run as for any verified
+    identity.  A calendar signal already recorded on a provider record reaches that record
+    only as amendment A3 allows (olo.calendar_commitments.assignment_plan): in the same
+    transaction, or the whole decision is refused and recorded as refused.  The decision's
+    result says what happened to the record.
     """
     from olo.calendar_commitments import AssignmentRefused, assign_record, assignment_plan
-    from olo.participants import record_participants
+    from olo.participants import (
+        contested_addresses,
+        decide_address,
+        decide_held,
+        number_decision,
+        record_participants,
+    )
     migrate(conn)
     if not reason.strip():
         raise ValueError("a reason is required")
+    subject = f"{source}/{signal_id}"
     conn.execute("BEGIN IMMEDIATE")
     try:
         g = _verify(conn, grant, now)
@@ -432,22 +475,48 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
             raise ValueError(f"signal identity is {row[2]!r}; only ambiguous or unresolved "
                              "identities are decided by an operator")
         payload = json.loads(row[1]) if isinstance(row[1], str) else dict(row[1] or {})
-        if contact_id not in _candidate_contacts(conn, source, row[0], payload):
-            did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
-                         "assign", contact_id, reason,
-                         "refused: the contact is not a party the signal names")
+        contested = contested_addresses(conn, source, signal_id)
+        if contested:
+            target, refusal = _contested_target(conn, source, signal_id, contact_id, address)
+        else:
+            target, refusal = "", ("" if contact_id in _candidate_contacts(
+                conn, source, row[0], payload) else "the contact is not a party the signal names")
+        if refusal:
+            did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject, "assign",
+                         contact_id, reason, f"refused: {refusal}")
             conn.execute("COMMIT")
-            raise AuthorizationError(
-                f"{contact_id!r} is not a party signal {signal_id!r} names (decision {did})")
-        found = _participants(conn, row[0], payload, contact_id, source, now)
+            raise AuthorizationError(f"{contact_id!r}: {refusal} (decision {did})")
+        if target:
+            decide_address(conn, source, signal_id, target, contact_id)
+        else:
+            decide_held(conn, source, signal_id, contact_id)
+        remaining = [e for e in contested if e != target]
+        if remaining:
+            did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject, "assign",
+                         contact_id, reason, f"applied: {target} decided for this signal; "
+                         f"{len(remaining)} contested address(es) remain: {', '.join(remaining)}")
+            number_decision(conn, source, signal_id, did)
+            conn.execute(
+                "UPDATE signal_resolution SET identity_reason=?, updated_at=? WHERE signal_id=?"
+                " AND source=?", (f"{len(remaining)} contested address(es) remain, claimed by "
+                                  f"more than one contact or in recorded dispute: "
+                                  f"{', '.join(remaining)}"[:500], now, signal_id, source))
+            conn.execute("COMMIT")
+            return did
+        found, still = _settled_by_decision(conn, source, signal_id, row[0], payload,
+                                            contact_id, now)
+        if still:
+            raise ValueError(f"an address on the signal is contested: {', '.join(still)}; "
+                             "decide it first")
         plan = assignment_plan(conn, source, signal_id, several=len(found) > 1)
-        did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
+        did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject,
                      "assign", contact_id, reason,
                      "applied" + (f"; {plan.reason}" if plan.reason else ""))
+        number_decision(conn, source, signal_id, did)
         conn.execute(
-            "UPDATE signal_resolution SET identity_status='resolved', contact_id=?,"
-            " identity_reason=?, processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
-            (contact_id, f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
+            "UPDATE signal_resolution SET identity_status='resolved', identity_reason=?,"
+            " processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
+            (f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
              signal_id, source))
         record_participants(conn, source, signal_id, found)
         assign_record(conn, plan, source, signal_id, contact_id, decision_id=did, now=now)
@@ -455,7 +524,7 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
     except AssignmentRefused as exc:
         conn.execute("ROLLBACK")
         conn.execute("BEGIN IMMEDIATE")
-        did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", f"{source}/{signal_id}",
+        did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject,
                      "assign", contact_id, reason, f"refused: the ledger refused: {exc}")
         conn.execute("COMMIT")
         raise ValueError(f"the identity is not assigned (decision {did}): the ledger refused "

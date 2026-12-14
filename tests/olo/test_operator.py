@@ -149,7 +149,10 @@ class TestIdentityDecisions:
         # (here Alice's, in recorded dispute) makes a signal ambiguous.
         p = Pipeline(tmp_path)
         p.run(content("m0", sent=False, body="hello", day=1, frm="Alice <alice@x.com>"),
-              content("m9", sent=False, body="hi", day=1, frm="Carol <carol@z.com>"))
+              content("m8", sent=False, body="hey", day=1, frm="Dave <dave@w.com>",
+                      to="owner@biz.example"),
+              content("m9", sent=False, body="hi", day=1, frm="Carol <carol@z.com>",
+                      to="owner@biz.example"))
         res = p.resolution()
         alice, carol = res["c:m0"]["contact_id"], res["c:m9"]["contact_id"]
         conn = connect(p.db)
@@ -165,8 +168,10 @@ class TestIdentityDecisions:
         conn = connect(p.db)
         enroll(conn, "ops", PASS, now=NOW)
         g = authorize(conn, "ops", PASS, now=NOW)
-        with pytest.raises(AuthorizationError, match="not a party"):
-            assign_signal_identity(conn, g, "gmail_biz", "c:m1", carol, reason="guess", now=NOW)
+        # Per address (Fable, X2): only a claimant of the contested address may be chosen.
+        dave = res["c:m8"]["contact_id"]
+        with pytest.raises(AuthorizationError, match="not a claimant"):
+            assign_signal_identity(conn, g, "gmail_biz", "c:m1", dave, reason="guess", now=NOW)
         assign_signal_identity(conn, g, "gmail_biz", "c:m1", alice,
                                reason="Bob was copied for information", now=NOW)
         conn.close()

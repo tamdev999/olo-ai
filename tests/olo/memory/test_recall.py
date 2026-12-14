@@ -151,6 +151,7 @@ def test_derived_memory_cannot_carry_what_its_sources_could_not(conn) -> None:
     rid = _reassigned(conn)
     owner_fact(conn, "alice-rel", "Alice is the owner's cousin.", scope=ALICE)
     owner_fact(conn, "alice-rel", "x", retract=True, stated_at="2026-12-11T09:00:00+00:00")
+    _project_counterparties(conn)       # X2 (D4): a source signal counts only as confirmed
     facts = {"fa": {"document_id": "sig:gmail_biz:m-a1"}, "fb": {"document_id": "sig:gmail_biz:m-b1"},
              "fv4": {"document_id": f"ledger:{rid}:v4"}, "fr": {"document_id": "fact:alice-rel"},
              "fnone": {}}

@@ -20,11 +20,12 @@ Hindsight fail closed:
 * an owner fact only while its current version is stated, scoped to them and its source still
   resolvable; a retracted fact is never recalled as one;
 * a business commitment or outcome only if olo.db records it for them;
-* and every projected document of theirs (a provider-record document, an owner fact, a business
-  commitment, an outcome) only while the server's copy is the one Olo confirmed for the exact
-  rendering olo.db produces now (the outbox's fingerprint, as for the business bank): an
-  earlier version of a corrected fact or an updated commitment, still held while the new one
-  is being projected, is never returned as current, and neither is anything derived from it;
+* and every projected document of theirs (a signal document, a provider-record document, an
+  owner fact, a business commitment, an outcome) only while the server's copy is the one Olo
+  confirmed for the exact rendering olo.db produces now (the outbox's fingerprint, as for the
+  business bank): an earlier version of a corrected fact or an updated commitment, still held
+  while the new one is being projected, is never returned as current, and neither is anything
+  derived from it;
 * in the business bank, only a document the business bank's own gate admits now
   (olo.memory.documents.business_bank: a held document, a profile that does not exist, an
   enforced configuration other than the one named, an outcome no record holds — none passes),
@@ -119,17 +120,28 @@ class _Registry:
         return (row[0], row[1])
 
 
-def _signal_label(conn: sqlite3.Connection, doc: str, cid: str) -> Optional[str]:
+def _signal_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     """A signal's document is *cid*'s only as the participant set projects it now (decision A,
     olo.participants): ``sig:`` when *cid* is its one participant, ``sigfor:<cid>:`` when *cid*
     is one of several; any other representation — superseded, or another participant's copy —
-    is no one's here."""
+    is no one's here.  And only while the server's copy is the one Olo confirmed for the exact
+    rendering olo.db produces now, so an earlier rendering under the same document id (one that
+    named another attendee, say) is never returned while its replacement is projected."""
     from olo.participants import document_owners, owner_of_document
+    from olo.projection import _fingerprint, _signal_documents
     from olo.store import signal_by_handle
+    conn = reg.conn
     owner, handle = owner_of_document(doc)
     signal = signal_by_handle(conn, handle)
     if signal is None or (owner and owner != cid) or (cid, doc) not in {
             (c, d) for c, _, d in document_owners(conn, signal[1], signal[2])}:
+        return None
+    current = [_fingerprint(i) for i in _signal_documents(conn, signal[1], False, signal[2])
+               if i["document_id"] == doc]
+    confirmed = conn.execute(
+        "SELECT content_sha256 FROM hindsight_projection WHERE bank_id=? AND signal_id=?"
+        " AND status='confirmed'", (reg.bank_id, doc)).fetchone()
+    if not current or confirmed is None or confirmed[0] != current[0]:
         return None
     payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
     return signal_provenance(signal[3], payload)
@@ -139,7 +151,7 @@ def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     """The provenance of *doc* when olo.db says it belongs to counterparty *cid*, else None."""
     conn = reg.conn
     if doc.startswith(("sig:", "sigfor:")):
-        return _signal_label(conn, doc, cid)
+        return _signal_label(reg, doc, cid)
     head, _, rest = doc.partition(":")
     if head == "ledger":
         label = PROVIDER_STATE if reg.ledger_owner(doc) == cid else None

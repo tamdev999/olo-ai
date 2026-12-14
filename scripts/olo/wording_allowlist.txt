@@ -6,7 +6,7 @@
 # operations-table rebuild and the business bank's handle grammar in the X1 technical remediation.
 # X1.1: the business bank's item strings are compared through Unicode folding
 # (olo.memory.documents._fold: NFKC, format characters removed, casefold), not lower-casing.
-# X2: the participant model's email-address sites (olo.participants, decision A).
+# X2: the participant model's email-address sites (olo.participants and the operator's per-address decision, decision A).
 # path | scope | kind | count | category | purpose
 olo/activation.py | <module> | regex | 1 | identifier | business id syntax
 olo/activity.py | <module> | regex | 3 | redaction | email addresses, credentials and control characters removed from the activity display
@@ -120,8 +120,10 @@ olo/memory/signal_migration.py | migrate_signal_references | keyword | 1 | ident
 olo/memory/timeline.py | <module> | regex | 1 | identifier | Olo's handle grammar (sig:, ledger:, bc:, outcome:, fact:)
 olo/memory/vault.py | _identity | normalised-text | 1 | identifier | a lower-cased email address checked for an @
 olo/message_state.py | _state_from_labels | keyword | 2 | identifier | Gmail's TRASH and SPAM system label ids
-olo/participants.py | _attendee_visible | normalised-text | 1 | identifier | a lower-cased attendee email address against the viewer's own addresses
-olo/participants.py | _own_entries | normalised-text | 1 | identifier | a lower-cased Bcc email address against the viewer's own addresses
+olo/operator.py | _contested_target | normalised-text | 1 | identifier | the contested email address an operator names, lower-cased, against the signal's recorded addresses
+olo/participants.py | _attendee_visible | normalised-text | 1 | identifier | a lower-cased attendee email address against the addresses settled to the viewer
+olo/participants.py | _calendar_content | normalised-text | 1 | identifier | a lower-cased event creator email address against the viewer's settled addresses and the organiser's
+olo/participants.py | _own_entries | normalised-text | 1 | identifier | a lower-cased Bcc email address against the addresses settled to the viewer
 olo/participants.py | _parsed | normalised-text | 1 | identifier | a lower-cased header or attendee email address checked for an @
 olo/projection.py | _descriptor | normalised-text | 2 | identifier | the invoice's source system name (stripe, qbo) in a document descriptor
 olo/quotes.py | <module> | regex | 1 | format | whitespace in quoted-text comparison

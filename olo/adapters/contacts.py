@@ -1857,8 +1857,9 @@ def resolve_signal_identity(
       (``participants``; ``contact_id`` the sole one), IDENTITY_NEW when it holds none for some
       (``unknown``; ``counterparty`` when that address is the only one), IDENTITY_NONE when the
       signal has no outside address.  Several participants is not ambiguous; an address the
-      index leaves out because it is contested looks unknown here, and the identity stage
-      checks it before creating any contact (olo.runner).
+      index leaves out because it is contested looks unknown here.  The identity stage itself
+      settles each address from the rolodex tables inside its write transaction, with
+      recorded dispositions (olo.participants.settle).
     * Phone (call.transcript) and invoice signals keep their single-customer lookup via
       resolve_contact_from_signal.
     """

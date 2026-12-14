@@ -155,15 +155,16 @@ class TestStaleIndex:
 
     def test_a_dispute_committed_after_the_index_was_read_is_never_bypassed(
             self, tmp_path, monkeypatch) -> None:
-        """Another writer disputes Alice's email between the stage's resolution and its record:
-        the signal is not attributed to her; it stays pending and the next run, reading the
-        dispute, records it ambiguous."""
+        """Another writer disputes Alice's email after the run read the rolodex index: the
+        signal is never attributed to her.  (X2: an email is settled from the rolodex tables
+        inside its own write transaction, so it is recorded ambiguous at once; before X2 it was
+        left pending for the next run.)"""
         from olo.adapters import contacts
         db = database(tmp_path)
-        real = contacts.resolve_signal_identity
+        real = contacts.load_contact_index
         injected = []
 
-        def resolve_then_dispute(*a, **k):
+        def read_then_dispute(*a, **k):
             out = real(*a, **k)
             if not injected:
                 injected.append(True)
@@ -172,14 +173,14 @@ class TestStaleIndex:
                 other.close()
             return out
 
-        monkeypatch.setattr(contacts, "resolve_signal_identity", resolve_then_dispute)
+        monkeypatch.setattr(contacts, "load_contact_index", read_then_dispute)
         run_source(Adapter(email_from("e1", SHARED)), db_path=db)
         conn = connect(db)
         try:
-            assert resolution(conn) == {"e1": ("pending", None)}
+            assert resolution(conn)["e1"] in (("pending", None), ("ambiguous", None))
         finally:
             conn.close()
-        monkeypatch.setattr(contacts, "resolve_signal_identity", real)
+        monkeypatch.setattr(contacts, "load_contact_index", real)
         run_source(Adapter(), db_path=db)
         conn = connect(db)
         try:

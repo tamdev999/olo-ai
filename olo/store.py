@@ -306,6 +306,21 @@ _DDL_STATEMENTS = [
 )""",
     "CREATE INDEX IF NOT EXISTS idx_signal_participants_contact"
     " ON signal_participants (contact_id)",
+    # X2: every address a signal names, as each header names it, with its recorded disposition
+    # and an operator's decision on a contested one (olo.participants).
+    """CREATE TABLE IF NOT EXISTS signal_addresses (
+    source       TEXT NOT NULL,
+    signal_id    TEXT NOT NULL,
+    role         TEXT NOT NULL CHECK (role IN ('from','to','cc','bcc','organizer','attendee')),
+    email        TEXT NOT NULL,
+    name         TEXT NOT NULL DEFAULT '',
+    disposition  TEXT NOT NULL CHECK (disposition IN ('own','participant','contested','unknown')),
+    contact_id   TEXT,
+    decided_contact_id TEXT,
+    decision_id  INTEGER,
+    PRIMARY KEY (source, signal_id, role, email)
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_signal_addresses_email ON signal_addresses (email, disposition)",
     # S5 part 3: Hindsight operation tracking, persisted budget window and
     # business/bank binding (additive; see olo.projection and olo.activation).
     """CREATE TABLE IF NOT EXISTS hindsight_operations (

@@ -1,61 +1,88 @@
 """olo/participants.py — a signal has participants, not one counterparty (decision A).
 
-Specification §6, Participants: every outside address on a signal is resolved on its own by the
-exact-identifier rule (olo.adapters.contacts); the signal appears in each participant's timeline
-and counterparty memory; nothing else about one participant reaches another; a Bcc recipient is
-never shown to others.  Several participants is not ambiguous identity: ambiguous means only an
-address claimed by more than one contact, or in recorded dispute (olo.runner's identity stage).
+Specification §6 (Participants, Ambiguous identity, Calendar attendees) and §5 (amendment A3),
+with Fable's X2 rulings.  Every outside address on a signal is resolved on its own by the
+exact-identifier rule; the signal appears in each participant's timeline and counterparty memory;
+nothing else about one participant reaches another; a Bcc recipient is never shown to others.
 
-The participant set
--------------------
-``signal_participants`` (olo.store) holds one row per participant of a settled signal: the
-contact and its *role* — the most visible header the contact's addresses appear in (``from``,
-``to``, ``cc``, ``bcc``; ``organizer``, ``attendee`` for a calendar event; ``counterparty`` for
-the single-customer kinds, a call or an invoice).  ``signal_resolution.contact_id`` keeps the
-sole participant (None when there are several), so a reader of one counterparty per signal
-still reads exactly one or none.  ``signal_resolution.participants_rule`` is 1 once a row is
-settled under this rule; a row settled before it (NULL) is read as its single resolved contact
-until olo.runner migrates it (``participants_of``), so nothing changes until the set does.
+Recorded dispositions
+---------------------
+``signal_addresses`` (olo.store) holds every address a signal names, once per header it appears
+in, with its disposition: ``own`` (the business's), ``participant`` (settled to ``contact_id``),
+``contested`` (claimed by more than one contact or in recorded dispute; an operator's decision on
+it for this signal is ``decided_contact_id``) or ``unknown`` (no contact; never dropped).
+``settle`` decides them inside the caller's write transaction, so a signal's new contacts, its
+dispositions and its participant set are written together or not at all:
+
+* own and participant dispositions are permanent: settling again changes only unknown and
+  contested ones, so the participant set only grows;
+* the business's own identifiers are own; an operator's decision on an address makes it that
+  contact's on this signal; a contested address makes the signal ambiguous as a whole (no
+  participants, no contact created) — except on a resolved signal, where an address contested
+  since stays unknown rather than withdraw its participants;
+* an active identifier of one contact settles to that contact, unless another contact has ever
+  held it and the signal is dated before the holder acquired it; a dispute resolved in the
+  holder's favour settles the signals it held;
+* an unknown address creates a contact only on sound evidence, and only if no contact has ever
+  held it: a recipient of mail the business sent; the sender of mail it received; a co-recipient
+  of received mail whose recipients include one of the business's own identifiers; a calendar
+  event's organiser, and its attendees when the business is on the event.  Automated senders
+  never get one.
+
+``signal_participants`` holds the resulting set (contact → its most visible role), which every
+reader of a signal's membership uses; ``signal_resolution.contact_id`` keeps the sole participant
+(None when there are several).  ``participants_rule`` is 1 once a row is settled under this rule;
+a row settled before it (NULL) reads as its single resolved contact until olo.runner migrates it.
 
 What each participant sees
 --------------------------
-* Its timeline (olo.memory.timeline) lists the signal; the scoped reader opens it through
-  ``participant_view``: the To and Cc recipients every recipient sees, and of the Bcc only the
-  viewer's own address.  A calendar event's guest list may be hidden from guests and the signal
-  does not record whether it is, so a participant sees the organiser, the business and itself
-  only.  The privileged reader (worker, operator) still opens the complete original, which is
-  never changed.
-* Its counterparty memory: a signal with one participant is projected as ``sig:<source>:<id>``,
-  as before; a signal with several is projected once per participant, as
-  ``sigfor:<contact id>:sig:<source>:<id>``, each copy tagged and scoped to that participant
-  alone and naming only that participant (``email_context``).  A projected representation
-  the participant set no longer matches is superseded (``superseded_document``) and retired;
-  scoped recall never returns it in the meantime (olo.memory.recall).
+Decided by the signal's recorded dispositions, never by who holds an address now
+(``participant_view``, ``rendered_content``): the To and Cc recipients every recipient sees; of
+the Bcc, only the entries settled to the viewer; of a calendar event, the organiser, the business
+and the viewer's own entries — other attendees are always removed, and with no participant no
+outside attendee is shown.  Exact reads and projected documents use this one rendering; the
+privileged reader (worker, operator) still opens the complete original, which is never changed.
+Counterparty memory: a signal with one participant is projected as ``sig:<source>:<id>``; with
+several, once per participant as ``sigfor:<contact id>:sig:<source>:<id>``, tagged and scoped to
+that participant alone and naming only it (``email_context``).  A representation the participant
+set no longer matches is superseded (``superseded_document``) and retired; scoped recall admits
+only the current, confirmed rendering (olo.memory.recall).
 """
 from __future__ import annotations
 
 import json
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Optional
 
 __all__ = [
     "PARTICIPANT_KINDS",
     "Address",
+    "Settlement",
     "addresses",
+    "affected_addresses",
     "contested",
+    "contested_addresses",
+    "decide_address",
+    "decide_held",
     "document_id",
     "document_owners",
     "email_context",
+    "held_by",
+    "is_claimant",
     "is_participant",
     "known_participants",
+    "names_outside_party",
+    "number_decision",
     "outside_addresses",
     "owner_of_document",
     "participant_view",
     "participants_of",
-    "participants_with_decision",
     "record_participants",
+    "rendered_content",
+    "settle",
     "strongest",
     "superseded_document",
 ]
@@ -71,6 +98,7 @@ ROLES = ("from", "to", "cc", "bcc", "organizer", "attendee", "counterparty")
 RULE = 1
 #: The document of one participant's copy of a signal with several (see module).
 _COPY = "sigfor:"
+_RECIPIENTS = ("to", "cc", "bcc")
 
 
 @dataclass(frozen=True)
@@ -91,37 +119,30 @@ def _parsed(value: object) -> list[tuple[str, str]]:
     return out
 
 
-def _email_headers(kind: str, payload: dict) -> list[tuple[str, object]]:
+def _email_headers(payload: dict) -> list[tuple[str, object]]:
     hdr = payload.get("headers") or {}
-
-    def field(name: str) -> object:
-        return payload.get(name) or hdr.get(name)
-    return [(role, field(role)) for role in ("from", "to", "cc", "bcc")]
+    return [(role, payload.get(role) or hdr.get(role)) for role in ("from", *_RECIPIENTS)]
 
 
 def _calendar_headers(payload: dict) -> list[tuple[str, object]]:
-    organiser = []
-    if not payload.get("organizer_self", False):
-        organiser = [{"email": payload.get("organizer_email") or "",
-                      "name": payload.get("organizer_display_name") or ""}]
-    attendees = [a for a in payload.get("attendees") or []
-                 if isinstance(a, dict) and not a.get("self")]
-    return [("organizer", organiser), ("attendee", attendees)]
+    organiser = [{"email": payload.get("organizer_email") or "",
+                  "name": payload.get("organizer_display_name") or ""}]
+    return [("organizer", organiser), ("attendee", payload.get("attendees") or [])]
 
 
 def addresses(kind: str, payload: dict) -> tuple[Address, ...]:
-    """Every address the signal names, each once, in its most visible role (the business's own
-    and automated senders included: olo.adapters.contacts excludes them)."""
+    """Every address the signal names, once per header it appears in (the business's own and
+    automated senders included)."""
     if kind in EMAIL_KINDS:
-        fields = _email_headers(kind, payload)
+        fields = _email_headers(payload)
     elif kind in CALENDAR_KINDS:
         fields = _calendar_headers(payload)
     else:
         return ()
-    seen: dict[str, Address] = {}
+    seen: dict[tuple[str, str], Address] = {}
     for role, value in fields:
         for email, name in _parsed(value):
-            seen.setdefault(email, Address(role, email, name))
+            seen.setdefault((role, email), Address(role, email, name))
     return tuple(seen.values())
 
 
@@ -129,31 +150,44 @@ def _role_rank(role: str) -> int:
     return ROLES.index(role) if role in ROLES else len(ROLES)
 
 
-def _received(kind: str, payload: dict) -> bool:
-    return kind == "email.received" or (
-        kind == "email.content" and payload.get("direction", "received") != "sent")
+def _sent(kind: str, payload: dict) -> bool:
+    return kind == "email.sent" or (kind == "email.content" and payload.get("direction") == "sent")
+
+
+def _own(kind: str, payload: dict, own_identifiers: Iterable[tuple[str, str]]) -> set[str]:
+    """The business's own addresses on this signal: its known identifiers, the From of its sent
+    mail, and the entries a calendar event marks as the calendar's own."""
+    from olo.adapters.contacts import own_identifiers_of
+    own = {v.strip().lower() for t, v in own_identifiers if t == "email"}
+    own |= {v for t, v in own_identifiers_of(kind, payload) if t == "email"}
+    if kind in CALENDAR_KINDS:
+        if payload.get("organizer_self"):
+            own.add((payload.get("organizer_email") or "").strip().lower())
+        own |= {e for e, _ in _parsed([a for a in payload.get("attendees") or []
+                                       if isinstance(a, dict) and a.get("self")])}
+    return own
 
 
 def outside_addresses(kind: str, payload: dict,
                       own_identifiers: Iterable[tuple[str, str]] = ()) -> tuple[Address, ...]:
-    """The signal's outside addresses: ``addresses`` less the business's own identifiers
-    (*own_identifiers* and the From of sent mail) and automated senders.  Each is resolved on
-    its own (olo.runner's identity stage).
-
-    The business is always among a received message's recipients, so its other recipients are
-    outside addresses only when the business's own address is one of them: otherwise (its own
-    identity not yet known, or it received the message through an address it is not known by —
-    an alias, a list, a blind copy) no recipient can be told from the business, and only the
-    sender is."""
-    from olo.adapters.contacts import is_automated_sender, own_identifiers_of
-    own = {(t, v.strip().lower()) for t, v in own_identifiers} | set(
-        own_identifiers_of(kind, payload))
+    """The single-counterparty lookup's outside addresses, each once in its most visible role:
+    every address but the business's own and automated senders, and of received mail its
+    recipients only when one of the business's own identifiers is among them (read only:
+    olo.adapters.contacts.resolve_signal_identity and the operator's candidates).  Settlement
+    records every address (``settle``)."""
+    from olo.adapters.contacts import is_automated_sender
+    own = _own(kind, payload, own_identifiers)
     found = addresses(kind, payload)
-    if _received(kind, payload) and not any(
-            ("email", a.email) in own for a in found if a.role != "from"):
+    if kind in EMAIL_KINDS and not _sent(kind, payload) and not any(
+            a.email in own for a in found if a.role in _RECIPIENTS):
         found = tuple(a for a in found if a.role == "from")
-    return tuple(a for a in found
-                 if ("email", a.email) not in own and not is_automated_sender(a.email))
+    best: dict[str, Address] = {}
+    for a in found:
+        if a.email in own or is_automated_sender(a.email):
+            continue
+        if a.email not in best or _role_rank(a.role) < _role_rank(best[a.email].role):
+            best[a.email] = a
+    return tuple(best.values())
 
 
 def strongest(roles: dict[str, str], cid: str, role: str) -> None:
@@ -164,9 +198,7 @@ def strongest(roles: dict[str, str], cid: str, role: str) -> None:
 
 def known_participants(found: Iterable[Address],
                        identifier_map: dict[tuple[str, str], str]) -> dict[str, str]:
-    """The contacts the rolodex index attributes *found* addresses to (contact id → role);
-    an address the index does not hold (unknown, or contested: the index leaves those out)
-    attributes nothing."""
+    """The contacts the rolodex index attributes *found* addresses to (contact id → role)."""
     roles: dict[str, str] = {}
     for a in found:
         cid = identifier_map.get(("email", a.email))
@@ -175,54 +207,290 @@ def known_participants(found: Iterable[Address],
     return roles
 
 
-def participants_with_decision(conn: sqlite3.Connection, kind: str, payload: dict,
-                               identifier_map: dict[tuple[str, str], str],
-                               own_identifiers: Iterable[tuple[str, str]], decided: str, *,
-                               source: str, now: str) -> dict[str, str]:
-    """An operator's identity decision with the signal's other participants, inside the
-    caller's write transaction: the decided contact, in the most visible role among the
-    addresses it holds ('counterparty' when it holds none, as for a calendar deletion stub);
-    each other outside address the index attributes; and each other address no contact holds,
-    given one as the identity stage would (olo.adapters.contacts.observed_within).  An address
-    still contested stays no one's."""
-    from olo.adapters.contacts import observed_within
-    found = outside_addresses(kind, payload, own_identifiers)
-    mine = _viewer_addresses(conn, decided)
-    roles = known_participants(found, identifier_map)
-    unknown = [a for a in found
-               if ("email", a.email) not in identifier_map and a.email not in mine]
-    disputed = set(contested(conn, [a.email for a in unknown]))
-    for a in unknown:
-        cid = "" if a.email in disputed else observed_within(
-            conn, a.name, "email", a.email, source, now)
-        if cid:
-            strongest(roles, cid, a.role)
-    roles[decided] = min((a.role for a in found if a.email in mine), key=_role_rank,
-                         default="counterparty")
-    return roles
+# ── Who an address belongs to ────────────────────────────────────────────────
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (name,)).fetchone() is not None
 
 
 def contested(conn: sqlite3.Connection, emails: Iterable[str]) -> list[str]:
-    """The *emails* in recorded dispute or claimed by more than one active contact (read only;
-    olo.adapters.contacts.observed_contact checks again inside its write transaction)."""
+    """The *emails* in recorded dispute or claimed by more than one active contact."""
     out = []
     for email in emails:
         disputed = conn.execute(
             "SELECT 1 FROM identifier_conflicts WHERE identifier_type='email'"
             " AND identifier_value=? AND resolved_contact_id IS NULL LIMIT 1",
             (email,)).fetchone() if _has_table(conn, "identifier_conflicts") else None
-        claimants = conn.execute(
-            "SELECT COUNT(DISTINCT contact_id) FROM contact_identifiers"
-            " WHERE identifier_type='email' AND identifier_value=? AND revoked_at IS NULL",
-            (email,)).fetchone()[0] if _has_table(conn, "contact_identifiers") else 0
-        if disputed or claimants > 1:
+        if disputed or len(_claimants(conn, email)) > 1:
             out.append(email)
     return sorted(out)
 
 
-def _has_table(conn: sqlite3.Connection, name: str) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                        (name,)).fetchone() is not None
+def _claimants(conn: sqlite3.Connection, email: str) -> set[str]:
+    if not _has_table(conn, "contact_identifiers"):
+        return set()
+    return {r[0] for r in conn.execute(
+        "SELECT contact_id FROM contact_identifiers WHERE identifier_type='email'"
+        " AND identifier_value=? AND revoked_at IS NULL", (email,))}
+
+
+def _holder(conn: sqlite3.Connection, email: str) -> str:
+    found = _claimants(conn, email)
+    return next(iter(found)) if len(found) == 1 else ""
+
+
+def _holders_ever(conn: sqlite3.Connection, email: str) -> set[str]:
+    """Every contact that has ever held *email*, revoked or transferred included."""
+    found = {r[0] for r in conn.execute(
+        "SELECT contact_id FROM contact_identifiers WHERE identifier_type='email'"
+        " AND identifier_value=?", (email,))} if _has_table(conn, "contact_identifiers") else set()
+    if _has_table(conn, "identifier_ownership_history"):
+        found |= {r[0] for r in conn.execute(
+            "SELECT contact_id FROM identifier_ownership_history WHERE identifier_type='email'"
+            " AND identifier_value=? AND event_type IN ('assigned','transferred_in')", (email,))}
+    return found
+
+
+def _instant(value: object) -> Optional[datetime]:
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _tenure_start(conn: sqlite3.Connection, holder: str, email: str) -> Optional[datetime]:
+    """When *holder*'s current holding of *email* began (its first acquisition since any other
+    contact's last event on it); None when that cannot be told, which settles nothing."""
+    events = [(cid, ev, _instant(at)) for cid, ev, at in conn.execute(
+        "SELECT contact_id, event_type, occurred_at FROM identifier_ownership_history"
+        " WHERE identifier_type='email' AND identifier_value=?", (email,))] if _has_table(
+        conn, "identifier_ownership_history") else []
+    others = [at for cid, _, at in events if cid != holder and at is not None]
+    since = max(others) if others else None
+    starts = [at for cid, ev, at in events if cid == holder and at is not None
+              and ev in ("assigned", "transferred_in") and (since is None or at >= since)]
+    return min(starts) if starts else None
+
+
+def _dispute_winner(conn: sqlite3.Connection, email: str) -> str:
+    if not _has_table(conn, "identifier_conflicts"):
+        return ""
+    row = conn.execute(
+        "SELECT resolved_contact_id FROM identifier_conflicts WHERE identifier_type='email'"
+        " AND identifier_value=? AND resolved_contact_id IS NOT NULL"
+        " ORDER BY resolved_at DESC, id DESC LIMIT 1", (email,)).fetchone()
+    return row[0] if row else ""
+
+
+def _settles_to(conn: sqlite3.Connection, holder: str, email: str, occurred_at: str,
+                was_contested: bool) -> bool:
+    """Whether a signal dated *occurred_at* carrying *email* settles to its holder (see module:
+    the prior-holder date rule and the resolved-dispute exception)."""
+    if was_contested and _dispute_winner(conn, email) == holder:
+        return True
+    if not (_holders_ever(conn, email) - {holder}):
+        return True
+    start, at = _tenure_start(conn, holder, email), _instant(occurred_at)
+    return start is not None and at is not None and at >= start
+
+
+def is_claimant(conn: sqlite3.Connection, contact_id: str, email: str) -> bool:
+    """*contact_id* holds *email*, or claims it in an unresolved dispute."""
+    if contact_id in _claimants(conn, email):
+        return True
+    return _has_table(conn, "identifier_conflicts") and conn.execute(
+        "SELECT 1 FROM identifier_conflicts WHERE identifier_type='email' AND identifier_value=?"
+        " AND resolved_contact_id IS NULL AND ? IN (existing_contact_id, new_contact_id)",
+        (email, contact_id)).fetchone() is not None
+
+
+# ── Settlement ───────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class _Row:
+    role: str
+    email: str
+    name: str
+    disposition: str
+    contact_id: str = ""
+    decided: str = ""
+    decision_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class Settlement:
+    """A signal's dispositions once settled: ``participants`` (contact → role; none while any
+    address is ``contested``) and the contacts created for it (email → contact id)."""
+    participants: dict
+    contested: tuple
+    created: dict
+    changed: bool
+
+
+def _recorded(conn: sqlite3.Connection, source: str, signal_id: str) -> dict:
+    return {(r[0], r[1]): _Row(r[0], r[1], r[2], r[3], r[4] or "", r[5] or "", r[6])
+            for r in conn.execute(
+                "SELECT role, email, name, disposition, contact_id, decided_contact_id,"
+                " decision_id FROM signal_addresses WHERE source=? AND signal_id=?",
+                (source, signal_id))}
+
+
+def _decide(conn: sqlite3.Connection, a: Address, prior: Optional[_Row], own: set[str],
+            occurred_at: str, resolved: bool) -> _Row:
+    """One address's disposition (see module)."""
+    if prior and prior.disposition in ("own", "participant"):
+        return prior
+    if a.email in own:
+        return _Row(a.role, a.email, a.name, "own")
+    if prior and prior.decided:
+        return replace(prior, disposition="participant", contact_id=prior.decided)
+    was = prior.disposition if prior else ""
+    if contested(conn, [a.email]):
+        return _Row(a.role, a.email, a.name,
+                    "unknown" if resolved and was != "contested" else "contested")
+    holder = _holder(conn, a.email)
+    if holder and _settles_to(conn, holder, a.email, occurred_at, was == "contested"):
+        return _Row(a.role, a.email, a.name, "participant", holder)
+    return _Row(a.role, a.email, a.name, "unknown")
+
+
+def _evidence(kind: str, payload: dict, rows: list[_Row]) -> list[str]:
+    """The unknown addresses a contact may be created for (see module)."""
+    from olo.adapters.contacts import is_automated_sender
+    own_roles = {r.role for r in rows if r.disposition == "own"}
+    if kind in CALENDAR_KINDS:
+        sound = {"organizer"} | ({"attendee"} if own_roles else set())
+    elif _sent(kind, payload):
+        sound = set(_RECIPIENTS)
+    else:
+        sound = {"from"} | (set(_RECIPIENTS) if own_roles & set(_RECIPIENTS) else set())
+    return sorted({r.email for r in rows if r.disposition == "unknown" and r.role in sound
+                   and not is_automated_sender(r.email)})
+
+
+def _write(conn: sqlite3.Connection, source: str, signal_id: str, rows: list[_Row]) -> None:
+    conn.execute("DELETE FROM signal_addresses WHERE source=? AND signal_id=?",
+                 (source, signal_id))
+    conn.executemany(
+        "INSERT INTO signal_addresses (source, signal_id, role, email, name, disposition,"
+        " contact_id, decided_contact_id, decision_id) VALUES (?,?,?,?,?,?,?,?,?)",
+        [(source, signal_id, r.role, r.email, r.name, r.disposition, r.contact_id or None,
+          r.decided or None, r.decision_id) for r in rows])
+
+
+def settle(conn: sqlite3.Connection, *, source: str, signal_id: str, kind: str, payload: dict,
+           occurred_at: str, own_identifiers: Iterable[tuple[str, str]], now: str, status: str,
+           attributed: Optional[dict] = None) -> Settlement:
+    """Decide and record a signal's dispositions inside the caller's write transaction (see
+    module); *status* is its identity now, *attributed* (email → contact) addresses already
+    settled before dispositions were recorded.  The caller writes the participant set and the
+    status.  Raises IdentityResolutionError (the transaction rolled back) only if a contact it
+    creates turns out claimed — which the caller's write lock precludes."""
+    from olo.adapters.contacts import observed_within
+    prior = _recorded(conn, source, signal_id)
+    for a in addresses(kind, payload):
+        cid = (attributed or {}).get(a.email)
+        if cid and (a.role, a.email) not in prior:
+            prior[(a.role, a.email)] = _Row(a.role, a.email, a.name, "participant", cid)
+    own = _own(kind, payload, own_identifiers)
+    rows = [_decide(conn, a, prior.get((a.role, a.email)), own, occurred_at,
+                    status == "resolved") for a in addresses(kind, payload)]
+    disputed = tuple(sorted({r.email for r in rows if r.disposition == "contested"}))
+    created: dict[str, str] = {}
+    if not disputed:
+        for email in _evidence(kind, payload, rows):
+            if not _holders_ever(conn, email):
+                name = next((r.name for r in rows if r.email == email and r.name), "")
+                created[email] = observed_within(conn, name, "email", email, source, now)
+        rows = [replace(r, disposition="participant", contact_id=created[r.email])
+                if created.get(r.email) and r.disposition == "unknown" else r for r in rows]
+    changed = sorted(rows, key=_key) != sorted(_recorded(conn, source, signal_id).values(),
+                                                key=_key)
+    if changed:
+        _write(conn, source, signal_id, rows)
+    roles: dict[str, str] = {}
+    for r in rows:
+        if r.disposition == "participant":
+            strongest(roles, r.contact_id, r.role)
+    return Settlement({} if disputed else roles, disputed, created, changed)
+
+
+def _key(r: _Row) -> tuple:
+    return (r.role, r.email, r.disposition, r.contact_id, r.decided, r.decision_id or 0)
+
+
+def held_by(conn: sqlite3.Connection, contact_id: str, kind: str, payload: dict) -> dict:
+    """The signal's addresses *contact_id* actively holds (email → contact)."""
+    return {a.email: contact_id for a in addresses(kind, payload)
+            if contact_id and contact_id in _claimants(conn, a.email)}
+
+
+def affected_addresses(conn: sqlite3.Connection, source: str,
+                       own_identifiers: Iterable[tuple[str, str]]) -> list[str]:
+    """The unknown and contested addresses of *source*'s signals whose settlement may have
+    changed: an unknown one now the business's or held by a contact; a contested one no longer
+    contested, or decided by an operator."""
+    own = {v.strip().lower() for t, v in own_identifiers if t == "email"}
+    out = set()
+    for email, disposition, decided in conn.execute(
+            "SELECT DISTINCT email, disposition, decided_contact_id FROM signal_addresses"
+            " WHERE source=? AND disposition IN ('unknown','contested')", (source,)):
+        if disposition == "contested":
+            moved = bool(decided) or not contested(conn, [email])
+        else:
+            moved = email in own or bool(_holder(conn, email))
+        if moved:
+            out.add(email)
+    return sorted(out)
+
+
+# ── Operator decisions ───────────────────────────────────────────────────────
+
+def contested_addresses(conn: sqlite3.Connection, source: str, signal_id: str) -> list[str]:
+    """The signal's contested addresses no operator has decided."""
+    return sorted({r[0] for r in conn.execute(
+        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
+        " AND disposition='contested' AND decided_contact_id IS NULL", (source, signal_id))})
+
+
+def decide_address(conn: sqlite3.Connection, source: str, signal_id: str, email: str,
+                   contact_id: str) -> int:
+    """Record an operator's decision on one contested address of this signal (the caller's
+    transaction); its decision id is added by ``number_decision``."""
+    return conn.execute(
+        "UPDATE signal_addresses SET decided_contact_id=? WHERE source=? AND signal_id=?"
+        " AND email=? AND disposition='contested' AND decided_contact_id IS NULL",
+        (contact_id, source, signal_id, email)).rowcount
+
+
+def decide_held(conn: sqlite3.Connection, source: str, signal_id: str, contact_id: str) -> int:
+    """An operator's decision on an unresolved signal: its unknown addresses *contact_id*
+    holds become theirs on this signal."""
+    emails = [r[0] for r in conn.execute(
+        "SELECT DISTINCT email FROM signal_addresses WHERE source=? AND signal_id=?"
+        " AND disposition='unknown'", (source, signal_id))
+        if _holder(conn, r[0]) == contact_id]
+    for email in emails:
+        conn.execute("UPDATE signal_addresses SET decided_contact_id=? WHERE source=?"
+                     " AND signal_id=? AND email=?", (contact_id, source, signal_id, email))
+    return len(emails)
+
+
+def number_decision(conn: sqlite3.Connection, source: str, signal_id: str,
+                    decision_id: int) -> None:
+    conn.execute("UPDATE signal_addresses SET decision_id=? WHERE source=? AND signal_id=?"
+                 " AND decided_contact_id IS NOT NULL AND decision_id IS NULL",
+                 (decision_id, source, signal_id))
+
+
+def names_outside_party(conn: sqlite3.Connection, source: str, signal_id: str) -> bool:
+    """The signal names an address other than the business's own and automated senders."""
+    from olo.adapters.contacts import is_automated_sender
+    return any(not is_automated_sender(r[0]) for r in conn.execute(
+        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
+        " AND disposition != 'own'", (source, signal_id)))
 
 
 # ── The stored set ───────────────────────────────────────────────────────────
@@ -325,10 +593,15 @@ def email_context(direction: str, role: str, who: str) -> str:
 
 # ── What a participant may open ──────────────────────────────────────────────
 
-def _viewer_addresses(conn: sqlite3.Connection, contact_id: str) -> set[str]:
-    return {(r[0] or "").strip().lower() for r in conn.execute(
-        "SELECT identifier_value FROM contact_identifiers WHERE contact_id=?"
-        " AND identifier_type='email'", (contact_id,))}
+def _settled_to(conn: sqlite3.Connection, source: str, signal_id: str,
+                contact_id: str) -> set[str]:
+    """The addresses this signal's recorded dispositions settle to *contact_id* (never who
+    holds them now)."""
+    if not contact_id:
+        return set()
+    return {r[0] for r in conn.execute(
+        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
+        " AND disposition='participant' AND contact_id=?", (source, signal_id, contact_id))}
 
 
 def _own_entries(value: object, mine: set[str]) -> list:
@@ -337,7 +610,7 @@ def _own_entries(value: object, mine: set[str]) -> list:
 
 
 def _without_others_bcc(fields: dict, mine: set[str]) -> dict:
-    """*fields* with its Bcc cut to the viewer's own addresses (the key gone when none)."""
+    """*fields* with its Bcc cut to the viewer's own entries (the key gone when none)."""
     out = dict(fields)
     kept = _own_entries(out.pop("bcc", None), mine)
     if kept:
@@ -365,8 +638,9 @@ def _calendar_view(payload: dict, mine: set[str]) -> dict:
 
 
 def _calendar_content(content: Optional[str], mine: set[str]) -> Optional[str]:
-    """The stored event, guest list cut as in ``_calendar_view``; None when it cannot be read
-    as an event (never shown unfiltered)."""
+    """The stored event as ``_calendar_view`` cuts it (its creator kept only when it is the
+    business, the organiser or the viewer); None when it cannot be read as an event (never
+    shown unfiltered)."""
     if content is None:
         return None
     try:
@@ -376,7 +650,22 @@ def _calendar_content(content: Optional[str], mine: set[str]) -> Optional[str]:
     if not isinstance(event, dict):
         return None
     event["attendees"] = [a for a in event.get("attendees") or [] if _attendee_visible(a, mine)]
+    creator = event.get("creator")
+    organiser = ((event.get("organizer") or {}).get("email") or "").strip().lower()
+    if isinstance(creator, dict) and not (
+            creator.get("self") or (creator.get("email") or "").strip().lower()
+            in mine | {organiser}):
+        del event["creator"]
     return json.dumps(event, sort_keys=True)
+
+
+def rendered_content(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
+                     contact_id: str, content: str) -> Optional[str]:
+    """A signal's projected content for *contact_id* ('' for its unlinked document): the same
+    rendering as ``participant_view``; None when it cannot be rendered safely."""
+    if kind not in CALENDAR_KINDS:
+        return content
+    return _calendar_content(content, _settled_to(conn, source, signal_id, contact_id))
 
 
 def participant_view(conn: sqlite3.Connection, contact_id: str, read: dict) -> dict:
@@ -385,7 +674,8 @@ def participant_view(conn: sqlite3.Connection, contact_id: str, read: dict) -> d
     kind = record.get("kind", "")
     if kind not in PARTICIPANT_KINDS:
         return read
-    mine = _viewer_addresses(conn, contact_id)
+    mine = _settled_to(conn, record.get("source", ""), record.get("external_id", ""),
+                       contact_id)
     payload = record.get("payload") or {}
     out = dict(read)
     if kind in EMAIL_KINDS:
@@ -395,4 +685,3 @@ def participant_view(conn: sqlite3.Connection, contact_id: str, read: dict) -> d
         out["content"] = _calendar_content(read.get("content"), mine)
     out["scoped_to"] = contact_id
     return out
-

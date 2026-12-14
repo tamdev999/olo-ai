@@ -77,6 +77,11 @@ def _cmd_review(args: argparse.Namespace) -> None:
     print(f"Ambiguous signal identities: {len(ambiguous)}")
     for r in ambiguous:
         print(f"  {r[0]}/{r[1]}: {r[2] or '-'}")
+        # Each contested address stays listed until decided (decision A, per address).
+        for email, decided in conn.execute(
+                "SELECT DISTINCT email, decided_contact_id FROM signal_addresses WHERE source=?"
+                " AND signal_id=? AND disposition='contested' ORDER BY email", (r[0], r[1])):
+            print(f"    {email}: " + (f"decided for {decided}" if decided else "contested"))
     try:
         conflicts = conn.execute(
             "SELECT identifier_type, identifier_value, GROUP_CONCAT(DISTINCT existing_contact_id),"
@@ -93,7 +98,8 @@ def _cmd_resolve_identity(args: argparse.Namespace) -> None:
     from olo.operator import assign_signal_identity
     conn = _conn()
     did = assign_signal_identity(conn, _grant(conn, args.operator), args.source, args.signal,
-                                 args.contact, reason=args.reason, now=_now())
+                                 args.contact, reason=args.reason, now=_now(),
+                                 address=args.address)
     result = conn.execute("SELECT result FROM operator_decisions WHERE id=?", (did,)).fetchone()[0]
     print(f"Decision {did}: {args.source}/{args.signal} → {args.contact} ({result})")
 
@@ -131,6 +137,8 @@ def register(subs) -> None:
     idn.add_argument("--contact", required=True)
     idn.add_argument("--reason", required=True)
     idn.add_argument("--operator", required=True)
+    idn.add_argument("--address", help="The contested address decided, when the contact "
+                                       "claims more than one on the signal")
     idn.set_defaults(func=_cmd_resolve_identity)
     idf = res_subs.add_parser("identifier", help="Assign a conflicted identifier")
     idf.add_argument("--type", required=True, choices=("email", "phone"))

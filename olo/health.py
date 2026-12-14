@@ -249,6 +249,19 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
         "ledger_versions": _scalar(conn, "SELECT COUNT(*) FROM provider_record_versions"),
         "ledger_unprojected": _ledger_unprojected(conn),
         "operator": _operator_items(conn),
+        # Received mail whose recipients include none of the business's known identifiers (an
+        # alias, a list, a blind copy): its unknown recipients get no contact, so a missing alias
+        # shows here (decision A, Fable, X2).
+        "received_without_business_recipient": _scalar(
+            conn, "SELECT COUNT(*) FROM signals s JOIN signal_resolution sr"
+                  " ON sr.signal_id=s.external_id AND sr.source=s.source"
+                  " WHERE sr.participants_rule=1 AND COALESCE(sr.commitment_outcome, '')"
+                  "  != 'superseded' AND (s.kind='email.received'"
+                  "  OR (s.kind='email.content'"
+                  "      AND COALESCE(json_extract(s.payload,'$.direction'),'received')!='sent'))"
+                  " AND NOT EXISTS (SELECT 1 FROM signal_addresses a WHERE a.source=s.source"
+                  "  AND a.signal_id=s.external_id AND a.role IN ('to','cc','bcc')"
+                  "  AND a.disposition='own')"),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
