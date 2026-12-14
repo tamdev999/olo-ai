@@ -1061,8 +1061,12 @@ def assignment_plan(conn: sqlite3.Connection, source: str, signal_id: str) -> As
     if counterparty(conn, record_id):
         return AssignmentPlan(None, f"record {record_id} unchanged: the provider names a "
                                     "counterparty for it (the provider fact stands)")
-    newest = _newest_revision(conn, record_id)
-    if newest is None or newest["notes"] != signal_handle(source, signal_id):
+    newest, handle = _newest_revision(conn, record_id), signal_handle(source, signal_id)
+    if newest is None or newest["notes"] != handle:
+        if not any(v["notes"] == handle for v in get_all_versions(conn, record_id)):
+            return AssignmentPlan(None, f"record {record_id} unchanged: this signal's revision "
+                                        "changed nothing, so it recorded no version (assign the "
+                                        "signal of the record's newest revision)")
         return AssignmentPlan(None, f"record {record_id} unchanged: a later revision of it "
                                     "exists (assign that one)")
     return AssignmentPlan(record_id, f"record {record_id} assigned")

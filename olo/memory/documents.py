@@ -297,9 +297,10 @@ def _identifiers(conn: sqlite3.Connection
     for (value,) in conn.execute("SELECT identifier_value FROM contact_identifiers"):
         if not value:
             continue
-        values.add(_fold(value.strip()))
-        digits = _digits(value)
-        if _PHONE_SHAPE.fullmatch(value.strip()) and len(digits) >= _PHONE_MIN_DIGITS:
+        folded = _fold(value.strip())
+        values.add(folded)
+        digits = _digits(folded)
+        if _PHONE_SHAPE.fullmatch(folded) and len(digits) >= _PHONE_MIN_DIGITS:
             phones.add(digits)
     for (name,) in conn.execute(
             "SELECT o.name FROM organizations o WHERE o.id IN"
@@ -441,7 +442,7 @@ def _hold_reason(item: dict, facts: dict, refs: set[str], values: set[str], phon
         low = _fold(text)
         if _handle_in(low, known):
             return "a handle that opens a counterparty's record"
-        if any(v in low for v in values) or _phone_in(text, phones):
+        if any(v in low for v in values) or _phone_in(low, phones):
             return "a counterparty identifier"
         if _names_in(text, names):
             return "a counterparty's name"

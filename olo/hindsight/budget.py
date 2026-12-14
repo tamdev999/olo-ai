@@ -148,8 +148,8 @@ def parse_stats(stats: object) -> TokenSnapshot:
 
 
 def _token_count(tokens: dict, key: str, where: str, *, null_is_zero: bool = False) -> int:
-    """One token count (absent: 0).  A null, non-numeric, fractional, boolean or negative count
-    is malformed statistics: StatsUnavailableError, so usage fails closed (unreadable, nothing
+    """One token count (absent: 0).  A null, non-numeric, infinite, fractional, boolean or
+    negative count is malformed statistics: StatsUnavailableError, so usage fails closed (unreadable, nothing
     submitted) instead of crashing the stage.  ``thoughts`` may be null (models without it)."""
     value = tokens.get(key, 0)
     if value is None and null_is_zero:
@@ -158,7 +158,7 @@ def _token_count(tokens: dict, key: str, where: str, *, null_is_zero: bool = Fal
         raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}")
     try:
         count = int(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}") from None
     if count < 0 or (isinstance(value, float) and value != count):
         raise StatsUnavailableError(f"{where}.{key} is not a token count: {value!r}")

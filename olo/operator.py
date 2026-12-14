@@ -445,6 +445,8 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
         raise ValueError(f"the identity is not assigned (decision {did}): the ledger refused "
                          f"the record's assignment: {exc}") from None
     except AuthorizationError:
+        if conn.in_transaction:         # the grant was refused before anything was written
+            conn.execute("ROLLBACK")
         raise
     except BaseException:
         if conn.in_transaction:
