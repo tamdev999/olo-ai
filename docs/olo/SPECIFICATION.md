@@ -328,7 +328,7 @@ One structured generative call, in the worker, over business-side messages that 
 
 ### Work items
 
-A work item is the unit of work: an ID, the counterparty if any, its attached signals, a status, a version, and a one-line statement. Statuses are `open`, `preparing`, `awaiting_approval`, `awaiting_counterparty`, `handed_off`, `done` and `dismissed`.
+A work item is the unit of work: an ID, the counterparty if any, its attached signals, a status, a version, and a one-line statement. A work item opened from a signal with several participants carries the participant set (decision A). Statuses are `open`, `preparing`, `awaiting_approval`, `awaiting_counterparty`, `handed_off`, `done` and `dismissed`.
 
 | Event | Effect |
 | --- | --- |
@@ -351,7 +351,7 @@ Some work exists because nothing happened: an unanswered message, an unpaid invo
 
 ### Preparation
 
-There is one preparation architecture for every kind of work. The dispatcher starts a single unattended Hermes turn for a work item; the agent's tools are bound by code to that work item and its counterparty.
+There is one preparation architecture for every kind of work. The dispatcher starts a single unattended Hermes turn for a work item; the agent's tools are bound by code to that work item and its counterparty. A work item with several participants is prepared from shared context only — the signals all of them are on, linked provider records, the business vault and the business bank — and never from any one participant's private history (decision A).
 
 **Tools, in three groups.**
 
@@ -620,7 +620,7 @@ Decisions approved by the product owner on 2026-12-13 (recorded here; built wher
 * **C. Owner entry route.** Built in X1: the three operator commands above.
   - Limit: the command line trusts that its user is the owner; a verified owner-facing channel is deferred until an owner surface exists.
 
-Decisions A and B are written into sections 2, 3, 4, 5 and 6 (amendments register, section 11).
+Decisions A and B are written into sections 2, 3, 4, 5, 6 and 7 (amendments register, section 11).
 
 |  |  |
 | --- | --- |
@@ -636,7 +636,7 @@ Decisions A and B are written into sections 2, 3, 4, 5 and 6 (amendments registe
 
 ### X1.1: Foundation refinalization
 
-**Status: implemented on branch `X1.1-UNAPPROVED` from the frozen baseline `1d5820785c` (`X1-FINAL`); awaiting independent technical and architectural verification and product-owner acceptance. Not accepted. Corrections: five commits, `9e16b06b7e` (identity) to `c16f1a801a` (operator ownership), on `1d5820785c`.**
+**Status: implemented on branch `X1.1-UNAPPROVED` from the frozen baseline `1d5820785c` (`X1-FINAL`); passed by all three independent reviewers (technical, architectural, memory) at `050ae30518`, with the final corrections below; awaiting product-owner acceptance. Not accepted. Corrections: five commits, `9e16b06b7e` (identity) to `c16f1a801a` (operator ownership), on `1d5820785c`; final corrections from the X1.1 reviews: `f005b14a22`.**
 
 |  |  |
 | --- | --- |
@@ -646,6 +646,7 @@ Decisions A and B are written into sections 2, 3, 4, 5 and 6 (amendments registe
 | Operator ownership (Neon A3) | Amendment A3 (section 5), as Fable decided it |
 | Memory (Astra; Neon architectural) | The business bank's gate compares Unicode-normalised text and never reads its own structural markers as a counterparty's name; counterparty recall admits only the confirmed copy of the current rendering (section 5); an undeclared signal kind is counterparty-stated |
 | Hardening | Malformed or null usage statistics fail closed; an unhashable executor operation is a protocol refusal and the scheduling rules see sub-minute ends and microsecond starts (the two authorised executor changes); consolidation discovery reads every page; the owner commands initialise the contact tables on a fresh database and close their connections; reconciliation reports a document whose retirement failed as obsolete, not confirmed; manual retry and setup writes are fenced by the projection lease |
+| Final corrections (X1.1 reviews of `050ae30518`; all three reviewers passed) | D1: the business bank's gate matches phone numbers on the same normalised text as its other checks, so invisible format characters between digits no longer hide one. D2: an operator assignment refused for its grant leaves no transaction open. D4: an infinite token count fails closed as unreadable statistics. D5: assigning a signal whose revision changed nothing says so, instead of naming a later revision; behaviour unchanged. Decision A's work-item and preparation parts written into sections 6 and 7 (Fable). D3 deferred (section 11) |
 | Excluded | Everything deferred below and in the carry-forwards: participants, the generative client, Jev and all other X2 work; automated-sender changes; projection modularisation and broad test restructuring; retrieval performance and resource management; generic provider-record restructuring; internal-only owner facts; new adapters, broader preparation scopes, proactive outreach. The projection's size waiver stands |
 | Acceptance | Each defect reproduced on `1d5820785c` by a behavioural test that fails there and passes on X1.1; Fable's A3 conditions demonstrated (rollback, unchanged historical versions, later revisions, recurring records, projection); the full Olo Linux suite, supervisor and committed-tree build checks pass; executor guarantees and every earlier X1 correction intact |
 | Checkpoint | Independent technical and architectural verification; product-owner acceptance. X2 does not start before it |
@@ -875,6 +876,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 - Generic provider-record restructuring (X3, with I10, above).
 - Retrieval performance and resource management in recall (Astra, X1.1 review): not scheduled.
 - Splitting `olo/projection.py` and broad test restructuring (housekeeping; the size waiver stands).
+- Lifecycle lock file permissions (Neon, X1.1 review D3; deferred hardening, non-blocking). `olo/hindsight_service.py` creates `<olo.db>.hindsight-lifecycle.lock` with the default umask (`open(..., "a+b")`) rather than an explicit 0o600. The systemd deployment is protected by `UMask=0077`; enforcing owner-only permissions on the lock file is a defence-in-depth improvement for interactive runs in a group-readable directory.
 
 ### Known limitations
 
@@ -906,7 +908,7 @@ Approved changes to this document since it was first committed, and where each i
 | X1 remediation: opaque outcome identifiers; per-fact isolation holds; the executor's configuration read in place (Fable) | Product owner, X1 | Section 10, X1 |
 | X1 technical remediation: one projection lease and a business-total budget; reassignment, ordering and ownership; canonical signal identity; business organisation identity (Fable) | Product owner, X1 | Sections 5 and 10, X1 |
 | Recurring provider records (Fable) | Product owner, X1 | Sections 5 and 10, X1 |
-| Decision A: participants | Product owner, 2026-12-13 | Sections 2, 5 and 6; built in X2 and X3 |
+| Decision A: participants | Product owner, 2026-12-13 | Sections 2, 5, 6 and 7; built in X2 and X3 |
 | Decision B: worker generative calls; closes A1 | Product owner, 2026-12-13 | Sections 4 and 11; built in X2 |
 | Decision C: owner entry route | Product owner, 2026-12-13 | Section 10, X1; built in X1 |
 | A3: operator-established ownership of a provider record (Fable) | X1.1 mandate | Sections 3 and 5; built in X1.1 |
