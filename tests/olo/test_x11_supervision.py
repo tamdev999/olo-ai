@@ -4,11 +4,11 @@ tests/olo/test_hindsight_service.py; the probe is injected."""
 from __future__ import annotations
 
 import threading
-import time
 from datetime import timedelta
 
 import pytest
 
+from olo import hindsight_service
 from olo.hindsight_service import Probe, service_status, start, stop, supervise_once
 from olo.store import connect
 from olo.store import migrate as migrate_store
@@ -58,18 +58,33 @@ class TestGraceOnEveryStart:
                               check=answers("down"), spawn=spawn) == "unhealthy"
 
 
+def contention(monkeypatch) -> threading.Event:
+    """Set once any caller finds the lifecycle lock held (a spy on the lock attempt; it never
+    fires where no lock exists, as on the X1 baseline)."""
+    real, held = getattr(hindsight_service, "_try_lock", None), threading.Event()
+
+    def attempt(fh) -> bool:
+        taken = real(fh)
+        if not taken:
+            held.set()
+        return taken
+
+    monkeypatch.setattr(hindsight_service, "_try_lock", attempt, raising=False)
+    return held
+
+
 class TestLifecycleIsSerialised:
-    def test_overlapping_passes_launch_one_server(self, tmp_path, children) -> None:
+    def test_overlapping_passes_launch_one_server(self, tmp_path, children, monkeypatch) -> None:
         db = tmp_path / "olo.db"
         setup = connect(db)
         migrate_store(setup)
         setup.close()
         spawn, calls = spawner(children)
-        inside = threading.Event()
+        inside, contended = threading.Event(), contention(monkeypatch)
 
         def slow_down(_spec):
             inside.set()
-            time.sleep(1.0)                 # the first pass is still probing
+            contended.wait(10)              # still probing until the other pass meets the lock
             return Probe("down")
 
         results: list[str] = []
@@ -96,17 +111,18 @@ class TestLifecycleIsSerialised:
         finally:
             c.close()
 
-    def test_an_operator_start_waits_for_a_running_pass(self, tmp_path, children) -> None:
+    def test_an_operator_start_waits_for_a_running_pass(self, tmp_path, children,
+                                                         monkeypatch) -> None:
         db = tmp_path / "olo.db"
         setup = connect(db)
         migrate_store(setup)
         setup.close()
         spawn, calls = spawner(children)
-        inside = threading.Event()
+        inside, contended = threading.Event(), contention(monkeypatch)
 
         def slow_down(_spec):
             inside.set()
-            time.sleep(1.0)
+            contended.wait(10)              # probing until the operator's start meets the lock
             return Probe("down")
 
         def one_pass() -> None:
