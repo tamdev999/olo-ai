@@ -136,7 +136,7 @@ class Server:
     """Hindsight 1.2.1 run by Olo's supervisor, in the stack's environment, its model the
     delayed stub."""
 
-    def __init__(self, run: "Run", work: Path, venv: Path, port: int, env: dict,
+    def __init__(self, run: Run, work: Path, venv: Path, port: int, env: dict,
                  pidfile: Path) -> None:
         self.run, self.port, self.env, self.pidfile = run, port, env, pidfile
         home = work / "server-home"
@@ -150,7 +150,7 @@ class Server:
             proc = subprocess.Popen([str(spec.executable), "--host", "::1", "--port", str(self.port)],
                                     cwd=str(spec.home), env=self.env, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        self.pidfile.write_text(str(proc.pid))          # the stack's `down` stops it by this pid
+        self.pidfile.write_text(str(proc.pid), encoding="utf-8")          # the stack's `down` stops it by this pid
         return proc.pid, worker_birth(psutil.Process(proc.pid))
 
     def healthy(self) -> bool:
@@ -184,7 +184,7 @@ class Server:
         """The server process dies (SIGKILL); the supervisor's next pass restarts it; once it
         answers, a pass records it healthy.  Returns what was seen."""
         old = self.pid()
-        os.kill(old, signal.SIGKILL)
+        os.kill(old, signal.SIGKILL)  # windows-footgun: ok — the probe runs in WSL only
         gone = wait_until(lambda: not psutil.pid_exists(old) or
                           psutil.Process(old).status() == psutil.STATUS_ZOMBIE, 30)
         status = self.pass_()
@@ -202,6 +202,8 @@ class Run:
         self.hcfg = HindsightConfig(host=u.hostname or "", port=u.port or 80, api_key=self.tenant,
                                     bank_id=CP, timeout_s=60.0)
         self.client = HindsightClient(self.hcfg)
+        self.cancels: list[dict] = []
+        self._log_cancels()
         self.lossy = LossyClient(self.client)
         self.stub = Stub(a.stub_url)
         self.work = Path(a.work_dir)
@@ -218,6 +220,27 @@ class Run:
         self.assumptions: list[dict] = []
         self.marks: dict[str, Any] = {}
 
+    def _log_cancels(self) -> None:
+        """Record every cancellation request Olo or the probe sends, with its outcome."""
+        real = self.client.cancel_operation
+
+        def logged(operation_id, bank_id=None):
+            t0 = time.monotonic()
+            entry = {"op": operation_id, "bank": bank_id, "at": format_utc(now_dt())}
+            try:
+                out = real(operation_id, bank_id=bank_id)
+                entry.update(outcome="ok", seconds=round(time.monotonic() - t0, 3))
+                return out
+            except Exception as exc:
+                entry.update(outcome=f"{type(exc).__name__}: {exc}"[:300],
+                             status=getattr(exc, "status_code", None),
+                             seconds=round(time.monotonic() - t0, 3))
+                print(f"    cancel {operation_id} failed: {entry['outcome']}", flush=True)
+                raise
+            finally:
+                self.cancels.append(entry)
+        self.client.cancel_operation = logged
+
     # ── Olo's projection, over the items this probe states as olo.db's desired set ──
     def stage(self, bank: str, *, timeout: int = 60, client: Any = None) -> dict:
         wanted = [dict(i) for i in self.items[bank]]
@@ -231,6 +254,20 @@ class Run:
                                role="business" if bank == BIZ else "counterparty")
         counts = run_projection_stage(self.conn, SOURCE, cfg, now_dt)
         return {k: v for k, v in counts.items() if v not in (0, None, {}, [])}
+
+    def cancel_runs(self, bank: str, ops: list[str], tries: int = 5) -> dict:
+        """Stage *bank* past the timeout until Olo records each of *ops* cancelled, as the
+        scheduler's next runs would: a cancel request that fails is tried again next run.
+        Returns the first run's counts merged with every later run's, and the attempts."""
+        merged: dict = {}
+        for n in range(1, tries + 1):
+            for k, v in self.stage(bank, timeout=0).items():
+                merged[k] = merged.get(k, 0) + v if isinstance(v, int) and not isinstance(
+                    v, bool) else v
+            if all(self.olo_status(op) == "cancelled" for op in ops):
+                break
+        merged["cancel_runs"] = n
+        return merged
 
     def ops_of(self, bank: str, doc: str) -> list[str]:
         return [r[0] for r in self.conn.execute(
@@ -366,7 +403,7 @@ def single_writer(r: Run, server: Server) -> None:
 def db_backends() -> int:
     out = subprocess.run(["su", "postgres", "-c", "psql -p 5432 -At -c \"SELECT count(*) FROM"
                           " pg_stat_activity WHERE datname='olo_x1_probe'\""],
-                         capture_output=True, text=True, check=True).stdout.strip()
+                         capture_output=True, text=True, check=True, timeout=60).stdout.strip()
     return int(out or 0)
 
 
@@ -383,7 +420,7 @@ def s1_cancel_mid_extraction(r: Run) -> None:
     op = r.ops_of(CP, doc)[-1]
     held = wait_until(lambda: r.stub.held("extraction") == 1, 60)
     r.items[CP] = []                                             # no retry beside it
-    counts = r.stage(CP, timeout=0)                              # past its timeout: cancelled
+    counts = r.cancel_runs(CP, [op])                             # past its timeout: cancelled
     ack = now_dt()
     parent, children = r.op(CP, op).get("status"), r.child_statuses(CP, op)
     before = len(r.facts(CP, doc))
@@ -449,7 +486,7 @@ def s7_olo_restart(r: Run, repo: Path) -> None:
             "c=connect(Path(sys.argv[1])); print(json.dumps({'waiting': sorted(unsettled_retains(c,"
             f" '{CP}')), 'open': open_retirements(c, '{BIZ}')}}))")
     out = subprocess.run([sys.executable, "-c", code, str(r.work / "olo.db")], cwd=repo,
-                         capture_output=True, text=True, check=False,
+                         capture_output=True, text=True, check=False, timeout=120,
                          env={**os.environ, "PYTHONPATH": str(repo)})
     r.conn = connect(r.work / "olo.db")
     seen = json.loads(out.stdout or "{}")
@@ -469,7 +506,7 @@ def s3_prepare(r: Run) -> None:
     a = r.ops_of(CP, "x2a:s3a")[-1]
     wait_until(lambda: r.stub.held("extraction") == 1, 60)
     r.items[CP] = []
-    r.stage(CP, timeout=0)                                       # Olo cancels it (and its child)
+    r.cancel_runs(CP, [a])                                       # Olo cancels it (and its child)
     r.items[CP] = [item("x2a:s3b", "Order S3B ships on 13 April.", "Email · s3b")]
     r.stub.hold("extraction", 1)
     r.stage(CP)
@@ -483,6 +520,7 @@ def s3_prepare(r: Run) -> None:
     wait_until(lambda: r.child_statuses(RAW, c) == ["processing"], 60)
     r.client.cancel_operation(c, bank_id=RAW)
     r.marks["s3"] = {"olo_cancelled": a, "uncancelled": b, "parent_only": c,
+                     "olo_status_a": r.olo_status(a), "parent_a": r.op(CP, a).get("status"),
                      "before_restart": {"a": r.child_statuses(CP, a), "b": r.child_statuses(CP, b),
                                         "c": r.child_statuses(RAW, c)}}
 
@@ -558,7 +596,7 @@ def s6_prepare(r: Run) -> None:
     op = r.ops_of(CP, doc)[-1]
     held = wait_until(lambda: r.stub.held("extraction") == 1, 60)
     r.items[CP] = []                                             # retracted
-    counts = r.stage(CP, timeout=0)                              # cancelled, then retired
+    counts = r.cancel_runs(CP, [op])                             # cancelled, then retired
     opened = r.conn.execute("SELECT reason FROM hindsight_pending_retirements WHERE"
                             " document_id=?", (doc,)).fetchone()
     after_cancel = {"olo": r.olo_status(op), "parent": r.op(CP, op).get("status"),
@@ -570,7 +608,7 @@ def s6_prepare(r: Run) -> None:
     r.marks["s6"] = {"op": op}
     r.check("6a retirement with a cancelled retain outstanding: deleted at once and held open;"
             " the late write lands and the next run waits",
-            bool(held) and counts.get("retire_waiting") == 1 and opened is not None
+            bool(held) and counts.get("retire_waiting", 0) >= 1 and opened is not None
             and bool(landed) and again.get("retire_waiting") == 1 and r.held(CP, doc)
             and doc not in confirmed_renderings(r.conn, CP),
             extraction_held=bool(held), first=counts, open_reason=opened[0] if opened else None,
@@ -599,7 +637,7 @@ def s6b_prepare(r: Run) -> None:
     queued = r.child_statuses(BIZ, op)
     requests = r.olo_model_requests()
     r.items[BIZ] = [keep]                                        # retracted
-    counts = r.stage(BIZ, timeout=0)                             # cancelled, then retired
+    counts = r.cancel_runs(BIZ, [op])                            # cancelled, then retired
     opened = r.conn.execute("SELECT reason FROM hindsight_pending_retirements WHERE"
                             " document_id='fact:s6b'").fetchone()
     owed = r.conn.execute("SELECT reason FROM hindsight_refresh_due WHERE bank_id=?",
@@ -613,7 +651,7 @@ def s6b_prepare(r: Run) -> None:
     r.marks["s6b"] = {"op": op, "requests": requests}
     r.check("6b business-bank retirement with a cancelled retain outstanding: held open, its"
             " mental-model refresh owed and not requested",
-            bool(busy) and queued == ["pending"] and counts.get("retire_waiting") == 1
+            bool(busy) and queued == ["pending"] and counts.get("retire_waiting", 0) >= 1
             and opened is not None and owed is not None and again.get("retire_waiting") == 1
             and again.get("mental_models_refresh") == "waiting"
             and r.olo_model_requests() == requests,
@@ -669,7 +707,7 @@ def consolidation_prepare(r: Run) -> None:
     ops = [x[0] for x in r.conn.execute("SELECT operation_id FROM hindsight_operations WHERE"
                                         " bank_id=? AND kind='consolidation' ORDER BY rowid",
                                         (CP,))]
-    cancelled = r.stage(CP, timeout=0)
+    cancelled = r.cancel_runs(CP, ops[-1:])
     obs_before = len(r.observations(CP))
     r.stub.release("consolidation")
     wrote = wait_until(lambda: len(r.observations(CP)) > obs_before, 60)
@@ -743,6 +781,7 @@ def s3_after(r: Run, restart: dict, mark: int) -> None:
             r.child_statuses(CP, a) == ["cancelled"] and not r.facts(CP, "x2a:s3a")
             and r.extractions("Order S3A", mark) == 0,
             children=r.child_statuses(CP, a), facts=len(r.facts(CP, "x2a:s3a")),
+            before_restart={k: m[k] for k in ("olo_status_a", "parent_a", "before_restart")},
             extraction_requests_after_restart=r.extractions("Order S3A", mark))
     r.items[CP] = [item("x2a:s3a", "Order S3A ships on 12 April.", "Email · s3a"),
                    item("x2a:s3b", "Order S3B ships on 13 April.", "Email · s3b")]
@@ -814,7 +853,7 @@ def olo_refresh_phase(r: Run, server: Server) -> None:
     ops = [x[0] for x in r.conn.execute("SELECT operation_id FROM hindsight_operations WHERE"
                                         " bank_id=? AND kind='mental_model' AND status='submitted'",
                                         (BIZ,))]
-    cancel = r.stage(BIZ, timeout=0)
+    cancel = r.cancel_runs(BIZ, ops)
     ack = now_dt()
     n = r.olo_model_requests()
     r.stub.release("reflect_final")
@@ -909,9 +948,9 @@ def main() -> int:
     ap.add_argument("--json-out", required=True)
     a = ap.parse_args()
     stack = Path(a.stack_work)
-    stack_pid = int((stack / "server.pid").read_text())
+    stack_pid = int((stack / "server.pid").read_text(encoding="utf-8-sig"))
     env = capture_stack_env(stack_pid, a.stub_url)
-    os.killpg(stack_pid, signal.SIGTERM)                       # the stack's server, by its pid
+    os.killpg(stack_pid, signal.SIGTERM)  # windows-footgun: ok — WSL only; the stack's server
     wait_until(lambda: not psutil.pid_exists(stack_pid), 60)
     r = Run(a)
     port = urllib.parse.urlsplit(a.base_url).port or 18931
@@ -951,7 +990,7 @@ def main() -> int:
         before["after_stop"] = db_backends()
         assumptions(r, restart, before)
     finally:
-        out.update(results=r.results, assumptions=r.assumptions,
+        out.update(results=r.results, assumptions=r.assumptions, cancellations=r.cancels,
                    supervisor_events=[dict(zip(("at", "event", "detail"), x)) for x in
                                       r.conn.execute("SELECT at, event, detail FROM"
                                                      " hindsight_service_events ORDER BY id")],
