@@ -1186,7 +1186,13 @@ def probe4b_several(pr: Probe, several: list[dict], view: dict, recalled: list) 
 
 
 def _resolve_for(pr: Probe, email: str, contact_id: str, now: str) -> None:
+    import os
+
     from olo.operator import authorize, enroll, operators, resolve_identifier
+    home = os.environ.get("HERMES_HOME", "")
+    if not home or not Path(home).resolve().is_relative_to(Path("/var/tmp/olo-x1-probe")):
+        raise RuntimeError("probe 4c enrols a synthetic operator: HERMES_HOME must be the "
+                           "disposable home the wrapper creates under /var/tmp/olo-x1-probe")
     with pr._c() as c:
         if "ops" not in operators(c):
             enroll(c, "ops", OPERATOR_PHRASE, now=now)
@@ -1415,7 +1421,7 @@ def probe8_upgrade(pr: Probe, work: Path) -> None:
     recalled before the upgrade; each such document is deleted and retained anew once, its
     rendering changed or not; nothing extracted before survives; a further run does nothing."""
     from olo.store import migrate as migrate_store
-    legacy = json.loads((work / "legacy.json").read_text(encoding="utf-8"))
+    legacy = json.loads((work / "legacy.json").read_text(encoding="utf-8-sig"))
     bank, q = pr.legacy_cp, "When is the glazing workshop and is my glaze order ready?"
     cfg = ProjectionConfig(client=pr.client, bank_id=bank, usage_guard=pr.guards[bank],
                            limits=ProjectionLimits())

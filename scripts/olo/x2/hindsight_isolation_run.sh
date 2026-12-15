@@ -50,6 +50,10 @@ FLAG=--stub-llm
 [[ $MODE == real ]] && FLAG=--real-model
 OLO_PYTHONPATH="$SNAP" bash "$STACK" up $FLAG
 unset OLO_MODEL_KEY_FILE DEEPSEEK_API_KEY HINDSIGHT_API_LLM_API_KEY
+# The probe's own Hermes home, inside the stack's working directory (removed on down): probe 4c
+# enrols a synthetic operator, whose verifier must never reach a real home's operator store.
+export HERMES_HOME="$W/probe-hermes-home"
+mkdir -p "$HERMES_HOME"
 COMMON=(--base-url "http://[::1]:18931" --key-file "$W/tenant.key" --mode "$MODE"
         --stop-at-usd "$STOP" --legacy-bank-prefix "x2legacy$MODE")
 LEGACY_ARGS=()

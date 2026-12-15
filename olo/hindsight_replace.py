@@ -100,32 +100,28 @@ def owe_refresh(conn: sqlite3.Connection, bank_id: str, now: str, reason: str) -
 
 
 def _held(client: Any, bank_id: str, doc: str) -> Optional[bool]:
-    """Whether the server holds *doc*: True, False (it reports it absent), None (unknown)."""
-    from olo.hindsight.client import HindsightAPIError
-    from olo.store import LeaseLost
+    """Whether the server holds *doc*: True, False (it reports it absent), None (unknown: the
+    document waits; anything but Hindsight's own errors stops the stage)."""
+    from olo.hindsight.client import HindsightAPIError, HindsightError
     try:
         client.get_document(doc, bank_id=bank_id)
         return True
     except HindsightAPIError as exc:
         return False if exc.status_code == 404 else None
-    except LeaseLost:
-        raise
-    except Exception:  # health: allow BLE001 -- unknown is not absent: the document waits
+    except HindsightError:
         return None
 
 
 def _deleted(client: Any, bank_id: str, doc: str) -> bool:
-    """Send the deletion; a document already gone counts as deleted."""
-    from olo.hindsight.client import HindsightAPIError
-    from olo.store import LeaseLost
+    """Send the deletion; a document already gone counts as deleted.  False when Hindsight
+    refuses or cannot be reached (counted; the next run deletes again)."""
+    from olo.hindsight.client import HindsightAPIError, HindsightError
     try:
         client.delete_document(doc, bank_id=bank_id)
         return True
     except HindsightAPIError as exc:
         return exc.status_code == 404
-    except LeaseLost:
-        raise
-    except Exception:  # health: allow BLE001 -- counted; the next run deletes again
+    except HindsightError:
         return False
 
 
