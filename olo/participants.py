@@ -17,17 +17,18 @@ dispositions and its participant set are written together or not at all:
 * own and participant dispositions are permanent: settling again changes only unknown and
   contested ones, so the participant set only grows;
 * the business's own identifiers are own; an operator's decision on an address makes it that
-  contact's on this signal; a contested address makes the signal ambiguous as a whole (no
-  participants, no contact created) — except on a resolved signal, where an address contested
-  since stays unknown rather than withdraw its participants;
+  contact's on this signal (and no other address); a contested address found at a signal's
+  first settlement makes it ambiguous as a whole (no participants, no contact created); once a
+  signal is settled it is never made ambiguous — an address contested since stays unknown,
+  settled to no claimant, and is settled under the date rule when the dispute closes;
 * an active identifier of one contact settles to that contact, unless another contact has ever
   held it and the signal is dated before the holder acquired it; a dispute resolved in the
-  holder's favour settles the signals it held;
+  holder's favour settles the signals that were ambiguous because of it;
 * an unknown address creates a contact only on sound evidence, and only if no contact has ever
   held it: a recipient of mail the business sent; the sender of mail it received; a co-recipient
-  of received mail whose recipients include one of the business's own identifiers; a calendar
-  event's organiser, and its attendees when the business is on the event.  Automated senders
-  never get one.
+  of received mail whose recipients include one of the business's own identifiers; and, of an
+  event the business is on, its organiser and attendees (none of an event it is not on).
+  Automated senders never get one.
 
 ``signal_participants`` holds the resulting set (contact → its most visible role), which every
 reader of a signal's membership uses; ``signal_resolution.contact_id`` keeps the sole participant
@@ -63,23 +64,24 @@ __all__ = [
     "Settlement",
     "addresses",
     "affected_addresses",
+    "attributed_by_history",
     "contested",
     "contested_addresses",
     "decide_address",
-    "decide_held",
     "document_id",
     "document_owners",
     "email_context",
-    "held_by",
     "is_claimant",
     "is_participant",
     "known_participants",
     "names_outside_party",
     "number_decision",
     "outside_addresses",
+    "outside_parties",
     "owner_of_document",
     "participant_view",
     "participants_of",
+    "provider_counterparty",
     "record_participants",
     "rendered_content",
     "settle",
@@ -338,8 +340,9 @@ def _recorded(conn: sqlite3.Connection, source: str, signal_id: str) -> dict:
 
 
 def _decide(conn: sqlite3.Connection, a: Address, prior: Optional[_Row], own: set[str],
-            occurred_at: str, resolved: bool) -> _Row:
-    """One address's disposition (see module)."""
+            occurred_at: str, settled_before: bool) -> _Row:
+    """One address's disposition (see module).  *settled_before*: the signal's first settlement
+    found no contested address, so an address contested since stays unsettled (unknown)."""
     if prior and prior.disposition in ("own", "participant"):
         return prior
     if a.email in own:
@@ -349,7 +352,7 @@ def _decide(conn: sqlite3.Connection, a: Address, prior: Optional[_Row], own: se
     was = prior.disposition if prior else ""
     if contested(conn, [a.email]):
         return _Row(a.role, a.email, a.name,
-                    "unknown" if resolved and was != "contested" else "contested")
+                    "unknown" if settled_before and was != "contested" else "contested")
     holder = _holder(conn, a.email)
     if holder and _settles_to(conn, holder, a.email, occurred_at, was == "contested"):
         return _Row(a.role, a.email, a.name, "participant", holder)
@@ -361,7 +364,9 @@ def _evidence(kind: str, payload: dict, rows: list[_Row]) -> list[str]:
     from olo.adapters.contacts import is_automated_sender
     own_roles = {r.role for r in rows if r.disposition == "own"}
     if kind in CALENDAR_KINDS:
-        sound = {"organizer"} | ({"attendee"} if own_roles else set())
+        # An event the business is on: its organiser is a sender, its attendees recipients of
+        # what the business sent or co-recipients with it; one it is not on creates nothing.
+        sound = {"organizer", "attendee"} if own_roles else set()
     elif _sent(kind, payload):
         sound = set(_RECIPIENTS)
     else:
@@ -395,8 +400,13 @@ def settle(conn: sqlite3.Connection, *, source: str, signal_id: str, kind: str, 
         if cid and (a.role, a.email) not in prior:
             prior[(a.role, a.email)] = _Row(a.role, a.email, a.name, "participant", cid)
     own = _own(kind, payload, own_identifiers)
-    rows = [_decide(conn, a, prior.get((a.role, a.email)), own, occurred_at,
-                    status == "resolved") for a in addresses(kind, payload)]
+    # Whole-signal ambiguity governs a signal's first settlement only (Fable, X2): once settled
+    # (resolved or unresolved; recorded dispositions with none contested), never again.
+    ambiguous = status == "ambiguous" or any(r.disposition == "contested"
+                                             for r in prior.values())
+    settled_before = not ambiguous and (status in ("resolved", "unresolved") or bool(prior))
+    rows = [_decide(conn, a, prior.get((a.role, a.email)), own, occurred_at, settled_before)
+            for a in addresses(kind, payload)]
     disputed = tuple(sorted({r.email for r in rows if r.disposition == "contested"}))
     created: dict[str, str] = {}
     if not disputed:
@@ -421,10 +431,37 @@ def _key(r: _Row) -> tuple:
     return (r.role, r.email, r.disposition, r.contact_id, r.decided, r.decision_id or 0)
 
 
-def held_by(conn: sqlite3.Connection, contact_id: str, kind: str, payload: dict) -> dict:
-    """The signal's addresses *contact_id* actively holds (email → contact)."""
-    return {a.email: contact_id for a in addresses(kind, payload)
-            if contact_id and contact_id in _claimants(conn, a.email)}
+def _held_when(conn: sqlite3.Connection, contact_id: str, email: str,
+               occurred_at: str) -> bool:
+    """The ownership history shows *contact_id* holding *email* at *occurred_at*."""
+    at = _instant(occurred_at)
+    if at is None or not _has_table(conn, "identifier_ownership_history"):
+        return False
+    holding = False
+    events = sorted((_instant(t), i, cid, ev) for i, cid, ev, t in conn.execute(
+        "SELECT id, contact_id, event_type, occurred_at FROM identifier_ownership_history"
+        " WHERE identifier_type='email' AND identifier_value=?", (email,)))
+    for t, _, cid, ev in events:
+        if t is None or t > at:
+            break
+        if cid == contact_id:
+            holding = ev in ("assigned", "transferred_in") or (
+                holding and ev not in ("revoked", "transferred_out"))
+    return holding
+
+
+def attributed_by_history(conn: sqlite3.Connection, contact_id: str, kind: str, payload: dict,
+                          occurred_at: str) -> dict:
+    """The signal's addresses history attributes to *contact_id*, the contact the
+    one-counterparty rule settled it on (email → contact): held by it at the signal's date, or
+    held by it now and never by another contact (Fable, X2: the migration)."""
+    out = {}
+    for a in addresses(kind, payload):
+        if contact_id and (_held_when(conn, contact_id, a.email, occurred_at) or (
+                contact_id in _claimants(conn, a.email)
+                and not _holders_ever(conn, a.email) - {contact_id})):
+            out[a.email] = contact_id
+    return out
 
 
 def affected_addresses(conn: sqlite3.Connection, source: str,
@@ -465,19 +502,6 @@ def decide_address(conn: sqlite3.Connection, source: str, signal_id: str, email:
         (contact_id, source, signal_id, email)).rowcount
 
 
-def decide_held(conn: sqlite3.Connection, source: str, signal_id: str, contact_id: str) -> int:
-    """An operator's decision on an unresolved signal: its unknown addresses *contact_id*
-    holds become theirs on this signal."""
-    emails = [r[0] for r in conn.execute(
-        "SELECT DISTINCT email FROM signal_addresses WHERE source=? AND signal_id=?"
-        " AND disposition='unknown'", (source, signal_id))
-        if _holder(conn, r[0]) == contact_id]
-    for email in emails:
-        conn.execute("UPDATE signal_addresses SET decided_contact_id=? WHERE source=?"
-                     " AND signal_id=? AND email=?", (contact_id, source, signal_id, email))
-    return len(emails)
-
-
 def number_decision(conn: sqlite3.Connection, source: str, signal_id: str,
                     decision_id: int) -> None:
     conn.execute("UPDATE signal_addresses SET decision_id=? WHERE source=? AND signal_id=?"
@@ -485,12 +509,28 @@ def number_decision(conn: sqlite3.Connection, source: str, signal_id: str,
                  (decision_id, source, signal_id))
 
 
+def outside_parties(conn: sqlite3.Connection, source: str, signal_id: str) -> int:
+    """How many outside parties the signal names: its distinct addresses other than the
+    business's own and automated senders, settled or not (an unresolved one counts)."""
+    from olo.adapters.contacts import is_automated_sender
+    return len({r[0] for r in conn.execute(
+        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
+        " AND disposition != 'own'", (source, signal_id)) if not is_automated_sender(r[0])})
+
+
+def provider_counterparty(conn: sqlite3.Connection, source: str,
+                          signal_id: str) -> tuple[str, bool]:
+    """``(counterparty, several)`` of a calendar revision for its provider record (decision A):
+    its sole participant when it names at most one outside party; none, *several*, when it names
+    several — even when only one of them has a resolved identity."""
+    found = participants_of(conn, source, signal_id)
+    several = max(outside_parties(conn, source, signal_id), len(found)) > 1
+    return (next(iter(found)) if len(found) == 1 and not several else ""), several
+
+
 def names_outside_party(conn: sqlite3.Connection, source: str, signal_id: str) -> bool:
     """The signal names an address other than the business's own and automated senders."""
-    from olo.adapters.contacts import is_automated_sender
-    return any(not is_automated_sender(r[0]) for r in conn.execute(
-        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
-        " AND disposition != 'own'", (source, signal_id)))
+    return outside_parties(conn, source, signal_id) > 0
 
 
 # ── The stored set ───────────────────────────────────────────────────────────

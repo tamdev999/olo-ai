@@ -412,8 +412,8 @@ def _settled_by_decision(conn: sqlite3.Connection, source: str, signal_id: str, 
                          payload: dict, contact_id: str, now: str) -> tuple[dict, tuple]:
     """Inside the decision's transaction: the signal settled under the ordinary rule
     (olo.participants.settle) once no address on it is contested — ``(participants,
-    contested)``; the decided contact joins as its counterparty when it holds none of its
-    addresses (a calendar deletion stub)."""
+    contested)``; the decided contact joins as its counterparty when no address on it is
+    settled to that contact."""
     from olo.adapters.contacts import load_own_identifiers
     from olo.participants import settle
     (occurred,) = conn.execute("SELECT occurred_at FROM signals WHERE source=? AND external_id=?",
@@ -441,8 +441,10 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
     (olo.participants.settle): its participants recorded and its unknown addresses treated as
     for any signal.  The decision itself creates no contact.
 
-    Unresolved: the contact must be one the signal names (_candidate_contacts); the addresses
-    on it that contact holds become theirs on this signal, or it joins as its counterparty.
+    Unresolved: the contact must be one the signal names (_candidate_contacts); it joins the
+    signal's participants, as its counterparty unless the ordinary rule settles an address on
+    it to that contact.  The decision attributes no address: an unknown one stays under the
+    date rule even if the chosen contact holds it today (Fable, X2).
 
     The commitment stage then processes a pending signal on the next run as for any verified
     identity.  A calendar signal already recorded on a provider record reaches that record
@@ -454,7 +456,6 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
     from olo.participants import (
         contested_addresses,
         decide_address,
-        decide_held,
         number_decision,
         record_participants,
     )
@@ -488,8 +489,6 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
             raise AuthorizationError(f"{contact_id!r}: {refusal} (decision {did})")
         if target:
             decide_address(conn, source, signal_id, target, contact_id)
-        else:
-            decide_held(conn, source, signal_id, contact_id)
         remaining = [e for e in contested if e != target]
         if remaining:
             did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject, "assign",

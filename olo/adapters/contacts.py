@@ -499,9 +499,11 @@ def observed_within(conn: sqlite3.Connection, display_name: str, id_type: str, i
     disputed identifier, or one claimed by several contacts, rolls the transaction back and
     raises IdentityResolutionError: the signal is ambiguous.  An identifier an existing contact
     holds returns that contact unchanged: a signal payload never renames, relinks or re-sources
-    an established contact (its name, organisation and source stay the CRM's).  Otherwise a new
+    an established contact (its name, organisation and source stay the CRM's).  An identifier
+    some contact held before (revoked or transferred) creates no contact: it gets a holder only
+    from a verified source, a CRM sync or an operator's resolution (Fable, X2).  Otherwise a new
     contact is created with the payload's display name and no organisation.  Returns "" when
-    the identifier is not valid.
+    the identifier is not valid or no contact is created.
     """
     normalized = _normalized_identifiers([(id_type, id_value)], None)
     if not normalized:
@@ -509,6 +511,10 @@ def observed_within(conn: sqlite3.Connection, display_name: str, id_type: str, i
     existing = _claimants(conn, normalized, "observed_contact")
     if existing:
         return next(iter(existing))
+    if any(conn.execute("SELECT 1 FROM contact_identifiers WHERE identifier_type=?"
+                        " AND identifier_value=? LIMIT 1", (t, v)).fetchone()
+           for t, v in normalized):
+        return ""
     contact_id = mint_contact_id()
     conn.execute(
         "INSERT INTO contacts (id, organization_id, display_name, source, created_at,"

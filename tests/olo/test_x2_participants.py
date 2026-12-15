@@ -48,7 +48,14 @@ from olo.store import connect
 from tests.olo.memory.test_business_bank_stage import TwoBanks
 from tests.olo.test_calendar_commitments import OWNER as CAL_OWNER
 from tests.olo.test_calendar_commitments import calendar, event
-from tests.olo.test_counterparty_records import NO_ONE_WAITING, holders, processing_state
+from tests.olo.test_counterparty_records import (
+    NO_ONE_WAITING,
+    assert_isolated,
+    current_docs,
+    holders,
+    ledger_docs,
+    processing_state,
+)
 from tests.olo.test_s5_pipeline import OWNER, Guard, Pipeline, _b64
 
 pytestmark = pytest.mark.not_integration
@@ -1060,3 +1067,249 @@ class TestRecallFreshness:
                         Recaller([item(handle("m1"), alice), item(copy(alice, "m1"), alice)]),
                         p.bank, alice, "order?")
         assert [i.document_id for i in got.items] == [copy(alice, "m1")]
+
+
+# ── Final rulings (Fable, X2 final remediation) ───────────────────────────────
+
+#: Carol's contact id, hex like a minted one (the isolation check reads contact ids by pattern).
+CAROL_ID = "cid_ca401000000000000000"
+
+
+def _without_the_business(ev: dict) -> dict:
+    """The event as seen on a calendar the business is not on (no attendee is its own)."""
+    return {**ev, "attendees": [a for a in ev["attendees"] if not a.get("self")]}
+
+
+def _previously_held(db, email: str, at: datetime) -> None:
+    """Carol held *email* and lost it: CRM sync at *at*, then a snapshot without it."""
+    crm(db, "crm1", at, (CAROL_ID, "Carol", (email,)))
+    crm(db, "crm1", at.replace(day=at.day + 1),
+        (CAROL_ID, "Carol", ("carol@elsewhere.example",)), snapshot=True)
+
+
+def _given_back(db, email: str, at: datetime) -> None:
+    """Carol's CRM entry names *email* again (a verified source re-activates it)."""
+    crm(db, "crm1", at, (CAROL_ID, "Carol", (email,)), snapshot=True)
+
+
+class TestFirstSettlementOnly:
+    def test_a_later_dispute_suspends_nothing_and_closes_under_the_date_rule(
+            self, tmp_path) -> None:
+        """Ruling 1: a settled signal is never made ambiguous — resolved or unresolved.  The
+        newly contested address stays unsettled while the dispute is open, and when it closes
+        it is settled under the date rule, without the resolved-dispute exception."""
+        p = pipeline(tmp_path)
+        alice = "cid_alice0000000000000"
+        crm(p.db, "crm1", AT, (alice, NAMES[ALICE], (ALICE,)))
+        p.run(mail("m1", sent=False, day=1, frm=ALICE, to=(DAVE,)),          # the business: Bcc
+              mail("m2", sent=False, day=2, frm="noreply@shop.example", to=(DAVE,)))
+        assert identity(p, "m1") == ("resolved", alice) and identity(p, "m2")[0] == "unresolved"
+        crm(p.db, "crm1", datetime(2024, 3, 5, tzinfo=UTC),
+            ("cid_dave00000000000000", NAMES[DAVE], (DAVE,)))
+        crm(p.db, "crm2", datetime(2024, 3, 6, tzinfo=UTC),
+            ("cid_eve000000000000000", "Eve", (DAVE,)))                       # a dispute
+        p.run()
+        assert identity(p, "m2")[0] == "unresolved"                 # never made ambiguous
+        assert identity(p, "m1") == ("resolved", alice)
+        assert [e.handle for e in with_conn(p, timeline, alice)] == [handle("m1")]
+        assert awaiting_operator(p)["identity_ambiguous"] == 0
+        resolve(p.db, DAVE, "cid_eve000000000000000")
+        p.run()
+        for msg in ("m1", "m2"):                 # Eve acquired it after both: no exception
+            assert dispositions(p, msg)[("to", DAVE)] == ("unknown", "")
+        assert with_conn(p, timeline, "cid_eve000000000000000") == []
+        assert [e.handle for e in with_conn(p, timeline, alice)] == [handle("m1")]
+
+
+class TestCalendarEvidence:
+    def test_an_event_the_business_is_not_on_creates_no_contact(self, tmp_path) -> None:
+        """Ruling 2: neither the organiser nor the attendees of an event the business is not on
+        get a contact; they are recorded as unknown."""
+        with calendar(tmp_path) as cal:
+            cal.put(_without_the_business(event(
+                "x1", "2027-01-15", updated="2026-11-20T10:00:00.000Z", organiser_self=False,
+                guests=(("alice@customer.example", "accepted"), ("bob@other.example", "accepted")))))
+            cal.run()
+            assert cal.query("SELECT COUNT(*) FROM contact_identifiers") == [(0,)]
+            assert {r for r in cal.query("SELECT DISTINCT email, disposition FROM"
+                                          " signal_addresses")} == {
+                ("alice@customer.example", "unknown"), ("bob@other.example", "unknown")}
+
+    def test_observation_never_creates_a_contact_for_a_previously_held_address(
+            self, tmp_path) -> None:
+        """Ruling 2, last row: a recycled address gets no contact by observation, from mail or
+        from an event the business organises; only a verified source gives it a holder."""
+        p = pipeline(tmp_path)
+        _previously_held(p.db, CAROL, AT)
+        p.run(mail("m1", sent=True, day=1, to=(CAROL,)))
+        active = with_conn(p, lambda c: c.execute(
+            "SELECT COUNT(*) FROM contact_identifiers WHERE identifier_value=?"
+            " AND revoked_at IS NULL", (CAROL,)).fetchone()[0])
+        assert active == 0 and identity(p, "m1")[0] == "unresolved"
+        with calendar(tmp_path / "cal") as cal:
+            gone = "carol@third.example"
+            _previously_held(cal.db, gone, datetime(2026, 10, 1, tzinfo=UTC))
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                          guests=((gone, "accepted"),)))
+            cal.run()
+            assert cal.query("SELECT COUNT(*) FROM contact_identifiers WHERE"
+                             " identifier_value=? AND revoked_at IS NULL", (gone,)) == [(0,)]
+
+
+class TestHistoricalMigration:
+    def test_a_legacy_contact_is_attributed_no_address_history_does_not_establish(
+            self, tmp_path) -> None:
+        """Ruling 3: m1 (To Alice, Bcc desk@) was settled on Alice under the one-counterparty
+        rule; desk@ was Bob's at the time and is Alice's only since.  Alice keeps the signal
+        but is shown no blind copy; Bob is not made a participant."""
+        desk = "desk@acme.example"
+        p = pipeline(tmp_path)
+        alice, bob = "cid_alice0000000000000", "cid_bob000000000000000"
+        crm(p.db, "crm1", AT, (alice, NAMES[ALICE], (ALICE,)), (bob, NAMES[BOB], (desk,)))
+        p.run(mail("m1", sent=True, day=1, to=(ALICE,), bcc=(desk,)), projection=False)
+        _as_before_decision_a(p, {"c:m1": ("resolved", alice, None)})
+        crm(p.db, "crm1", datetime(2024, 3, 3, tzinfo=UTC), (bob, NAMES[BOB], (BOB,)),
+            snapshot=True)
+        crm(p.db, "crm2", datetime(2024, 3, 4, tzinfo=UTC), (alice, NAMES[ALICE], (desk,)))
+        p.run(projection=False)
+        opened = with_conn(p, read_scoped, alice, handle("m1"))
+        assert "bcc" not in opened["record"]["payload"] and desk not in json.dumps(opened)
+        assert alice in with_conn(p, lambda c: {r[0] for r in c.execute(
+            "SELECT contact_id FROM signal_participants WHERE signal_id='c:m1'")})
+        with pytest.raises(UnknownHandle):
+            with_conn(p, read_scoped, bob, handle("m1"))
+        assert dispositions(p, "m1")[("bcc", desk)] == ("unknown", "")
+
+    def test_a_legacy_calendar_contact_sees_no_attendee_history_does_not_establish(
+            self, tmp_path) -> None:
+        desk = "desk@acme.example"
+        with calendar(tmp_path) as cal:
+            alice, bob = "cid_alice0000000000000", "cid_bob000000000000000"
+            crm(cal.db, "crm1", datetime(2026, 10, 1, tzinfo=UTC),
+                (alice, "Alice", ("alice@customer.example",)), (bob, "Bob", (desk,)))
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                          guests=(("alice@customer.example", "accepted"), (desk, "accepted"))))
+            cal.run()
+            [(sid,)] = cal.query("SELECT signal_id FROM signal_resolution")
+            conn = connect(cal.db)
+            conn.execute("DELETE FROM signal_participants")
+            conn.execute("DELETE FROM signal_addresses")
+            conn.execute("UPDATE signal_resolution SET participants_rule=NULL,"
+                         " identity_status='resolved', contact_id=?", (alice,))
+            conn.commit()
+            conn.close()
+            crm(cal.db, "crm1", datetime(2026, 11, 25, tzinfo=UTC), (bob, "Bob", (BOB,)),
+                snapshot=True)
+            crm(cal.db, "crm2", datetime(2026, 11, 26, tzinfo=UTC), (alice, "Alice", (desk,)))
+            cal.run()
+            conn = connect(cal.db)
+            try:
+                opened = read_scoped(conn, alice, f"sig:{_src(cal)}:{sid}")
+            finally:
+                conn.close()
+            assert desk not in json.dumps(opened)
+
+
+class TestOperatorAttribution:
+    def test_an_operator_decision_attributes_no_address_the_date_rule_withholds(
+            self, tmp_path) -> None:
+        """Ruling 4: m2 (To an automated address, Bcc Carol's former address) predates
+        Mallory's acquiring it, so it is unresolved.  An operator makes Mallory its
+        participant; the blind copy stays unattributed and Mallory is not shown it."""
+        mallory = "cid_mallory00000000000"
+        p = pipeline(tmp_path)
+        _previously_held(p.db, CAROL, AT)
+        p.run(mail("m2", sent=True, day=3, to=("noreply@x.com",), bcc=(CAROL,)))
+        crm(p.db, "crm2", datetime(2024, 3, 5, tzinfo=UTC), (mallory, "Mallory", (CAROL,)))
+        p.run()
+        assert identity(p, "m2")[0] == "unresolved"
+        assert decide(p.db, SOURCE, "c:m2", mallory).startswith("applied")
+        opened = with_conn(p, read_scoped, mallory, handle("m2"))
+        assert "bcc" not in opened["record"]["payload"] and CAROL not in json.dumps(opened)
+        assert dispositions(p, "m2")[("bcc", CAROL)] == ("unknown", "")
+
+
+class TestProviderRecordResettlement:
+    UNRESOLVED = "carol@third.example"
+
+    def test_several_parties_with_only_one_resolved_have_no_counterparty(self,
+                                                                       tmp_path) -> None:
+        with calendar(tmp_path) as cal:
+            _previously_held(cal.db, self.UNRESOLVED, datetime(2026, 10, 1, tzinfo=UTC))
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                          guests=(("alice@customer.example", "accepted"),
+                                  (self.UNRESOLVED, "accepted"))))
+            cal.run()
+            alice = cal_contact(cal, "alice@customer.example")
+            [(status, cid)] = cal.query("SELECT identity_status, contact_id FROM"
+                                        " signal_resolution")
+            assert (status, cid) == ("resolved", alice)        # Alice's own signal
+            assert holders(cal, cal.record("e1")) == [("scheduled", None)]
+            assert processing_state(cal)[0] == NO_ONE_WAITING
+
+    def test_resettlement_redecides_the_newest_revision_and_never_an_older_one(
+            self, tmp_path) -> None:
+        """Ruling 5: two revisions naming one unresolved party are recorded with none.  Once a
+        verified source gives the address back to Carol, both are re-queued: the older stays
+        history and changes nothing; the newest makes Carol the holder, with the state
+        restated as her own version.  A repeated re-queue writes nothing."""
+        with calendar(tmp_path) as cal:
+            gone = self.UNRESOLVED
+            _previously_held(cal.db, gone, datetime(2026, 10, 1, tzinfo=UTC))
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                          guests=((gone, "accepted"),)))
+            cal.run()
+            cal.put(event("e1", "2027-01-16", updated="2026-11-21T10:00:00.000Z",
+                          guests=((gone, "accepted"),)))
+            cal.run()
+            rid = cal.record("e1")
+            assert holders(cal, rid) == [("scheduled", None), ("rescheduled", None)]
+            _given_back(cal.db, gone, datetime(2026, 11, 26, tzinfo=UTC))
+            cal.run()
+            carol = CAROL_ID
+            assert holders(cal, rid) == [("scheduled", None), ("rescheduled", None),
+                                         ("counterparty_changed", carol), ("scheduled", carol)]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (rid,)) == [(carol,)]
+            docs = ledger_docs(cal, rid)
+            assert current_docs(docs) == [f"ledger:{rid}:v4"]
+            assert_isolated(docs)
+            from olo.runner import _requeue_provider_record
+            conn = connect(cal.db)
+            try:
+                assert [e.handle for e in timeline(conn, carol)
+                        if e.handle.startswith("ledger:")] == [f"ledger:{rid}:v3",
+                                                               f"ledger:{rid}:v4"]
+                for (sid,) in conn.execute("SELECT signal_id FROM signal_resolution"):
+                    conn.execute("BEGIN IMMEDIATE")
+                    _requeue_provider_record(conn, sid, _src(cal), "calendar.event.changed",
+                                             "2026-12-14T12:00:00Z")
+                    conn.execute("COMMIT")
+            finally:
+                conn.close()
+            cal.run()
+            assert len(holders(cal, rid)) == 4                # nothing written again
+
+    def test_an_operator_holder_ends_at_a_revision_naming_an_unresolved_party(
+            self, tmp_path) -> None:
+        """Only a revision naming no outside party keeps an operator-established holder; one
+        naming a party whose identity is not resolved ends it (Alice gets her ended marker),
+        and re-settlement then makes that party the holder — provider-established."""
+        from tests.olo.test_x11_operator_assignment import assign, unowned_record
+        with calendar(tmp_path) as cal:
+            gone = self.UNRESOLVED
+            _previously_held(cal.db, gone, datetime(2026, 10, 1, tzinfo=UTC))
+            rid, alice, (_, _, s2) = unowned_record(cal)
+            assign(cal, s2, alice)
+            assert holders(cal, rid)[-1][1] == alice
+            cal.put(event("n1", "2027-01-16", updated="2026-11-25T10:00:00.000Z",
+                          guests=((gone, "accepted"),)))
+            cal.run()
+            assert holders(cal, rid)[-2:] == [("counterparty_changed", None), ("scheduled", None)]
+            assert any(d.endswith(":ended") for d in ledger_docs(cal, rid))
+            _given_back(cal.db, gone, datetime(2026, 11, 26, tzinfo=UTC))
+            cal.run()
+            assert holders(cal, rid)[-2:] == [("counterparty_changed", CAROL_ID),
+                                              ("scheduled", CAROL_ID)]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (rid,)) == [(CAROL_ID,)]

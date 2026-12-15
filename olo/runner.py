@@ -282,7 +282,7 @@ def _participant_outcome(conn, sig, source: str, now: str, own_identifiers, stat
     address makes the whole signal ambiguous.  *legacy_contact*: the contact the
     one-counterparty rule settled it on, kept among its participants."""
     from olo.calendar_commitments import CALENDAR_EVENT_KINDS, inherited_contact, is_deletion_stub
-    from olo.participants import held_by, settle
+    from olo.participants import attributed_by_history, settle
     if sig.kind in CALENDAR_EVENT_KINDS and is_deletion_stub(sig.payload):
         # A deleted event's stub names nobody because Google omits its attendees; it
         # belongs to the event's record (olo.calendar_commitments: the provider-record rule).
@@ -295,7 +295,8 @@ def _participant_outcome(conn, sig, source: str, now: str, own_identifiers, stat
     settled = settle(conn, source=source, signal_id=sig.external_id, kind=sig.kind,
                      payload=sig.payload, occurred_at=occurred, own_identifiers=own_identifiers,
                      now=now, status=status,
-                     attributed=held_by(conn, legacy_contact, sig.kind, sig.payload))
+                     attributed=attributed_by_history(conn, legacy_contact, sig.kind,
+                                                      sig.payload, occurred))
     if settled.contested:
         return _Outcome(ambiguous=True, reason=(
             f"{len(settled.contested)} contested address(es), claimed by more than one contact "
@@ -470,6 +471,27 @@ def _run_identity_stage(
     return counts["resolved"], counts["unresolved"], counts["failed"] + counts["ambiguous"]
 
 
+def _provider_view(conn, source: str, signal_id: str) -> tuple:
+    """What the provider recorder reads of a signal's identity: its participants, and whether
+    it names several outside parties (olo.participants.provider_counterparty)."""
+    from olo.participants import participants_of, provider_counterparty
+    return (frozenset(participants_of(conn, source, signal_id)),
+            provider_counterparty(conn, source, signal_id))
+
+
+def _requeue_provider_record(conn, signal_id: str, source: str, kind: str, now: str) -> None:
+    """A calendar signal whose participants re-settlement changed is decided again by the
+    provider recorder (Fable, X2; olo.calendar_commitments: the existing re-queue path, the
+    commitment stage's pending status), under the existing ordering and ownership rules."""
+    from olo.calendar_commitments import CALENDAR_EVENT_KINDS
+    if kind in CALENDAR_EVENT_KINDS:
+        conn.execute(
+            "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
+            " commitment_reason='re-queued: its participants changed on re-settlement'"
+            " WHERE signal_id=? AND source=? AND commitment_status NOT IN ('pending','skipped')",
+            (now, signal_id, source))
+
+
 def _restate_rows(conn, source: str, rows: list, identifier_map: dict, clock,
                   own_identifiers, restate: str) -> tuple[int, int]:
     """Settle each of *rows* (signal id, status, contact, kind, payload) again, each in its own
@@ -483,6 +505,7 @@ def _restate_rows(conn, source: str, rows: list, identifier_map: dict, clock,
         try:
             conn.execute("BEGIN IMMEDIATE")
             legacy = contact if restate == "legacy" and status == "resolved" else ""
+            before = _provider_view(conn, source, signal_id)
             outcome, created, changed = _participant_outcome(
                 conn, sig, source, now, own_identifiers, status, legacy_contact=legacy or "")
             if restate == "again" and not changed:
@@ -490,6 +513,8 @@ def _restate_rows(conn, source: str, rows: list, identifier_map: dict, clock,
                 continue
             restated += _record_outcome(conn, signal_id, source, kind, outcome, now,
                                         restate=restate)
+            if _provider_view(conn, source, signal_id) != before:
+                _requeue_provider_record(conn, signal_id, source, kind, now)
             conn.execute("COMMIT")
             identifier_map.update({("email", e): c for e, c in created.items() if c})
         except Exception:  # health: allow BLE001 -- left as it was; the next run retries it
@@ -507,9 +532,10 @@ def _settle_legacy_participants(
 
     Settled exactly as a new signal is, with two guards so the migration manufactures no
     association and withdraws none: the contact the earlier rule settled a signal on (an
-    operator's decision included) keeps it — with the addresses on it that contact holds, else
-    as its counterparty — and on such a resolved signal an address contested since stays
-    unknown.  A row is never reset to pending (that would withdraw its projected memory and its
+    operator's decision included) keeps it, with an address on it attributed to that contact
+    only as the ownership history establishes (olo.participants.attributed_by_history), else
+    as its counterparty with no address; and a settled signal is never made ambiguous.  A
+    calendar signal whose participants change is decided again by the provider recorder.  A row is never reset to pending (that would withdraw its projected memory and its
     place in the commitment stage); a failure leaves it as it was, for the next run.
     Idempotent: a restated row is never read again.  Returns (restated, failed)."""
     from olo.participants import PARTICIPANT_KINDS
@@ -533,8 +559,10 @@ def _resettle_signals(
     an unknown or contested address whose settlement may have changed — the business's
     identifiers, a contact's identifiers or a dispute changed — is settled again by the same
     rules.  Only its unknown and contested addresses can change, so its participants only grow;
-    an ambiguous one is resolved once no address on it is contested.  Idempotent; a failure
-    leaves the row as it was, for the next run.  Returns (restated, failed)."""
+    an ambiguous one is resolved once no address on it is contested, and a settled one is never
+    made ambiguous.  A calendar signal whose participants change is re-queued for the provider
+    recorder.  Idempotent; a failure leaves the row as it was, for the next run.  Returns
+    (restated, failed)."""
     from olo.participants import affected_addresses
     emails = affected_addresses(conn, source, own_identifiers)
     if not emails:

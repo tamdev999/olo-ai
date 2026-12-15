@@ -123,20 +123,21 @@ yet); no contact is created for it.  A deletion stub names nobody because
 Google omits its attendees, not because the event has none: it acts for the
 record's current counterparty (``inherited_contact``).
 
-Operator assignment (Fable's A3 decision).  An operator's identity decision on a calendar
-signal reaches its record only through the record's newest applied revision: when that
-signal produced it and the record has no counterparty, one ``counterparty_changed`` version
-labelled as the operator's (olo.ledger.assign_by_operator: its source the decision, its time
-the decision's) and the event's current state restated as the new holder's own version are
-written with the identity decision, or nothing is (``assign_record``).  No existing version
-changes.  Otherwise the record is untouched and the decision says why (``assignment_plan``).
-An association an operator established is not ended by a later revision naming no one (it says
-nothing about the counterparty): that revision acts for the current holder.  A revision naming
-a counterparty decides as always, one with several outside participants is recorded with none
-(decision A), and a provider-established association still ends when a revision drops its
-counterparty.  A decision that leaves its signal several participants reaches no record,
-and so does one on a revision naming any outside party: only a revision naming none lets an
-operator's decision establish ownership (Fable, X2).
+Operator assignment (Fable's A3 decision). An operator's identity decision on a calendar signal
+reaches its record only through the record's newest applied revision: when that signal produced
+it and the record has no counterparty, one ``counterparty_changed`` version labelled as the
+operator's (olo.ledger.assign_by_operator: its source the decision, its time the decision's) and
+the event's current state restated as the new holder's own version are written with the identity
+decision, or nothing is (``assign_record``). No existing version changes. Otherwise the record
+is untouched and the decision says why (``assignment_plan``). An association an operator
+established is not ended by a later revision naming no outside party (it says nothing about the
+counterparty): that revision acts for the current holder. One naming any outside party —
+several, or one whose identity is not yet resolved — ends it. A revision naming a counterparty
+decides as always, one with several outside participants is recorded with none (decision A), and
+a provider-established association still ends when a revision drops its counterparty. A decision
+that leaves its signal several participants reaches no record, and so does one on a revision
+naming any outside party: only a revision naming none lets an operator's decision establish
+ownership (Fable, X2).
 
 Evidence.  The full event document (the content blob) is read, never
 rewritten; the stage only records versions and outcomes.
@@ -182,7 +183,7 @@ from olo.ledger import (
     record,
     utc_instant,
 )
-from olo.participants import names_outside_party, participants_of
+from olo.participants import names_outside_party, provider_counterparty
 from olo.signals import format_utc, signal_handle
 
 __all__ = [
@@ -875,9 +876,10 @@ def process_calendar_signal(
 
     conn.execute("BEGIN IMMEDIATE")
     try:
+        _, several = provider_counterparty(conn, source, signal_id)
         outcome, reason, record_id, version = _apply_revision(
-            conn, rev, signal_handle(source, signal_id), contact_id, kind, payload, now,
-            len(participants_of(conn, source, signal_id)) > 1)
+            conn, rev, signal_handle(source, signal_id), "" if several else contact_id, kind,
+            payload, now, several or names_outside_party(conn, source, signal_id))
         record_outcome(conn, source, signal_id, STATUS_OF[outcome], outcome, reason, now,
                        commitment_id=record_id, version=version, attempted=False)
         conn.execute("COMMIT")
@@ -936,11 +938,12 @@ def _operator_established(conn: sqlite3.Connection, record_id: str) -> bool:
 
 
 def _acting_for(conn: sqlite3.Connection, record_id: Optional[str], contact_id: str,
-                several: bool) -> str:
-    """The counterparty a revision that is not late acts for: one naming no one keeps an
-    association an operator established (see module, "Operator assignment"); one with
-    *several* outside participants acts for none (decision A)."""
-    if record_id is None or contact_id or several:
+                named: bool) -> str:
+    """The counterparty a revision that is not late acts for: only one naming no outside party
+    keeps an association an operator established (see module, "Operator assignment"); one
+    that *named* any — several, or one whose identity is not resolved — acts for its own
+    counterparty, none when it has none (decision A; Fable, X2)."""
+    if record_id is None or contact_id or named:
         return contact_id
     holder = counterparty(conn, record_id)
     return holder if holder and _operator_established(conn, record_id) else contact_id
@@ -948,19 +951,21 @@ def _acting_for(conn: sqlite3.Connection, record_id: Optional[str], contact_id: 
 
 def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
                     kind: str, payload: dict, now: str,
-                    several: bool) -> tuple[str, str, Optional[str], Optional[int]]:
+                    named: bool) -> tuple[str, str, Optional[str], Optional[int]]:
     """``(outcome, reason, record, version)`` of one revision, written (no commit).  *handle*
-    is the revision's stored signal (``sig:<source>:<external id>``); *several*: it has more
-    than one outside participant, so its counterparty is none (decision A).
+    is the revision's stored signal (``sig:<source>:<external id>``); *named*: it names an
+    outside party (several, so its counterparty is none, or one), so an operator-established
+    association does not carry over (decision A).
 
     A change of counterparty and the state from the same revision are written together or not
     at all: when the ledger refuses the state, the change of counterparty is rolled back too
     (D4)."""
     mine, contact_id, early, covered = _identify(conn, rev, contact_id, payload, now)
+    doc = _decision_doc(conn, mine, rev.doc_id)
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
     if early is None and mine is not None and step.outcome == OUTCOME_STALE:
         return _record_late(conn, rev, handle, contact_id, kind, mine, now)
-    contact_id = _acting_for(conn, mine, contact_id, several)
+    contact_id = _acting_for(conn, mine, contact_id, named)
     record_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
     version: Optional[int] = None
     reason, outcome = step.reason, step.outcome
@@ -975,7 +980,7 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
         before = get_current_state(conn, mine)
         conn.execute("SAVEPOINT calendar_reassign")
         reassigning = True
-        moved = reassign(conn, mine, contact_id, source_doc_id=f"{rev.doc_id}#counterparty",
+        moved = reassign(conn, mine, contact_id, source_doc_id=doc("counterparty", contact_id),
                          source_kind=kind, occurred_at=rev.updated or "", recorded_at=now,
                          notes=handle)
         if moved.outcome == OutcomeKind.INVALID:
@@ -1002,9 +1007,9 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
         return outcome, reason, record_id, version
     revision = ProviderRevision(
         provider_key=rev.key, contact_id=contact_id, change=step.change,
-        source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
-        slot_date=step.slot_date, slot_start=step.slot_start, organizer=rev.organiser,
-        notes=handle)
+        source_doc_id=doc("restated", contact_id) if reassigning else rev.doc_id,
+        source_kind=kind, occurred_at=rev.updated or "", slot_date=step.slot_date,
+        slot_start=step.slot_start, organizer=rev.organiser, notes=handle)
     # A linked record now holds the key as an alias, which the ledger resolves like a name.
     applied = record(conn, revision, recorded_at=now)
     if reassigning:
@@ -1027,6 +1032,24 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
             reason += _series_applied(conn, rev, step, record_id, payload, contact_id, now,
                                       requeued=requeued)
     return outcome, reason, record_id, version
+
+
+def _decision_doc(conn: sqlite3.Connection, record_id: Optional[str],
+                  doc_id: str) -> Callable[[str, str], str]:
+    """The source documents of what deciding a revision writes.  A revision decided again after
+    re-settlement changed its participants (Fable, X2) is already recorded under ``doc_id``:
+    the change of counterparty and the state restated as the new holder's own version it then
+    writes cite it with that holder, so each is written once and a repeated re-queue writes
+    nothing (the ledger keeps one version per source document)."""
+    again = record_id is not None and conn.execute(
+        "SELECT 1 FROM provider_record_versions WHERE record_id=? AND source_doc_id IN (?, ?)",
+        (record_id, doc_id, f"{doc_id}#counterparty")).fetchone() is not None
+
+    def doc(what: str, contact_id: str) -> str:
+        if not again:
+            return f"{doc_id}#counterparty" if what == "counterparty" else doc_id
+        return f"{doc_id}#{what}:{contact_id or 'none'}"
+    return doc
 
 
 def _undo(conn: sqlite3.Connection) -> None:
