@@ -943,7 +943,8 @@ def probe4_replacement(pr: Probe) -> None:
           and all(after[d]["new_name_in_document"] for d in changed)
           and any(i.document_id in changed for i in rec2.items)
           and not any(old in i.text for i in rec2.items + probe_old.items)
-          and old_facts_left == 0 and not obs_citing_gone)          # every original fact gone
+          and old_facts_left == 0 and not obs_citing_gone           # every original fact gone
+          and not obs_old_name)                                     # and no observation names it
     pr.result("4_replacement", ok,
               f"{len(changed)} of Alice's {len(mine)} signal documents re-rendered under unchanged ids; "
               f"before confirmation Olo returned {len([i for i in rec1.items if i.document_id in changed])} "
@@ -1112,7 +1113,8 @@ def probe7_business(pr: Probe) -> None:
                "business_outcome_text": {d: excerpt((b or {}).get("original_text"), 300)
                                          for d, b in view["docs"].items() if d.startswith("bizoutcome:")},
                "observations": [excerpt(o.get("text"), 160) for o in obs][:15],
-               "mental_models": {m: excerpt(b.get("content"), 600) for m, b in models.items()},
+               # Whole, for inspection: retired wording can be paraphrased past any marker list.
+               "mental_models": {m: b.get("content") for m, b in models.items()},
                "olo_business_recall": q_hits, "findings": findings[:100]})
 
 
@@ -1363,7 +1365,8 @@ def probe7b_business_correction(pr: Probe, mark: dict) -> None:
               {"before": mark, "facts_left": sorted(left), "observations_citing": citing,
                "units_with_old_wording": old_units, "models_with_old_wording": in_models,
                "models_refreshed": refreshed,
-               "models": {m: excerpt(b.get("content"), 600) for m, b in models.items()},
+               # The settled models' whole text, for inspection (see probe 7).
+               "models": {m: b.get("content") for m, b in models.items()},
                "olo_recall": [(i.document_id, i.type, excerpt(i.text, 160)) for i in got]})
 
 
@@ -1480,10 +1483,14 @@ def main() -> int:
     ap.add_argument("--legacy-bank-prefix", default="x2legacy")
     a = ap.parse_args()
     out = legacy_phase(a) if a.phase == "legacy" else run(a)
-    Path(a.json_out).write_text(json.dumps(mask(out), indent=2, default=str), encoding="utf-8")
     verdicts = {r["check"]: r["verdict"] for r in out.get("results", [])}
-    print(json.dumps({"verdicts": verdicts, "spend": out["spend"], "stopped": out.get("stopped")},
-                     indent=2))
+    # Only PASS passes: a case the run did not exercise (NOT_EXERCISED) leaves the run INCOMPLETE.
+    out["overall"] = ("FAIL" if any(v == "FAIL" for v in verdicts.values()) or out.get("stopped")
+                      else "PASS" if verdicts and all(v == "PASS" for v in verdicts.values())
+                      else "INCOMPLETE")
+    Path(a.json_out).write_text(json.dumps(mask(out), indent=2, default=str), encoding="utf-8")
+    print(json.dumps({"overall": out["overall"], "verdicts": verdicts, "spend": out["spend"],
+                      "stopped": out.get("stopped")}, indent=2))
     return 0
 
 

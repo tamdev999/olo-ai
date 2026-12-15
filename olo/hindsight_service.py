@@ -494,6 +494,44 @@ def _supervise(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
     return "restarting"
 
 
+#: Events that say which process serves: one Olo started, none, or one it did not start.
+_LIFECYCLE = ("started", "restarted", "stopped", "adopted")
+
+
+def restart_evidence(conn: sqlite3.Connection) -> Callable[[str], bool]:
+    """``restarted(at)``: whether the Hindsight process serving at *at* has since terminated and
+    a server Olo started after *at* has answered healthy (olo.hindsight_unsettled: what settles a
+    cancelled operation).  Read from the supervisor's own records only:
+
+    * the latest lifecycle event at or before *at* is a start, so the process serving then was
+      the one Olo recorded (pid and birth);
+    * Olo started a process after *at* and it has answered healthy since; a start is refused
+      while the recorded process is alive and a stop waits for it to exit, so that start proves
+      every process Olo recorded before it terminated;
+    * and no server Olo did not start has answered since that earlier start (``adopted``): its
+      worker is not one Olo can prove stopped.
+
+    Without a supervisor nothing is evidence: an unsupervised server is never taken as
+    restarted."""
+    try:
+        events = conn.execute("SELECT id, at, event FROM hindsight_service_events WHERE event IN"
+                              " (?,?,?,?) ORDER BY id", _LIFECYCLE).fetchall()
+        state = conn.execute("SELECT started_at, last_healthy_at FROM hindsight_service_state"
+                             " WHERE id=1").fetchone()
+    except sqlite3.OperationalError:
+        return lambda at: False
+    started_at, healthy_at = tuple(state) if state else (None, None)
+    healthy_since_start = bool(started_at and healthy_at and healthy_at >= started_at)
+
+    def restarted(at: str) -> bool:
+        before = [e for e in events if e[1] <= at]
+        if not before or before[-1][2] not in ("started", "restarted"):
+            return False
+        adopted = any(e[0] > before[-1][0] and e[2] == "adopted" for e in events)
+        return healthy_since_start and started_at > at and not adopted
+    return restarted
+
+
 def service_status(conn: sqlite3.Connection, limit: int = 10) -> dict:
     """The supervisor's view, for `hermes olo status` and the health record."""
     migrate(conn)

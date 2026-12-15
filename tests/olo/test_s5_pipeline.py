@@ -443,10 +443,17 @@ class TestRecovery:
         p.seed(event(p.contact("c:m1"), "m1", COMMIT_BODY, day=1))
         p.hindsight.raise_on_retain = True
         r1 = p.run()
-        assert r1.status == "succeeded" and r1.projection["failed"] >= 1
+        # No answer: the outcome is unknown, so each submission stays tracked and is polled,
+        # never recorded failed (§5 Unsettled operations, X2); a later run finds it unknown to
+        # the server (lost) and retries it.
+        assert r1.status == "succeeded" and r1.projection["failed"] == 0
+        conn = connect(p.db)
+        assert conn.execute("SELECT COUNT(*) FROM hindsight_operations WHERE status='submitted'"
+                            ).fetchone()[0] >= 1
+        conn.close()
         p.hindsight.raise_on_retain = False
         r2 = p.run()
-        assert r2.projection["confirmed"] >= 2
+        assert r2.projection["lost"] >= 1 and r2.projection["confirmed"] >= 2
         r3 = p.run()
         assert r3.projection["submitted"] == 0               # idempotent once confirmed
 

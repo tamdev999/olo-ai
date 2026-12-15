@@ -373,7 +373,18 @@ def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(con
 def test_f6_an_in_flight_refresh_is_never_doubled_and_is_cancelled_on_timeout(conn,
                                                                             tmp_path) -> None:
     """A refresh owed after a deletion is requested once while it runs; past its timeout it
-    is cancelled first and only then requested again."""
+    is cancelled, and requested again only once Hindsight has restarted: a cancelled refresh
+    may still write (§5 Unsettled operations, X2)."""
+    from tests.olo.test_x2_async_operations import StandIn, at
+    sup = StandIn(conn, tmp_path / "businesses" / "biz", BIZ)
+    try:
+        sup.start(-60)
+        _f6_refresh_cancelled_on_timeout(conn, tmp_path, sup, at)
+    finally:
+        sup.close()
+
+
+def _f6_refresh_cancelled_on_timeout(conn, tmp_path, sup, at) -> None:
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
     cfg = business_cfg(hs, tmp_path, operation_timeout_minutes=30)
@@ -394,7 +405,10 @@ def test_f6_an_in_flight_refresh_is_never_doubled_and_is_cancelled_on_timeout(co
     assert {op for op in hs.cancelled if op.startswith("refresh-")} == {
         f"refresh-{m}-{i}" for i, m in ((1, "olo-business-operations"),
                                         (2, "olo-owner-responses"))}
-    assert len(hs.refreshes) == first + 2                  # requested again, after the cancel
+    assert len(hs.refreshes) == first                      # the cancelled one may still write
+    sup.restart(190)
+    run_projection_stage(conn, SOURCE, cfg, lambda: at(200))
+    assert len(hs.refreshes) == first + 2                  # requested again, after the restart
 
 
 

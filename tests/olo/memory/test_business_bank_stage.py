@@ -267,10 +267,10 @@ def test_an_owed_refresh_survives_failures_stops_and_restarts(world, tmp_path) -
     run_projection_stage(conn, SOURCE, cfg, clock)
     _retract_hours(conn)
 
-    hs.refresh_error = HindsightAPIError("unavailable", status_code=503)
+    hs.refresh_error = HindsightAPIError("refused", status_code=422)   # a 5xx: outcome unknown
     first = run_projection_stage(conn, SOURCE, cfg, clock)
     assert first["retired"] == 1 and _owed(conn)
-    assert set(first["mental_models_refreshed"].values()) == {"unavailable: HTTP 503"}
+    assert set(first["mental_models_refreshed"].values()) == {"unavailable: HTTP 422"}
 
     hs.refresh_error = None
     cfg.usage_guard.unavailable = True                   # statistics down: no refresh, owed

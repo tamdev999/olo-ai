@@ -70,7 +70,10 @@ class TestUsageGuard:
         assert r.projection["stats_unavailable"] == 1 and r.projection["submitted"] == 0
         assert p.hindsight.submits == [] and _outbox(p) == {}
 
-    def test_budget_exceeded_stops_and_cancels_in_flight(self, tmp_path, clock) -> None:
+    def test_budget_exceeded_stops_and_lets_retains_in_flight_finish(self, tmp_path, clock) -> None:
+        """A budget stop submits nothing more and lets retains in flight finish and settle; Olo
+        cancels a retain only on timeout (§5 Unsettled operations, X2: this replaced X1's
+        cancelling the retains in flight)."""
         p = Pipeline(tmp_path)
         p.hindsight.next_status = "processing"
         p.run(*_signals(2), clock=clock)                     # submitted, still running
@@ -79,8 +82,8 @@ class TestUsageGuard:
         r = p.run(content("m9", sent=True, day=9, body="One more note."), clock=clock)
         assert r.projection["budget_exceeded"] == 1
         assert r.projection["submitted"] == 0
-        assert set(_ops(p).values()) == {"cancelled"} and p.hindsight.cancelled
-        assert set(_outbox(p).values()) == {"failed"}
+        assert set(_ops(p).values()) == {"submitted"} and p.hindsight.cancelled == []
+        assert set(_outbox(p).values()) == {"pending"}
 
     def test_spend_survives_restart_and_server_trace_retention(self, tmp_path, clock) -> None:
         """Hindsight 1.2.1 ages trace rows out after a day: spend the server
@@ -171,12 +174,17 @@ class TestOperationLifecycle:
         assert list(_ops(p).values()).count("failed") == 2
 
     def test_submit_error_is_recorded_and_retried(self, tmp_path, clock) -> None:
+        """No answer: the outcome is unknown, so the submission stays tracked, never recorded
+        failed; a later run finds it unknown to the server (lost) and retries it (§5 Unsettled
+        operations, X2)."""
         p = Pipeline(tmp_path)
         p.hindsight.raise_on_retain = True
         r1 = p.run(*_signals(1), clock=clock)
-        assert r1.projection["failed"] == 1 and set(_ops(p).values()) == {"failed"}
+        assert r1.projection["failed"] == 0 and set(_ops(p).values()) == {"submitted"}
         p.hindsight.raise_on_retain = False
+        clock.advance(minutes=5)
         r2 = p.run(clock=clock)
+        assert r2.projection["lost"] == 1
         assert r2.projection["submitted"] == 1 and r2.projection["confirmed"] == 1
 
     def test_confirmed_documents_are_never_resubmitted(self, tmp_path, clock) -> None:

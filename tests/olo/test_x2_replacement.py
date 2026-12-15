@@ -238,24 +238,35 @@ class TestRetries:
         assert [c for c, _, _ in hs.calls] == ["retain", "retain"]   # no deletion
         assert status(db) == "confirmed"
 
-    def test_a_lost_reply_is_retried_with_the_identical_rendering_and_no_deletion(
+    def test_a_lost_reply_is_polled_to_its_terminal_status_and_never_deleted(
             self, db, monkeypatch) -> None:
+        """The server accepted the retain and its reply was lost: its outcome is unknown, so
+        it is polled, never recorded failed (§5 Unsettled operations; X2 Technical B2)."""
         hs = Delta()
         hs.raise_after_write = True
         counts = stage(db, hs, monkeypatch, [item()])
-        assert counts["failed"] == 1 and status(db) == "failed"
+        assert counts["failed"] == 0 and status(db) == "confirmed"
         hs.raise_after_write = False
         stage(db, hs, monkeypatch, [item()])
-        assert "delete" not in [c for c, _, _ in hs.calls] and status(db) == "confirmed"
+        assert [c for c, _, _ in hs.calls] == ["retain"] and status(db) == "confirmed"
 
     def test_a_changed_rendering_after_a_failed_retain_is_deleted_first(
-            self, db, monkeypatch) -> None:
-        """The failed retain may have written part of the earlier rendering."""
-        hs = Delta()
-        hs.next_status = "failed"
-        stage(db, hs, monkeypatch, [item()])
-        hs.next_status = "completed"
-        stage(db, hs, monkeypatch, [item(**CHANGES["context"])])
+            self, db, monkeypatch, tmp_path) -> None:
+        """The failed retain may have written part of the earlier rendering.  A worker's
+        'failed' does not prove nothing more is written (§5 Unsettled operations), so the
+        replacement follows a Hindsight restart (tests/olo/test_x2_async_operations.py)."""
+        from tests.olo.test_x2_async_operations import StandIn, at
+        sup = StandIn(db, tmp_path / "businesses" / "biz")
+        try:
+            sup.start(-60)
+            hs = Delta()
+            hs.next_status = "failed"
+            stage(db, hs, monkeypatch, [item()])
+            hs.next_status = "completed"
+            sup.restart(30)
+            stage(db, hs, monkeypatch, [item(**CHANGES["context"])], at=lambda: at(60))
+        finally:
+            sup.close()
         assert deleted_before_retained(hs, CP, "doc:a")
         assert all("Alyce" not in f["text"] for f in hs.facts[(CP, "doc:a")])
 

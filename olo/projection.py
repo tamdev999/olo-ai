@@ -117,6 +117,8 @@ from olo.signal_content import (
     load_content,
     prepare_signal,
 )
+from olo.hindsight_unsettled import (OPEN, cancel, hold_open, open_retirements, refusal,
+                                     refused, unsettled_operations, unsettled_retains)
 from olo.ledger import OPERATOR_DECISION, PROVIDER_SOURCE_KINDS, utc_instant
 from olo.memory.documents import (
     BUSINESS_SCOPE_TAG,
@@ -1057,9 +1059,8 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
                       now: str, why: str) -> None:
     """Record a cancellation together with what it did NOT undo.
 
-    The documents stay 'failed' (a retry of the same rendering, or a deletion before another),
-    and the operation's detail names every document the server still holds, so the
-    status never reads as a rollback.
+    The documents stay 'failed'; the detail names every document the server still holds (never
+    a rollback).  Unsettled until Hindsight restarts (olo.hindsight_unsettled).
     """
     _record(out, conn, cfg, op, kind, "cancelled", now, why)
     if kind in _OPERATION_OUTCOME:
@@ -1090,9 +1091,9 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
 
     completed → documents confirmed; failed/partial → failed (retried within
     max_attempts_per_doc / max_consolidation_attempts); unknown to the server
-    (404/not_found) → lost and retried; still running past
-    operation_timeout_minutes → cancelled through the client's cancellation
-    API.  A transient polling error leaves it be.
+    (404/not_found) in a later stage run → lost and retried; still running past
+    operation_timeout_minutes → cancelled, a retain's child operations with it
+    (olo.hindsight_unsettled ``cancel``).  A transient polling error leaves it be.
     """
     out = _outcome_counts()
     rows = conn.execute(
@@ -1104,28 +1105,26 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
             if op is None:
                 continue
         try:
-            state = (cfg.client.get_operation_status(op, bank_id=cfg.bank_id) or {}).get("status")
+            reply = cfg.client.get_operation_status(op, bank_id=cfg.bank_id) or {}
+            state = reply.get("status")
         except LeaseLost:
             raise
         except Exception as exc:
             if getattr(exc, "status_code", None) != 404:
                 continue                     # transient: poll again next run
-            state = "not_found"
-        if state in _OP_IN_FLIGHT:
-            age = now_dt - datetime.fromisoformat(submitted_at)
-            if age < timedelta(minutes=cfg.limits.operation_timeout_minutes):
+            reply, state = {}, "not_found"
+        if state in _OP_IN_FLIGHT or state == "cancelled":
+            if state != "cancelled" and now_dt - datetime.fromisoformat(submitted_at) < timedelta(
+                    minutes=cfg.limits.operation_timeout_minutes):
                 continue
-            try:
-                cfg.client.cancel_operation(op, bank_id=cfg.bank_id)
-            except LeaseLost:
-                raise
-            except Exception:
-                continue                     # cancel failed: try again next run
-            _record_cancelled(out, conn, cfg, op, kind, now, "timed out")
+            if not cancel(cfg.client, cfg.bank_id, op, reply):
+                continue                     # not every part cancelled: again next run
+            _record_cancelled(out, conn, cfg, op, kind, now,
+                              "cancelled on the server" if state == "cancelled" else "timed out")
         elif state == _OP_DONE:
             _record(out, conn, cfg, op, kind, "completed", now)
-        elif state == "cancelled":
-            _record_cancelled(out, conn, cfg, op, kind, now, "cancelled on the server")
+        elif state == "not_found" and submitted_at >= now:
+            continue                         # the run that sent it: a lost reply may be in transit
         elif state == "not_found":
             _record(out, conn, cfg, op, kind, "lost", now, "unknown to server")
         else:
@@ -1134,8 +1133,8 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
 
 
 def _unrecorded(conn, cfg: ProjectionConfig, task_type: Optional[str]) -> list[str]:
-    """Operations (of *task_type*, None for any) the server is still running on this bank that
-    olo.db does not record, read through the server's paged listing."""
+    """Operations but retains (of *task_type*, None for any) the server is still running on this
+    bank that olo.db does not record, read through the server's paged listing."""
     from olo.hindsight.client import iter_operations
     known = {r[0] for r in conn.execute(
         "SELECT operation_id FROM hindsight_operations WHERE bank_id=?", (cfg.bank_id,))}
@@ -1144,7 +1143,8 @@ def _unrecorded(conn, cfg: ProjectionConfig, task_type: Optional[str]) -> list[s
         for o in iter_operations(cfg.client, status=status, task_type=task_type,
                                  bank_id=cfg.bank_id):
             op = str(o.get("id") or o.get("operation_id") or "")
-            if op and op not in known and op not in found:
+            if op and op not in known and op not in found and (
+                    o.get("task_type") or o.get("operation_type")) not in ("batch_retain", "retain"):
                 found.append(op)
     return found
 
@@ -1227,16 +1227,16 @@ def _request_on_server(conn, cfg: ProjectionConfig, model: str,
 
 
 def _cancel_in_flight(conn, cfg: ProjectionConfig, now: str, why: str) -> dict[str, int]:
-    """Budget exhausted: cancel every operation in flight on the business's banks — the
-    submitted retains, consolidations and mental-model requests olo.db records, and any the
-    server is running that it does not (an automatic refresh after a consolidation, a request
-    whose reply was lost), which are recorded as they are cancelled (F6)."""
+    """Budget exhausted: cancel every operation but a retain in flight on the business's banks —
+    the consolidations and mental-model requests olo.db records, and any the server is running
+    that it does not, recorded as they are cancelled (F6).  Retains finish and settle normally:
+    Olo cancels a retain only on timeout (§5 Unsettled operations)."""
     out = _outcome_counts()
     for bank in [cfg.bank_id, *(b for b, _ in cfg.peers)]:
         bank_cfg = replace(cfg, bank_id=bank, peers=())
         for op, kind in conn.execute(
                 "SELECT operation_id, kind FROM hindsight_operations"
-                " WHERE bank_id=? AND status='submitted'", (bank,)).fetchall():
+                " WHERE bank_id=? AND status='submitted' AND kind != 'retain'", (bank,)).fetchall():
             if op.startswith(INTENT_PREFIX):
                 continue                     # no server id: the sweep below cancels it
             try:
@@ -1279,7 +1279,7 @@ def _add(counts: dict[str, int], more: dict[str, int]) -> None:
 
 def _guard_stops(conn, cfg: ProjectionConfig, window_start: str, now: str, counts: dict) -> bool:
     """True when the usage budget forbids more work; on overspend every operation in flight
-    on the business's banks is cancelled (``_cancel_in_flight``).
+    on the business's banks but a retain is cancelled (``_cancel_in_flight``).
 
     The budget is the business's total (Fable F6): spend is the window's recorded hour
     buckets of every bank of the business (``window_spend``, summed), each bank's refreshed
@@ -1395,8 +1395,8 @@ def _consolidate(conn, cfg: ProjectionConfig, source: str, window_start: str,
     if _submitted(conn, cfg.bank_id, "retain"):
         counts["consolidation_deferred"] = 1
         return
-    if _submitted(conn, cfg.bank_id, "consolidation"):
-        counts["consolidation_in_flight"] = 1
+    if unsettled_operations(conn, cfg.bank_id, ("consolidation", "server")):
+        counts["consolidation_in_flight"] = 1   # or cancelled, and it may still write (§5)
         return
     pending = _prose_pending(cfg, counts)
     if not pending:
@@ -1603,7 +1603,7 @@ def run_projection_stage(
     _add(counts, _poll_in_flight(conn, cfg, now_dt, now))
     if stopped:
         return counts
-    # Work still running server-side is cancelled if spend went over.
+    # Work still running server-side is cancelled if spend went over (retains finish).
     in_flight = sum(_submitted(conn, cfg.bank_id, k) for k in ("retain", "consolidation",
                                                                "mental_model"))
     if in_flight and _guard_stops(conn, cfg, window_start, now, counts):
@@ -1690,6 +1690,7 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
     refreshed (``hindsight_refresh_due``): deleting a document is not refreshing what was
     derived from it."""
     from olo.hindsight.client import HindsightAPIError
+    waiting = unsettled_retains(conn, cfg.bank_id)
     in_flight = {r[0] for r in conn.execute(
         "SELECT d.document_id FROM hindsight_operation_docs d"
         " JOIN hindsight_operations o ON o.operation_id = d.operation_id"
@@ -1698,16 +1699,19 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
         "SELECT signal_id FROM hindsight_projection WHERE bank_id=? ORDER BY signal_id",
         (cfg.bank_id,)) if r[0].startswith(RETIRED_PREFIXES[cfg.role])
         or (cfg.role == "counterparty" and _obsolete_signal_document(conn, r[0]))}
-    pending = {r[0]: "pending" for r in conn.execute(
-        "SELECT document_id FROM hindsight_pending_retirements WHERE bank_id=?", (cfg.bank_id,))}
-    for doc, why in sorted({**pending, **tracked}.items()):
+    pending = {r[0]: "open" if r[1] == OPEN else "pending" for r in conn.execute(
+        "SELECT document_id, reason FROM hindsight_pending_retirements WHERE bank_id=?",
+        (cfg.bank_id,))}
+    for doc, why in sorted({**tracked, **pending}.items()):
         if doc in desired or doc in in_flight:
-            if why == "pending" and doc in desired:
+            if why != "tracked" and doc in desired:
                 _begin(conn, cfg.lease)
                 conn.execute("DELETE FROM hindsight_pending_retirements WHERE bank_id=?"
                              " AND document_id=?", (cfg.bank_id, doc))
                 conn.execute("COMMIT")
             continue
+        if hold_open(conn, cfg, doc, why == "open", waiting, now, counts):
+            continue                         # an unsettled retain may still write it (§5)
         try:
             cfg.client.delete_document(doc, bank_id=cfg.bank_id)
         except HindsightAPIError as exc:
@@ -1820,12 +1824,10 @@ class _ModelOps:
             # holder's now: nothing is recorded (the successor owns the bookkeeping).  The
             # intent was written while the lease was held, a moment before (``intent``).
             return
-        status = getattr(exc, "status_code", None)
-        if isinstance(status, int):
-            # The server answered with an error: the request was not taken.  Only a request
-            # with no answer (a lost reply) has an unknown outcome.
-            _settle(self.conn, self.cfg, intent, "failed", self.now,
-                    f"refused: HTTP {status}")
+        if refused(exc):
+            # The server refused the request: it was not taken.  Any other outcome (no answer,
+            # a lost reply, a server error) is unknown.
+            _settle(self.conn, self.cfg, intent, "failed", self.now, refusal(exc))
         else:
             self.unknown[self._model_of[intent]] = intent
             # Appended: the request ("<action> <model id>") is how polling finds its operation.
@@ -1886,7 +1888,8 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
             except Exception:  # health: allow BLE001 -- unknown: asked again below
                 states[model] = "unknown"
         generated = refreshed_since(cfg.client, cfg.bank_id, requested_at)
-        if all(s == _OP_DONE for s in states.values()) and all(generated.values()):
+        none_may_overwrite = not unsettled_operations(conn, cfg.bank_id, ("mental_model", "server"))
+        if all(s == _OP_DONE for s in states.values()) and all(generated.values()) and none_may_overwrite:
             _begin(conn, cfg.lease)
             conn.execute("DELETE FROM hindsight_refresh_due WHERE bank_id=? AND since=?",
                          (cfg.bank_id, since))
@@ -1900,9 +1903,10 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
         if waiting and fresh:
             counts["mental_models_refresh"] = "requested"
             return
-    if _submitted(conn, cfg.bank_id, "mental_model"):
-        # A model request is still in flight (polling cancels one past its timeout first):
-        # never a second, uncontrolled request beside it (F6).
+    if unsettled_operations(conn, cfg.bank_id, ("mental_model", "server")) or open_retirements(
+            conn, cfg.bank_id):
+        # A model request in flight or cancelled (a refresh has no checkpoint) is never joined by
+        # a second it could overwrite (F6, §5); a retirement held open owes its refresh until final.
         counts["mental_models_refresh"] = "waiting"
         return
     made = conn.execute("SELECT COUNT(*) FROM hindsight_refresh_requests WHERE bank_id=?"
@@ -2035,7 +2039,9 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
         except LeaseLost:
             raise
         except Exception as exc:
-            counts["failed"] += _settle(conn, cfg, op, "failed", now,
-                                        f"submit failed: {type(exc).__name__}")
+            if refused(exc):                 # never accepted: settled
+                counts["failed"] += _settle(conn, cfg, op, "failed", now, refusal(exc))
+            else:                            # outcome unknown: polled until settled (§5)
+                _note(conn, cfg, op, f"outcome unknown ({type(exc).__name__}): polled")
     counts["deferred"] = len(queue)
     return stopped

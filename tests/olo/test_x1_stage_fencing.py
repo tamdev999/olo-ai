@@ -193,8 +193,19 @@ def test_r1_a_superseded_holder_records_no_consolidation_failure(conn, tmp_path)
 def test_r2_a_lost_refresh_reply_swept_by_a_budget_stop_is_adopted(conn, tmp_path) -> None:
     """ADV 2: a refresh request's reply is lost, and before polling adopts its operation the
     counterparty bank's budget stop cancels it as an operation olo.db did not record.  The
-    intent takes that cancelled operation over at once, so once the budget allows, the owed
-    refresh is requested again — not held for the request timeout."""
+    intent takes that cancelled operation over at once — it is not held for the request
+    timeout — and, since a cancelled refresh may still write (§5 Unsettled operations, X2),
+    the owed refresh is requested again once the budget allows and Hindsight has restarted."""
+    from tests.olo.test_x2_async_operations import StandIn
+    sup = StandIn(conn, tmp_path / "businesses" / "biz", BIZ)
+    try:
+        sup.start(-60)
+        _r2_swept_refresh_is_adopted(conn, tmp_path, sup)
+    finally:
+        sup.close()
+
+
+def _r2_swept_refresh_is_adopted(conn, tmp_path, sup) -> None:
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
     cp_guard, biz_guard = Guard(), Guard()
@@ -233,6 +244,11 @@ def test_r2_a_lost_refresh_reply_swept_by_a_budget_stop_is_adopted(conn, tmp_pat
                         ).fetchone()[0] == 0
     cp_guard.budget_usd = biz_guard.budget_usd = 1_000_000.0       # the budget allows again
     run_business(conn, SOURCE, cfg, lambda: at(13) + timedelta(minutes=10), owner="r")
+    # The swept refreshes were cancelled and may still write (§5 Unsettled operations, X2):
+    # none is requested beside them until Hindsight has restarted.
+    assert len(hs.refreshes) == 2
+    sup.restart(72)
+    run_business(conn, SOURCE, cfg, lambda: at(13) + timedelta(minutes=20), owner="r")
     assert len(hs.refreshes) == 4
 
 

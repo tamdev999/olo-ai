@@ -30,6 +30,8 @@ can be, in ``server_basis``:
   retained whole from that one rendering; ``confirmed_renderings`` is what recall admits.
 * Deleting a business-bank document owes a refresh of its mental models: the obligation is
   recorded before the deletion is sent, so no interruption can lose it.
+* Nothing is cleared while an operation that may still write the document is unsettled
+  (olo.hindsight_unsettled): only a retry of the identical rendering is sent until it settles.
 
 Every step is recorded before the next is sent and is safe to repeat: an interruption leaves the
 document either as the earlier rendering (which recall already drops: its fingerprint is not the
@@ -93,10 +95,13 @@ def admit(conn: sqlite3.Connection, bank_id: str, doc: str, fingerprint: str,
 
 def owe_refresh(conn: sqlite3.Connection, bank_id: str, now: str, reason: str) -> None:
     """Record that the business bank's mental models must be refreshed (caller's transaction):
-    deleting a document is not refreshing what was derived from it."""
+    deleting a document is not refreshing what was derived from it.  A refresh requested before
+    this deletion, even at the same instant, never settles it: the request it recorded is
+    forgotten, and a new one is made once no model request is in flight."""
     conn.execute("INSERT INTO hindsight_refresh_due (bank_id, since, reason) VALUES (?,?,?)"
                  " ON CONFLICT(bank_id) DO UPDATE SET since=excluded.since,"
-                 " reason=excluded.reason", (bank_id, now, reason[:200]))
+                 " reason=excluded.reason, requested_at=NULL, operations=NULL",
+                 (bank_id, now, reason[:200]))
 
 
 def _held(client: Any, bank_id: str, doc: str) -> Optional[bool]:
@@ -161,9 +166,16 @@ def clear(conn: sqlite3.Connection, cfg: Any, docs: Iterable[str], now: str,
     """Clear each of *docs* whose server copy may hold another rendering than the one about to
     be sent (see module); returns those now confirmed absent.  *cfg*: the stage's
     ProjectionConfig (its fenced client, bank, role and lease)."""
+    from olo.hindsight_unsettled import unsettled_retains
+    waiting = unsettled_retains(conn, cfg.bank_id)
     cleared = set()
     for doc in sorted(set(docs)):
-        if _clear_one(conn, cfg, doc, now, counts):
+        if doc in waiting:
+            # An operation that may still write it is unsettled: a changed rendering is neither
+            # deleted nor retained until it is (olo.hindsight_unsettled).
+            counts["replace_waiting"] = counts.get("replace_waiting", 0) + 1
+            counts.setdefault("replace_waiting_documents", []).append(doc)
+        elif _clear_one(conn, cfg, doc, now, counts):
             cleared.add(doc)
         else:
             counts["replace_deferred"] = counts.get("replace_deferred", 0) + 1
@@ -174,8 +186,13 @@ def ready(conn: sqlite3.Connection, cfg: Any, batch: list[tuple[dict, str]], now
           counts: dict) -> list[tuple[dict, str]]:
     """The ``(item, fingerprint)`` pairs of an admitted *batch* that may be retained now: those
     whose server copy is absent or of the same rendering, and those ``clear`` makes absent."""
+    from olo.hindsight_unsettled import unsettled_retains
     basis = bases(conn, cfg.bank_id, [item["document_id"] for item, _ in batch])
-    fine = {item["document_id"] for item, fp in batch if basis[item["document_id"]] in (ABSENT, fp)}
+    waiting = unsettled_retains(conn, cfg.bank_id)
+    # While an operation that may still write a document is unsettled, only its own rendering
+    # may be sent again (its basis is the fingerprint that operation carried).
+    fine = {item["document_id"] for item, fp in batch if basis[item["document_id"]] == fp
+            or (basis[item["document_id"]] == ABSENT and item["document_id"] not in waiting)}
     cleared = clear(conn, cfg, [item["document_id"] for item, _ in batch
                                 if item["document_id"] not in fine], now, counts)
     return [(item, fp) for item, fp in batch if item["document_id"] in fine | cleared]

@@ -29,6 +29,8 @@ recovery never duplicates them.
   ===========================  ==============  ================================
   absent                       confirmed       failed (reported as missing)
   present, differs             confirmed       failed (reported as drifted)
+  present, differs, or held    failed          basis forgotten (reported as drifted)
+  where it was recorded absent
   present, matches             failed          reported only (present_unconfirmed)
   present, not desired         any / none      reported only (unexpected)
   ===========================  ==============  ================================
@@ -289,6 +291,8 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
     outbox = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT signal_id, content_sha256, status FROM hindsight_projection WHERE bank_id=?",
         (bank_id,))}
+    from olo.hindsight_replace import ABSENT, bases
+    basis = bases(conn, bank_id, outbox)
     submitted = {r[0]: r[1] for r in conn.execute(
         "SELECT p.signal_id, o.submitted_at FROM hindsight_projection p"
         " JOIN hindsight_operations o ON o.operation_id = p.operation_id"
@@ -317,6 +321,13 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
                     _unconfirm(conn, bank_id, doc)
                 else:
                     report.confirmed += 1
+            elif server is not None and wanted is not None and (
+                    basis[doc] == ABSENT or not _matches(server, wanted[0])):
+                # Not confirmed, and the server's copy contradicts the evidence for it: it is
+                # not the absence recorded, or not the rendering wanted.  The evidence is
+                # forgotten, so no retry is sent over that copy before it is cleared (§5).
+                report.drifted.append(doc)
+                _unconfirm(conn, bank_id, doc)
             elif server is not None and _written_since(server, submitted.get(doc)):
                 report.present_unconfirmed.append(doc)
         report.unexpected = sorted(d for d in held if d not in desired and d not in outbox)

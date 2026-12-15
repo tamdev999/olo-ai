@@ -461,6 +461,17 @@ def _adopt_replacement_contract(conn: sqlite3.Connection) -> None:
                  " WHERE status='confirmed'")
 
 
+def _track_unknown_submissions(conn: sqlite3.Connection) -> None:
+    """A retain whose submission raised was recorded failed before X2's asynchronous-operation
+    contract, whatever the error: the server may have accepted it (a lost reply).  Each is
+    tracked as submitted again, so polling settles it by evidence — terminal, cancelled on
+    timeout, or not found (lost) — and it never writes untracked (olo.hindsight_unsettled).
+    Idempotent: Olo no longer records a submission so."""
+    conn.execute("UPDATE hindsight_operations SET status='submitted', settled_at=NULL,"
+                 " detail='outcome unknown (recorded failed before X2): polled'"
+                 " WHERE kind='retain' AND status='failed' AND detail LIKE 'submit failed:%'")
+
+
 def migrate(conn: Optional[sqlite3.Connection] = None,
             path: Optional[Path] = None) -> None:
     """Create or upgrade schema; idempotent.
@@ -484,6 +495,7 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         _add_missing_columns(conn, "hindsight_operations", _S5_OPERATION_COLUMNS)
         _widen_operation_kinds(conn)
         _adopt_replacement_contract(conn)
+        _track_unknown_submissions(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:
