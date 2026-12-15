@@ -23,7 +23,9 @@ Hindsight fail closed:
 * and every projected document of theirs (a signal document, a provider-record document, an
   owner fact, a business commitment, an outcome) only while the server's copy is the one Olo
   confirmed for the exact rendering olo.db produces now (the outbox's fingerprint, as for the
-  business bank): an earlier version of a corrected fact or an updated commitment, still held
+  business bank), confirmed under the replacement contract (olo.hindsight_replace: deleted and
+  retained anew, never retained over an earlier rendering, whose facts Hindsight's delta retain
+  would keep): an earlier version of a corrected fact or an updated commitment, still held
   while the new one is being projected, is never returned as current, and neither is anything
   derived from it;
 * in the business bank, only a document the business bank's own gate admits now
@@ -88,6 +90,7 @@ class _Registry:
         self.bank_id = bank_id
         self._ledger: Optional[dict[str, str]] = None
         self._fresh: Optional[set[str]] = None
+        self._confirmed: Optional[dict[str, str]] = None
 
     def fresh(self, doc: str) -> bool:
         """The server's copy of *doc* is the one Olo confirmed for its current rendering."""
@@ -97,10 +100,16 @@ class _Registry:
             current = {item["document_id"]: _fingerprint(item) for item in
                        _ledger_documents(self.conn)
                        + counterparty_documents(self.conn, STRUCTURED_STRATEGY)}
-            self._fresh = {r[0] for r in self.conn.execute(
-                "SELECT signal_id, content_sha256 FROM hindsight_projection WHERE bank_id=?"
-                " AND status='confirmed'", (self.bank_id,)) if current.get(r[0]) == r[1]}
+            self._fresh = {d for d, fp in self.confirmed().items() if current.get(d) == fp}
         return doc in self._fresh
+
+    def confirmed(self) -> dict[str, str]:
+        """The bank's renderings confirmed under the replacement contract (§5 Replacement):
+        never one retained over an earlier rendering."""
+        if self._confirmed is None:
+            from olo.hindsight_replace import confirmed_renderings
+            self._confirmed = confirmed_renderings(self.conn, self.bank_id)
+        return self._confirmed
 
     def ledger_owner(self, doc: str) -> Optional[str]:
         if self._ledger is None:
@@ -138,10 +147,7 @@ def _signal_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
         return None
     current = [_fingerprint(i) for i in _signal_documents(conn, signal[1], False, signal[2])
                if i["document_id"] == doc]
-    confirmed = conn.execute(
-        "SELECT content_sha256 FROM hindsight_projection WHERE bank_id=? AND signal_id=?"
-        " AND status='confirmed'", (reg.bank_id, doc)).fetchone()
-    if not current or confirmed is None or confirmed[0] != current[0]:
+    if not current or reg.confirmed().get(doc) != current[0]:
         return None
     payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
     return signal_provenance(signal[3], payload)
@@ -173,13 +179,12 @@ class _BusinessAuthority:
 
     def __init__(self, conn: sqlite3.Connection, bank_id: str,
                  enforced_config: Optional[Path]) -> None:
+        from olo.hindsight_replace import confirmed_renderings
         from olo.memory.documents import business_bank
         from olo.projection import _fingerprint
         admitted = business_bank(conn, enforced_config=enforced_config).items
         held = {r[0] for r in conn.execute("SELECT document_id FROM business_bank_holds")}
-        confirmed = {r[0]: r[1] for r in conn.execute(
-            "SELECT signal_id, content_sha256 FROM hindsight_projection WHERE bank_id=?"
-            " AND status='confirmed'", (bank_id,))}
+        confirmed = confirmed_renderings(conn, bank_id)
         self.labels = {
             item["document_id"]: item["metadata"]["provenance"] for item in admitted
             if item["document_id"] not in held

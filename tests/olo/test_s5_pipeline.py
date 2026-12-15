@@ -116,6 +116,7 @@ class Hindsight:
         self.drop_strategies: set[str] = set()   # PATCHed strategies the server ignores
         self.unknown_strategy_retains: list[tuple[str, str]] = []   # (bank, strategy)
         self.written: dict[str, dict[str, str]] = {}   # bank → document → updated_at
+        self.deleted: list[tuple[str, str]] = []       # (bank, document) deletions
 
     # Bank configuration
     def get_bank_config(self, bank_id=None):
@@ -212,6 +213,16 @@ class Hindsight:
         if document_id not in self.docs(bank_id):
             raise HindsightAPIError("document not found", status_code=404)
         return {"id": document_id, "memory_unit_count": 1}
+
+    def delete_document(self, document_id, bank_id=None):
+        """As Hindsight 1.2.1: the document and its memories are removed; unknown is a 404."""
+        from olo.hindsight.client import HindsightAPIError
+        if document_id not in self.docs(bank_id):
+            raise HindsightAPIError("document not found", status_code=404)
+        self.retained[bank_id] = [i for i in self.retained[bank_id]
+                                  if i["document_id"] != document_id]
+        self.deleted.append((bank_id, document_id))
+        return {"deleted": True}
 
     def docs(self, bank: str) -> dict[str, dict]:
         latest: dict[str, dict] = {}

@@ -142,5 +142,6 @@ olo/signal_content.py | _is_attachment | normalised-text | 1 | mime | Content-Di
 olo/signal_content.py | _mime_body | normalised-text | 1 | mime | MIME type of a message part
 olo/signals.py | <module> | regex | 2 | identifier | source and kind syntax
 olo/signals.py | NormalizedSignal.__post_init__ | keyword | 1 | field | the sha256 field of a content reference
+olo/store.py | _adopt_replacement_contract | keyword | 1 | field | presence of the outbox's server_basis column (PRAGMA table_info), during migration
 olo/store.py | _widen_operation_kinds | keyword | 1 | format | the hindsight_operations table's stored SQL definition (its operation kinds), during migration
 olo/verified_reply.py | <module> | regex | 1 | identifier | Re:/Fwd: reply-subject prefixes (RFC 5322 3.6.5 convention) when threading a reply

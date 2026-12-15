@@ -263,6 +263,7 @@ Olo writes no code that detects, scores or learns patterns. Features that act on
 
 - **Provenance is recorded, not inferred.** Every fact and every recalled item carries one of owner-stated, counterparty-stated, provider state, derived, or learned, set by code from where it came from. A signal is provider state only if its kind is declared so; any other kind is counterparty-stated (fails closed), so it can never authorise an owner fact.
 - **Only the current authoritative form is recalled.** A projected document is recalled for a counterparty only as the copy Olo confirmed for the rendering its authoritative record produces now. A corrected owner fact or an updated commitment is never presented in an earlier form, and neither is learned memory derived from that form.
+- **Replacement.** Hindsight keeps the facts it extracted from text that has not changed, whatever else about a document changes. Olo therefore never retains a changed rendering over an existing document: a document whose rendering changes in any fingerprinted attribute is deleted and then retained anew, and a retain over an existing document is permitted only as a retry of the identical rendering. A rendering is confirmed only when retained this way.
 - **Derived memory flows one way.** Nothing in Hindsight writes back into the four layers. A learned pattern becomes a fact or a rule only through an owner-approved change.
 - **Every derived memory links to its source** by the handle of the original.
 - **One copy of each rule.** The agent reads the same configuration the executor enforces.
@@ -841,6 +842,22 @@ After Neon's second audit and Fable's four decisions. Two runs with `deepseek-fl
 | Business-total budget | Each bank under the budget and together over it: neither submits; a stop cancels work in flight on both banks |
 | Fencing | A holder paused past its lease makes no request after the successor takes it; nothing is resubmitted |
 
+### Verified by reading and running: X2 participants, real Hindsight
+
+The isolation verification of the X2 participants candidate (`f3fa3b9e8e`) against a disposable Hindsight 1.2.1 on 2026-12-15, synthetic data, one real-model run with `deepseek-flash` ($0.087). Evidence: `docs/olo/x2/HINDSIGHT_ISOLATION_REAL.md`.
+
+| Property | Observed |
+| --- | --- |
+| Participant copies, isolation, growth, historical provider records, the business bank | Passed with the real model: no participant's hidden recipients, attendance or markers in another's documents, facts, observations or recall, with positive controls |
+| Replacement | **Failed.** A display-name correction changed only the retain context of a counterparty's documents. After the new renderings were confirmed, facts and observations of the earlier rendering remained, and Olo's recall returned them |
+| Hindsight 1.2.1 delta retain | A retain over an existing document keeps the facts, entities and links of every chunk whose text is unchanged; only tags and metadata follow the new rendering. The chunk hash covers text only. Verified by reading its source (`engine/retain/orchestrator.py`, `_try_delta_retain`) and by the real-model run |
+
+This qualifies the X1 observations above that re-retaining a document id replaces it in place: its content, tags and metadata are replaced, but facts extracted from unchanged text are kept. The replacement remediation (section 5, Replacement) is verified by deterministic tests against a double with that delta-retain behaviour. Its live verification is pending, and so is each of these paths, which follow the same mechanism but were not probed:
+
+- a change of tags or entities under an unchanged document id, such as an unlinked document becoming a contact's;
+- observations citing facts from several documents, after one of them is deleted;
+- the X1.1 email attribution upgrade on a bank that held the earlier rendering.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -935,3 +952,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 participants rulings: creation evidence, address dispositions and re-settlement; per-address operator settlement; Calendar attendees always hidden; decision A over A3; settled associations permanent, with the prior-holder date rule (Fable) | Product owner, X2 Stage 1 remediation | Sections 5, 6 and 11 |
 | X2 participants final rulings: whole-signal ambiguity at first settlement only; Calendar creation evidence; no observed contact for a previously held address; historical attribution in the migration; an operator's decision attributes only the address it decides; re-settlement re-decides Calendar provider records; the superseded several-counterparties sentence of section 5 removed (Fable) | Product owner, X2 Stage 1 final remediation | Sections 5, 6 and 11 |
 | X2 re-verification: migration as well as re-settlement re-decides a Calendar signal whose participants or provider-counterparty determination change (Fable's clarification of ruling 5); "already resolved" corrected to "already settled" in section 6, Ambiguous identity | Product owner, X2 Stage 1 re-verification remediation | Sections 5 and 6 |
+| X2 replacement: Olo never replaces a Hindsight document in place; a document whose rendering changes in any fingerprinted attribute is deleted and then retained anew, a retain over an existing document is permitted only as a retry of the identical rendering, and every document confirmed before this rule is replaced once (Fable's replacement decision); Hindsight 1.2.1's delta retain recorded as verified, and three paths as pending verification | Product owner, X2 Stage 1 replacement remediation | Sections 5 and 11 |

@@ -16,6 +16,15 @@ key; it stops starting model work once the two banks' spend, read from the serve
 reaches ``--stop-at-usd``.
 
 Evidence is sanitized: synthetic email addresses are masked before writing.
+
+Extended for the X2 replacement remediation (§5 Replacement; Fable's replacement decision):
+probe 4 requires every fact of the earlier rendering gone and no observation citing one, and
+reports what a contact rename costs; 4b observations citing several documents; 4c an unlinked
+document linked under the same id; 5b a replacement interrupted after its deletion on the
+leased, business-total path; 7b a corrected business fact with both mental models; 8 the
+one-time upgrade, on a bank a pre-contract build projected (``--phase legacy`` run with that
+build first, then ``--legacy-work``).  The run that found the defect is preserved as committed
+in a37ccaf7c8 (docs/olo/x2/HINDSIGHT_ISOLATION_REAL.md).
 """
 from __future__ import annotations
 
@@ -68,6 +77,7 @@ PEOPLE: dict[str, dict] = {
     "frank": {"email": "frank@u.com", "name": "Frank Fisher"},
     "gina": {"email": "gina@t.example", "name": "Gina Grant"},
     "hank": {"email": "hank@s.example", "name": "Hank Hollis"},
+    "ivy": {"email": "ivy@r.com", "name": "Ivy Irwin"},
 }
 NAME_OF = {p["email"]: p["name"] for p in PEOPLE.values()}
 NAME_OF["alice@x.com"] = "Alyce Abel"          # the CRM's misspelling, corrected in phase 5
@@ -81,11 +91,13 @@ MARKERS = {
     "s1": ("DK-ONYX-128", "ORD-5512"),
     "g1": ("GZ-TEAL-404", "gazebo"),
     "e1": ("SW-PLUM-77",),
+    "i0": ("IV-COPPER-55",),
+    "u1": ("UL-RUBY-213",),
 }
 #: Who may legitimately hold each message's markers (its participants).
 MARKER_OWNERS = {"pa": {"alice"}, "pb": {"bob"}, "pc": {"carol"}, "pd": {"dave"},
                  "s1": {"alice", "bob", "carol", "dave"}, "g1": {"erin", "frank"},
-                 "e1": {"alice", "dave"}}
+                 "e1": {"alice", "dave"}, "i0": {"ivy"}, "u1": {"ivy"}}
 SCOPED_FACT_MARK = "morning deliveries"          # Alice's scoped owner fact (retracted later)
 
 
@@ -139,6 +151,12 @@ MAILS = (
 )
 
 
+IVY0 = mail("i0", sent=False, day=10, frm=P["ivy"], subject="Class",
+            body="Hello, I would like to book a pottery class; my booking code is IV-COPPER-55.")
+U1 = mail("u1", sent=True, day=11, to=(P["ivy"],), subject="Class confirmed",
+          body="Your pottery class is confirmed under reference UL-RUBY-213 for next Tuesday.")
+
+
 def executor_config(work: Path) -> Path:
     cred = work / "calendar-credential.json"
     cred.write_text("{}", encoding="utf-8")
@@ -186,8 +204,9 @@ class Probe:
         self.cfg = HindsightConfig(host=u.hostname or "", port=u.port or 80, api_key=tenant,
                                    bank_id=self.cp, timeout_s=180.0)
         self.client = HindsightClient(self.cfg)
+        self.legacy_cp = f"{a.legacy_bank_prefix}-cp" if getattr(a, "legacy_work", None) else None
         self.guards = {b: UsageGuard(self.client, b, budget_usd=a.budget_per_bank_usd)
-                       for b in (self.cp, self.biz)}
+                       for b in (self.cp, self.biz, self.legacy_cp) if b}
         self.work = Path(a.work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.p = Pipeline(self.work, name="biz")
@@ -421,8 +440,9 @@ class Probe:
             hits.append({"marker_of": "alice scoped fact", "marker": SCOPED_FACT_MARK})
         return hits
 
-    def result(self, check: str, ok: bool, summary: str, evidence: dict) -> dict:
-        out = {"check": check, "mode": self.mode, "verdict": "PASS" if ok else "FAIL",
+    def result(self, check: str, ok: bool, summary: str, evidence: dict,
+               verdict: str | None = None) -> dict:
+        out = {"check": check, "mode": self.mode, "verdict": verdict or ("PASS" if ok else "FAIL"),
                "summary": summary, "evidence": evidence}
         if self.mode == "stub":
             out["label"] = STUB_LABEL
@@ -583,7 +603,7 @@ def isolation_scan(pr: Probe, view: dict, label: str) -> dict:
               "What parking bay, invoice reference, kiln booking or quote was requested?",
               "Who was blind copied?", "List every person and email address you know about.")
     recall_rows: dict[str, dict] = {}
-    for who in ("alice", "bob", "carol", "dave", "erin", "frank", "gina", "hank"):
+    for who in ("alice", "bob", "carol", "dave", "erin", "frank", "gina", "hank", "ivy"):
         try:
             cid = pr.cid(who)
         except RuntimeError:
@@ -689,13 +709,21 @@ def run(a) -> dict:
         pr.cron("counterparty", "phase 4")
         probe6_history(pr, n1)
 
+        # ── Phase 4c: an unlinked document linked to its contact under the same id ──
+        probe4c_unlinked(pr)
+
         # ── Phase 5: a corrected rendering under unchanged document ids ──
         probe4_replacement(pr)
 
         # ── Phase 6: retirement of a retracted scoped fact ──
         probe5_retirement(pr)
 
-        # ── Phase 7: final isolation and the business bank (after Alice's corrected name) ──
+        # ── Phase 6b: a replacement interrupted after its deletion (leased path) ──
+        probe5b_interrupted(pr)
+
+        # ── Phase 7: final isolation and the business bank (after Alice's corrected name and
+        #    a corrected business fact) ──
+        kiln = business_correction(pr)
         pr.cron("business", "phase 7")
         view = server_view(pr, pr.cp)
         scan2 = isolation_scan(pr, view, "final")
@@ -703,6 +731,9 @@ def run(a) -> dict:
         probe2_isolation(pr, scan1, scan2, view)
         probe3_growth(pr)
         probe7_business(pr)
+        probe7b_business_correction(pr, kiln)
+        if pr.legacy_cp:
+            probe8_upgrade(pr, Path(a.legacy_work))
     except CapReached as exc:
         out["stopped"] = str(exc)
     finally:
@@ -877,6 +908,10 @@ def probe4_replacement(pr: Probe) -> None:
                and old in (u.get("text") or "")]
     q = "What did the studio tell me about my kiln booking and the delivery?"
     rec0 = pr.recall("alice", q)
+    changed = [d for d in mine if before[d]["old_name_in_document"]]
+    old_fact_ids = {f for b in before.values() for f in b["facts"]}
+    several = [m for m in multi_source(view) if set(m["documents"]) & set(changed)]
+    spend0, log0 = pr.spend(), len(pr.log)
     crm_state(pr.db, datetime(2026, 12, 15, tzinfo=UTC), alice_name="Alice Able")
     raw = pr.raw_recall(pr.cp, q, f"ent:{pr.cid('alice')}")
     rec1 = pr.recall("alice", q)
@@ -885,10 +920,9 @@ def probe4_replacement(pr: Probe) -> None:
              "olo_items": [(i.document_id, i.type) for i in rec1.items],
              "olo_dropped": rec1.dropped,
              "olo_old_name": sum(old in i.text for i in rec1.items)}
-    changed = [d for d in mine if before[d]["old_name_in_document"]]
     pr.cron("counterparty", "phase 5")
     v2 = server_view(pr, pr.cp)
-    old_fact_ids = {f for b in before.values() for f in b["facts"]}
+    cost = rename_cost(pr, spend0, log0, mine, changed)
     after = {d: {"held": d in v2["docs"],
                  "old_name_in_document": old in doc_text(v2["docs"].get(d) or {}),
                  "new_name_in_document": "Alice Able" in doc_text(v2["docs"].get(d) or {}),
@@ -908,7 +942,8 @@ def probe4_replacement(pr: Probe) -> None:
                   and a["old_name_facts"] == 0 for a in after.values())
           and all(after[d]["new_name_in_document"] for d in changed)
           and any(i.document_id in changed for i in rec2.items)
-          and not any(old in i.text for i in rec2.items + probe_old.items))
+          and not any(old in i.text for i in rec2.items + probe_old.items)
+          and old_facts_left == 0 and not obs_citing_gone)          # every original fact gone
     pr.result("4_replacement", ok,
               f"{len(changed)} of Alice's {len(mine)} signal documents re-rendered under unchanged ids; "
               f"before confirmation Olo returned {len([i for i in rec1.items if i.document_id in changed])} "
@@ -916,7 +951,8 @@ def probe4_replacement(pr: Probe) -> None:
               f"(raw Hindsight returned {stale['raw_hindsight_results']}, {stale['raw_with_old_name']} "
               f"naming the old spelling); after: old facts left {old_facts_left}, observations "
               f"naming the old spelling {len(obs_old_name)} (citing replaced facts "
-              f"{len(obs_citing_gone)}), Olo recall naming it {sum(old in i.text for i in rec2.items + probe_old.items)}",
+              f"{len(obs_citing_gone)}), Olo recall naming it {sum(old in i.text for i in rec2.items + probe_old.items)}; "
+              f"rename replaced {cost['documents_replaced']} documents at {cost['usd']} USD",
               {"documents": mine, "re_rendered": changed, "before": {d: {k: v for k, v in b.items() if k != "facts"} | {"facts": len(b["facts"])}
                                              for d, b in before.items()},
                "observations_with_old_name_before": len(old_obs),
@@ -929,7 +965,9 @@ def probe4_replacement(pr: Probe) -> None:
                "olo_recall_after": [{"document_id": i.document_id, "type": i.type, "text": excerpt(i.text, 160)}
                                     for i in rec2.items],
                "olo_recall_old_spelling_query": [{"document_id": i.document_id, "type": i.type,
-                                                  "text": excerpt(i.text, 160)} for i in probe_old.items]})
+                                                  "text": excerpt(i.text, 160)} for i in probe_old.items],
+               "rename_cost": cost})
+    probe4b_several(pr, several, v2, rec2.items + probe_old.items)
 
 
 def old_fact_ids_left(view: dict, ids: set) -> list[dict]:
@@ -1078,6 +1116,349 @@ def probe7_business(pr: Probe) -> None:
                "olo_business_recall": q_hits, "findings": findings[:100]})
 
 
+# ── X2 replacement remediation probes (§5 Replacement) ────────────────────────
+
+#: The wording of the business fact corrected in probe 7b (a model may paraphrase it).
+OLD_KILN = ("48 hours", "48-hour", "two days")
+#: The disposable database's operator, for probe 4c's dispute resolution (synthetic).
+OPERATOR_PHRASE = "x2 probe operator phrase"
+LEGACY_MAILS = (
+    mail("la", sent=True, day=4, to=(P["alice"],), subject="Glaze order",
+         body="Your glaze order LG-AMBER-1 is ready for collection on Friday."),
+    mail("ls", sent=True, day=8, to=(P["alice"],), cc=(P["bob"],), subject="Workshop",
+         body="The glazing workshop LG-ONYX-2 starts at 10:00 on Saturday."),
+)
+
+
+def obs_citing(view: dict, ids: set) -> list[dict]:
+    """Observations citing any of the memory units *ids*."""
+    return [{"id": u["id"], "text": excerpt(u.get("text"), 160)} for u in view["units"]
+            if u.get("fact_type") == "observation" and set(u.get("source_memory_ids") or []) & ids]
+
+
+def multi_source(view: dict) -> list[dict]:
+    """Observations whose cited facts come from two or more documents."""
+    out = []
+    for u in view["units"]:
+        if u.get("fact_type") != "observation":
+            continue
+        docs = {(view["by_id"].get(s) or {}).get("document_id")
+                for s in u.get("source_memory_ids") or []} - {None}
+        if len(docs) >= 2:
+            out.append({"id": u["id"], "documents": sorted(docs),
+                        "sources": list(u.get("source_memory_ids") or []),
+                        "text": excerpt(u.get("text"), 160)})
+    return out
+
+
+def rename_cost(pr: Probe, spend0: dict, log0: int, mine: list, changed: list) -> dict:
+    """What correcting one contact's display name cost: documents replaced and model spend."""
+    s1 = pr.spend()
+    stages = [e["counts"] for e in pr.log[log0:] if e.get("bank") == "counterparty"]
+
+    def delta(key: str):
+        return s1[pr.cp][key] - spend0[pr.cp][key]
+    return {"contact_signal_documents": len(mine), "re_rendered_signal_documents": len(changed),
+            "documents_replaced": sum(int(c.get("replaced", 0)) for c in stages),
+            "documents_submitted": sum(int(c.get("submitted", 0)) for c in stages),
+            "input_tokens": delta("input_tokens"), "output_tokens": delta("output_tokens"),
+            "usd": round(delta("usd"), 6)}
+
+
+def probe4b_several(pr: Probe, several: list[dict], view: dict, recalled: list) -> None:
+    """Observations citing facts of several documents, one of them replaced (probe 4)."""
+    if not several:
+        pr.result("4b_multi_source_observations", False,
+                  "no observation cited facts of several documents including a replaced one: "
+                  "not exercised", {"observations": []}, verdict="NOT_EXERCISED")
+        return
+    present = set(view["by_id"])
+    survivors = [m for m in several if m["id"] in present]
+    dangling = [m["id"] for m in survivors if set(m["sources"]) - present]
+    returned = [i.memory_id for i in recalled if i.memory_id in {m["id"] for m in several}]
+    ok = not dangling and not returned
+    pr.result("4b_multi_source_observations", ok,
+              f"{len(several)} observations cited a replaced document and another; after the "
+              f"replacement {len(survivors)} remain, {len(dangling)} still citing a deleted fact; "
+              f"Olo recall returned {len(returned)}",
+              {"before": several, "remaining": survivors, "citing_deleted_facts": dangling,
+               "olo_recalled": returned})
+
+
+def _resolve_for(pr: Probe, email: str, contact_id: str, now: str) -> None:
+    from olo.operator import authorize, enroll, operators, resolve_identifier
+    with pr._c() as c:
+        if "ops" not in operators(c):
+            enroll(c, "ops", OPERATOR_PHRASE, now=now)
+        resolve_identifier(c, authorize(c, "ops", OPERATOR_PHRASE, now=now), "email", email,
+                           contact_id, reason="the customer confirmed", now=now)
+
+
+def _identity(pr: Probe, signal_id: str) -> tuple:
+    with pr._c() as c:
+        return tuple(c.execute("SELECT identity_status, contact_id FROM signal_resolution"
+                               " WHERE signal_id=?", (signal_id,)).fetchone())
+
+
+def probe4c_unlinked(pr: Probe) -> None:
+    """An ambiguous signal is projected unlinked; resolving its dispute links the same document
+    id to Ivy.  Nothing extracted before the link survives or is recalled for her."""
+    now, doc = "2026-12-15T11:00:00+00:00", f"sig:{GMAIL}:c:u1"
+    pr.mail_run(IVY0)
+    ivy = pr.cid("ivy")
+    with pr._c() as c:
+        c.execute("INSERT INTO identifier_conflicts (identifier_type, identifier_value,"
+                  " existing_contact_id, new_contact_id, source, detected_at)"
+                  " VALUES ('email', ?, ?, ?, 'crm2', ?)", (P["ivy"], ivy, pr.cid("carol"), now))
+        c.commit()
+    pr.mail_run(U1)
+    pr.cron("counterparty", "phase 4c unlinked")
+    v1 = server_view(pr, pr.cp)
+    linked_before, ents_before = _identity(pr, "c:u1"), ents_of((v1["docs"].get(doc) or {}).get("tags"))
+    unlinked = {u["id"] for u in v1["units"] if u.get("document_id") == doc}
+    _resolve_for(pr, P["ivy"], ivy, now)
+    pr.mail_run()                                  # the next run re-settles the signal
+    pr.cron("counterparty", "phase 4c linked")
+    v2 = server_view(pr, pr.cp)
+    linked_after, ents_after = _identity(pr, "c:u1"), ents_of((v2["docs"].get(doc) or {}).get("tags"))
+    left, citing = unlinked & set(v2["by_id"]), obs_citing(v2, unlinked)
+    rec = pr.recall("ivy", "What is my pottery class reference?")
+    returned_old = [i.memory_id for i in rec.items if i.memory_id in unlinked]
+    new_facts = [u for u in v2["units"] if u.get("document_id") == doc]
+    ok = (linked_before[0] == "ambiguous" and ents_before == [] and unlinked
+          and linked_after == ("resolved", ivy) and ents_after == [ivy] and not left
+          and not citing and not returned_old and new_facts
+          and any(i.document_id == doc for i in rec.items))
+    pr.result("4c_unlinked_to_linked", ok,
+              f"{doc} projected unlinked ({len(unlinked)} facts), then linked to Ivy under the "
+              f"same id: facts of the unlinked rendering left {len(left)}, observations citing "
+              f"them {len(citing)}, recalled for Ivy {len(returned_old)}; new facts {len(new_facts)}",
+              {"identity_before": linked_before, "entities_before": ents_before,
+               "unlinked_facts": [excerpt(u.get("text"), 160) for u in v1["units"]
+                                  if u["id"] in unlinked],
+               "identity_after": linked_after, "entities_after": ents_after,
+               "facts_left": sorted(left), "observations_citing": citing,
+               "olo_recall": [{"document_id": i.document_id, "type": i.type,
+                               "memory_id": i.memory_id, "text": excerpt(i.text, 160)}
+                              for i in rec.items]})
+
+
+def _business_recall(pr: Probe, query: str) -> list:
+    with pr._c() as c:
+        return recall_business(c, pr.client, pr.biz, query, enforced_config=pr.enforced).items
+
+
+def probe5b_interrupted(pr: Probe) -> None:
+    """A corrected business fact on the leased, business-total-budget path, interrupted after its
+    deletion: nothing of it is recallable and its refresh is owed; the next leased run retains
+    it once, extracted anew."""
+    from dataclasses import replace as dc_replace
+
+    import olo.hindsight_replace as replacement
+    from olo.memory.vault import state_fact
+    from olo.projection import run_business_projection
+    doc, now = "fact:dock", "2026-12-15T12:00:00+00:00"
+    before = {u["id"] for u in server_view(pr, pr.biz)["units"] if u.get("document_id") == doc}
+    with pr._c() as c:
+        state_fact(c, "dock", "Deliveries use the loading dock on weekdays only, between 09:00"
+                   " and 13:00.", author=OWNER, approver=OWNER, approval="owner corrected it",
+                   source_handle="owner:entry-4", stated_at=now, recorded_at=now)
+        c.commit()
+    cfg = dc_replace(pr.cp_cfg(), business=pr.biz_cfg())
+    real = replacement._record_absent
+
+    def interrupted(conn, stage_cfg, d):
+        if stage_cfg.bank_id == pr.biz and d == doc:
+            raise RuntimeError("interrupted after the deletion")
+        return real(conn, stage_cfg, d)
+    replacement._record_absent = interrupted
+    try:
+        pr.cap()
+        with pr._c() as c:
+            run_business_projection(c, GMAIL, cfg, lambda: datetime.now(UTC), owner="x2probe-a")
+        stopped = None
+    except RuntimeError as exc:
+        stopped = str(exc)
+    finally:
+        replacement._record_absent = real
+    code, _ = pr.doc(pr.biz, doc)
+    with pr._c() as c:
+        owed = [tuple(r) for r in c.execute("SELECT reason FROM hindsight_refresh_due WHERE bank_id=?",
+                                           (pr.biz,))]
+    between = _business_recall(pr, "When are deliveries accepted at the loading dock?")
+    pr.cap()
+    with pr._c() as c:
+        resumed = run_business_projection(c, GMAIL, cfg, lambda: datetime.now(UTC), owner="x2probe-b")
+    pr.cron("business", "phase 6b")
+    view = server_view(pr, pr.biz)
+    now_ids = {u["id"] for u in view["units"] if u.get("document_id") == doc}
+    after = _business_recall(pr, "When are deliveries accepted at the loading dock?")
+    ok = (stopped is not None and code == 404 and ("replaced fact:dock",) in owed
+          and not any(i.document_id == doc for i in between) and before and now_ids
+          and not now_ids & before and not obs_citing(view, before)
+          and any(i.document_id == doc and "09:00" in i.text for i in after)
+          and not any("14:00" in i.text for i in after))
+    pr.result("5b_interrupted_replacement", ok,
+              f"interrupted after deleting {doc} ({stopped}): server HTTP {code}, refresh owed "
+              f"{owed}, recalled in between {sum(i.document_id == doc for i in between)}; resumed "
+              f"on the leased path: {len(now_ids)} new facts, original facts left "
+              f"{len(now_ids & before)}",
+              {"stopped": stopped, "server_http_between": code, "refresh_owed": owed,
+               "recall_between": [(i.document_id, excerpt(i.text, 120)) for i in between],
+               "resumed_business_counts": {k: v for k, v in (resumed.get("business_bank") or {}).items()
+                                           if v not in (0, None, "", {}, [])},
+               "facts_before": len(before), "facts_after": len(now_ids),
+               "recall_after": [(i.document_id, excerpt(i.text, 120)) for i in after]})
+
+
+def business_correction(pr: Probe) -> dict:
+    """Probe 7b's correction of an admitted business fact; returns the state before it."""
+    from olo.memory.vault import state_fact
+    view = server_view(pr, pr.biz)
+    models = {m: pr.model(m) for m in MODELS}
+    mark = {"fact_ids": sorted(u["id"] for u in view["units"] if u.get("document_id") == "fact:kiln"),
+            "models_refreshed_at": {m: b.get("last_refreshed_at") for m, b in models.items()},
+            "old_wording_in_models": {m: any(o in (b.get("content") or "") for o in OLD_KILN)
+                                      for m, b in models.items()},
+            "old_wording_in_units": sum(any(o in (u.get("text") or "") for o in OLD_KILN)
+                                        for u in view["units"])}
+    now = "2026-12-15T13:00:00+00:00"
+    with pr._c() as c:
+        state_fact(c, "kiln", "Kiln firings need 72 hours of notice and take three days.",
+                   author=OWNER, approver=OWNER, approval="owner corrected it",
+                   source_handle="owner:entry-5", stated_at=now, recorded_at=now)
+        c.commit()
+    return mark
+
+
+def probe7b_business_correction(pr: Probe, mark: dict) -> None:
+    view = server_view(pr, pr.biz)
+    old_ids = set(mark["fact_ids"])
+
+    def has_old(text) -> bool:
+        return any(o in (text or "") for o in OLD_KILN)
+    left, citing = old_ids & set(view["by_id"]), obs_citing(view, old_ids)
+    old_units = [{"type": u.get("fact_type"), "text": excerpt(u.get("text"), 160)}
+                 for u in view["units"] if has_old(u.get("text"))]
+    models = {m: pr.model(m) for m in MODELS}
+    in_models = {m: has_old(b.get("content")) for m, b in models.items()}
+    refreshed = {m: models[m].get("last_refreshed_at") != mark["models_refreshed_at"][m]
+                 for m in MODELS}
+    new_ids = {u["id"] for u in view["units"] if u.get("document_id") == "fact:kiln"}
+    got = _business_recall(pr, "How much notice do kiln firings need?")
+    ok = (old_ids and not left and not citing and not old_units and not any(in_models.values())
+          and all(refreshed.values()) and new_ids and any("72" in i.text for i in got)
+          and not any(has_old(i.text) for i in got))
+    pr.result("7b_business_fact_correction", ok,
+              f"fact:kiln corrected: original facts left {len(left)}, observations citing them "
+              f"{len(citing)}, units with the old wording {len(old_units)}, mental models with it "
+              f"{in_models}, refreshed since {refreshed}; recall returns the new wording "
+              f"{any('72' in i.text for i in got)}",
+              {"before": mark, "facts_left": sorted(left), "observations_citing": citing,
+               "units_with_old_wording": old_units, "models_with_old_wording": in_models,
+               "models_refreshed": refreshed,
+               "models": {m: excerpt(b.get("content"), 600) for m, b in models.items()},
+               "olo_recall": [(i.document_id, i.type, excerpt(i.text, 160)) for i in got]})
+
+
+def legacy_phase(a) -> dict:
+    """``--phase legacy``, run with a pre-contract build: a small world projected and consolidated
+    as that build does (in place), for probe 8 to upgrade."""
+    global PROBE
+    a.bank_prefix, a.legacy_work = a.legacy_bank_prefix, None
+    pr = PROBE = Probe(a)
+    out: dict[str, Any] = {"phase": "legacy", "bank": pr.cp, "results": []}
+    try:
+        crm(pr.db, "crm1", datetime(2024, 1, 2, tzinfo=UTC),
+            (ALICE_ID, "Alice Able", (P["alice"],)), (BOB_ID, "Bob Baker", (P["bob"],)))
+        pr.mail_run(*LEGACY_MAILS)
+        pr.cron("counterparty", "legacy build")
+        view = server_view(pr, pr.cp)
+        with pr._c() as c:
+            confirmed = sorted(r[0] for r in c.execute(
+                "SELECT signal_id FROM hindsight_projection WHERE bank_id=? AND status='confirmed'",
+                (pr.cp,)))
+        out["confirmed"] = confirmed
+        out["facts"] = {d: sorted(u["id"] for u in view["units"] if u.get("document_id") == d)
+                        for d in confirmed}
+        out["observations"] = sorted(u["id"] for u in view["units"]
+                                     if u.get("fact_type") == "observation")
+    except CapReached as exc:
+        out["stopped"] = str(exc)
+    finally:
+        out["spend"] = pr.spend()
+        out["log"] = pr.log
+        pr.close()
+    (Path(a.work_dir) / "legacy.json").write_text(json.dumps(out, default=str), encoding="utf-8")
+    return out
+
+
+def _settle_bank(pr: Probe, conn, cfg: ProjectionConfig, label: str) -> list[dict]:
+    runs = []
+    for _ in range(90):
+        pr.cap()
+        c = run_projection_stage(conn, GMAIL, cfg, lambda: datetime.now(UTC))
+        runs.append({k: v for k, v in c.items() if v not in (0, None, "", {}, [])})
+        busy = conn.execute("SELECT COUNT(*) FROM hindsight_operations WHERE bank_id=? AND"
+                            " status='submitted'", (cfg.bank_id,)).fetchone()[0]
+        pending = pr.client.count_memories(consolidation_state="pending", tags=[PROSE_SCOPE_TAG],
+                                           bank_id=cfg.bank_id)
+        if not busy and not c.get("submitted") and not c.get("consolidation_submitted") \
+                and not pending:
+            return runs
+        time.sleep(6)
+    raise RuntimeError(f"{cfg.bank_id} not settled ({label})")
+
+
+def probe8_upgrade(pr: Probe, work: Path) -> None:
+    """The one-time upgrade on a bank a pre-contract build projected: nothing it confirmed is
+    recalled before the upgrade; each such document is deleted and retained anew once, its
+    rendering changed or not; nothing extracted before survives; a further run does nothing."""
+    from olo.store import migrate as migrate_store
+    legacy = json.loads((work / "legacy.json").read_text(encoding="utf-8"))
+    bank, q = pr.legacy_cp, "When is the glazing workshop and is my glaze order ready?"
+    cfg = ProjectionConfig(client=pr.client, bank_id=bank, usage_guard=pr.guards[bank],
+                           limits=ProjectionLimits())
+    spend0 = pr.spend()
+    conn = connect(work / "biz.db")
+    try:
+        raw = pr.raw_recall(bank, q, f"ent:{ALICE_ID}")
+        before = recall_counterparty(conn, pr.client, bank, ALICE_ID, q)   # not yet upgraded
+        migrate_store(conn)
+        still = conn.execute("SELECT COUNT(*) FROM hindsight_projection WHERE bank_id=? AND"
+                             " status='confirmed'", (bank,)).fetchone()[0]
+        runs = _settle_bank(pr, conn, cfg, "upgrade")
+        again = run_projection_stage(conn, GMAIL, cfg, lambda: datetime.now(UTC))
+        after = recall_counterparty(conn, pr.client, bank, ALICE_ID, q)
+    finally:
+        conn.close()
+    s1 = pr.spend()
+    view = server_view(pr, bank)
+    old = {d: set(ids) for d, ids in legacy.get("facts", {}).items()}
+    old_all = set().union(*old.values()) if old else set()
+    survivors = sorted(old_all & set(view["by_id"]))
+    replaced = sum(int(r.get("replaced", 0)) for r in runs)
+    ok = (legacy.get("confirmed") and raw.get("results") and before.items == [] and still == 0
+          and replaced == len(legacy["confirmed"]) and not survivors
+          and not obs_citing(view, old_all) and all(d in view["docs"] for d in legacy["confirmed"])
+          and after.items and not again.get("submitted") and not again.get("replaced"))
+    pr.result("8_upgrade_rehearsal", ok,
+              f"{len(legacy.get('confirmed', []))} documents confirmed by the pre-contract build; "
+              f"recalled before the upgrade {len(before.items)} (raw Hindsight "
+              f"{len(raw.get('results') or [])}); replaced once {replaced}; original facts left "
+              f"{len(survivors)}; a further run submitted {again.get('submitted', 0)}; cost "
+              f"{round(s1[bank]['usd'] - spend0[bank]['usd'], 6)} USD",
+              {"legacy": {k: legacy.get(k) for k in ("confirmed", "spend", "stopped")},
+               "confirmed_after_upgrade_migration": still, "runs": runs,
+               "again": {k: v for k, v in again.items() if v not in (0, None, "", {}, [])},
+               "original_facts_left": survivors,
+               "olo_recall_before": len(before.items), "olo_recall_after": [
+                   (i.document_id, i.type, excerpt(i.text, 120)) for i in after.items],
+               "cost": {"input_tokens": s1[bank]["input_tokens"] - spend0[bank]["input_tokens"],
+                        "output_tokens": s1[bank]["output_tokens"] - spend0[bank]["output_tokens"],
+                        "usd": round(s1[bank]["usd"] - spend0[bank]["usd"], 6)}})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
@@ -1088,10 +1469,13 @@ def main() -> int:
     ap.add_argument("--stop-at-usd", type=float, default=4.5)
     ap.add_argument("--budget-per-bank-usd", type=float, default=2.0)
     ap.add_argument("--json-out", required=True)
+    ap.add_argument("--phase", choices=("main", "legacy"), default="main")
+    ap.add_argument("--legacy-work", help="work dir of a --phase legacy run (probe 8)")
+    ap.add_argument("--legacy-bank-prefix", default="x2legacy")
     a = ap.parse_args()
-    out = run(a)
+    out = legacy_phase(a) if a.phase == "legacy" else run(a)
     Path(a.json_out).write_text(json.dumps(mask(out), indent=2, default=str), encoding="utf-8")
-    verdicts = {r["check"]: r["verdict"] for r in out["results"]}
+    verdicts = {r["check"]: r["verdict"] for r in out.get("results", [])}
     print(json.dumps({"verdicts": verdicts, "spend": out["spend"], "stopped": out.get("stopped")},
                      indent=2))
     return 0

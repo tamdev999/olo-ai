@@ -49,15 +49,6 @@ class TwoBanks(Hindsight):
         assert tags == (["olo:business"] if bank_id == BIZ else ["olo:prose"])
         return self.pending.get(bank_id, 0) if consolidation_state == "pending" else 0
 
-    def delete_document(self, document_id, bank_id=None):
-        from olo.hindsight.client import HindsightAPIError
-        if document_id not in self.docs(bank_id):
-            raise HindsightAPIError("document not found", status_code=404)
-        self.retained[bank_id] = [i for i in self.retained[bank_id]
-                                  if i["document_id"] != document_id]
-        self.deleted.append((bank_id, document_id))
-        return {"deleted": True}
-
     def get_mental_model(self, model_id, bank_id=None):
         from olo.hindsight.client import HindsightAPIError
         if (bank_id, model_id) not in self.models:

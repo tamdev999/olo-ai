@@ -19,9 +19,10 @@ projection outbox (``hindsight_projection``) and the documents olo.db wants
 (``desired_documents`` over every source).  It never writes to Hindsight and
 never deletes anything: it only corrects the outbox, so the normal
 projection stage — with its batching, caps and usage guard — resubmits what
-is missing or drifted, in place under the same document id.  Historical
-documents (ledger versions, signals) keep their ids, so recovery never
-duplicates them.
+is missing or drifted under the same document id, deleting and confirming absent
+first whatever the server may still hold (olo.hindsight_replace: a corrected row's server
+basis is unknown).  Historical documents (ledger versions, signals) keep their ids, so
+recovery never duplicates them.
 
   ===========================  ==============  ================================
   server                       outbox          becomes
@@ -36,8 +37,8 @@ duplicates them.
 budgets count failed *operations*, so a reconciliation never uses one up.
 A document a cancelled or failed retain left on the server is resubmitted,
 not confirmed: Hindsight writes the document row before its extraction
-finishes, so its presence does not prove it was processed.  Resubmission
-replaces it in place under the same id.
+finishes, so its presence does not prove it was processed.  Resubmission is
+a retry of that same rendering, or a deletion before another.
 
 One exception to "never deletes", for the business bank (X1): every document the business bank
 holds that olo.db does not want and the outbox does not track is unauthorized, whatever its
@@ -119,6 +120,8 @@ class ReconcileReport:
 
 
 def migrate(conn: sqlite3.Connection) -> None:
+    from olo.store import migrate as migrate_store
+    migrate_store(conn)              # the outbox's server basis (olo.hindsight_replace)
     conn.executescript(_DDL)
     conn.commit()
 
@@ -355,8 +358,10 @@ def _written_since(server: dict, submitted_at: str | None) -> bool:
 
 
 def _unconfirm(conn: sqlite3.Connection, bank_id: str, doc: str) -> None:
-    conn.execute("UPDATE hindsight_projection SET status='failed', confirmed_at=NULL"
-                 " WHERE signal_id=? AND bank_id=?", (doc, bank_id))
+    """Not confirmed, and what the server holds is unknown: before anything is retained again
+    the document is deleted and confirmed absent (olo.hindsight_replace)."""
+    conn.execute("UPDATE hindsight_projection SET status='failed', confirmed_at=NULL,"
+                 " server_basis=NULL WHERE signal_id=? AND bank_id=?", (doc, bank_id))
 
 
 def last_reconciliation(conn: sqlite3.Connection, bank_id: str) -> dict | None:

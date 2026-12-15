@@ -453,8 +453,8 @@ def _signal_documents(
 #: Tags marking which document holds a provider record's current state.  Exactly one document
 #: of the record's current counterparty carries LEDGER_CURRENT_TAG; every other state version
 #: carries LEDGER_SUPERSEDED_TAG and says so in its first line.  Both are derived from olo.db on
-#: every run, so a new version re-renders (and Hindsight replaces in place) the document it
-#: supersedes.
+#: every run, so a new version re-renders the document it supersedes (deleted, then retained
+#: anew: olo.hindsight_replace).
 LEDGER_CURRENT_TAG = "ledger:current"
 LEDGER_SUPERSEDED_TAG = "ledger:superseded"
 #: Render contract of provider-record documents (part of every fingerprint).
@@ -984,18 +984,16 @@ def _settle(conn, cfg: ProjectionConfig, op: str, status: str, now: str, detail:
     conn.execute(
         "UPDATE hindsight_operations SET status=?, settled_at=?, detail=?"
         " WHERE operation_id=? AND bank_id=?", (status, now, detail[:500], op, bank_id))
-    if status == "completed":
-        n = conn.execute(
-            "UPDATE hindsight_projection SET status='confirmed', confirmed_at=?"
-            " WHERE bank_id=? AND operation_id=? AND status='pending'",
-            (now, bank_id, op)).rowcount
-    else:
-        n = conn.execute(
-            "UPDATE hindsight_projection SET status='failed'"
-            " WHERE bank_id=? AND operation_id=? AND status='pending'",
-            (bank_id, op)).rowcount
+    # Completed confirms only a rendering sent under the replacement contract (its basis is the
+    # fingerprint it was sent with: olo.hindsight_replace); any other stays unconfirmed.
+    n = conn.execute(
+        "UPDATE hindsight_projection SET status='confirmed', confirmed_at=? WHERE bank_id=?"
+        " AND operation_id=? AND status='pending' AND server_basis=content_sha256",
+        (now, bank_id, op)).rowcount if status == "completed" else 0
+    failed = conn.execute("UPDATE hindsight_projection SET status='failed' WHERE bank_id=?"
+                          " AND operation_id=? AND status='pending'", (bank_id, op)).rowcount
     conn.execute("COMMIT")
-    return n
+    return n if status == "completed" else failed
 
 
 #: Retain outcomes count settled documents; consolidation outcomes count
@@ -1059,8 +1057,8 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
                       now: str, why: str) -> None:
     """Record a cancellation together with what it did NOT undo.
 
-    The documents stay 'failed' (resubmission replaces them in place), and the
-    operation's detail names every document the server still holds, so the
+    The documents stay 'failed' (a retry of the same rendering, or a deletion before another),
+    and the operation's detail names every document the server still holds, so the
     status never reads as a rollback.
     """
     _record(out, conn, cfg, op, kind, "cancelled", now, why)
@@ -1470,6 +1468,7 @@ def _is_prose(item: dict) -> bool:
 def _enqueue(conn, cfg: ProjectionConfig, source: str, op: str, now: str,
              batch: list[tuple[dict, str]], prose_n: int) -> None:
     """Record a submission (operation, its documents, outbox rows); caller commits."""
+    from olo.hindsight_replace import admit
     conn.execute(
         "INSERT INTO hindsight_operations (operation_id, bank_id, source, submitted_at,"
         " doc_count, prose_count, status) VALUES (?,?,?,?,?,?,'submitted')",
@@ -1477,14 +1476,7 @@ def _enqueue(conn, cfg: ProjectionConfig, source: str, op: str, now: str,
     for item, fp in batch:
         conn.execute("INSERT INTO hindsight_operation_docs VALUES (?,?)",
                      (op, item["document_id"]))
-        conn.execute(
-            "INSERT INTO hindsight_projection"
-            " (signal_id, bank_id, content_sha256, operation_id, status)"
-            " VALUES (?,?,?,?,'pending')"
-            " ON CONFLICT(signal_id, bank_id) DO UPDATE SET"
-            "  content_sha256=excluded.content_sha256, operation_id=excluded.operation_id,"
-            "  status='pending', confirmed_at=NULL",
-            (item["document_id"], cfg.bank_id, fp, op))
+        admit(conn, cfg.bank_id, item["document_id"], fp, op)   # never over another rendering
 
 
 # ── Stage ─────────────────────────────────────────────────────────────────────
@@ -1735,10 +1727,8 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
         conn.execute("INSERT OR IGNORE INTO hindsight_retirements (document_id, bank_id,"
                      " retired_at) VALUES (?,?,?)", (doc, cfg.bank_id, now))
         if cfg.role == "business":
-            conn.execute(
-                "INSERT INTO hindsight_refresh_due (bank_id, since, reason) VALUES (?,?,?)"
-                " ON CONFLICT(bank_id) DO UPDATE SET since=excluded.since,"
-                " reason=excluded.reason", (cfg.bank_id, now, f"retired {doc}"[:200]))
+            from olo.hindsight_replace import owe_refresh
+            owe_refresh(conn, cfg.bank_id, now, f"retired {doc}")
         conn.execute("COMMIT")
         counts["retired"] += 1
     if cfg.role == "business":
@@ -2004,6 +1994,7 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
             run_mark: Optional[int], now: str, counts: dict, _fault) -> bool:
     """Submit *todo* in batches; True when the usage guard stopped the run.  The run and window
     caps count what every bank of the business submitted (Fable F6)."""
+    from olo.hindsight_replace import ready
     banks = budget_banks(conn, cfg)
     run_docs, run_prose = (0, 0) if run_mark is None else _usage_after(conn, banks, run_mark)
     win_docs, win_prose = _usage_since(conn, banks, window_start)
@@ -2017,6 +2008,10 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
         batch, rest = _next_batch(queue, cfg, used)
         if not batch:
             break
+        # Delete-then-retain (§5 Replacement): the guard and caps above admitted this batch.
+        batch, queue = ready(conn, cfg, batch, now, counts), rest
+        if not batch:
+            continue
         prose_n = sum(1 for i, _ in batch if _is_prose(i))
         # A fresh id per submission: the outbox, not the id, prevents
         # duplicate submissions, and a retry must never collide with the
@@ -2042,6 +2037,5 @@ def _submit(conn, cfg: ProjectionConfig, source: str, todo, window_start: str,
         except Exception as exc:
             counts["failed"] += _settle(conn, cfg, op, "failed", now,
                                         f"submit failed: {type(exc).__name__}")
-        queue = rest
     counts["deferred"] = len(queue)
     return stopped

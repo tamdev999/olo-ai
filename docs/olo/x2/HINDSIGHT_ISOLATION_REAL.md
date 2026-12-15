@@ -255,7 +255,7 @@ The runs were made from a session scratch directory before these files were pres
 |---|---|---|
 | `hindsight_isolation_real_model.json` | real-model run output, byte-identical | `85e53e6fa01f3733d028b3cb31044f7b450333a9335acd495e957c3ee7e50e4c` |
 | `hindsight_isolation_stub.json` | final stub run output, byte-identical | `22deda51f2250d61eab498e49cd28a5979d08ed127de5345f4cce5fba9055c65` |
-| `scripts/olo/x2/hindsight_isolation_probe.py` | the probe that produced both, byte-identical | `32716c91c20d5325a360e9e929dc563f4a2b3cd7f4785e2db89fc39a752cd894` |
+| `scripts/olo/x2/hindsight_isolation_probe.py` at `a37ccaf7c8` | the probe that produced both, identical except line endings: the as-run file had CRLF endings (`32716c91c20d5325a360e9e929dc563f4a2b3cd7f4785e2db89fc39a752cd894`), and the repository stores it with LF | `a85685abbd69b7f780027ace321c752970322d62ae63c317cbcdd9d1cf4e42d1` |
 | `scripts/olo/x2/hindsight_isolation_run.sh` | adapted from the scratch wrapper (as run: `2e1585ed99fd4a88eb4891a693ecc6e149a7fb4af94eb73d988fabf90488ba68`) | — |
 
 **How the wrapper was adapted.** The scratch wrapper hard-coded three things: its own scratch paths, the owner's key file, and where it wrote its output. The preserved wrapper resolves the repository from its own location, and takes the output file as an argument. Following the X1 stack's rule, it requires `OLO_MODEL_KEY_FILE` for the real model, with no default and no search. These are unchanged:
@@ -271,3 +271,8 @@ The runs were made from a session scratch directory before these files were pres
 - No passwords, tokens, tenant keys or database credentials appear. The tenant key and the database password were random per run, held in 0600 files, and deleted at teardown.
 - Every email address is synthetic. In the JSON, addresses are masked to their domains (`biz.example`, `s.example`, `t.example`, `x.com`, `w.com`). The one exception is the repository's existing test owner address, `owner@biz.example`, left unmasked inside three Calendar attendee excerpts.
 - There is no customer data, no production data, and no local user path.
+
+**Erratum and later changes.**
+
+- **Probe hash.** The probe's hash above was first given as the CRLF file's and described as byte-identical. Git normalised the file to LF on commit, so the corrected row gives both hashes. The two files differ in line endings only.
+- **Later changes.** The probe and the wrapper were extended afterwards for the replacement remediation (section 5, Replacement), in the commit that follows this record. The versions that produced this evidence are the ones committed in `a37ccaf7c8`. This report's result, FAIL, is unchanged.

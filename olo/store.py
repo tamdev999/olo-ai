@@ -445,6 +445,22 @@ def _widen_operation_kinds(conn: sqlite3.Connection) -> None:
                  " ON hindsight_operations (bank_id, status)")
 
 
+def _adopt_replacement_contract(conn: sqlite3.Connection) -> None:
+    """Olo never replaces a Hindsight document in place (olo.hindsight_replace): the outbox
+    records what each server copy can be (``server_basis``).  Added once; a confirmation made
+    before it was a retain over an earlier rendering, which Hindsight's delta retain may have
+    left holding that rendering's facts, so it is no confirmation: each such document is
+    replaced once under the contract (deleted, confirmed absent, retained anew), its rendering
+    changed or not.  An operation in flight now cannot confirm its documents either (their
+    basis is unknown)."""
+    present = {r[1] for r in conn.execute("PRAGMA table_info(hindsight_projection)")}
+    if "server_basis" in present:
+        return
+    conn.execute("ALTER TABLE hindsight_projection ADD COLUMN server_basis TEXT")
+    conn.execute("UPDATE hindsight_projection SET status='failed', confirmed_at=NULL"
+                 " WHERE status='confirmed'")
+
+
 def migrate(conn: Optional[sqlite3.Connection] = None,
             path: Optional[Path] = None) -> None:
     """Create or upgrade schema; idempotent.
@@ -467,6 +483,7 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         _add_missing_columns(conn, "signal_resolution", _S5_RESOLUTION_COLUMNS)
         _add_missing_columns(conn, "hindsight_operations", _S5_OPERATION_COLUMNS)
         _widen_operation_kinds(conn)
+        _adopt_replacement_contract(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:

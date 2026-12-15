@@ -46,6 +46,9 @@ PROJECTION_DEGRADED = (
     "mental_model_failed", "mental_model_lost", "mental_model_cancelled",
     "mental_models_unavailable", "mental_models_refresh_capped", "sweep_failed",
     "sweep_unresolved",
+    # X2 replacement: a changed rendering whose deletion could not be confirmed (the earlier
+    # rendering stays, unrecalled, and nothing is retained over it until it is).
+    "replace_deferred",
 )
 #: The business bank's counters that also mean it is not healthy: documents olo.db does not
 #: want found in it, and deletions still owed (F7).

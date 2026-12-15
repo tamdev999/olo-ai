@@ -7,7 +7,8 @@ may identify a counterparty:
   document id                  what                                             provenance
   ===========================  ===============================================  =============
   ``fact:<fact id>``           an unscoped owner fact's current statement,      owner_stated
-                               verbatim (replaced in place by a new version;
+                               verbatim (replaced by a new version, deleted then
+                               retained anew under the same id;
                                retired when retracted or scoped)
   ``profile:business``         the business's name and time zone                owner_stated
   ``config:enforced``          the rules the executor enforces, rendered from   owner_stated
