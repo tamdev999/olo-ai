@@ -859,6 +859,55 @@ This qualifies the X1 observations above that re-retaining a document id replace
 - observations citing facts from several documents, after one of them is deleted;
 - the X1.1 email attribution upgrade on a bank that held the earlier rendering.
 
+### Verified by reading and running: X2 asynchronous operations
+
+Fable's asynchronous-operation decision (section 5, Unsettled operations), after both reviews of the replacement candidate found that a retain cancelled on timeout, or one whose reply was lost, kept writing beside a replacement. Hindsight 1.2.1's source was read at v1.2.1. The scenarios ran on 2026-12-15 against a disposable Hindsight 1.2.1. They were driven through Olo's projection stage and Olo's supervisor, with a loopback stub model that holds its answers (no model spend). Evidence: `docs/olo/x2/HINDSIGHT_ASYNC_REAL.md`.
+
+Read in Hindsight 1.2.1's source:
+
+| Finding | Where |
+| --- | --- |
+| A cancellation flips the operation's row; the worker notices at its next checkpoint and finishes what it is on | `cancel_operation`, `_check_op_alive` |
+| A cancelled operation gives no completion signal: every later status write is guarded against overwriting it | the worker's terminal status writes |
+| On start-up a worker resets its own processing operations to pending and runs them again; a cancelled one is never claimed again | `_reclaim_own_processing_tasks`, `_execute_task` |
+| The retain operation id is supplied by the caller | `submit_async_retain` |
+| That id names a parent row that only aggregates the child operations doing the work. Cancelling the parent cancels none of them: they run on and, after a restart, run again | `submit_async_retain`, `cancel_operation`, `_maybe_update_parent_operation` |
+| A mental-model refresh has no checkpoint and writes its content unconditionally. Once one is cancelled, the server's per-model ordering no longer holds a newer one back | `_handle_refresh_mental_model`, `key_serialization_sql` |
+| A retain's 'failed' is written after its unfinished sub-batches are cancelled and waited for at most 30 seconds; one that outlives the wait is only logged | `_SUBBATCH_CANCEL_SETTLE_SECONDS` |
+| An observation is written after its cited facts are re-read, keeping those that still exist | `consolidator.py` |
+| An unknown operation id is answered with status `not_found`; an operation's rows commit before the reply | `get_operation_status`, `submit_async_retain` |
+| A worker is named by its host name unless configured otherwise | `WorkerPoller` |
+
+Verified by running, through Olo's paths:
+
+| Property | Observed |
+| --- | --- |
+| A retain cancelled mid-extraction | Olo cancels the parent and its child; the document's facts appear after the acknowledgment, and both rows stay cancelled. With only the parent cancelled, the child completes |
+| A changed rendering while a cancelled retain is outstanding | Neither deleted nor retained (the server's fact ids unchanged, no new retain); not confirmed, so recall admits nothing of it; health names it and the restart that releases it. A new Olo process finds it still waiting |
+| A Hindsight restart by Olo's supervisor | The retain Olo cancelled mid-extraction never runs again; one it did not cancel runs again and Olo confirms it; one whose parent alone was cancelled runs again. Olo then replaces the waiting document: deleted, confirmed absent, retained with one extraction and no surviving fact id |
+| A lost retain reply | Tracked as submitted, polled to completed, confirmed. A request that never arrived is not settled in its own run; "not found" in a later run settles it lost, and it is retried |
+| A budget stop with a retain in flight | Not cancelled; it completes and is confirmed; nothing new is submitted |
+| A retirement with a cancelled retain outstanding | Deleted at once and held open; the late write lands and the next run waits; after the restart the document is deleted again, confirmed absent, and the retirement made final. In the business bank the owed mental-model refresh is not requested while the retirement is open, and is requested and settled once it is final |
+| A mental-model refresh cancelled on timeout | It still writes. Directly on the server, a cancelled refresh finishing after a newer one overwrote the newer content. Olo requests no other refresh while one is unsettled, and requests the owed refresh after a restart |
+| A consolidation cancelled on timeout | Its observations are written after the acknowledgment; Olo triggers no other until a restart, then does |
+
+Fable's three server assumptions:
+
+| Assumption | Status |
+| --- | --- |
+| One supervised writer, and restart evidence | Established for this deployment shape. The server is one `hindsight-api` process with its worker in-process and no child process; it alone holds the port and the database's connections, and none remain once Olo's supervisor stops it. A supervised restart terminated the earlier process before a new one answered healthy. Olo's evidence is the supervisor's own record: the process serving at the cancellation was one Olo started; a server Olo started after the cancellation has answered healthy (a start is refused while the recorded process lives, and a stop waits for it to exit); and no server Olo did not start answered in between. Not established by anything Olo reads: that no other Hindsight process shares the database or the host's worker name; the deployment must run one `hindsight-api` with its worker in-process |
+| A worker's terminal status means the operation writes nothing more | Holds for 'completed', written after every write of the operation. Refuted for a retain's 'failed' (see the bounded wait above): Olo settles a retain the worker reported failed only on restart evidence, as it does a cancelled one |
+| An operation unknown on a later poll was never accepted | Established, with the source's condition: the rows commit before the reply, and a request dropped by its client is dropped only while still queued for admission. Terminal rows are pruned only when operation retention is configured, which is off by default and in Olo's template |
+
+Olo applies section 5 at the level Hindsight works. It cancels a retain by cancelling the parent and every child not yet terminal. It settles a retain the worker reported failed only as it settles a cancelled one. It neither requests nor settles a mental-model refresh while another model request of that bank may still write. A budget stop still cancels consolidations and mental-model requests in flight, as in X1; each one cancelled is unsettled until a restart. The X1 technical remediation's record above, that a budget stop cancels work in flight, no longer holds for retains.
+
+Unresolved, for decision:
+
+- **A deletion while a consolidation over its facts is in flight.** Demonstrated, cancelled or not: a document replaced while a consolidation's model call over its facts was in flight left an observation stating the replaced wording, citing only a surviving document's fact. Olo's recall admits a derived item whose every cited fact is confirmed, so it would return that wording. Section 5 does not cover this; holding deletions while a consolidation of the bank is unsettled would, at the cost of replacements and retirements waiting on consolidations.
+- **Restart dependence.** A retain cancelled on timeout or reported failed, and a consolidation or refresh cancelled at a budget stop, hold what they name until Olo's supervisor restarts Hindsight. Olo starts no restart (the owner's choice), and a server not run by Olo's supervisor never yields restart evidence.
+- **Cancelling a refresh in progress stops nothing** (no checkpoint): at a budget stop it only makes that refresh unsettled.
+- **An intermittent cancellation miss.** In two runs before the evidence run, Olo's first timeout cancellation did not reach a held retain. Olo kept the retain tracked as in flight, so nothing was replaced or retired beside it, and the retain settled when it completed. The cause was not captured. The probe now logs every cancellation request; in the evidence run all succeeded.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
