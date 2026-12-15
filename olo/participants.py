@@ -433,16 +433,19 @@ def _key(r: _Row) -> tuple:
 
 def _held_when(conn: sqlite3.Connection, contact_id: str, email: str,
                occurred_at: str) -> bool:
-    """The ownership history shows *contact_id* holding *email* at *occurred_at*."""
+    """The ownership history shows *contact_id* holding *email* at *occurred_at*; False when
+    it cannot tell — the signal's date or any event's time unreadable (fail closed)."""
     at = _instant(occurred_at)
     if at is None or not _has_table(conn, "identifier_ownership_history"):
         return False
     holding = False
-    events = sorted((_instant(t), i, cid, ev) for i, cid, ev, t in conn.execute(
+    events = [(_instant(t), i, cid, ev) for i, cid, ev, t in conn.execute(
         "SELECT id, contact_id, event_type, occurred_at FROM identifier_ownership_history"
-        " WHERE identifier_type='email' AND identifier_value=?", (email,)))
-    for t, _, cid, ev in events:
-        if t is None or t > at:
+        " WHERE identifier_type='email' AND identifier_value=?", (email,))]
+    if any(t is None for t, *_ in events):
+        return False
+    for t, _, cid, ev in sorted(events):
+        if t > at:
             break
         if cid == contact_id:
             holding = ev in ("assigned", "transferred_in") or (
@@ -467,17 +470,21 @@ def attributed_by_history(conn: sqlite3.Connection, contact_id: str, kind: str, 
 def affected_addresses(conn: sqlite3.Connection, source: str,
                        own_identifiers: Iterable[tuple[str, str]]) -> list[str]:
     """The unknown and contested addresses of *source*'s signals whose settlement may have
-    changed: an unknown one now the business's or held by a contact; a contested one no longer
-    contested, or decided by an operator."""
+    changed: an unknown one now the business's or held by a contact, or — on a signal still
+    ambiguous — contested since (it is recorded contested there, for an operator to decide); a
+    contested one no longer contested, or decided by an operator."""
     own = {v.strip().lower() for t, v in own_identifiers if t == "email"}
     out = set()
-    for email, disposition, decided in conn.execute(
-            "SELECT DISTINCT email, disposition, decided_contact_id FROM signal_addresses"
-            " WHERE source=? AND disposition IN ('unknown','contested')", (source,)):
+    for email, disposition, decided, ambiguous in conn.execute(
+            "SELECT DISTINCT a.email, a.disposition, a.decided_contact_id,"
+            " sr.identity_status = 'ambiguous' FROM signal_addresses a"
+            " JOIN signal_resolution sr ON sr.source = a.source AND sr.signal_id = a.signal_id"
+            " WHERE a.source=? AND a.disposition IN ('unknown','contested')", (source,)):
         if disposition == "contested":
             moved = bool(decided) or not contested(conn, [email])
         else:
-            moved = email in own or bool(_holder(conn, email))
+            moved = email in own or bool(_holder(conn, email)) or bool(
+                ambiguous and contested(conn, [email]))
         if moved:
             out.add(email)
     return sorted(out)

@@ -512,7 +512,10 @@ def observed_within(conn: sqlite3.Connection, display_name: str, id_type: str, i
     if existing:
         return next(iter(existing))
     if any(conn.execute("SELECT 1 FROM contact_identifiers WHERE identifier_type=?"
-                        " AND identifier_value=? LIMIT 1", (t, v)).fetchone()
+                        " AND identifier_value=? UNION ALL SELECT 1 FROM"
+                        " identifier_ownership_history WHERE identifier_type=?"
+                        " AND identifier_value=? AND event_type IN ('assigned','transferred_in')"
+                        " LIMIT 1", (t, v, t, v)).fetchone()
            for t, v in normalized):
         return ""
     contact_id = mint_contact_id()

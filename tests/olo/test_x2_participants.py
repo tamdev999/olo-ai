@@ -47,13 +47,14 @@ from olo.projection import ProjectionConfig, ProjectionLimits, run_projection_st
 from olo.store import connect
 from tests.olo.memory.test_business_bank_stage import TwoBanks
 from tests.olo.test_calendar_commitments import OWNER as CAL_OWNER
-from tests.olo.test_calendar_commitments import calendar, event
+from tests.olo.test_calendar_commitments import calendar, cancelled, event
 from tests.olo.test_counterparty_records import (
     NO_ONE_WAITING,
     assert_isolated,
     current_docs,
     holders,
     ledger_docs,
+    named,
     processing_state,
 )
 from tests.olo.test_s5_pipeline import OWNER, Guard, Pipeline, _b64
@@ -849,6 +850,77 @@ class TestOperatorSettlement:
         assert handle("m0") in {e.handle for e in with_conn(p, timeline, alice)}
         assert dispositions(p, "m1")[("to", ALICE)] == ("participant", carol)
 
+    @pytest.fixture
+    def one_dispute(self, tmp_path):
+        """m1: To Alice (in dispute with Carol), Cc Dave (unknown: no contact is created
+        around an ambiguous signal).  Then two sources claim Dave's address."""
+        p = pipeline(tmp_path)
+        p.run(mail("m0", sent=True, day=1, to=(ALICE, CAROL)))
+        dispute(p, ALICE, contact(p, CAROL))
+        p.run(mail("m1", sent=True, day=2, to=(ALICE,), cc=(DAVE,)))
+        assert identity(p, "m1") == ("ambiguous", None)
+        assert dispositions(p, "m1")[("cc", DAVE)] == ("unknown", "")
+        crm(p.db, "crm1", datetime(2024, 3, 5, tzinfo=UTC),
+            ("cid_dave00000000000000", NAMES[DAVE], (DAVE,)))
+        crm(p.db, "crm2", datetime(2024, 3, 6, tzinfo=UTC),
+            ("cid_eve000000000000000", "Eve", (DAVE,)))
+        return p
+
+    def _settled_in_turn(self, p) -> None:
+        from olo.participants import contested_addresses
+        alice, dave = contact(p, ALICE), "cid_dave00000000000000"
+        for _ in range(2):                                    # a retry keeps both
+            assert dispositions(p, "m1")[("cc", DAVE)] == ("contested", "")
+            assert with_conn(p, contested_addresses, SOURCE, "c:m1") == [DAVE]
+            assert identity(p, "m1") == ("ambiguous", None) and participants(p, "m1") == {}
+            assert handle("m1") not in {e.handle for e in with_conn(p, timeline, alice)}
+            p.run()
+        assert dispositions(p, "m1")[("to", ALICE)] == ("participant", alice)    # decided
+        assert decide(p.db, SOURCE, "c:m1", dave).startswith("applied")
+        assert identity(p, "m1") == ("resolved", None)
+        assert participants(p, "m1") == {ALICE: "to", DAVE: "cc"}
+
+    def test_an_address_contested_after_the_signal_was_ambiguous_is_decided_in_turn(
+            self, one_dispute) -> None:
+        """N2: deciding Alice's address finds Dave's contested since; the decision is kept,
+        Dave's address recorded contested and listed, nothing settled — then Dave's own
+        decision settles the signal (no deadlock)."""
+        p = one_dispute
+        result = decide(p.db, SOURCE, "c:m1", contact(p, ALICE))
+        assert result.startswith("applied") and DAVE in result
+        assert DAVE in p.resolution()["c:m1"]["identity_reason"]
+        self._settled_in_turn(p)
+
+    def test_resettlement_records_an_address_contested_on_an_ambiguous_signal(
+            self, one_dispute) -> None:
+        p = one_dispute
+        p.run()
+        assert dispositions(p, "m1")[("cc", DAVE)] == ("contested", "")
+        decide(p.db, SOURCE, "c:m1", contact(p, ALICE))
+        self._settled_in_turn(p)
+
+    def test_a_later_dispute_does_not_refuse_a_decision_on_an_unresolved_signal(
+            self, tmp_path) -> None:
+        """M1: an unresolved signal settled before participants is settled, so an address on it
+        disputed since stays unknown; the operator's decision is applied, not refused."""
+        p = pipeline(tmp_path)
+        carol = "cid_ca401000000000000000"
+        crm(p.db, "crm1", AT, (carol, "Carol", (CAROL, DAVE)))
+        crm(p.db, "crm1", datetime(2024, 2, 2, tzinfo=UTC),
+            (carol, "Carol", ("carol@elsewhere.example",)), snapshot=True)
+        p.run(mail("m2", sent=True, day=3, to=(CAROL,), cc=(DAVE,)))
+        assert identity(p, "m2")[0] == "unresolved"
+        _as_before_decision_a(p, {"c:m2": ("unresolved", None, None)})
+        mallory = "cid_ma1100000000000000"
+        crm(p.db, "crm2", datetime(2024, 3, 5, tzinfo=UTC), (mallory, "Mallory", (CAROL,)))
+        crm(p.db, "crm3", datetime(2024, 3, 5, tzinfo=UTC),
+            ("cid_dave00000000000000", NAMES[DAVE], (DAVE,)))
+        crm(p.db, "crm4", datetime(2024, 3, 6, tzinfo=UTC), ("cid_eve000000000000000", "Eve", (DAVE,)))
+        assert decide(p.db, SOURCE, "c:m2", mallory).startswith("applied")
+        assert identity(p, "m2")[0] == "resolved"
+        assert dispositions(p, "m2")[("cc", DAVE)] == ("unknown", "")
+        assert dispositions(p, "m2")[("to", CAROL)] == ("unknown", "")      # the date rule
+
 
 # ── Historical associations (Fable clarification 2) ───────────────────────────
 
@@ -1075,6 +1147,30 @@ class TestRecallFreshness:
 CAROL_ID = "cid_ca401000000000000000"
 
 
+def versions_of(cal, rid: str) -> list[tuple]:
+    """``(change, counterparty, slot date, late)`` of each version, in version order."""
+    from olo.ledger import get_all_versions, version_view
+    conn = connect(cal.db)
+    try:
+        return [(v["change"], v["contact_id"], v["slot_date"], v["late"])
+                for v in version_view(get_all_versions(conn, rid))]
+    finally:
+        conn.close()
+
+
+def handle_of(cal, rid: str, contact_id: str, slot_date: str) -> str:
+    """The ledger handle of *contact_id*'s state version of *rid* at *slot_date*."""
+    from olo.ledger import get_all_versions
+    conn = connect(cal.db)
+    try:
+        [n] = [v["version"] for v in get_all_versions(conn, rid)
+               if v["contact_id"] == contact_id and v["slot_date"] == slot_date
+               and v["change"] != "counterparty_changed"]
+    finally:
+        conn.close()
+    return f"ledger:{rid}:v{n}"
+
+
 def _without_the_business(ev: dict) -> dict:
     """The event as seen on a calendar the business is not on (no attendee is its own)."""
     return {**ev, "attendees": [a for a in ev["attendees"] if not a.get("self")]}
@@ -1250,9 +1346,10 @@ class TestProviderRecordResettlement:
     def test_resettlement_redecides_the_newest_revision_and_never_an_older_one(
             self, tmp_path) -> None:
         """Ruling 5: two revisions naming one unresolved party are recorded with none.  Once a
-        verified source gives the address back to Carol, both are re-queued: the older stays
-        history and changes nothing; the newest makes Carol the holder, with the state
-        restated as her own version.  A repeated re-queue writes nothing."""
+        verified source gives the address back to Carol, both are re-queued: the older is
+        recorded as history under Carol and changes nothing current; the newest makes Carol
+        the holder, with the state restated as her own version.  Earlier versions are
+        untouched, and a repeated re-queue writes nothing."""
         with calendar(tmp_path) as cal:
             gone = self.UNRESOLVED
             _previously_held(cal.db, gone, datetime(2026, 10, 1, tzinfo=UTC))
@@ -1267,19 +1364,27 @@ class TestProviderRecordResettlement:
             _given_back(cal.db, gone, datetime(2026, 11, 26, tzinfo=UTC))
             cal.run()
             carol = CAROL_ID
-            assert holders(cal, rid) == [("scheduled", None), ("rescheduled", None),
-                                         ("counterparty_changed", carol), ("scheduled", carol)]
+            got = versions_of(cal, rid)
+            assert got[:2] == [("scheduled", None, "2027-01-15", False),
+                               ("rescheduled", None, "2027-01-16", False)]   # untouched
+            assert sorted(got[2:], key=str) == sorted([
+                ("scheduled", carol, "2027-01-15", True),         # the older one: history
+                ("counterparty_changed", carol, None, False),     # the newest: ownership
+                ("scheduled", carol, "2027-01-16", False)], key=str)
             assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
                              (rid,)) == [(carol,)]
+            assert cal.state(rid)["scheduled_date"] == "2027-01-16"
             docs = ledger_docs(cal, rid)
-            assert current_docs(docs) == [f"ledger:{rid}:v4"]
+            assert current_docs(docs) == [f"ledger:{rid}:v5"]
             assert_isolated(docs)
+            history = handle_of(cal, rid, carol, "2027-01-15")
+            assert named(docs[history]) == {carol}                 # projected for Carol
             from olo.runner import _requeue_provider_record
             conn = connect(cal.db)
             try:
-                assert [e.handle for e in timeline(conn, carol)
-                        if e.handle.startswith("ledger:")] == [f"ledger:{rid}:v3",
-                                                               f"ledger:{rid}:v4"]
+                assert {e.handle for e in timeline(conn, carol)
+                        if e.handle.startswith("ledger:")} == {f"ledger:{rid}:v{n}"
+                                                               for n in (3, 4, 5)}
                 for (sid,) in conn.execute("SELECT signal_id FROM signal_resolution"):
                     conn.execute("BEGIN IMMEDIATE")
                     _requeue_provider_record(conn, sid, _src(cal), "calendar.event.changed",
@@ -1288,7 +1393,7 @@ class TestProviderRecordResettlement:
             finally:
                 conn.close()
             cal.run()
-            assert len(holders(cal, rid)) == 4                # nothing written again
+            assert versions_of(cal, rid) == got               # nothing written again
 
     def test_an_operator_holder_ends_at_a_revision_naming_an_unresolved_party(
             self, tmp_path) -> None:
@@ -1313,3 +1418,112 @@ class TestProviderRecordResettlement:
                                               ("scheduled", CAROL_ID)]
             assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
                              (rid,)) == [(CAROL_ID,)]
+
+    def test_an_older_revision_is_history_under_its_newly_resolved_counterparty(
+            self, tmp_path) -> None:
+        """N1: the event's first revision named an unresolved party; a later one made Bob its
+        holder.  When the party resolves to Carol, her older revision is recorded as history
+        under her — on her timeline and projected for her — while Bob keeps the record, its
+        current state and his own versions; a repeated re-queue writes nothing."""
+        from olo.runner import _requeue_provider_record
+        with calendar(tmp_path) as cal:
+            gone = self.UNRESOLVED
+            _previously_held(cal.db, gone, datetime(2026, 10, 1, tzinfo=UTC))
+            cal.put(event("e1", "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                          guests=((gone, "accepted"),)))
+            cal.run()
+            cal.put(event("e1", "2027-01-16", updated="2026-11-21T10:00:00.000Z",
+                          guests=(("bob@other.example", "accepted"),)))
+            cal.run()
+            rid, bob = cal.record("e1"), cal_contact(cal, "bob@other.example")
+            before = versions_of(cal, rid)
+            current = cal.state(rid)
+            bob_docs = {d: i for d, i in ledger_docs(cal, rid).items() if bob in named(i)}
+            _given_back(cal.db, gone, datetime(2026, 11, 26, tzinfo=UTC))
+            cal.run()
+            after = versions_of(cal, rid)
+            assert after[:len(before)] == before                    # nothing rewritten
+            assert after[len(before):] == [("scheduled", CAROL_ID, "2027-01-15", True)]
+            assert cal.query("SELECT contact_id FROM provider_records WHERE id=?",
+                             (rid,)) == [(bob,)]
+            assert cal.state(rid) == current
+            docs = ledger_docs(cal, rid)
+            assert_isolated(docs)
+            history = handle_of(cal, rid, CAROL_ID, "2027-01-15")
+            assert named(docs[history]) == {CAROL_ID} and history not in current_docs(docs)
+            assert {d: i for d, i in docs.items() if bob in named(i)} == bob_docs
+            conn = connect(cal.db)
+            try:
+                assert [e.handle for e in timeline(conn, CAROL_ID)
+                        if e.handle.startswith("ledger:")] == [history]
+                assert history not in {e.handle for e in timeline(conn, bob)}
+            finally:
+                conn.close()
+            for _ in range(2):                                 # repeated re-queues
+                conn = connect(cal.db)
+                try:
+                    for (sid,) in conn.execute("SELECT signal_id FROM signal_resolution"
+                                               ).fetchall():
+                        conn.execute("BEGIN IMMEDIATE")
+                        _requeue_provider_record(conn, sid, _src(cal), "calendar.event.changed",
+                                                 "2026-12-14T12:00:00Z")
+                        conn.execute("COMMIT")
+                finally:
+                    conn.close()
+                cal.run()
+                assert versions_of(cal, rid) == after
+
+
+class TestProviderCounterpartyHelpers:
+    UNRESOLVED = "carol@third.example"
+
+    def _outside_event(self, cal, eid: str, **extra) -> str:
+        """An event Alice organises, naming her and an unresolved party, that the business has
+        not accepted: no record; Alice is its participant, the record would have none."""
+        _previously_held(cal.db, self.UNRESOLVED, datetime(2026, 10, 1, tzinfo=UTC))
+        cal.put(event(eid, "2027-01-15", updated="2026-11-20T10:00:00.000Z",
+                      organiser_self=False, my_response="needsAction",
+                      guests=(("alice@customer.example", "accepted"),
+                              (self.UNRESOLVED, "accepted")), **extra))
+        cal.run()
+        return cal_contact(cal, "alice@customer.example")
+
+    def test_a_deletion_stub_inherits_no_counterparty_from_a_several_party_revision(
+            self, tmp_path) -> None:
+        """D1: the stub of an event whose revision named several outside parties inherits
+        none — not the one resolved participant — so it is never Alice's."""
+        with calendar(tmp_path) as cal:
+            alice = self._outside_event(cal, "x1")
+            assert cal.query("SELECT COUNT(*) FROM provider_records") == [(0,)]
+            cal.put(cancelled("x1", updated="2026-11-22T10:00:00.000Z"))
+            cal.run()
+            stub = cal.query("SELECT sr.identity_status, sr.contact_id FROM signal_resolution sr"
+                             " JOIN signals s ON s.external_id=sr.signal_id"
+                             " WHERE json_extract(s.payload, '$.status')='cancelled'")
+            assert stub == [("unresolved", None)]
+            conn = connect(cal.db)
+            try:
+                assert len([e for e in timeline(conn, alice)
+                            if e.handle.startswith("sig:")]) == 1     # her revision only
+            finally:
+                conn.close()
+
+    def test_an_occurrence_is_requeued_by_its_provider_counterparty(self, tmp_path) -> None:
+        """D1: an occurrence naming Alice and an unresolved party belongs, for its series'
+        re-queue, to the series with no counterparty — never to Alice's."""
+        from olo.calendar_commitments import requeue_series_occurrences
+        with calendar(tmp_path) as cal:
+            self._outside_event(cal, "s1_20270115T200000Z", recurringEventId="s1",
+                                originalStartTime={"dateTime": "2027-01-15T15:00:00-05:00"})
+            alice = cal_contact(cal, "alice@customer.example")
+            [(outcome,)] = cal.query("SELECT commitment_outcome FROM signal_resolution")
+            assert outcome == "no_commitment"
+            conn = connect(cal.db)
+            try:
+                series = {"event_id": "s1", "calendar_id": "primary"}
+                conn.execute("BEGIN IMMEDIATE")
+                assert requeue_series_occurrences(conn, series, alice, "t", "why") == 0
+                assert requeue_series_occurrences(conn, series, "", "t", "why") == 1
+                conn.execute("ROLLBACK")
+            finally:
+                conn.close()

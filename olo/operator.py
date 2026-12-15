@@ -409,18 +409,20 @@ def _contested_target(conn: sqlite3.Connection, source: str, signal_id: str, con
 
 
 def _settled_by_decision(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
-                         payload: dict, contact_id: str, now: str) -> tuple[dict, tuple]:
+                         payload: dict, contact_id: str, now: str,
+                         status: str) -> tuple[dict, tuple]:
     """Inside the decision's transaction: the signal settled under the ordinary rule
     (olo.participants.settle) once no address on it is contested — ``(participants,
     contested)``; the decided contact joins as its counterparty when no address on it is
-    settled to that contact."""
+    settled to that contact.  *status* is the signal's identity now (M1): a settled signal is
+    never made ambiguous by an address contested since."""
     from olo.adapters.contacts import load_own_identifiers
     from olo.participants import settle
     (occurred,) = conn.execute("SELECT occurred_at FROM signals WHERE source=? AND external_id=?",
                                (source, signal_id)).fetchone()
     settled = settle(conn, source=source, signal_id=signal_id, kind=kind, payload=payload,
                      occurred_at=occurred, own_identifiers=load_own_identifiers(conn), now=now,
-                     status="pending")
+                     status=status)
     found = dict(settled.participants)
     if not settled.contested and contact_id not in found:
         found[contact_id] = "counterparty"
@@ -436,8 +438,9 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
     Ambiguous (specification §6, Ambiguous identity; Fable, X2): the decision settles, for this
     signal only, the one contested address *contact_id* is a claimant of (*address* names it
     when it claims several).  It is recorded on the address and survives; the signal stays
-    ambiguous while another address on it is contested, and each stays listed in review.  Once
-    none is, the signal is settled in the same transaction under the ordinary rule
+    ambiguous while another address on it is contested — one found contested only on settling
+    included, recorded with the decision (N2) — and each stays listed in review.  Once none is,
+    the signal is settled in the same transaction under the ordinary rule
     (olo.participants.settle): its participants recorded and its unknown addresses treated as
     for any signal.  The decision itself creates no contact.
 
@@ -490,10 +493,18 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
         if target:
             decide_address(conn, source, signal_id, target, contact_id)
         remaining = [e for e in contested if e != target]
+        found: dict = {}
+        if not remaining:
+            # Settling may find another address contested since (N2): it is recorded with the
+            # decision, the signal stays ambiguous and the address is listed for its own.
+            found, still = _settled_by_decision(conn, source, signal_id, row[0], payload,
+                                                contact_id, now, row[2])
+            remaining = list(still)
         if remaining:
             did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject, "assign",
-                         contact_id, reason, f"applied: {target} decided for this signal; "
-                         f"{len(remaining)} contested address(es) remain: {', '.join(remaining)}")
+                         contact_id, reason, f"applied: {target or contact_id} decided for this "
+                         f"signal; {len(remaining)} contested address(es) remain: "
+                         f"{', '.join(remaining)}")
             number_decision(conn, source, signal_id, did)
             conn.execute(
                 "UPDATE signal_resolution SET identity_reason=?, updated_at=? WHERE signal_id=?"
@@ -502,11 +513,6 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
                                   f"{', '.join(remaining)}"[:500], now, signal_id, source))
             conn.execute("COMMIT")
             return did
-        found, still = _settled_by_decision(conn, source, signal_id, row[0], payload,
-                                            contact_id, now)
-        if still:
-            raise ValueError(f"an address on the signal is contested: {', '.join(still)}; "
-                             "decide it first")
         plan = assignment_plan(conn, source, signal_id, several=len(found) > 1)
         did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject,
                      "assign", contact_id, reason,

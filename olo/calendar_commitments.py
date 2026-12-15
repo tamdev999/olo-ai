@@ -476,17 +476,24 @@ def _current_as_of(conn: sqlite3.Connection, record_id: str, contact_id: str,
 
 
 def _record_late(conn: sqlite3.Connection, rev: Revision, handle: str, contact_id: str,
-                 kind: str, record_id: str,
-                 now: str) -> tuple[str, str, Optional[str], Optional[int]]:
-    """A revision older than one already applied to *record_id* (see Ordering)."""
+                 kind: str, record_id: str, now: str,
+                 doc: Callable[[str, str], str]) -> tuple[str, str, Optional[str], Optional[int]]:
+    """A revision older than one already applied to *record_id* (see Ordering).  One already
+    recorded under another counterparty, decided again after re-settlement changed its
+    participants, is recorded as history under its own counterparty now (Fable, X2), citing
+    the revision with that holder (``_decision_doc``); never as the current state."""
     step = decide(rev, _current_as_of(conn, record_id, contact_id, rev))
     why = "a late revision (older than one already applied)"
     if step.change is None:
         return (step.outcome, f"{why}: {step.reason}",
                 record_id if step.outcome == OUTCOME_NO_CHANGE else None, None)
+    held = {r[0] or "" for r in conn.execute(
+        "SELECT contact_id FROM provider_record_versions WHERE record_id=? AND source_doc_id=?",
+        (record_id, rev.doc_id))}
     applied = record(conn, ProviderRevision(
         provider_key=rev.key, contact_id=contact_id, change=step.change,
-        source_doc_id=rev.doc_id, source_kind=kind, occurred_at=rev.updated or "",
+        source_doc_id=doc("late", contact_id) if held and contact_id not in held else rev.doc_id,
+        source_kind=kind, occurred_at=rev.updated or "",
         slot_date=step.slot_date, slot_start=step.slot_start, organizer=rev.organiser,
         notes=handle), recorded_at=now)
     return (_LEDGER_OUTCOME[applied.outcome], f"{why}: {step.reason}; "
@@ -632,19 +639,25 @@ def requeue_series_occurrences(conn: sqlite3.Connection, payload: dict, contact_
                                now: str, why: str) -> int:
     """Re-queue this counterparty's revisions of the series' occurrences that found no record,
     so a new acceptance of the series decides them.  *contact_id* '' is the series with no
-    counterparty, and its occurrences naming none."""
+    counterparty, and its occurrences with none — several outside parties included, whatever
+    their participants (decision A: olo.participants.provider_counterparty)."""
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
-    return conn.execute(
-        "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
-        " commitment_reason='re-queued: ' || ?"
-        " WHERE COALESCE(contact_id, '')=? AND commitment_outcome IN (?, ?) AND EXISTS ("
-        "   SELECT 1 FROM signals s WHERE s.source = signal_resolution.source"
-        f"    AND s.external_id = signal_resolution.signal_id AND s.kind IN ({marks})"
-        "    AND json_extract(s.payload, '$.recurring_event_id')=?"
-        "    AND json_extract(s.payload, '$.calendar_id')=?)",
-        (now, why, contact_id, OUTCOME_NO_COMMITMENT, OUTCOME_STALE,
-         *sorted(CALENDAR_EVENT_KINDS), payload.get("event_id"), payload.get("calendar_id"))
-    ).rowcount
+    rows = conn.execute(
+        "SELECT sr.source, sr.signal_id FROM signal_resolution sr JOIN signals s"
+        " ON s.source = sr.source AND s.external_id = sr.signal_id"
+        f" WHERE sr.commitment_outcome IN (?, ?) AND s.kind IN ({marks})"
+        "   AND json_extract(s.payload, '$.recurring_event_id')=?"
+        "   AND json_extract(s.payload, '$.calendar_id')=?",
+        (OUTCOME_NO_COMMITMENT, OUTCOME_STALE, *sorted(CALENDAR_EVENT_KINDS),
+         payload.get("event_id"), payload.get("calendar_id"))).fetchall()
+    n = 0
+    for source, signal_id in rows:
+        if provider_counterparty(conn, source, signal_id)[0] == contact_id:
+            n += conn.execute(
+                "UPDATE signal_resolution SET commitment_status='pending', updated_at=?,"
+                " commitment_reason='re-queued: ' || ? WHERE source=? AND signal_id=?",
+                (now, why, source, signal_id)).rowcount
+    return n
 
 
 def requeue_misjudged_occurrences(conn: sqlite3.Connection, source: str, now: str) -> int:
@@ -658,14 +671,15 @@ def requeue_misjudged_occurrences(conn: sqlite3.Connection, source: str, now: st
     the re-queue that version's arrival makes.  Returns how many rows were re-queued."""
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
     rows = conn.execute(
-        "SELECT sr.contact_id, s.payload FROM signal_resolution sr JOIN signals s"
+        "SELECT sr.signal_id, s.payload FROM signal_resolution sr JOIN signals s"
         " ON s.source = sr.source AND s.external_id = sr.signal_id"
         f" WHERE sr.source=? AND sr.commitment_outcome=? AND sr.commitment_status <> 'pending'"
         f"   AND s.kind IN ({marks})"
         "   AND json_extract(s.payload, '$.recurring_event_id') IS NOT NULL",
         (source, OUTCOME_STALE, *sorted(CALENDAR_EVENT_KINDS))).fetchall()
     series: set[tuple[str, str, str]] = set()
-    for contact, raw in rows:
+    for signal_id, raw in rows:
+        contact = provider_counterparty(conn, source, signal_id)[0]
         payload = json.loads(raw) if isinstance(raw, str) else (raw or {})
         doc = _event_document(conn, source, payload) or _document_from_payload(payload)
         rev = read_revision(doc, str(payload.get("calendar_id") or ""))
@@ -737,10 +751,10 @@ def inherited_contact(conn: sqlite3.Connection, source: str, payload: dict) -> t
             return row[0], ""
     ids = sorted({event_id, payload.get("recurring_event_id") or event_id})
     marks = ",".join("?" * len(CALENDAR_EVENT_KINDS))
-    # A revision with several participants has no counterparty (decision A): the event then
-    # has none to inherit.
-    found = {r[0] for r in conn.execute(
-        "SELECT sr.contact_id FROM signals s JOIN signal_resolution sr"
+    # A revision naming several outside parties has no counterparty (decision A), even with
+    # one resolved participant: the event then has none to inherit.
+    found = {provider_counterparty(conn, source, r[0])[0] or None for r in conn.execute(
+        "SELECT sr.signal_id FROM signals s JOIN signal_resolution sr"
         "  ON sr.signal_id = s.external_id AND sr.source = s.source"
         f" WHERE s.source=? AND s.kind IN ({marks}) AND sr.identity_status='resolved'"
         f"   AND json_extract(s.payload, '$.event_id') IN ({','.join('?' * len(ids))})"
@@ -964,7 +978,7 @@ def _apply_revision(conn: sqlite3.Connection, rev: Revision, handle: str, contac
     doc = _decision_doc(conn, mine, rev.doc_id)
     step = early or decide(rev, _current(conn, mine, series=rev.series) if mine else None)
     if early is None and mine is not None and step.outcome == OUTCOME_STALE:
-        return _record_late(conn, rev, handle, contact_id, kind, mine, now)
+        return _record_late(conn, rev, handle, contact_id, kind, mine, now, doc)
     contact_id = _acting_for(conn, mine, contact_id, named)
     record_id: Optional[str] = mine if step.outcome == OUTCOME_NO_CHANGE else None
     version: Optional[int] = None
