@@ -100,7 +100,7 @@ fi
 export HERMES_HOME="$W/probe-hermes-home"
 mkdir -p "$HERMES_HOME"
 COMMON=(--base-url "http://[::1]:18931" --key-file "$W/tenant.key" --mode "$MODE"
-        --stop-at-usd "$STOP" --legacy-bank-prefix "x2legacy$MODE")
+        --stop-at-usd "$STOP" --legacy-bank-prefix "x2legacy$MODE" --candidate "$SHA")
 LEGACY_ARGS=()
 if [[ -n $LEGACY && $MODE != derived-real ]]; then
   rm -rf "$LSNAP"; mkdir -p "$LSNAP"

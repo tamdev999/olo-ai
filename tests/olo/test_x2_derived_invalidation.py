@@ -691,3 +691,186 @@ def test_an_untracked_business_document_whose_deletion_fails_holds_everything_ba
     assert counts["retired"] == 1 and (BIZ, "*") in hs.clears and owed(world, BIZ) == []
     hs.observe(BIZ, "We open at nine.", "fact:hours")
     assert learned() == ["We open at nine."]
+
+
+# ── Targeted final remediation (Technical Neon's verification of 00fc19f6c4) ──
+
+class TestUnexpectedAbsenceAtReplacement:
+    """M2: a confirmed, tracked document deleted from the server out of band, whose rendering
+    then changes before reconciliation runs.  The replacement finds it absent; what was learned
+    from it is invalidated as reconciliation would (§5, D4), and the business bank owes its
+    refresh."""
+
+    def test_a_counterparty_document_found_absent_at_replacement_owes_its_scope(
+            self, db, monkeypatch) -> None:
+        hs = Delta()
+        three(db, hs, monkeypatch)
+        stage(db, hs, monkeypatch, [A, B, C])        # reconciled now: not due again for a day
+        assert db.execute("SELECT COUNT(*) FROM hindsight_reconciliations").fetchone()[0] == 1
+        hs.keep_partial = True                       # the server keeps what still cites A
+        hs.observe(CP, "Alice's order is paid by card (sig:b's wording)", "sig:a", "sig:b")
+        hs.delete_document("sig:b", bank_id=CP)      # out of band: Olo is not told
+        calls = len(hs.calls)
+        counts = stage(db, hs, monkeypatch, [A, B2, C])
+        assert "reconcile_missing" not in counts                         # not reconciliation's
+        assert ("delete", CP, "sig:b") not in hs.calls[calls:]          # nothing to delete
+        assert counts.get("invalidation_cleared") == 1 and owed(db) == []
+        assert all("paid by card" not in t for t in texts(hs))
+
+    def test_a_new_document_found_absent_still_owes_nothing(self, db, monkeypatch) -> None:
+        hs = Delta()
+        stage(db, hs, monkeypatch, [A])
+        stage(db, hs, monkeypatch, [A, B])
+        assert db.execute("SELECT COUNT(*) FROM hindsight_invalidation_due").fetchone()[0] == 0
+
+    def test_a_business_document_found_absent_at_replacement_owes_a_refresh(
+            self, world, tmp_path) -> None:
+        hs = Delta()
+        cfg = both_cfg(hs, tmp_path)   # written once: its file's time dates config:enforced
+        run_business(world, SOURCE, cfg, clock(12), owner="biz")
+        run_business(world, SOURCE, cfg, clock(12), owner="biz")  # reconciled: due in a day
+        refreshes = len(hs.refreshes)
+        hs.delete_document("fact:hours", bank_id=BIZ)           # out of band
+        owner_fact(world, "hours", "We open at ten.", stated_at="2026-12-10T10:00:00+00:00")
+        counts = run_business(world, SOURCE, cfg, clock(13), owner="biz")["business_bank"]
+        assert "reconcile_missing" not in counts
+        reason = world.execute("SELECT reason FROM hindsight_invalidation_due WHERE bank_id=?"
+                               " AND scope='*'", (BIZ,)).fetchone()
+        assert reason is not None and "fact:hours" in reason[0]
+        run_business(world, SOURCE, cfg, clock(14), owner="biz")
+        assert len(hs.refreshes) > refreshes                    # the owed refresh requested
+
+
+class TestSeveralSourcesShareTheCounterpartyBank:
+    """B1: Gmail and Calendar each run the projection stage for the one counterparty bank.  What
+    the bank should hold is every source's; a Calendar run neither reports healthy Gmail
+    documents as withheld nor clears a scope while a Gmail replacement is still owed."""
+
+    def _calendar_run(self, p, hs, record_health: bool = False) -> dict:
+        from datetime import UTC, datetime
+        from olo.health import record_run
+        from olo.projection import ProjectionConfig, ProjectionLimits, run_projection_stage
+        conn = connect(p.db)
+        try:
+            counts = run_projection_stage(
+                conn, "gcal_biz", ProjectionConfig(client=hs, bank_id=p.bank,
+                                                   usage_guard=Guard(),
+                                                   limits=ProjectionLimits()),
+                lambda: datetime.now(UTC))
+            if record_health:
+                record_run(conn, "gcal_biz", datetime.now(UTC).isoformat(), run_status="ok",
+                           error=None, fetched=0, inserted=0, identity=(0, 0, 0),
+                           commitment_enabled=False, commitment={}, projection_enabled=True,
+                           projection=counts)
+                conn.commit()
+            return counts
+        finally:
+            conn.close()
+
+    def _two_emails(self, tmp_path):
+        from tests.olo.test_x2_participants import ALICE, mail
+        p, hs = renamed_pipeline(tmp_path)
+        p.run(mail("m2", sent=True, day=2, to=(ALICE,), body="Your order ORD-2 is confirmed."))
+        return p, hs
+
+    def test_a_healthy_calendar_run_reports_no_gmail_document_withheld(self, tmp_path) -> None:
+        from datetime import UTC, datetime
+        from olo.health import assess
+        from tests.olo.test_x2_participants import with_conn
+        from tests.olo.test_x2_replacement import ALICE_ID
+        p, hs = self._two_emails(tmp_path)
+        counts = self._calendar_run(p, hs, record_health=True)
+        assert "learned_withheld_documents" not in counts
+        named = [c.message for c in with_conn(p, assess, datetime.now(UTC))]
+        assert not any("learned_withheld_documents" in m for m in named), named
+        assert _learned(p, f"ent:{ALICE_ID}")
+
+    def test_a_calendar_run_does_not_clear_while_a_gmail_replacement_is_owed(
+            self, tmp_path) -> None:
+        """Multi-source partial replacement: a name correction re-renders both of Alice's
+        emails; Gmail's run may replace only one (its cap), and the clear waits for the other —
+        in Gmail's run and in Calendar's."""
+        from olo.projection import ProjectionLimits
+        from tests.olo.test_x2_participants import crm
+        from tests.olo.test_x2_replacement import ALICE, ALICE_ID, AT, handle
+        p, hs = self._two_emails(tmp_path)
+        hs.observe(p.bank, "Alyce orders twice", handle("m1"), handle("m2"))
+        crm(p.db, "crm1", AT.replace(day=3), (ALICE_ID, "Alice Able", (ALICE,)))
+        p.limits = ProjectionLimits(max_docs_per_run=1)
+        gmail = p.run().projection
+        assert gmail.get("replaced") == 1 and gmail.get("invalidation_waiting") == 1
+        scope = f"ent:{ALICE_ID}"
+        calendar = self._calendar_run(p, hs)
+        assert calendar.get("invalidation_waiting") == 1 and "invalidation_cleared" not in calendar
+        assert _owed_in(p) == [scope] and not [c for c in hs.clears if c[0] == p.bank]
+        assert not _learned(p, scope)
+        p.limits = ProjectionLimits()
+        p.run()                                                   # Gmail replaces the other
+        assert _owed_in(p) == [] and hs.observations.get(p.bank, []) == []
+        assert _learned(p, scope)
+
+    def test_a_calendar_run_does_not_discharge_the_upgrade_while_gmail_rows_wait(
+            self, tmp_path) -> None:
+        """Upgrade: every earlier confirmation is replaced once and the bank owes one full
+        clear; a Calendar run before Gmail has replaced its rows must not discharge it."""
+        from olo.hindsight_derived import WHOLE_BANK, owe_invalidation
+        from olo.store import migrate
+        from tests.olo.test_x2_participants import with_conn
+        from tests.olo.test_x2_replacement import _as_before_the_contract
+        p, hs = self._two_emails(tmp_path)
+        _as_before_the_contract(p.db)            # confirmations from before the contract
+
+        def upgraded(c) -> None:                  # the upgrade, as the next run migrates
+            migrate(c)
+            owe_invalidation(c, p.bank, WHOLE_BANK, "2026-12-16T00:00:00Z", "upgrade")
+            c.commit()
+        with_conn(p, upgraded)
+        calendar = self._calendar_run(p, hs)
+        assert calendar.get("invalidation_waiting") == 1 and _owed_in(p) == ["*"]
+        assert not [c for c in hs.clears if c[0] == p.bank]
+        p.run()                                                   # Gmail replaces both
+        assert _owed_in(p) == [] and (p.bank, "*") in hs.clears
+
+
+class TestRecallFollowsCommitmentEligibility:
+    """M1: recall's notion of a signal document's current rendering follows the projection's
+    commitment-eligibility setting, both ways; olo.db's exact reads are unaffected."""
+
+    def _pending(self, tmp_path):
+        from tests.olo.test_x2_participants import with_conn
+        from tests.olo.test_x2_replacement import handle
+        p, hs = renamed_pipeline(tmp_path)
+        hs.observe(p.bank, "Alice orders", handle("m1"))
+
+        def unsettle(c) -> None:
+            c.execute("UPDATE signal_resolution SET commitment_status='pending'"
+                      " WHERE signal_id='c:m1'")
+            c.commit()
+        with_conn(p, unsettle)
+        return p, hs
+
+    @pytest.mark.parametrize("await_commitment", [True, False])
+    def test_recall_matches_the_projection_setting(self, tmp_path, await_commitment) -> None:
+        from olo.memory.recall import recall_counterparty
+        from tests.olo.test_x2_participants import with_conn
+        from tests.olo.test_x2_replacement import ALICE_ID, handle
+        p, hs = self._pending(tmp_path)
+        got = with_conn(p, lambda c: recall_counterparty(
+            c, hs, p.bank, ALICE_ID, "order?", await_commitment=await_commitment)).items
+        if await_commitment:      # the projection waits for the commitment: not current
+            assert got == []
+        else:                     # projected as it is: current, learned memory included
+            assert handle("m1") in {i.document_id for i in got}
+            assert "Alice orders" in {i.text for i in got if i.type == "observation"}
+        # The exact path still holds the signal itself.
+        assert with_conn(p, lambda c: c.execute(
+            "SELECT COUNT(*) FROM signals WHERE external_id='c:m1'").fetchone()[0]) == 1
+
+    def test_recall_by_default_follows_the_projection_default(self, tmp_path) -> None:
+        """ProjectionConfig waits for commitments by default; so does recall."""
+        from olo.memory.recall import recall_counterparty
+        from tests.olo.test_x2_participants import with_conn
+        from tests.olo.test_x2_replacement import ALICE_ID
+        p, hs = self._pending(tmp_path)
+        assert with_conn(p, lambda c: recall_counterparty(c, hs, p.bank, ALICE_ID,
+                                                          "order?")).items == []

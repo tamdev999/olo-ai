@@ -149,17 +149,25 @@ def _clear_one(conn: sqlite3.Connection, cfg: Any, doc: str, now: str, counts: d
     held = _held(cfg.client, cfg.bank_id, doc)
     if held is None:
         return False
-    if held:
-        # Recorded before the deletion is sent: what the business bank's models, and the
-        # document's scope's learned memory, drew from it (olo.hindsight_derived).
+    # A copy the server held, or one Olo confirmed and now finds unexpectedly absent (deleted
+    # out of band before reconciliation noticed), owes what was learned from it, recorded
+    # before any deletion is sent: the business bank's models and the document's scope's
+    # learned memory (olo.hindsight_derived; as olo.hindsight_reconcile does for a missing one).
+    # A document never confirmed owes nothing.
+    gone = not held and conn.execute(
+        "SELECT 1 FROM hindsight_projection WHERE bank_id=? AND signal_id=? AND"
+        " status='confirmed'", (cfg.bank_id, doc)).fetchone() is not None
+    if held or gone:
         from olo.hindsight.lease import begin_held
         from olo.hindsight_derived import WHOLE_BANK, owe_invalidation, row_scope
         scope = row_scope(conn, cfg.bank_id, doc) if cfg.role == "counterparty" else WHOLE_BANK
+        why = f"replaced {doc}" if held else f"missing {doc} (found absent at replacement)"
         begin_held(conn, cfg.lease)
         if cfg.role == "business":
-            owe_refresh(conn, cfg.bank_id, now, f"replaced {doc}")
-        owe_invalidation(conn, cfg.bank_id, scope, now, f"replaced {doc}")
+            owe_refresh(conn, cfg.bank_id, now, why)
+        owe_invalidation(conn, cfg.bank_id, scope, now, why)
         conn.execute("COMMIT")
+    if held:
         if not _deleted(cfg.client, cfg.bank_id, doc) or _held(cfg.client, cfg.bank_id,
                                                                 doc) is not False:
             return False

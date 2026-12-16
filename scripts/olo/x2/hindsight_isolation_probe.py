@@ -1481,8 +1481,10 @@ def main() -> int:
     ap.add_argument("--phase", choices=("main", "legacy"), default="main")
     ap.add_argument("--legacy-work", help="work dir of a --phase legacy run (probe 8)")
     ap.add_argument("--legacy-bank-prefix", default="x2legacy")
+    ap.add_argument("--candidate", required=True, help="the exact commit under test")
     a = ap.parse_args()
     out = legacy_phase(a) if a.phase == "legacy" else run(a)
+    out["candidate"] = a.candidate
     verdicts = {r["check"]: r["verdict"] for r in out.get("results", [])}
     # Only PASS passes: a case the run did not exercise (NOT_EXERCISED) leaves the run INCOMPLETE.
     out["overall"] = ("FAIL" if any(v == "FAIL" for v in verdicts.values()) or out.get("stopped")

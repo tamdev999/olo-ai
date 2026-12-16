@@ -6,9 +6,11 @@ deployed model against a real, disposable Hindsight 1.2.1 (the X1 stack started 
 One counterparty, four synthetic one-line prose documents, projected and consolidated through
 Olo's projection stage with Olo's usage guard.  One document is then corrected.  Olo deletes it,
 retains the correction, clears the counterparty's observations, confirms none remain and
-consolidates again.  The run then checks that the old wording is gone from the counterparty's
-facts, observations and recall, that the other three documents' facts survive, and records the
-spend.  It stops at ``--stop-at-usd`` (observed spend, both banks), raising before anything
+consolidates again.  Positive controls first: the old date must have been learned, as a fact of
+the corrected document and as an observation, or the run reports NOT_EXERCISED (never a pass).
+The run then checks that the old date (in either word order) is gone from the counterparty's
+facts, observations and recall, that the corrected date is a fact and is recalled, that the other
+three documents' facts survive, and records the spend.  It stops at ``--stop-at-usd`` (observed spend, both banks), raising before anything
 further is submitted.
 
 The model key reaches only the server's environment (the stack's); the wrapper checks the
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import types
@@ -37,6 +40,9 @@ from olo.store import connect, migrate
 
 BANK, SOURCE, CONTACT = "x2drealcp", "x2dreal", "cid_x2dreal"
 OLD, NEW = "ships on 10 April", "ships on 24 April"
+#: The date as a model may restate it: "10 April", "April 10", "10th April", "April 10th".
+OLD_DATE = re.compile(r"\b10(?:th)?\s+April\b|\bApril\s+10(?:th)?\b", re.IGNORECASE)
+NEW_DATE = re.compile(r"\b24(?:th)?\s+April\b|\bApril\s+24(?:th)?\b", re.IGNORECASE)
 DOCS = {
     "sig:x2dreal:1": f"Order R-100 for the walnut table {OLD}.",
     "sig:x2dreal:2": "The customer asked for the walnut table to be delivered after 5 pm.",
@@ -130,9 +136,11 @@ class Run:
             time.sleep(5)
         return False
 
-    def check(self, name: str, ok: bool, **seen) -> None:
-        self.results.append({"check": name, "verdict": "PASS" if ok else "FAIL", "observed": seen})
-        print(f"[{'PASS' if ok else 'FAIL'}] {name}", flush=True)
+    def check(self, name: str, ok: bool, *, exercised: bool = True, **seen) -> None:
+        """PASS or FAIL; NOT_EXERCISED (never a pass) when the positive controls did not hold."""
+        verdict = "NOT_EXERCISED" if not exercised else "PASS" if ok else "FAIL"
+        self.results.append({"check": name, "verdict": verdict, "observed": seen})
+        print(f"[{verdict}] {name}", flush=True)
 
 
 def main() -> int:
@@ -153,8 +161,13 @@ def main() -> int:
         r.items = [item(d, c) for d, c in DOCS.items()]
         first = r.settled()
         before = r.units()
+        # Positive controls: the old date is learned before the correction, as a fact of the
+        # corrected document and as an observation; else the run did not exercise item 12.
+        old_facts = [u.get("text") for u in before if u.get("fact_type") != "observation"
+                     and u.get("document_id") == "sig:x2dreal:1"
+                     and OLD_DATE.search(u.get("text") or "")]
         old_obs = [u.get("text") for u in before
-                   if u.get("fact_type") == "observation" and "10 April" in (u.get("text") or "")]
+                   if u.get("fact_type") == "observation" and OLD_DATE.search(u.get("text") or "")]
         spend_before = r.spend()
         r.items = [item(d, c.replace(OLD, NEW)) for d, c in DOCS.items()]
         learned_withheld = not learned_current(
@@ -168,16 +181,24 @@ def main() -> int:
         texts = [x.get("text") or "" for x in recall.get("results") or []]
         survivors = {d for d in ("sig:x2dreal:2", "sig:x2dreal:3", "sig:x2dreal:4")
                      if any(u.get("document_id") == d for u in after)}
-        r.check("12 one document among several corrected with the deployed model: the old wording"
-                " is gone from the counterparty's facts, observations and recall; the other"
-                " documents' facts survive; learned memory was withheld until cleared",
-                first and second and learned_withheld
-                and not any("10 April" in (u.get("text") or "") for u in after)
-                and not any("10 April" in t for t in texts) and len(survivors) == 3,
+        new_facts = [u.get("text") for u in after if u.get("fact_type") != "observation"
+                     and u.get("document_id") == "sig:x2dreal:1"
+                     and NEW_DATE.search(u.get("text") or "")]
+        exercised = bool(old_facts) and bool(old_obs)
+        ok = (first and second and learned_withheld
+              and not any(OLD_DATE.search(u.get("text") or "") for u in after)
+              and not any(OLD_DATE.search(t) for t in texts) and len(survivors) == 3
+              and bool(new_facts) and any(NEW_DATE.search(t) for t in texts))
+        r.check("12 one document among several corrected with the deployed model: the old date,"
+                " first seen as a fact and an observation, is gone from the counterparty's facts,"
+                " observations and recall; the corrected date is a fact and is recalled; the"
+                " other documents' facts survive; learned memory was withheld until cleared",
+                ok, exercised=exercised, old_facts_before=old_facts,
                 observations_with_old_wording_before=old_obs,
                 remaining_with_old_wording=[u.get("text") for u in after
-                                            if "10 April" in (u.get("text") or "")],
-                recall_texts=texts, surviving_documents=sorted(survivors),
+                                            if OLD_DATE.search(u.get("text") or "")],
+                corrected_facts=new_facts, recall_texts=texts,
+                surviving_documents=sorted(survivors),
                 learned_withheld_before_projection=learned_withheld,
                 spend_before_correction=spend_before, spend_total=r.spend())
     except CapReached as exc:

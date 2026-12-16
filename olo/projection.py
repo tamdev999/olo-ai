@@ -1513,9 +1513,13 @@ def run_projection_stage(
         if cfg.role == "business":
             chosen = business_bank(conn, enforced_config=cfg.enforced_config)
             _record_holds(conn, chosen, now, counts, lease)
-            desired = chosen.items
+            desired = bank_wide = chosen.items
         else:
+            # This source's documents are scheduled here; what the bank should hold is every
+            # source's (another source's run schedules its own), and only that decides what is
+            # retired, what a clear waits for and what withholds learned memory (§5).
             desired = desired_documents(conn, source, await_commitment=cfg.await_commitment)
+            bank_wide = desired_all(conn, cfg.role, await_commitment=cfg.await_commitment)
     except BusinessBankRefused as exc:
         counts["refused"] = 1                # systemic: nothing submitted or retired
         counts["refused_reason"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -1528,8 +1532,8 @@ def run_projection_stage(
         counts["bank_unprepared_reason"] = str(exc)[:200]
         return counts
     _reconcile(conn, cfg, now_dt, now, counts)
-    _retire(conn, cfg, {i["document_id"] for i in desired}, now, counts)
-    rendering = {i["document_id"]: _fingerprint(i) for i in desired}
+    rendering = {i["document_id"]: _fingerprint(i) for i in bank_wide}
+    _retire(conn, cfg, set(rendering), now, counts)
 
     def deleting(doc: str, basis: Optional[str]) -> bool:
         """A replacement or retirement of *doc* this stage still owes (§5 Derived

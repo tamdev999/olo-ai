@@ -90,9 +90,13 @@ class _Registry:
     """olo.db's answer to "whose is this document, and is the server's copy current", computed
     once per recall."""
 
-    def __init__(self, conn: sqlite3.Connection, bank_id: str) -> None:
+    def __init__(self, conn: sqlite3.Connection, bank_id: str,
+                 await_commitment: bool = True) -> None:
         self.conn = conn
         self.bank_id = bank_id
+        #: The projection's commitment-eligibility setting (ProjectionConfig.await_commitment):
+        #: a signal document it does not project now has no current rendering here either.
+        self.await_commitment = await_commitment
         self._ledger: Optional[dict[str, str]] = None
         self._fresh: Optional[set[str]] = None
         self._confirmed: Optional[dict[str, str]] = None
@@ -119,7 +123,8 @@ class _Registry:
             if signal is None:
                 return None
             return next((_fingerprint(i) for i in _signal_documents(
-                self.conn, signal[1], False, signal[2]) if i["document_id"] == doc), None)
+                self.conn, signal[1], self.await_commitment, signal[2])
+                if i["document_id"] == doc), None)
         if self._current is None:
             from olo.memory.documents import counterparty_documents
             from olo.projection import STRUCTURED_STRATEGY, _fingerprint, _ledger_documents
@@ -170,7 +175,8 @@ def _signal_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     if signal is None or (owner and owner != cid) or (cid, doc) not in {
             (c, d) for c, _, d in document_owners(conn, signal[1], signal[2])}:
         return None
-    current = [_fingerprint(i) for i in _signal_documents(conn, signal[1], False, signal[2])
+    current = [_fingerprint(i) for i in _signal_documents(conn, signal[1], reg.await_commitment,
+                                                          signal[2])
                if i["document_id"] == doc]
     if not current or reg.confirmed().get(doc) != current[0]:
         return None
@@ -258,13 +264,17 @@ def _label(resp: dict, tag: str, label_of, learned: bool) -> RecallResult:
 
 
 def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, contact_id: str,
-                        query: str, *, max_tokens: int = 2000) -> RecallResult:
-    """Recall from one counterparty's memory only."""
+                        query: str, *, max_tokens: int = 2000,
+                        await_commitment: bool = True) -> RecallResult:
+    """Recall from one counterparty's memory only.  *await_commitment* is the projection's
+    setting (ProjectionConfig.await_commitment): a signal whose commitment the projection waits
+    for is not current here either, so neither its document nor its scope's learned memory is
+    admitted.  Olo's exact reads of olo.db are unaffected."""
     if not contact_id.startswith("cid_"):
         raise ValueError("a counterparty recall is scoped to one rolodex contact")
     from olo.hindsight_derived import learned_current
     tag = f"ent:{contact_id}"
-    reg = _Registry(conn, bank_id)
+    reg = _Registry(conn, bank_id, await_commitment)
     learned = learned_current(conn, bank_id, tag, reg.current)     # read before the request
     resp = client.recall(query, tags=[tag], tags_match="all_strict", max_tokens=max_tokens,
                          trace=False, bank_id=bank_id, include_source_facts=True)
