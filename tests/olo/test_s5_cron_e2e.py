@@ -156,7 +156,10 @@ def test_installed_scheduler_runs_the_whole_pipeline(home: Path, tmp_path: Path)
         assert hindsight.docs["sig:gmail_acme:c:m1"]["tags"].count(f"ent:{contact}") == 1
         assert hindsight.unknown_strategies == []
         assert _health(home) == {"ingest": "ok", "identity": "ok", "commitment": "ok",
-                                 "projection": "ok", "operator": "ok"}
+                                 "projection": "ok", "operator": "ok",
+                                 # the steps before the stages (X2 Stage 2), each recorded
+                                 "participants": "ok", "resettlement": "ok",
+                                 "canonical": "ok"}
 
         status = _run(["olo", "status"], home)
         assert status.returncode == 0, status.stderr

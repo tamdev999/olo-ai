@@ -234,8 +234,12 @@ def apply_evidence(conn: sqlite3.Connection, source: str, signals, now: str) -> 
 
 
 def _switched(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
-    return conn.execute("SELECT 1 FROM canonical_representation WHERE source=? AND"
-                        " canonical_id=?", (source, canonical)).fetchone() is not None
+    """Whether the switch to content is durably recorded.  A database not yet migrated (a read
+    before the upgrade) has recorded none."""
+    from olo.participants import _has_table
+    return _has_table(conn, "canonical_representation") and conn.execute(
+        "SELECT 1 FROM canonical_representation WHERE source=? AND canonical_id=?",
+        (source, canonical)).fetchone() is not None
 
 
 def representation(conn: sqlite3.Connection, source: str, canonical: str
