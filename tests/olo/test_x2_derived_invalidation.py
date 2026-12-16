@@ -494,3 +494,200 @@ def test_the_supervisor_starts_a_server_configured_as_olo_relies_on(
     start(svc, s, T0.isoformat(), spawn=spawn)
     assert len(calls) == 1
 
+
+
+# ── Derived-memory recovery corrections (Fable's disposition on 4952155f02) ───
+
+def _supersede(p, msg_id: str) -> None:
+    """olo.db records the message's signal as superseded: another document is authoritative."""
+    conn = connect(p.db)
+    try:
+        conn.execute("UPDATE signal_resolution SET commitment_outcome='superseded'"
+                     " WHERE signal_id=?", (f"c:{msg_id}",))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _learned(p, scope: str) -> bool:
+    from olo.hindsight_derived import learned_current
+    from olo.memory.recall import _Registry
+    from tests.olo.test_x2_participants import with_conn
+    return with_conn(p, lambda c: learned_current(c, p.bank, scope, _Registry(c, p.bank).current))
+
+
+def _deleted(hs, bank: str, doc: str) -> bool:
+    return ("delete", bank, doc) in hs.calls
+
+
+def _owed_in(p) -> list[str]:
+    from tests.olo.test_x2_participants import with_conn
+    return with_conn(p, owed, p.bank)
+
+
+class TestSupersededSignalDocuments:
+    """Correction 1: a signal document whose signal is recorded as superseded is retired; its
+    scope is cleared and its learned memory restored."""
+
+    def test_a_superseded_signal_document_is_retired_and_its_scope_restored(
+            self, tmp_path) -> None:
+        from tests.olo.test_x2_participants import ALICE, mail
+        from tests.olo.test_x2_replacement import ALICE_ID, handle
+        p, hs = renamed_pipeline(tmp_path)
+        p.run(mail("m2", sent=True, day=2, to=(ALICE,), body="Your order ORD-2 is confirmed."))
+        hs.observe(p.bank, "Alice orders twice", handle("m1"), handle("m2"))
+        _supersede(p, "m1")
+        assert not _learned(p, f"ent:{ALICE_ID}")          # withheld: m1 is no longer current
+        p.run()
+        assert _deleted(hs, p.bank, handle("m1")) and not _deleted(hs, p.bank, handle("m2"))
+        assert _owed_in(p) == [] and hs.observations.get(p.bank, []) == []
+        assert _learned(p, f"ent:{ALICE_ID}")               # restored
+        hs.observe(p.bank, "Alice orders", handle("m2"))
+        assert [i.text for i in alice_recall(p, hs) if i.type == "observation"] == ["Alice orders"]
+
+    def test_superseded_participant_copies_are_retired(self, tmp_path) -> None:
+        from tests.olo.test_x2_participants import ALICE, CAROL, CAROL_ID, copy, crm, mail
+        from tests.olo.test_x2_replacement import ALICE_ID, AT
+        p, hs = renamed_pipeline(tmp_path)
+        crm(p.db, "crm1", AT, (ALICE_ID, "Alyce Abel", (ALICE,)),
+            (CAROL_ID, "Carol Cole", (CAROL,)))
+        p.run(mail("m3", sent=True, day=3, to=(ALICE, CAROL)))
+        copies = [copy(ALICE_ID, "m3"), copy(CAROL_ID, "m3")]
+        assert all(d in hs.docs(p.bank) for d in copies)
+        hs.observe(p.bank, "Carol was copied on Alice's order", copies[1])
+        _supersede(p, "m3")
+        assert not _learned(p, f"ent:{CAROL_ID}")
+        p.run()
+        assert all(_deleted(hs, p.bank, d) for d in copies)
+        assert _owed_in(p) == [] and _learned(p, f"ent:{CAROL_ID}")
+        assert _learned(p, f"ent:{ALICE_ID}")
+
+    def test_a_superseded_row_from_before_the_upgrade_withholds_and_clears_the_whole_bank(
+            self, tmp_path) -> None:
+        """A row with no recorded scope counts as the whole bank: while it is not current it
+        withholds every counterparty's learned memory; retired, the whole bank is cleared."""
+        from tests.olo.test_x2_participants import ALICE, CAROL, CAROL_ID, crm, mail, with_conn
+        from tests.olo.test_x2_replacement import ALICE_ID, AT, handle
+        p, hs = renamed_pipeline(tmp_path)
+        crm(p.db, "crm1", AT, (ALICE_ID, "Alyce Abel", (ALICE,)),
+            (CAROL_ID, "Carol Cole", (CAROL,)))
+        p.run(mail("m4", sent=True, day=4, to=(CAROL,)))
+        hs.observe(p.bank, "Carol orders", handle("m4"))
+
+        def pre_upgrade(c) -> None:
+            c.execute("UPDATE hindsight_projection SET retained_scope=NULL WHERE signal_id=?",
+                      (handle("m1"),))
+            c.commit()
+        with_conn(p, pre_upgrade)
+        assert _learned(p, f"ent:{CAROL_ID}")               # current: still recalled
+        _supersede(p, "m1")
+        assert not _learned(p, f"ent:{CAROL_ID}")           # one such row withholds every one
+        p.run()
+        assert _deleted(hs, p.bank, handle("m1")) and (p.bank, "*") in hs.clears
+        assert _owed_in(p) == [] and _learned(p, f"ent:{CAROL_ID}")
+        assert _learned(p, f"ent:{ALICE_ID}")
+
+
+def test_a_document_with_unreadable_content_is_kept_withheld_and_named_by_health(
+        tmp_path) -> None:
+    """Correction 1, the other side: a document merely not projected at present (its content
+    unreadable for now) is not retired; its scope stays withheld and health names it."""
+    import re
+    from datetime import UTC, datetime
+    from olo.health import assess
+    from tests.olo.test_x2_participants import with_conn
+    from tests.olo.test_x2_replacement import ALICE_ID, handle
+    p, hs = renamed_pipeline(tmp_path)
+    hs.observe(p.bank, "Alice orders", handle("m1"))
+
+    def lose_content(c) -> None:
+        payload = c.execute("SELECT payload FROM signals WHERE external_id='c:m1'").fetchone()[0]
+        for sha in set(re.findall(r"[0-9a-f]{64}", payload)):
+            c.execute("DELETE FROM content_blobs WHERE sha256=?", (sha,))
+        c.commit()
+    with_conn(p, lose_content)
+    r = p.run()
+    assert not _deleted(hs, p.bank, handle("m1"))
+    assert r.projection.get("learned_withheld_documents") == [handle("m1")]
+    assert not _learned(p, f"ent:{ALICE_ID}")
+    named = [c.message for c in with_conn(p, assess, datetime.now(UTC))]
+    assert any(handle("m1") in m and "learned_withheld_documents" in m for m in named)
+
+
+class TestUncitedObservations:
+    """Correction 2: observations left in a counterparty's scope that cite nothing escalate the
+    debt to the whole bank, recorded before the bank-wide clear."""
+
+    def _uncited(self, hs) -> None:
+        hs.observations.setdefault(CP, []).append(
+            {"id": "o-uncited", "text": "Alice pays late", "sources": [],
+             "tags": ["ent:cid_a", "olo:prose"]})
+
+    def test_uncited_observations_escalate_to_a_whole_bank_debt_then_clear(
+            self, db, monkeypatch) -> None:
+        from olo.hindsight_derived import learned_current
+        hs = Delta()
+        three(db, hs, monkeypatch)
+        self._uncited(hs)
+        counts = stage(db, hs, monkeypatch, [A, B2, C])
+        assert counts["invalidation_escalated"] == ["ent:cid_a"]
+        assert owed(db) == ["*", "ent:cid_a"] and (CP, "*") not in hs.clears   # not yet sent
+        current = {i["document_id"]: _fingerprint(i) for i in (A, B2, C)}.get
+        assert not learned_current(db, CP, "ent:cid_c", current)      # the whole bank withheld
+        counts = stage(db, hs, monkeypatch, [A, B2, C])
+        assert (CP, "*") in hs.clears and counts["invalidation_cleared"] >= 1
+        assert owed(db) == [] and hs.observations.get(CP, []) == []
+        assert learned_current(db, CP, "ent:cid_c", current)
+
+    def test_a_failed_read_or_citations_left_do_not_escalate(self, db, monkeypatch) -> None:
+        hs = Delta()
+        three(db, hs, monkeypatch)
+        self._uncited(hs)
+        real = hs.list_memories
+        hs.list_memories = lambda **kw: (_ for _ in ()).throw(
+            HindsightAPIError("unavailable", status_code=503))
+        counts = stage(db, hs, monkeypatch, [A, B2, C])
+        assert counts["invalidation_failed"] == 1 and "invalidation_escalated" not in counts
+        assert owed(db) == ["ent:cid_a"]
+        hs.list_memories = real
+        hs.clear_memory_observations = lambda memory_id, bank_id=None: {"deleted_count": 0}
+        hs.observations[CP] = [o for o in hs.observations[CP] if o["id"] != "o-uncited"]
+        counts = stage(db, hs, monkeypatch, [A, B2, C])               # cited ones remain
+        assert counts["invalidation_failed"] == 1 and "invalidation_escalated" not in counts
+        assert owed(db) == ["ent:cid_a"]
+
+
+def test_an_untracked_business_document_whose_deletion_fails_holds_everything_back(
+        world, tmp_path) -> None:
+    """Correction 3: reconciliation queues a document the business bank holds and Olo does not
+    track.  While its deletion fails: no clear, no discharge, no consolidation and no learned
+    recall; once it succeeds, all of them."""
+    hs = Delta()
+    cfg = both_cfg(hs, tmp_path)   # written once: its file's time dates config:enforced
+    run_business(world, SOURCE, cfg, clock(12), owner="biz")
+    hs.retain([{"document_id": "fact:ghost", "content": "Ghosts get a discount.",
+                "tags": ["olo:business"], "context": ""}],
+              operation_id="srv-ghost", async_=True, bank_id=BIZ)
+    hs.observe(BIZ, "Ghosts get a discount, and we open at nine.", "fact:ghost", "fact:hours")
+    world.execute("INSERT INTO hindsight_pending_retirements (bank_id, document_id, reason,"
+                  " noted_at) VALUES (?, 'fact:ghost', 'unwanted by olo.db, untracked"
+                  " (reconciliation)', '2026-12-11T12:30:00+00:00')", (BIZ,))
+    world.commit()
+
+    def learned() -> list[str]:
+        return [i.text for i in recall_business(world, hs, BIZ, "ghosts?",
+                                                enforced_config=cfg.business.enforced_config)
+                .items if i.type == "observation"]
+    assert learned() == []                                    # withheld once it is queued
+    consolidations = len(hs.consolidations)
+    hs.delete_error = HindsightAPIError("unavailable", status_code=503)
+    for hour in (13, 14):
+        counts = run_business(world, SOURCE, cfg, clock(hour), owner="biz")["business_bank"]
+        assert counts["retire_failed"] == 1 and counts.get("invalidation_waiting")
+        assert owed(world, BIZ) == ["*"] and not [c for c in hs.clears if c[0] == BIZ]
+        assert len(hs.consolidations) == consolidations and learned() == []
+    hs.delete_error = None
+    counts = run_business(world, SOURCE, cfg, clock(15), owner="biz")["business_bank"]
+    assert counts["retired"] == 1 and (BIZ, "*") in hs.clears and owed(world, BIZ) == []
+    hs.observe(BIZ, "We open at nine.", "fact:hours")
+    assert learned() == ["We open at nine."]

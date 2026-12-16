@@ -56,6 +56,9 @@ PROJECTION_DEGRADED = (
     # (waiting on a consolidation, or a failed clear); a consolidation or model request overdue
     # (reported, never cancelled: Hindsight ends stalled work itself).
     "invalidation_waiting", "invalidation_failed", "operations_overdue",
+    # Documents neither projected now nor retirable (content unreadable, commitment unsettled):
+    # kept on the server, so their scope's learned memory stays withheld (§5).
+    "learned_withheld_documents",
 )
 #: The business bank's counters that also mean it is not healthy: documents olo.db does not
 #: want found in it, and deletions still owed (F7).

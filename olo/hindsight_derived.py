@@ -20,17 +20,23 @@ bank.
 * **Owed invalidation** (``hindsight_invalidation_due``): each deletion of an eligible document,
   and an eligible tracked document found unexpectedly absent, owes the invalidation of its scope,
   recorded before the deletion is sent.  A brand-new document owes nothing.
-* **Discharge** (``discharge``), per bank: once no consolidation of the bank is unsettled in olo.db
-  and the server lists none pending or running (a completed consolidation may have queued a
-  successor under an id Olo is not told), the scope's observations are cleared — the business
-  bank, or a whole-bank scope, with Hindsight's bank-wide clear; a counterparty with the per-memory
-  clear over the facts its observations cite, repeated until a read finds none — and the debt is
-  discharged.  In the business bank the same transaction owes a mental-model refresh.  The bank
-  is consolidated again, and its models refreshed, only while it owes no invalidation.
+* **Discharge** (``discharge``), per bank: once every deletion the scope still owes is done (a
+  replacement not yet made, a retirement not yet final, and any retirement still queued, of a
+  document Olo tracks or not) and no consolidation of the bank is unsettled in olo.db or listed
+  by the server (a completed consolidation may have queued a successor under an id Olo is not
+  told), the scope's observations are cleared — the business bank, or a whole-bank scope, with
+  Hindsight's bank-wide clear; a counterparty with the per-memory clear over its consolidated
+  facts and then over what the observations left still cite, repeated until a read finds none —
+  and the debt is discharged.  Observations left that cite nothing escalate the debt to the
+  whole bank, recorded before the bank-wide clear is sent.  In the business bank the same
+  transaction owes a mental-model refresh.  The bank is consolidated again, and its models
+  refreshed, only while it owes no invalidation.
 * **Recall** (``learned_current``): a derived item is admitted only while no invalidation of its
-  scope is owed and every eligible document the server may hold in that scope is in its current
-  rendering (``server_basis``: a document recorded absent, or one being sent for the first time,
-  does not block).  Direct facts are unaffected.
+  scope is owed, no retirement in it is still queued, and every eligible document the server
+  may hold in that scope is in its current rendering (``server_basis``: a document recorded
+  absent, or one being sent for the first time, does not block).  A document merely not
+  projected at present (``withholding``) keeps its scope withheld; health names it.  Direct
+  facts are unaffected.
 
 Nothing here waits before deleting: the deletion is sent at once; learned memory of the scope is
 withheld until it is cleared and rebuilt.  Every Hindsight call goes through the stage's fenced
@@ -42,8 +48,9 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any, Optional
 
-__all__ = ["WHOLE_BANK", "adopt", "conditions", "discharge", "last_clear", "learned_current",
-           "owe_invalidation", "owed_scopes", "retained_scope", "row_scope"]
+__all__ = ["CLEARED", "REMAINING", "UNCITED", "WHOLE_BANK", "adopt", "conditions", "discharge",
+           "last_clear", "learned_current", "owe_invalidation", "owed_scopes", "retained_scope",
+           "row_scope", "withholding"]
 
 #: The whole bank: the business bank's one scope, and any scope not known.
 WHOLE_BANK = "*"
@@ -128,12 +135,27 @@ def last_clear(conn: sqlite3.Connection, bank_id: str) -> str:
     return (row[0] if row else None) or ""
 
 
+def _retirement_queued(conn: sqlite3.Connection, bank_id: str, scope: str) -> bool:
+    """A retirement still queued (``hindsight_pending_retirements``) for a document of *scope*
+    (``*``: any): the server may still hold it.  A document Olo does not track has no recorded
+    scope, so it is the whole bank's (a business-bank document reconciliation found unwanted)."""
+    for (doc,) in conn.execute("SELECT document_id FROM hindsight_pending_retirements WHERE"
+                               " bank_id=?", (bank_id,)):
+        queued = row_scope(conn, bank_id, doc)
+        if queued and (scope == WHOLE_BANK or queued in (WHOLE_BANK, scope)):
+            return True
+    return False
+
+
 def _renderings_current(conn: sqlite3.Connection, bank_id: str, scope: str,
                         current: Callable[[str], Optional[str]]) -> bool:
     """Every eligible document the server may hold in *scope* (``*``: the whole bank) is in its
     current rendering (*current*: a document's current fingerprint, None when olo.db no longer
-    projects it).  A document recorded absent, or sent for the first time, does not count."""
+    projects it), and no retirement of one is still queued.  A document recorded absent, or sent
+    for the first time, does not count."""
     from olo.hindsight_replace import ABSENT
+    if _retirement_queued(conn, bank_id, scope):
+        return False
     for doc, basis, rscope in conn.execute(
             "SELECT signal_id, server_basis, retained_scope FROM hindsight_projection"
             " WHERE bank_id=?", (bank_id,)):
@@ -173,25 +195,33 @@ def _listed(client: Any, bank_id: str, scope: str, **kind: str) -> list[dict]:
             return out
 
 
-def _clear(client: Any, bank_id: str, scope: str) -> bool:
-    """Clear *scope*'s observations and confirm by a read that none remain.  The whole bank:
-    Hindsight's bank-wide clear.  One counterparty: the per-memory clear over its consolidated
-    facts (each is requeued), then over whatever the observations still left cite, until a read
-    finds none.  An observation citing nothing cannot be cleared this way: it stays, and so
-    does the debt (health reports it)."""
+#: What a clear of one scope came to (``_clear``).
+CLEARED, REMAINING, UNCITED = "cleared", "remaining", "uncited"
+
+
+def _clear(client: Any, bank_id: str, scope: str) -> str:
+    """Clear *scope*'s observations and confirm by a read that none remain (``CLEARED``).  The
+    whole bank: Hindsight's bank-wide clear.  One counterparty: the per-memory clear over its
+    consolidated facts (each is requeued), then over whatever the observations still left cite,
+    until a read finds none.  A successful read that finds observations left, none of which
+    cites anything, is ``UNCITED``: the per-memory clear cannot reach them, and the whole bank's
+    invalidation is owed instead.  Observations still citing something after the last round
+    are ``REMAINING``, tried again next run; a failed request raises."""
     observation = {"type": "observation"}
     if scope == WHOLE_BANK:
         client.clear_observations(bank_id=bank_id)
-        return not _listed(client, bank_id, scope, **observation)
+        return REMAINING if _listed(client, bank_id, scope, **observation) else CLEARED
     sources = {str(m["id"]) for m in _listed(client, bank_id, scope, consolidation_state="done")}
     for _ in range(_CLEAR_ROUNDS):
         for memory in sorted(sources):
             client.clear_memory_observations(memory, bank_id=bank_id)
         found = _listed(client, bank_id, scope, **observation)
+        if not found:
+            return CLEARED
         sources = {str(s) for o in found for s in o.get("source_memory_ids") or []}
-        if not found or not sources:
-            return not found
-    return False
+        if not sources:
+            return UNCITED
+    return REMAINING
 
 
 def _deletions_done(conn: sqlite3.Connection, bank_id: str, scope: str,
@@ -200,6 +230,8 @@ def _deletions_done(conn: sqlite3.Connection, bank_id: str, scope: str,
     whether a document whose server copy has basis *basis* is still to be deleted — a
     replacement not yet made, or a retirement not yet final)."""
     from olo.hindsight_replace import ABSENT
+    if _retirement_queued(conn, bank_id, scope):
+        return False                     # a queued retirement, tracked or not, is not done
     for doc, basis, rscope in conn.execute(
             "SELECT signal_id, server_basis, retained_scope FROM hindsight_projection"
             " WHERE bank_id=?", (bank_id,)):
@@ -210,6 +242,18 @@ def _deletions_done(conn: sqlite3.Connection, bank_id: str, scope: str,
         if deleting(doc, basis):
             return False
     return True
+
+
+def withholding(conn: sqlite3.Connection, bank_id: str,
+                kept: Callable[[str], bool]) -> list[str]:
+    """Documents the server may hold that withhold their scope's learned memory although no
+    deletion of them is owed: eligible, not recorded absent, and neither desired nor retirable
+    (*kept*: True for those) -- content unreadable for now, or a commitment not yet settled.
+    For health: they are not deleted, and their scope stays withheld until they are current."""
+    from olo.hindsight_replace import ABSENT
+    return sorted(doc for doc, basis, rscope in conn.execute(
+        "SELECT signal_id, server_basis, retained_scope FROM hindsight_projection WHERE"
+        " bank_id=?", (bank_id,)) if rscope != "" and basis != ABSENT and kept(doc))
 
 
 def discharge(conn: sqlite3.Connection, cfg: Any, now: str, counts: dict,
@@ -238,14 +282,25 @@ def discharge(conn: sqlite3.Connection, cfg: Any, now: str, counts: dict,
             counts["invalidation_waiting"] = len(owed)
             return
         scopes = [WHOLE_BANK] if whole else owed
-        cleared = [s for s in scopes if _clear(cfg.client, cfg.bank_id, s)]
+        outcomes = {s: _clear(cfg.client, cfg.bank_id, s) for s in scopes}
     except HindsightError as exc:
         counts["invalidation_failed"] = len(owed)
         counts["invalidation_failed_reason"] = f"{type(exc).__name__}: {exc}"[:200]
         return
+    uncited = [s for s, outcome in outcomes.items() if outcome == UNCITED]
+    if uncited:
+        # Recorded before the bank-wide clear is sent (a later pass, under the whole bank's
+        # conditions); recall withholds the bank's learned memory from now on.
+        begin_held(conn, cfg.lease)
+        owe_invalidation(conn, cfg.bank_id, WHOLE_BANK, now,
+                         "observations citing nothing remain in " + ", ".join(uncited))
+        conn.execute("COMMIT")
+        counts["invalidation_escalated"] = uncited[:20]
+    cleared = [s for s, outcome in outcomes.items() if outcome == CLEARED]
     done = owed if cleared == [WHOLE_BANK] else [s for s in owed if s in cleared]
     if not done:
-        counts["invalidation_failed"] = len(owed)
+        if not uncited:
+            counts["invalidation_failed"] = len(owed)
         return
     begin_held(conn, cfg.lease)
     for scope in done:

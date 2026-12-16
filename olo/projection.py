@@ -118,7 +118,7 @@ from olo.signal_content import (
     prepare_signal,
 )
 from olo.hindsight_derived import (discharge, last_clear, owe_invalidation, owed_scopes,
-                                   retained_scope, row_scope)
+                                   retained_scope, row_scope, withholding)
 from olo.hindsight_unsettled import (OPEN, cancel, hold_open, open_retirements, overdue,
                                      refusal, refused, unsettled_operations, unsettled_retains)
 from olo.ledger import OPERATOR_DECISION, PROVIDER_SOURCE_KINDS, utc_instant
@@ -132,7 +132,7 @@ from olo.memory.documents import (
 )
 from olo.memory.provenance import PROVIDER_STATE
 from olo.participants import (CALENDAR_KINDS, document_owners, email_context,
-                              rendered_content, superseded_document)
+                              owner_of_document, rendered_content, superseded_document)
 from olo.signals import format_utc, signal_handle
 from olo.store import LeaseLost
 
@@ -178,7 +178,9 @@ ROLES: dict[str, str] = {"counterparty": "hindsight_bank_id",
                          "business": "hindsight_business_bank_id"}
 #: Documents whose desired set olo.db states completely, so one no longer desired is deleted
 #: from the bank (retired): a superseded or legacy interpretation must not stay recallable.
-#: Signal documents are never retired.
+#: A signal document is retired only when obsolete (``_obsolete_signal_document``): its signal
+#: no longer stored canonically, its participant set changed, or its signal recorded as
+#: superseded; one merely not projected at present is kept.
 RETIRED_PREFIXES: dict[str, tuple[str, ...]] = {
     "counterparty": ("ledger:", "fact:", "bc:", "outcome:"),
     "business": ("fact:", "profile:", "config:", "bizoutcome:"),
@@ -1558,6 +1560,10 @@ def run_projection_stage(
     stopped = _submit(conn, cfg, source, todo, window_start, run_mark, now, counts, _fault)
     _add(counts, _poll_in_flight(conn, cfg, now_dt, now))
     discharge(conn, cfg, now, counts, deleting)   # done and consolidations settled (§5)
+    kept = withholding(conn, cfg.bank_id, lambda d: d not in rendering
+                       and not _retirable(conn, cfg.role, d))
+    if kept:
+        counts["learned_withheld_documents"] = kept[:20]   # health names them (§5)
     late = overdue(conn, cfg.bank_id, now_dt, cfg.limits.operation_timeout_minutes)
     if late:
         counts["operations_overdue"] = len(late)
@@ -1715,11 +1721,22 @@ def _retirable(conn, role: str, doc: str) -> bool:
 def _obsolete_signal_document(conn, doc: str) -> bool:
     """A signal document under an identifier that names no stored signal canonically: one
     projected before signals were named by source and external id (``sig:<external id>``),
-    retired so it is not recallable under an identifier no reader can verify (F8); or one
-    its signal's participant set no longer matches (decision A: olo.participants)."""
+    retired so it is not recallable under an identifier no reader can verify (F8); one its
+    signal's participant set no longer matches (decision A: olo.participants); or one, single or
+    a participant's copy, whose signal's commitment outcome is recorded as superseded: another
+    document is authoritative (§5).  A signal merely unreadable or unsettled for now is not
+    obsolete: its document is kept, and withholds its scope's learned memory until current."""
     from olo.store import signal_by_handle
-    return (doc.startswith("sig:") and signal_by_handle(conn, doc) is None
-            or superseded_document(conn, doc))
+    if doc.startswith("sig:") and signal_by_handle(conn, doc) is None:
+        return True
+    if superseded_document(conn, doc):
+        return True
+    _, handle = owner_of_document(doc)
+    row = signal_by_handle(conn, handle) if handle.startswith("sig:") else None
+    outcome = row and conn.execute(
+        "SELECT commitment_outcome FROM signal_resolution WHERE source=? AND signal_id=?",
+        (row[1], row[2])).fetchone()
+    return bool(outcome) and outcome[0] == "superseded"
 
 
 def _record_holds(conn, chosen: BusinessSet, now: str, counts: dict, lease: Any = None) -> None:
