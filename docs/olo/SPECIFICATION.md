@@ -930,6 +930,19 @@ Read in Hindsight 1.2.1's source:
 | Reflect also bounds itself by the same limit and raises before any content is written | `memory_engine.py`, reflect |
 | Hindsight loads the nearest `.env` from its working directory upward, over its process environment | `load_dotenv_for_entrypoint` |
 
+Verified by running, through Olo's paths, against a disposable Hindsight 1.2.1 with a loopback stub model that holds its answers (no model spend; `docs/olo/x2/HINDSIGHT_DERIVED_REAL.md`):
+
+| Property | Observed |
+| --- | --- |
+| The server's own time limits (item 9; ruling A2 rests on it) | With 40-second limits, a stalled consolidation and a stalled refresh were each ended failed by the server, about 40 s after they stalled. Olo reported them overdue and cancelled nothing. Released afterwards, neither wrote anything. Olo then settled both without a restart |
+| F1 without concurrency | An observation worded from one document came to cite another document's fact when a later consolidation recalled it, in the counterparty and the business bank alike |
+| Replacement and retirement (item 1) | Learned memory of the scope was withheld from the moment olo.db changed. The scope was cleared (per memory for a counterparty, bank-wide in the business bank), confirmed empty and consolidated again, and no observation with the old wording remained. Another counterparty's observations were untouched |
+| A deletion while a consolidation runs, and a successor (items 2, 4) | The deletion was sent at once. The clear waited for the consolidation, and for a successor the server queued after Olo's own consolidation completed; the scope's learned memory was never admitted meanwhile |
+| Interruption, attempts, refresh order, budget stop (items 5 to 8) | Debts survived a crash before the deletion, a refused clear and Olo restarts. A clear reset the consolidation attempts. A refresh over earlier content finished before Olo's post-clear refresh. A budget stop cancelled and submitted nothing, and both running operations settled without a restart |
+| Supervisor and upgrade (item 10); scoped consolidation (item 11) | Each invalid setting refused a start and a restart, and nothing was spawned. The upgrade owed one bank-wide clear per bank, withheld learned memory before the migration ran, and cleared both banks. Unlinked prose was never consolidated, and every consolidation Olo requested was scoped |
+
+Unresolved: in one asynchronous-probe run, the refresh owed after a retirement did not settle within 180 seconds. With the same sequence run again, it settled within two stage runs, and the cause was not captured. The probe now records what that check sees.
+
 Olo's supervisor refuses to start or restart Hindsight unless its effective configuration has `HINDSIGHT_API_WORKERS` unset or 1, `HINDSIGHT_API_OPERATION_RETENTION_DAYS` unset or 0, and `HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT` and `HINDSIGHT_API_REFLECT_WALL_TIMEOUT` each unset or above 0 (ruling A5). That another Hindsight server does not share the database remains a stated deployment assumption: nothing Olo reads can detect it.
 
 ### Assumptions requiring functional verification
@@ -1001,6 +1014,9 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 - An address any contact has ever held gets a holder only from a verified source (a CRM sync or an operator's identifier resolution), so an active correspondent at a recycled address stays unknown until then (Fable, X2).
 - The owner operator commands trust that the command line's user is the owner (decision C); a verified owner-facing channel is deferred until an owner surface exists.
 - Citations among current documents may be incomplete (F1): a derived item recalled while its scope is current may draw on a current document it does not cite. Its text is current; only its links are partial.
+- A projected document that olo.db stops wanting and that no rule retires (for example an email's metadata copy projected before its commitment outcome settled, then superseded) stays on the server. Its counterparty's learned memory is then withheld indefinitely: its scope is never wholly current. The clear does not wait for such a document, so the bank's consolidation is not held back by it. Retiring such documents needs a decision.
+- While any scope of a bank owes an invalidation, the whole bank waits to be consolidated (section 5, Derived invalidation). A replacement that waits on an unsettled retain therefore holds the bank's consolidation until Olo's supervisor restarts Hindsight.
+- The recall gate computes the current rendering of every consolidated document in the scope recalled, one signal at a time, so recall costs more as a counterparty's documents grow.
 
 ### Carry-forwards
 

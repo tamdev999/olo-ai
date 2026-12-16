@@ -1,0 +1,755 @@
+{
+  "candidate": "581037197b885792ab69bfcf5fa985b448f3a7c1",
+  "started_at": "2026-12-16T06:24:17.441049Z",
+  "results": [
+    {
+      "check": "1 cancel mid-extraction: Olo cancels the retain and its child; the document appears after the acknowledgment and both stay cancelled",
+      "verdict": "PASS",
+      "observed": {
+        "extraction_held": true,
+        "olo_counts": {
+          "cancelled": 1,
+          "bank_prepared": "unchanged",
+          "cancel_runs": 1
+        },
+        "parent_after_cancel": "cancelled",
+        "children_after_cancel": [
+          "cancelled"
+        ],
+        "facts_before_release": 0,
+        "facts_after_release": 1,
+        "cancel_acknowledged_at": "2026-12-16T06:24:18.058547Z",
+        "parent_now": "cancelled",
+        "children_now": [
+          "cancelled"
+        ]
+      }
+    },
+    {
+      "check": "1b cancelling only the parent (the id Olo supplies) stops nothing: its child completes and the parent stays cancelled",
+      "verdict": "PASS",
+      "observed": {
+        "parent": "cancelled",
+        "children": [
+          "completed"
+        ],
+        "facts": 1
+      }
+    },
+    {
+      "check": "2 changed rendering with a cancelled retain outstanding: not deleted, not retained, not admitted, reported",
+      "verdict": "PASS",
+      "observed": {
+        "olo_counts": {
+          "consolidation_submitted": 1,
+          "bank_prepared": "unchanged",
+          "replace_waiting": 1,
+          "replace_waiting_documents": [
+            "x2a:s1"
+          ],
+          "consolidation_pending": 1
+        },
+        "server_fact_ids_unchanged": true,
+        "retains_on_server_before": 1,
+        "after": 1,
+        "admitted_by_recall_gate": false,
+        "health": [
+          "degraded hindsight: bank x2acp: 1 document(s) named by a cancelled or failed retain that may still write (x2a:s1): a changed rendering waits and a retirement stays open until a Hindsight restart by Olo's supervisor releases it (`hermes olo hindsight stop`, then `start`)"
+        ]
+      }
+    },
+    {
+      "check": "7 a new Olo process finds the waiting document still waiting",
+      "verdict": "PASS",
+      "observed": {
+        "new_process": {
+          "waiting": [
+            "x2a:s1"
+          ],
+          "open": []
+        },
+        "stderr": "",
+        "next_stage": {
+          "bank_prepared": "unchanged",
+          "replace_waiting": 1,
+          "replace_waiting_documents": [
+            "x2a:s1"
+          ],
+          "consolidation_in_flight": 1
+        }
+      }
+    },
+    {
+      "check": "C1 a consolidation past Olo's timeout is reported overdue, never cancelled, and Olo triggers no other while it runs",
+      "verdict": "PASS",
+      "observed": {
+        "trigger_run": {
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "consolidation_in_flight": 1
+        },
+        "olo_consolidations": [
+          "101cb867-a481-4e45-809f-32c409ebd9e1"
+        ],
+        "overdue_run": {
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "operations_overdue": 1,
+          "consolidation_in_flight": 1
+        },
+        "cancel_requests": [],
+        "observations_written": true
+      }
+    },
+    {
+      "check": "C2 once it ends Olo records it completed and triggers the next consolidation, with no restart",
+      "verdict": "PASS",
+      "observed": {
+        "olo_status": "completed",
+        "server_consolidations": 2,
+        "before": 1
+      }
+    },
+    {
+      "check": "4a lost reply: tracked as submitted, polled to completed, confirmed",
+      "verdict": "PASS",
+      "observed": {
+        "first": {
+          "bank_prepared": "unchanged",
+          "consolidation_deferred": 1
+        },
+        "olo_status_after_first": "submitted",
+        "second": {
+          "unchanged": 1,
+          "confirmed": 1,
+          "consolidation_completed": 1,
+          "bank_prepared": "unchanged"
+        },
+        "outbox": [
+          "confirmed",
+          1
+        ]
+      }
+    },
+    {
+      "check": "4b request never received: not settled in its own run; 'not found' in a later run settles it lost and it is retried",
+      "verdict": "PASS",
+      "observed": {
+        "first": {
+          "bank_prepared": "unchanged",
+          "consolidation_deferred": 1
+        },
+        "olo_status_same_run": "submitted",
+        "server_status": "not_found",
+        "later": {
+          "submitted": 1,
+          "lost": 1,
+          "bank_prepared": "unchanged",
+          "consolidation_deferred": 1
+        },
+        "olo_status_later": "lost",
+        "outbox": [
+          "confirmed",
+          1
+        ]
+      }
+    },
+    {
+      "check": "5 budget stop with a retain in flight: not cancelled, completes, confirms; nothing new submitted",
+      "verdict": "PASS",
+      "observed": {
+        "at_stop": {
+          "unchanged": 1,
+          "deferred": 1,
+          "budget_exceeded": 1,
+          "bank_prepared": "unchanged",
+          "window_spend_usd": 12.0
+        },
+        "statuses_during_stop": [
+          "pending",
+          [
+            "processing"
+          ]
+        ],
+        "after": {
+          "unchanged": 1,
+          "deferred": 1,
+          "budget_exceeded": 1,
+          "confirmed": 1,
+          "bank_prepared": "unchanged",
+          "window_spend_usd": 12.0
+        },
+        "s5_outbox": [
+          "confirmed",
+          1
+        ],
+        "s5b_submitted": false
+      }
+    },
+    {
+      "check": "6a retirement with a cancelled retain outstanding: deleted at once and held open; the late write lands and the next run waits",
+      "verdict": "PASS",
+      "observed": {
+        "extraction_held": true,
+        "first": {
+          "cancelled": 1,
+          "bank_prepared": "unchanged",
+          "retire_waiting": 1,
+          "invalidation_owed": [
+            "ent:cid_x2a"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_held": 1,
+          "cancel_runs": 1
+        },
+        "open_reason": "open: deleted while an unsettled operation may still write it",
+        "after_cancel": {
+          "olo": "cancelled",
+          "parent": "cancelled",
+          "children": [
+            "cancelled"
+          ],
+          "held_calls": [
+            "[]",
+            "Order S5 ships on 15 April.",
+            "Parking is behind the shop."
+          ]
+        },
+        "late_write_landed": true,
+        "next_run": {
+          "bank_prepared": "unchanged",
+          "retire_waiting": 1,
+          "invalidation_owed": [
+            "ent:cid_x2a"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_held": 1
+        },
+        "held_on_server": true
+      }
+    },
+    {
+      "check": "6b business-bank retirement with a cancelled retain outstanding: held open, its mental-model refresh owed and not requested",
+      "verdict": "PASS",
+      "observed": {
+        "shared_slots_busy": true,
+        "child_when_submitted": [
+          "pending"
+        ],
+        "first": {
+          "unchanged": 1,
+          "cancelled": 1,
+          "consolidation_completed": 1,
+          "bank_prepared": "unchanged",
+          "retire_waiting": 1,
+          "retire_pending": 1,
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_waiting": 1,
+          "mental_models": {
+            "olo-business-operations": "not_generated",
+            "olo-owner-responses": "not_generated"
+          },
+          "mental_models_refresh": "waiting",
+          "consolidation_held": 1,
+          "cancel_runs": 1
+        },
+        "open_reason": "open: deleted while an unsettled operation may still write it",
+        "owed": "retired fact:s6b (open)",
+        "next_run": {
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "retire_waiting": 1,
+          "retire_pending": 1,
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_waiting": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "waiting",
+          "consolidation_held": 1
+        },
+        "child_now": [
+          "cancelled"
+        ],
+        "olo_model_requests": 2,
+        "before": 2
+      }
+    },
+    {
+      "check": "M1 a cancelled refresh still writes, and finishing last it overwrites a newer refresh's content (why Olo requests no other while one is unsettled)",
+      "verdict": "PASS",
+      "observed": {
+        "newer_content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Slot 1 is busy.\n- Slot 0 is busy.\n- Slot 4 is busy.\n- Slot 6 is busy.\n- Slot 2 is busy.\n- Slot 3 is busy.\n- Slot 5 is busy.\n- Slot 7 is busy.\n- Order S1B ships on 11 April.\n- Deliveries arrive on Tuesdays.\n",
+        "newer_at": "2026-12-16T06:24:41.585336+00:00",
+        "final_content": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Slot 1 is busy.\n- Slot 0 is busy.\n- Slot 4 is busy.\n- Slot 6 is busy.\n- Slot 2 is busy.\n- Slot 3 is busy.\n- Slot 5 is busy.\n- Slot 7 is busy.\n- Order S1B ships on 11 April.\n",
+        "final_at": "2026-12-16T06:24:41.787909+00:00",
+        "cancelled_status": "cancelled"
+      }
+    },
+    {
+      "check": "3a after the restart the cancelled operation never runs again",
+      "verdict": "PASS",
+      "observed": {
+        "children": [
+          "cancelled"
+        ],
+        "facts": 0,
+        "before_restart": {
+          "olo_status_a": "cancelled",
+          "parent_a": "cancelled",
+          "before_restart": {
+            "a": [
+              "cancelled"
+            ],
+            "b": [
+              "processing"
+            ],
+            "c": [
+              "processing"
+            ]
+          }
+        },
+        "extraction_requests_after_restart": 0
+      }
+    },
+    {
+      "check": "3b an uncancelled processing operation runs again after the restart and Olo confirms it",
+      "verdict": "PASS",
+      "observed": {
+        "children": [
+          "completed"
+        ],
+        "outbox": [
+          "confirmed",
+          1
+        ],
+        "stage": {
+          "submitted": 1,
+          "unchanged": 1,
+          "retired": 1,
+          "confirmed": 1,
+          "bank_prepared": "unchanged",
+          "reconcile_present_unconfirmed": 2,
+          "invalidation_owed": [
+            "ent:cid_x2a"
+          ],
+          "invalidation_cleared": 1,
+          "consolidation_deferred": 1
+        },
+        "extraction_requests_after_restart": 1
+      }
+    },
+    {
+      "check": "3c a retain whose parent alone was cancelled runs again after the restart (so Olo cancels the children)",
+      "verdict": "PASS",
+      "observed": {
+        "parent": "cancelled",
+        "children": [
+          "completed"
+        ],
+        "facts": 1
+      }
+    },
+    {
+      "check": "3d after the restart Olo replaces the waiting document: deleted, confirmed absent, retained with one extraction and no surviving fact ids",
+      "verdict": "PASS",
+      "observed": {
+        "restart": {
+          "old_pid_gone": true,
+          "supervisor_pass": "restarting",
+          "after": "healthy",
+          "new_pid_differs": true
+        },
+        "stage": {
+          "submitted": 1,
+          "bank_prepared": "unchanged",
+          "replaced": 1,
+          "invalidation_owed": [
+            "ent:cid_x2a"
+          ],
+          "invalidation_cleared": 1,
+          "consolidation_deferred": 1
+        },
+        "extractions": 1,
+        "surviving_fact_ids": [],
+        "new_fact_ids": 1,
+        "outbox": [
+          "confirmed",
+          1
+        ]
+      }
+    },
+    {
+      "check": "6c after the restart the retirement is final: deleted again and confirmed absent",
+      "verdict": "PASS",
+      "observed": {
+        "stage": {
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "consolidation_in_flight": 1
+        },
+        "retired_at": [
+          "2026-12-16T06:24:52.398545Z"
+        ],
+        "restarted_at": "2026-12-16T06:24:43.964182Z",
+        "held_now": false
+      }
+    },
+    {
+      "check": "6d after the restart the business retirement is final and its owed refresh is requested, then settled",
+      "verdict": "PASS",
+      "observed": {
+        "stage": {
+          "unchanged": 1,
+          "consolidation_submitted": 1,
+          "retired": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_cleared": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "owed",
+          "mental_models_refreshed": {
+            "olo-business-operations": "refresh_requested",
+            "olo-owner-responses": "refresh_requested"
+          },
+          "consolidation_pending": 1
+        },
+        "held_now": false,
+        "refresh_requested": true,
+        "refresh_settled": true,
+        "olo_model_requests": 4
+      }
+    },
+    {
+      "check": "M2 Olo's refresh past its timeout is reported overdue, never cancelled; Olo requests no other while it runs",
+      "verdict": "PASS",
+      "observed": {
+        "request_run": {
+          "unchanged": 1,
+          "consolidation_submitted": 1,
+          "retired": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_cleared": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "owed",
+          "mental_models_refreshed": {
+            "olo-business-operations": "refresh_requested",
+            "olo-owner-responses": "refresh_requested"
+          },
+          "consolidation_pending": 1
+        },
+        "olo_requests": [
+          "4bd30d66-0247-49d6-bb6f-85504d30d8df",
+          "74b99127-86a1-4fa7-b882-8ca5de43e0c6"
+        ],
+        "overdue_run": {
+          "unchanged": 1,
+          "consolidation_completed": 1,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "waiting",
+          "operations_overdue": 2
+        },
+        "cancel_requests": []
+      }
+    },
+    {
+      "check": "M3 once it ends the owed refresh settles, with no restart",
+      "verdict": "PASS",
+      "observed": {
+        "refresh_settled": true,
+        "olo_statuses": {
+          "4bd30d66-0247-49d6-bb6f-85504d30d8df": "completed",
+          "74b99127-86a1-4fa7-b882-8ca5de43e0c6": "completed"
+        },
+        "runs": [
+          {
+            "unchanged": 1,
+            "bank_prepared": "unchanged",
+            "mental_models": {
+              "olo-business-operations": "unchanged",
+              "olo-owner-responses": "unchanged"
+            },
+            "mental_models_refresh": "requested"
+          },
+          {
+            "unchanged": 1,
+            "mental_model_completed": 2,
+            "bank_prepared": "unchanged",
+            "mental_models": {
+              "olo-business-operations": "unchanged",
+              "olo-owner-responses": "unchanged"
+            },
+            "mental_models_refresh": "done"
+          }
+        ],
+        "owed": [],
+        "invalidations": [
+          [
+            "x2abiz",
+            "*",
+            "2026-12-16T06:25:03.002318Z",
+            "retired fact:m1",
+            "2026-12-16T06:25:03.002318Z"
+          ],
+          [
+            "x2acp",
+            "ent:cid_x2a",
+            "2026-12-16T06:24:52.522666Z",
+            "replaced x2a:s1",
+            "2026-12-16T06:24:52.522666Z"
+          ]
+        ],
+        "server_refreshes": [
+          [
+            "74b99127-86a1-4fa7-b882-8ca5de43e0c6",
+            "completed"
+          ],
+          [
+            "4bd30d66-0247-49d6-bb6f-85504d30d8df",
+            "completed"
+          ],
+          [
+            "cf4a7d8d-f8a1-4a8c-a001-fa332b9341e1",
+            "completed"
+          ],
+          [
+            "a0060d06-ad42-4fed-92a5-866e7af3dc61",
+            "completed"
+          ],
+          [
+            "a23a9217-8041-40bc-acac-8f58b9ac909d",
+            "completed"
+          ],
+          [
+            "44eafd64-c3e0-42b7-8b52-1eeddcbe1540",
+            "completed"
+          ],
+          [
+            "ec04b209-417f-41a1-b4b6-e3367ab500de",
+            "completed"
+          ],
+          [
+            "ee4efd23-761c-468b-8ef6-5c1b663b9008",
+            "completed"
+          ]
+        ]
+      }
+    },
+    {
+      "check": "D deletion while a consolidation over its facts is in flight",
+      "verdict": "DEMONSTRATED",
+      "observed": {
+        "consolidation_held": true,
+        "replacement_run": {
+          "submitted": 1,
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "replaced": 1,
+          "invalidation_owed": [
+            "ent:cid_x2a"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_deferred": 1
+        },
+        "observations_with_deleted_wording_citing_only_surviving_facts": [
+          {
+            "text": "Stub observation: Order D ships on 10 April. (mentioned_at=2026-12-15T09:00Z) / Order D is paid. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "34ea1a64-75ee-49c7-9bcc-7ed0e6923a12"
+            ]
+          }
+        ],
+        "of_which_every_cited_document_is_confirmed": [
+          {
+            "text": "Stub observation: Order D ships on 10 April. (mentioned_at=2026-12-15T09:00Z) / Order D is paid. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "34ea1a64-75ee-49c7-9bcc-7ed0e6923a12"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "check": "D2 Olo then clears the scope's observations (derived invalidation): nothing worded from the deleted rendering remains",
+      "verdict": "PASS",
+      "observed": {
+        "remaining": []
+      }
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption": "1 one supervised writer, and restart evidence that proves the earlier worker stopped",
+      "verdict": "ESTABLISHED",
+      "observed": {
+        "process": {
+          "server_pid_is_listener": true,
+          "child_processes": 0,
+          "threads": 39,
+          "workers_setting": "unset (default 1)",
+          "worker_enabled_setting": "unset (default on)",
+          "worker_id_setting": "unset (hostname)"
+        },
+        "database_backends": {
+          "while_running": 10,
+          "after_stop": 0
+        },
+        "restart": {
+          "old_pid_gone": true,
+          "supervisor_pass": "restarting",
+          "after": "healthy",
+          "new_pid_differs": true
+        },
+        "evidence_before_restart": false,
+        "evidence_after_restart": true,
+        "scope": "this deployment shape (one hindsight-api process, its in-process worker, one database); Hindsight names its worker by host name, so a second process on the same host or database is not excluded by anything Olo reads"
+      }
+    },
+    {
+      "assumption": "2 a worker's terminal status means the operation writes nothing more",
+      "verdict": "REFUTED for 'failed' (source); held for 'completed' here",
+      "observed": {
+        "completed_quiet": {
+          "document": "x2a:s4a",
+          "facts_then": 1,
+          "facts_5s_later": 1,
+          "unchanged": true
+        },
+        "source": "Hindsight 1.2.1 writes 'completed' after its handler returns (every write done); it writes a retain's 'failed' after cancelling the sub-batches still running and waiting a bounded 30 s for them, one that outlives the wait only logged (memory_engine.py, _SUBBATCH_CANCEL_SETTLE_SECONDS).  Olo therefore settles a worker-failed retain only on restart evidence (fail closed)."
+      }
+    },
+    {
+      "assumption": "3 an operation the server does not know on a later poll was never accepted",
+      "verdict": "ESTABLISHED (with the source's condition)",
+      "observed": {
+        "unknown_id_status": "not_found",
+        "lost_reply": "see check 4a (found and completed)",
+        "never_received": "see check 4b (not_found, settled lost in a later run)",
+        "source": "the operation rows commit in the request's transaction before the reply; only a request still queued for admission is dropped when its client goes; a terminal row is pruned only with operation retention configured (off by default and in Olo's template)"
+      }
+    }
+  ],
+  "cancellations": [
+    {
+      "op": "2f7acc6a-081d-4e6e-b224-25f9cb81d4a7",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:18.024368Z",
+      "outcome": "ok",
+      "seconds": 0.005
+    },
+    {
+      "op": "e43c04cd-21cc-416c-a25b-31d1c14b2cac",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:18.029315Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "667a49ba-7beb-421d-b923-2cfbbae79cef",
+      "bank": "x2araw",
+      "at": "2026-12-16T06:24:19.947114Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "f0ed5364-1ed7-4b16-a639-aaa767167c61",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:34.548333Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "7291431f-4fd5-49f0-a17c-62330c944e72",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:34.552735Z",
+      "outcome": "ok",
+      "seconds": 0.005
+    },
+    {
+      "op": "45926b84-c018-44bf-bb21-6a7f53afd76a",
+      "bank": "x2abiz",
+      "at": "2026-12-16T06:24:37.921225Z",
+      "outcome": "ok",
+      "seconds": 0.005
+    },
+    {
+      "op": "7a13707a-3660-4007-b3da-6c8bb343aa9d",
+      "bank": "x2abiz",
+      "at": "2026-12-16T06:24:37.926523Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "e1cef9d2-a72a-46d8-ab08-8c9e8153a251",
+      "bank": "x2araw",
+      "at": "2026-12-16T06:24:40.623051Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "e8cc49df-1067-4218-85eb-213b277c1217",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:42.735820Z",
+      "outcome": "ok",
+      "seconds": 0.003
+    },
+    {
+      "op": "e9224156-7365-4b89-a172-56fa70e7be69",
+      "bank": "x2acp",
+      "at": "2026-12-16T06:24:42.739181Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    },
+    {
+      "op": "ebdb443a-2821-4d67-8d21-26fca2e2de3d",
+      "bank": "x2araw",
+      "at": "2026-12-16T06:24:43.826165Z",
+      "outcome": "ok",
+      "seconds": 0.004
+    }
+  ],
+  "supervisor_events": [
+    {
+      "at": "2026-12-16T06:24:11.391157Z",
+      "event": "started",
+      "detail": "pid 886 port 18931"
+    },
+    {
+      "at": "2026-12-16T06:24:43.964811Z",
+      "event": "restarted",
+      "detail": "pid 1035 port 18931"
+    },
+    {
+      "at": "2026-12-16T06:25:21.357094Z",
+      "event": "stopped",
+      "detail": "operator"
+    }
+  ],
+  "stub_calls": {
+    "extraction": 26,
+    "consolidation": 14,
+    "reflect": 46,
+    "reflect_final": 11
+  },
+  "finished_at": "2026-12-16T06:25:21.758613Z"
+}
