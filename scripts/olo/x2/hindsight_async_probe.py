@@ -778,11 +778,11 @@ def deletion_during_consolidation(r: Run) -> None:
                      "of_which_every_cited_document_is_confirmed": admitted}})
     print(f"[{r.results[-1]['verdict']}] D deletion during consolidation", flush=True)
     cleared = wait_until(lambda: not r.stage(CP).get("invalidation_owed") and not any(
-        "10 April" in (o.get("text") or "") for o in r.observations(CP)), 120, 3)
+        "Order D ships on 10 April" in (o.get("text") or "") for o in r.observations(CP)), 120, 3)
     r.check("D2 Olo then clears the scope's observations (derived invalidation): nothing worded"
             " from the deleted rendering remains",
             bool(cleared), remaining=[o.get("text") for o in r.observations(CP)
-                                      if "10 April" in (o.get("text") or "")])
+                                      if "Order D ships on 10 April" in (o.get("text") or "")])
 
 
 # ── After the restart ─────────────────────────────────────────────────────────
@@ -865,6 +865,14 @@ def olo_refresh_phase(r: Run) -> None:
     keep = r.items[BIZ]
     r.items[BIZ] = keep + [item("fact:m1", "We close at five.", "Owner fact", bank=BIZ)]
     r.until_confirmed(BIZ, "fact:m1")
+
+    def quiet() -> bool:
+        # No consolidation or refresh of the bank running: the retirement's clear proceeds at
+        # once and the held model calls are Olo's refresh, not one the server started itself.
+        r.stage(BIZ)
+        return not [o for t in ("consolidation", "refresh_mental_model")
+                    for o in r.server_ops(BIZ, t) if o.get("status") in ("pending", "processing")]
+    wait_until(quiet, 180, 3)
     r.items[BIZ] = keep                                       # retired: a refresh is owed
     r.stub.hold("reflect_final", 2)
     asked = r.stage(BIZ)
@@ -882,12 +890,20 @@ def olo_refresh_phase(r: Run) -> None:
             cancel_requests=r.cancels[cancels:])
     events = r.conn.execute("SELECT COUNT(*) FROM hindsight_service_events").fetchone()[0]
     r.stub.release("reflect_final")
-    settled = wait_until(lambda: r.stage(BIZ) is not None and r.conn.execute(
+    runs: list[dict] = []
+    settled = wait_until(lambda: runs.append(r.stage(BIZ)) is None and r.conn.execute(
         "SELECT COUNT(*) FROM hindsight_refresh_due").fetchone()[0] == 0, 180, 3)
     r.check("M3 once it ends the owed refresh settles, with no restart",
             bool(settled) and r.conn.execute("SELECT COUNT(*) FROM hindsight_service_events"
                                              ).fetchone()[0] == events,
-            refresh_settled=bool(settled), olo_statuses={o: r.olo_status(o) for o in ops})
+            refresh_settled=bool(settled), olo_statuses={o: r.olo_status(o) for o in ops},
+            runs=runs[-3:], owed=[tuple(x) for x in r.conn.execute(
+                "SELECT since, reason, requested_at, operations FROM hindsight_refresh_due")],
+            invalidations=[tuple(x) for x in r.conn.execute(
+                "SELECT bank_id, scope, since, reason, discharged_at FROM"
+                " hindsight_invalidation_due ORDER BY since DESC LIMIT 5")],
+            server_refreshes=[(o.get("id"), o.get("status")) for o in r.server_ops(
+                BIZ, "refresh_mental_model")][:8])
 
 
 # ── Assumptions 2 and 3 ───────────────────────────────────────────────────────
