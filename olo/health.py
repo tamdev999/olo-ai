@@ -203,8 +203,13 @@ def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
 def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
     """Items no automatic retry will settle."""
     return {
+        # Once per message, whichever of its records are ambiguous (olo.canonical, R15).
         "identity_ambiguous": _scalar(
-            conn, "SELECT COUNT(*) FROM signal_resolution WHERE identity_status='ambiguous'"),
+            conn, "SELECT COUNT(*) FROM (SELECT DISTINCT sr.source, CASE WHEN"
+                  " s.kind='email.content' AND sr.signal_id LIKE 'c:%' THEN substr(sr.signal_id, 3)"
+                  " ELSE sr.signal_id END FROM signal_resolution sr JOIN signals s"
+                  " ON s.source=sr.source AND s.external_id=sr.signal_id"
+                  " WHERE sr.identity_status='ambiguous')"),
         "identifier_conflicts": _scalar(
             conn, "SELECT COUNT(DISTINCT identifier_type || ':' || identifier_value)"
                   " FROM identifier_conflicts WHERE resolved_contact_id IS NULL"),
@@ -269,12 +274,24 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
             conn, "SELECT COUNT(*) FROM signals s JOIN signal_resolution sr"
                   " ON sr.signal_id=s.external_id AND sr.source=s.source"
                   " WHERE sr.participants_rule=1 AND COALESCE(sr.commitment_outcome, '')"
-                  "  != 'superseded' AND (s.kind='email.received'"
+                  "  != 'superseded'"
+                  # Each message once, as its representation (olo.canonical, R15).
+                  " AND NOT (s.kind IN ('email.sent','email.received') AND EXISTS (SELECT 1"
+                  "  FROM canonical_representation r WHERE r.source=s.source"
+                  "  AND r.canonical_id=s.external_id))"
+                  " AND NOT (s.kind='email.content' AND NOT EXISTS (SELECT 1 FROM"
+                  "  canonical_representation r WHERE r.source=s.source"
+                  "  AND r.canonical_id=substr(s.external_id, 3)) AND EXISTS (SELECT 1 FROM"
+                  "  signals m WHERE m.source=s.source AND m.external_id=substr(s.external_id, 3)"
+                  "  AND m.kind IN ('email.sent','email.received')))"
+                  " AND (s.kind='email.received'"
                   "  OR (s.kind='email.content'"
                   "      AND COALESCE(json_extract(s.payload,'$.direction'),'received')!='sent'))"
                   " AND NOT EXISTS (SELECT 1 FROM signal_addresses a WHERE a.source=s.source"
                   "  AND a.signal_id=s.external_id AND a.role IN ('to','cc','bcc')"
                   "  AND a.disposition='own')"),
+        # One entry per canonical signal (olo.canonical, R15).
+        "canonical": _canonical_summary(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
@@ -283,6 +300,11 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
             conn, "SELECT COUNT(*) FROM opsec.operator_credentials WHERE revoked_at IS NULL"),
         "processing": processing(conn),
     }
+
+
+def _canonical_summary(conn: sqlite3.Connection) -> dict[str, int]:
+    from olo.canonical import summary
+    return summary(conn)
 
 
 def processing(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
@@ -397,6 +419,8 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     out.extend(Condition("degraded", "hindsight", m) for m in unsettled_conditions(conn))
     from olo.hindsight_derived import conditions as derived_conditions
     out.extend(Condition("attention", "hindsight", m) for m in derived_conditions(conn))
+    from olo.canonical import conditions as canonical_conditions
+    out.extend(Condition("attention", "signals", m) for m in canonical_conditions(conn))
     from olo.hindsight_service import supervisor_conditions
     for severity, message in supervisor_conditions(conn, now):
         out.append(Condition(severity, "hindsight", message))

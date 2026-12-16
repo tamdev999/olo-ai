@@ -100,19 +100,30 @@ def _version_original(conn: sqlite3.Connection, rid: str, v: dict) -> str:
 
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
+    from olo.canonical import canonical_id, provenance, representation
     entries: list[Entry] = []
-    for source, ext, kind, occurred, subject, payload in conn.execute(
-            "SELECT s.source, s.external_id, s.kind, s.occurred_at, s.subject, s.payload"
+    messages: dict[tuple[str, str], None] = {}
+    for source, ext, kind in conn.execute(
+            "SELECT s.source, s.external_id, s.kind"
             " FROM signals s JOIN signal_resolution sr"
             "   ON sr.signal_id = s.external_id AND sr.source = s.source"
             " WHERE sr.identity_status='resolved' AND ("
             "   (sr.participants_rule IS NULL AND sr.contact_id=?)"
             "   OR EXISTS (SELECT 1 FROM signal_participants p WHERE p.source=sr.source"
-            "              AND p.signal_id=sr.signal_id AND p.contact_id=?))",
-            (contact_id, contact_id)):
+            "              AND p.signal_id=sr.signal_id AND p.contact_id=?))"
+            " ORDER BY s.id", (contact_id, contact_id)):
+        messages.setdefault((source, canonical_id(kind, ext)), None)
+    # One entry per canonical signal (olo.canonical, R15), under its representation's handle.
+    for source, canonical in messages:
+        rep_ = representation(conn, source, canonical)
+        if rep_ is None:
+            continue
+        ext, kind, occurred, subject, payload = conn.execute(
+            "SELECT external_id, kind, occurred_at, subject, payload FROM signals"
+            " WHERE source=? AND external_id=?", (source, rep_[1])).fetchone()
         data = json.loads(payload) if isinstance(payload, str) else dict(payload)
         handle = signal_handle(source, ext)
-        entries.append(Entry(handle, kind, occurred, signal_provenance(kind, data),
+        entries.append(Entry(handle, kind, occurred, provenance(conn, source, ext, kind, data),
                              subject or kind, handle))
     entries += _provider_entries(conn, contact_id)
     for (cid,) in conn.execute("SELECT id FROM business_commitments WHERE contact_id=?",
@@ -174,10 +185,16 @@ def read_scoped(conn: sqlite3.Connection, contact_id: str, handle: str) -> dict:
     counterparty's own timeline opens (anything else raises UnknownHandle), and a signal opens
     as that participant may see it (olo.participants.participant_view: no other participant's
     Bcc, no hidden guest list)."""
+    from olo.canonical import siblings
     from olo.participants import participant_view
+    from olo.store import signal_by_handle
     allowed = set()
     for e in timeline(conn, contact_id):
         allowed.update((e.handle, e.original))
+    for h in [h for h in allowed if h.startswith("sig:")]:
+        row = signal_by_handle(conn, h)      # both handles of a message open (R1)
+        if row is not None:
+            allowed.update(signal_handle(row[1], sid) for sid in siblings(conn, row[1], row[2]))
     if handle not in allowed:
         raise UnknownHandle(handle)
     return participant_view(conn, contact_id, read_handle(conn, handle))
@@ -239,7 +256,8 @@ def _read_signal(conn: sqlite3.Connection, handle: str) -> dict:
         "occurred_at": occurred, "subject": subject, "payload": data}).encode()).hexdigest()
     loaded = load_content(data, lambda sha: get_blob_raw(source, sha, conn))
     content_ok = loaded.status in ("ok", "no_ref")
-    return {"handle": handle, "kind": kind, "provenance": signal_provenance(kind, data),
+    from olo.canonical import provenance
+    return {"handle": handle, "kind": kind, "provenance": provenance(conn, source, ext, kind, data),
             "verified": recomputed == stored_sha and content_ok,
             "signal_sha256_ok": recomputed == stored_sha, "content_status": loaded.status,
             "record": {"source": source, "external_id": ext, "kind": kind,

@@ -66,8 +66,9 @@ def _business_side_source(conn: sqlite3.Connection, handle: str, contact_id: str
                                 "sig:<source>:<signal id>)")
     kind, payload = signal[3], signal[6]
     payload = json.loads(payload) if isinstance(payload, str) else dict(payload)
-    if kind not in ("email.sent", "email.content") or signal_provenance(
-            kind, payload) == COUNTERPARTY_STATED:
+    from olo.canonical import provenance
+    if kind not in ("email.sent", "email.content") or provenance(
+            conn, signal[1], signal[2], kind, payload) == COUNTERPARTY_STATED:
         raise CommitmentRefused("a commitment comes from a business-side message")
     if not is_participant(conn, signal[1], signal[2], contact_id):
         raise CommitmentRefused("the source message is not verified as this counterparty's")

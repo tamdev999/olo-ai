@@ -181,7 +181,8 @@ def _signal_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:
     if not current or reg.confirmed().get(doc) != current[0]:
         return None
     payload = json.loads(signal[6]) if isinstance(signal[6], str) else dict(signal[6])
-    return signal_provenance(signal[3], payload)
+    from olo.canonical import provenance
+    return provenance(conn, signal[1], signal[2], signal[3], payload)
 
 
 def _counterparty_label(reg: _Registry, doc: str, cid: str) -> Optional[str]:

@@ -71,6 +71,7 @@ __all__ = [
     "document_id",
     "document_owners",
     "email_context",
+    "first_contested",
     "is_claimant",
     "is_participant",
     "known_participants",
@@ -387,29 +388,36 @@ def _write(conn: sqlite3.Connection, source: str, signal_id: str, rows: list[_Ro
 
 def settle(conn: sqlite3.Connection, *, source: str, signal_id: str, kind: str, payload: dict,
            occurred_at: str, own_identifiers: Iterable[tuple[str, str]], now: str, status: str,
-           attributed: Optional[dict] = None) -> Settlement:
+           attributed: Optional[dict] = None, create: bool = True) -> Settlement:
     """Decide and record a signal's dispositions inside the caller's write transaction (see
     module); *status* is its identity now, *attributed* (email → contact) addresses already
     settled before dispositions were recorded.  The caller writes the participant set and the
     status.  Raises IdentityResolutionError (the transaction rolled back) only if a contact it
     creates turns out claimed — which the caller's write lock precludes."""
     from olo.adapters.contacts import observed_within
+    from olo.canonical import effective
+    kind, payload = effective(conn, source, signal_id, kind, payload)    # R12
     prior = _recorded(conn, source, signal_id)
+    recorded_before = bool(prior)
+    sibling_settled = _carry_from_siblings(conn, source, signal_id, kind, payload, prior)
     for a in addresses(kind, payload):
         cid = (attributed or {}).get(a.email)
         if cid and (a.role, a.email) not in prior:
             prior[(a.role, a.email)] = _Row(a.role, a.email, a.name, "participant", cid)
     own = _own(kind, payload, own_identifiers)
     # Whole-signal ambiguity governs a signal's first settlement only (Fable, X2): once settled
-    # (resolved or unresolved; recorded dispositions with none contested), never again.
-    ambiguous = status == "ambiguous" or any(r.disposition == "contested"
-                                             for r in prior.values())
-    settled_before = not ambiguous and (status in ("resolved", "unresolved") or bool(prior))
+    # (resolved or unresolved; recorded dispositions with none contested), never again.  A
+    # message's two records are one signal (olo.canonical, R10): once either is settled, the
+    # other re-settles it — never ambiguous, a contested address arriving later unsettled.
+    ambiguous = not sibling_settled and (status == "ambiguous" or any(
+        r.disposition == "contested" for r in prior.values()))
+    settled_before = not ambiguous and (status in ("resolved", "unresolved") or recorded_before
+                                        or sibling_settled)
     rows = [_decide(conn, a, prior.get((a.role, a.email)), own, occurred_at, settled_before)
             for a in addresses(kind, payload)]
     disputed = tuple(sorted({r.email for r in rows if r.disposition == "contested"}))
     created: dict[str, str] = {}
-    if not disputed:
+    if not disputed and create:          # create=False: the message is ambiguous as a whole
         for email in _evidence(kind, payload, rows):
             if not _holders_ever(conn, email):
                 name = next((r.name for r in rows if r.email == email and r.name), "")
@@ -425,6 +433,42 @@ def settle(conn: sqlite3.Connection, *, source: str, signal_id: str, kind: str, 
         if r.disposition == "participant":
             strongest(roles, r.contact_id, r.role)
     return Settlement({} if disputed else roles, disputed, created, changed)
+
+
+def first_contested(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
+                    payload: dict, own_identifiers: Iterable[tuple[str, str]]) -> bool:
+    """Whether a record names an address contested now (not the business's own): at a
+    message's first settlement, one on either record makes the message ambiguous (R10)."""
+    from olo.canonical import effective
+    kind, payload = effective(conn, source, signal_id, kind, payload)
+    own = _own(kind, payload, own_identifiers)
+    return bool(contested(conn, [a.email for a in addresses(kind, payload) if a.email not in own]))
+
+
+def _carry_from_siblings(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
+                         payload: dict, prior: dict) -> bool:
+    """A message's other record's settled entries, carried into this record's *prior* (R7, R8:
+    the canonical signal carries every address of both records; existing own and participant
+    entries, and an operator's decision, stand — a later holder of an address gains no older
+    message).  Returns whether that record is settled (R10)."""
+    from olo.canonical import siblings
+    settled = False
+    carried: dict = {}
+    for sid in siblings(conn, source, signal_id):
+        row = conn.execute("SELECT identity_status FROM signal_resolution WHERE source=? AND"
+                           " signal_id=?", (source, sid)).fetchone()
+        settled = settled or (row is not None and row[0] in ("resolved", "unresolved"))
+        for (role, email), r in _recorded(conn, source, sid).items():
+            if r.disposition in ("own", "participant") or r.decided:
+                carried.setdefault((role, email), r)
+                carried.setdefault(("", email), r)
+    for a in addresses(kind, payload):
+        if (a.role, a.email) in prior:
+            continue
+        found = carried.get((a.role, a.email)) or carried.get(("", a.email))
+        if found is not None:
+            prior[(a.role, a.email)] = replace(found, role=a.role, name=a.name or found.name)
+    return settled
 
 
 def _key(r: _Row) -> tuple:
@@ -493,27 +537,37 @@ def affected_addresses(conn: sqlite3.Connection, source: str,
 # ── Operator decisions ───────────────────────────────────────────────────────
 
 def contested_addresses(conn: sqlite3.Connection, source: str, signal_id: str) -> list[str]:
-    """The signal's contested addresses no operator has decided."""
-    return sorted({r[0] for r in conn.execute(
-        "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
-        " AND disposition='contested' AND decided_contact_id IS NULL", (source, signal_id))})
+    """The signal's contested addresses no operator has decided — of a message, once per
+    address across its records (R10: one question per contested address per message)."""
+    from olo.canonical import siblings
+    return sorted({r[0] for sid in (signal_id, *siblings(conn, source, signal_id))
+                   for r in conn.execute(
+                       "SELECT email FROM signal_addresses WHERE source=? AND signal_id=?"
+                       " AND disposition='contested' AND decided_contact_id IS NULL",
+                       (source, sid))})
 
 
 def decide_address(conn: sqlite3.Connection, source: str, signal_id: str, email: str,
                    contact_id: str) -> int:
     """Record an operator's decision on one contested address of this signal (the caller's
-    transaction); its decision id is added by ``number_decision``."""
-    return conn.execute(
+    transaction) — of a message, on each of its records (R9: the decision applies to the whole
+    signal; the other record settles by it on re-settlement); its decision id is added by
+    ``number_decision``."""
+    from olo.canonical import siblings
+    return sum(conn.execute(
         "UPDATE signal_addresses SET decided_contact_id=? WHERE source=? AND signal_id=?"
         " AND email=? AND disposition='contested' AND decided_contact_id IS NULL",
-        (contact_id, source, signal_id, email)).rowcount
+        (contact_id, source, sid, email)).rowcount
+        for sid in (signal_id, *siblings(conn, source, signal_id)))
 
 
 def number_decision(conn: sqlite3.Connection, source: str, signal_id: str,
                     decision_id: int) -> None:
-    conn.execute("UPDATE signal_addresses SET decision_id=? WHERE source=? AND signal_id=?"
-                 " AND decided_contact_id IS NOT NULL AND decision_id IS NULL",
-                 (decision_id, source, signal_id))
+    from olo.canonical import siblings
+    for sid in (signal_id, *siblings(conn, source, signal_id)):
+        conn.execute("UPDATE signal_addresses SET decision_id=? WHERE source=? AND signal_id=?"
+                     " AND decided_contact_id IS NOT NULL AND decision_id IS NULL",
+                     (decision_id, source, sid))
 
 
 def outside_parties(conn: sqlite3.Connection, source: str, signal_id: str) -> int:
@@ -557,8 +611,20 @@ def record_participants(conn: sqlite3.Connection, source: str, signal_id: str,
 
 
 def participants_of(conn: sqlite3.Connection, source: str, signal_id: str) -> dict[str, str]:
-    """The resolved participants of a signal (contact id → role); none unless its identity is
-    resolved.  A row not yet migrated reads as its single resolved contact."""
+    """The resolved participants of a signal (contact id → role): of a message, the union of
+    its records' (olo.canonical, R7) — each contact in its most visible role; none unless a
+    record's identity is resolved.  A row not yet migrated reads as its single resolved
+    contact."""
+    from olo.canonical import siblings
+    out: dict[str, str] = {}
+    for sid in (signal_id, *siblings(conn, source, signal_id)):
+        for cid, role in _record_participants(conn, source, sid).items():
+            strongest(out, cid, role)
+    return out
+
+
+def _record_participants(conn: sqlite3.Connection, source: str,
+                         signal_id: str) -> dict[str, str]:
     row = conn.execute("SELECT identity_status, contact_id, participants_rule FROM"
                        " signal_resolution WHERE source=? AND signal_id=?",
                        (source, signal_id)).fetchone()

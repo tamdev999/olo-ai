@@ -405,7 +405,8 @@ def test_tg15_backfill_checkpoint_does_not_advance_on_source_error() -> None:
 
 
 def test_tg15_backfill_skips_404_gracefully() -> None:
-    """T-G15 (behavioral): get_message_full returning None (404) is skipped.
+    """T-G15 (behavioral): get_message_full returning None (404) is skipped, recorded as
+    evidence that the message's content can no longer arrive.
 
     404 means the message was deleted between listing and fetching.
     This is legitimate and should not fail the batch.
@@ -437,9 +438,11 @@ def test_tg15_backfill_skips_404_gracefully() -> None:
             "page_token": None,
         })
 
-        # Must not raise — 404 is gracefully skipped
+        # Must not raise — 404 is gracefully skipped: no content record, only the evidence
+        # that its content can no longer arrive (X2 Stage 2: olo.canonical, R3).
         b = adapter.fetch(backfill_cursor, limit=10)
-        assert b.signals == (), f"Expected no signals (msg deleted), got {b.signals}"
+        assert [s.kind for s in b.signals] == ["email.content_unavailable"], b.signals
+        assert b.signals[0].payload["message_id"] == "m1"
 
 
 # ── T-G16: backfill mode validation ──────────────────────────────────────────

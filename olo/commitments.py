@@ -8,10 +8,12 @@ Nothing is inferred from prose into the ledger.
 
 A message (email, call transcript) is settled without a model: ``skipped``, with no outcome,
 so projection stops waiting for it.  The one structural case is a Gmail message ingested
-twice, as metadata (email.sent / email.received) and as full content (email.content): once a
-business ingests full content, the metadata copy is ``superseded`` (projection skips it), or
-``content_unavailable`` when the message was deleted before its content was fetched; it waits
-(``awaiting_content``) until then.
+twice, as metadata (email.sent / email.received) and as full content (email.content) — one
+canonical signal (olo.canonical): once its own mailbox's content record of it is readable, the
+metadata copy is ``superseded`` (projection retires it), or ``content_unavailable`` when the
+message was deleted, or its content not found, before it was fetched; while that mailbox
+provides content it waits (``awaiting_content``) until then.  Content judged per mailbox, never
+business-wide; unreadable content is no upgrade (the metadata stays the basis).
 
 The outcome is persisted in ``signal_resolution`` in the same transaction as the ledger write,
 so a crash can never leave a ledger version without its status (and a replay is UNCHANGED by
@@ -22,10 +24,10 @@ Outcomes (``commitment_outcome``) and their ``commitment_status``:
   applied             resolved    ledger CREATED / UPDATED / UNCHANGED
   superseded          skipped     metadata copy of a Gmail message whose full
                                   content (email.content) is authoritative
-  content_unavailable skipped     metadata copy of a message deleted before
-                                  its full content was fetched
-  (awaiting_content)  pending     metadata copy while full content is enabled
-                                  but the content copy has not arrived yet
+  content_unavailable skipped     metadata copy of a message deleted, or its
+                                  content not found, before it was fetched
+  (awaiting_content)  pending     metadata copy while its mailbox provides
+                                  content and its content has not arrived yet
   (none)              skipped     a message: nothing is read from prose
   no_change           resolved    calendar revision leaves the meeting date as is
   ledger_invalid      skipped     the ledger refused the revision (permanent; see
@@ -82,24 +84,6 @@ _NOT_RECORDED = "no_counterparty"
 @dataclass(frozen=True)
 class CommitmentStageConfig:
     """Enables the commitment stage in run_source."""
-
-
-def _full_content_enabled(conn: sqlite3.Connection) -> bool:
-    """True once the business ingests full Gmail content (email.content)."""
-    return conn.execute(
-        "SELECT 1 FROM signals WHERE kind='email.content' LIMIT 1"
-    ).fetchone() is not None
-
-
-def _has_content_copy(conn: sqlite3.Connection, message_id: object) -> bool:
-    """True when this business stored the email.content form of the message."""
-    if not isinstance(message_id, str) or not message_id.strip():
-        return False
-    return conn.execute(
-        "SELECT 1 FROM signals WHERE kind='email.content'"
-        " AND json_extract(payload, '$.message_id') = ? LIMIT 1",
-        (message_id.strip(),),
-    ).fetchone() is not None
 
 
 def reopen_calendar_signals(conn: sqlite3.Connection, source: str, now: str) -> int:
@@ -189,7 +173,6 @@ def run_commitment_stage(
     source lease alive between signals.
     """
     migrate_ledger(conn)
-    content_enabled = _full_content_enabled(conn)
     counts: dict[str, int] = {}
     reopen_calendar_signals(conn, source, format_utc(clock()))
     requeue_misjudged_occurrences(conn, source, format_utc(clock()))
@@ -208,7 +191,7 @@ def run_commitment_stage(
             counts[label] = counts.get(label, 0) + 1
             continue
 
-        label = _settle_message(conn, source, sid, kind, payload, content_enabled, now)
+        label = _settle_message(conn, source, sid, kind, now)
         if label is not None:
             counts[label] = counts.get(label, 0) + 1
 
@@ -216,30 +199,36 @@ def run_commitment_stage(
 
 
 def _settle_message(conn: sqlite3.Connection, source: str, sid: str, kind: str,
-                    payload: dict, content_enabled: bool, now: str) -> Optional[str]:
-    """Settle a message (module docstring); the outcome counted, or None."""
-    if kind not in _METADATA_EMAIL_KINDS or not content_enabled:
+                    now: str) -> Optional[str]:
+    """Settle a message (module docstring); the outcome counted, or None.  A Gmail message is
+    one canonical signal (olo.canonical): its metadata record is superseded once its own
+    mailbox's content record of it is readable — never another mailbox's, and never unreadable
+    content — and waits for it only while that mailbox provides content and nothing records
+    that it can no longer arrive."""
+    from olo.canonical import (CONTENT, CONTENT_KIND, METADATA_KINDS, provides_content, records,
+                               representation, unavailable)
+
+    def settle(outcome: Optional[str], reason: str) -> None:
         conn.execute("BEGIN IMMEDIATE")
-        _record(conn, source, sid, "skipped", None,
-                "no commitment is read from a message", now)
+        _record(conn, source, sid, "skipped", outcome, reason, now)
         conn.execute("COMMIT")
+    if kind not in METADATA_KINDS:
+        settle(None, "no commitment is read from a message")
         return None
-    # Full content is the authoritative representation of a Gmail message.  Its metadata
-    # copy is superseded once the content copy exists; until then it waits.
-    if not _has_content_copy(conn, payload.get("message_id")):
-        from olo.message_state import DELETED, state_of
-        if state_of(conn, source, payload.get("message_id") or "") == DELETED:
-            # Deleted before its full content was fetched: it can no longer arrive, so
-            # stop waiting (the metadata stays).
-            conn.execute("BEGIN IMMEDIATE")
-            _record(conn, source, sid, "skipped", OUTCOME_CONTENT_UNAVAILABLE,
-                    "message deleted from the mailbox before its full content was fetched",
-                    now)
-            conn.execute("COMMIT")
-            return OUTCOME_CONTENT_UNAVAILABLE
-        return OUTCOME_AWAITING_CONTENT
-    conn.execute("BEGIN IMMEDIATE")
-    _record(conn, source, sid, "skipped", OUTCOME_SUPERSEDED,
-            "full content (email.content) is the authoritative representation", now)
-    conn.execute("COMMIT")
-    return OUTCOME_SUPERSEDED
+    if (representation(conn, source, sid) or ("",))[0] == CONTENT:
+        settle(OUTCOME_SUPERSEDED, "full content (email.content) is the authoritative"
+               " representation")
+        return OUTCOME_SUPERSEDED
+    if CONTENT in records(conn, source, sid):
+        # Content stored but unreadable: not an upgrade; the metadata stays the basis (health
+        # names it).
+        settle(None, f"full content ({CONTENT_KIND}) stored but unreadable")
+        return None
+    if not provides_content(conn, source):
+        settle(None, "no commitment is read from a message")
+        return None
+    if unavailable(conn, source, sid):
+        settle(OUTCOME_CONTENT_UNAVAILABLE, "the message's full content can no longer arrive:"
+               f" {unavailable(conn, source, sid)}")
+        return OUTCOME_CONTENT_UNAVAILABLE
+    return OUTCOME_AWAITING_CONTENT

@@ -149,9 +149,12 @@ def _recover_pending(
             "SELECT s.kind, s.payload FROM signals s LEFT JOIN signal_resolution sr"
             " ON sr.signal_id = s.external_id AND sr.source = s.source"
             " WHERE s.source = ? AND sr.signal_id IS NULL ORDER BY s.id", (source,)).fetchall()
-        _apply_mailbox_state(conn, source, [
-            _StoredSignal(external_id="", kind=k, payload=json.loads(pl) if isinstance(pl, str) else pl)
-            for k, pl in untracked], format_utc(clock()))
+        stored = [_StoredSignal(external_id="", kind=k,
+                                payload=json.loads(pl) if isinstance(pl, str) else pl)
+                  for k, pl in untracked]
+        _apply_mailbox_state(conn, source, stored, format_utc(clock()))
+        from olo.canonical import apply_evidence
+        apply_evidence(conn, source, stored, format_utc(clock()))
         backfilled = backfill_signal_resolution(conn, source, format_utc(clock()))
         conn.execute("COMMIT")
     except Exception:
@@ -275,7 +278,8 @@ def _identify_single(conn, sig, source, identifier_map, clock, own_identifiers) 
 
 
 def _participant_outcome(conn, sig, source: str, now: str, own_identifiers, status: str,
-                         legacy_contact: str = "") -> tuple[_Outcome, dict, bool]:
+                         legacy_contact: str = "", create: bool = True
+                         ) -> tuple[_Outcome, dict, bool]:
     """Inside the caller's write transaction: an email's or a calendar event's identity, settled
     from its addresses (olo.participants.settle), the contacts created for it, and whether its
     recorded dispositions changed.  A contested
@@ -296,7 +300,7 @@ def _participant_outcome(conn, sig, source: str, now: str, own_identifiers, stat
                      payload=sig.payload, occurred_at=occurred, own_identifiers=own_identifiers,
                      now=now, status=status,
                      attributed=attributed_by_history(conn, legacy_contact, sig.kind,
-                                                      sig.payload, occurred))
+                                                      sig.payload, occurred), create=create)
     if settled.contested:
         return _Outcome(ambiguous=True, reason=(
             f"{len(settled.contested)} contested address(es), claimed by more than one contact "
@@ -369,13 +373,27 @@ def _rollback(conn) -> None:
         conn.execute("ROLLBACK")
 
 
+def _pending_siblings(conn, sig, source: str) -> list:
+    """The message's other records still pending (olo.canonical: one signal; records available
+    together settle together, R8)."""
+    from olo.canonical import siblings
+    from olo.participants import PARTICIPANT_KINDS
+    ids = [sid for sid in siblings(conn, source, sig.external_id)
+           if (conn.execute("SELECT identity_status FROM signal_resolution WHERE signal_id=?"
+                            " AND source=?", (sid, source)).fetchone() or ("",))[0] == "pending"]
+    return [s for s in (_load_stored_signals(conn, source, ids) if ids else [])
+            if s.kind in PARTICIPANT_KINDS]
+
+
 def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now: str,
                                own_identifiers) -> str:
     """Settle one pending email or calendar event in one write transaction — its new contacts,
-    dispositions, participant set and status together, or nothing (decision A; F3).  Returns its
-    status; '' when it was not pending, 'pending' when it is left for the next run.  A failure
-    to settle is recorded as the signal's failure; one to record the outcome raises, and the
-    row stays pending (the stage resumes it next run)."""
+    dispositions, participant set and status together, or nothing (decision A; F3) — with the
+    other record of its message when that is pending too (olo.canonical, R8: settled together;
+    R10: if neither was settled, a contested address on either makes both ambiguous).  Returns
+    its status; '' when it was not pending, 'pending' when it is left for the next run.  A
+    failure to settle is recorded as the signal's failure; one to record the outcome raises,
+    and the row stays pending (the stage resumes it next run)."""
     from olo.adapters.contacts import IdentityResolutionError
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -384,9 +402,19 @@ def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now
         if row is None or row[0] != "pending":
             _rollback(conn)
             return ""
+        group = [sig, *_pending_siblings(conn, sig, source)]
+        settled: list = []
         try:
-            outcome, created, _ = _participant_outcome(conn, sig, source, now, own_identifiers,
-                                                       "pending")
+            from olo.participants import first_contested
+            # Neither record settled: a contested address on either makes the message
+            # ambiguous as a whole, so neither creates a contact (R10).
+            whole = len(group) == 1 or not any(first_contested(
+                conn, source, m.external_id, m.kind, m.payload, own_identifiers) for m in group)
+            for member in group:
+                outcome, created, _ = _participant_outcome(conn, member, source, now,
+                                                           own_identifiers, "pending",
+                                                           create=whole)
+                settled.append((member, outcome, created))
         except IdentityResolutionError:
             raise
         except Exception as exc:  # health: allow BLE001 -- recorded as the signal's failure
@@ -396,13 +424,18 @@ def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now
                                    str(exc) or type(exc).__name__, now)
             conn.execute("COMMIT")
             return "failed"
-        _record_outcome(conn, sig.external_id, source, sig.kind, outcome, now)
+        if any(o.ambiguous for _, o, _ in settled):
+            why = "; ".join(sorted({o.reason for _, o, _ in settled if o.ambiguous and o.reason}))
+            settled = [(m, _Outcome(ambiguous=True, reason=why[:500]), {}) for m, _, _ in settled]
+        for member, outcome, _ in settled:
+            _record_outcome(conn, member.external_id, source, member.kind, outcome, now)
         conn.execute("COMMIT")
     except IdentityResolutionError:
         _rollback(conn)
         return "pending"
-    identifier_map.update({("email", e): c for e, c in created.items() if c})
-    return _status_of(outcome)
+    for _, _, created in settled:
+        identifier_map.update({("email", e): c for e, c in created.items() if c})
+    return _status_of(settled[0][1])
 
 
 def _settle_single_signal(conn, sig, source: str, identifier_map: dict, clock, now: str,
@@ -757,6 +790,14 @@ def run_source(
 
     def _downstream() -> tuple[dict, dict]:
         from olo.store import renew_lease
+        # A message whose content became readable is represented by it from now on, durably
+        # (olo.canonical, R13), before the stages that read its representation.
+        try:
+            from olo.canonical import record_switches
+            from olo.signals import format_utc as _fmt
+            record_switches(conn, source, _fmt(clock()))
+        except Exception as exc:  # health: allow BLE001 -- recorded, run degraded; retried next run
+            ds["errors"]["canonical"] = f"{type(exc).__name__}: {exc}"
         # Settled signals whose unknown or contested addresses may now settle (decision A:
         # re-settlement), before the stages that read their participants.
         try:
@@ -894,6 +935,8 @@ def run_source(
                     settle_auxiliary_identities(conn, source, now_str)
                     from olo.message_state import apply_signals as _apply_mailbox_state
                     _apply_mailbox_state(conn, source, batch.signals, now_str)
+                    from olo.canonical import apply_evidence
+                    apply_evidence(conn, source, batch.signals, now_str)
                     conn.execute("COMMIT")
                 except Exception:
                     try:

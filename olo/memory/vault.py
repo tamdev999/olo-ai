@@ -159,7 +159,8 @@ def _source(conn: sqlite3.Connection, handle: str, scope: Optional[str] = None) 
         if row is None:
             raise VaultRefused(f"{h} names no stored signal (a signal is sig:<source>:<id>)")
         payload = json.loads(row[6]) if isinstance(row[6], str) else dict(row[6])
-        if signal_provenance(row[3], payload) == COUNTERPARTY_STATED:
+        from olo.canonical import provenance
+        if provenance(conn, row[1], row[2], row[3], payload) == COUNTERPARTY_STATED:
             raise VaultRefused("counterparty-authored text cannot be an owner-stated fact")
         theirs = participants_of(conn, row[1], row[2])
         if scope is not None and theirs and scope not in theirs:

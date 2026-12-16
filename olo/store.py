@@ -498,6 +498,8 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         _track_unknown_submissions(conn)
         from olo.hindsight_derived import adopt as adopt_scope_invalidation
         adopt_scope_invalidation(conn)
+        from olo.canonical import adopt as adopt_canonical
+        adopt_canonical(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:
@@ -1060,6 +1062,8 @@ _COMMITMENT_SIGNAL_KINDS: frozenset[str] = frozenset({
 #: message's own signal carries its identity.
 AUXILIARY_KINDS: frozenset[str] = frozenset({
     "email.labels_added", "email.labels_removed", "email.deleted", "email.calendar",
+    # X2 Stage 2: a message's full content was not found when fetched (olo.canonical, R3).
+    "email.content_unavailable",
 })
 AUXILIARY_IDENTITY_REASON = "auxiliary record of a message; its message carries the identity"
 

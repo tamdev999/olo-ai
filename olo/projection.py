@@ -13,8 +13,8 @@ through the existing ``hindsight_projection`` outbox:
   participants is projected once per participant, as their own copy, and an event names no
   attendee but the organiser, the business and that participant (olo.participants).  A signal is
   projected once its identity is settled and, with the commitment stage enabled, once its
-  commitment outcome is settled.  Metadata copies of Gmail messages superseded by full content
-  are not projected.  Email prose is retained as its author's own text only (quoted replies and
+  commitment outcome is settled.  A Gmail message is one canonical signal: one representation
+  is projected (olo.canonical).  Email prose is retained as its author's own text only (quoted replies and
   forwarded history omitted, ``text_scope=authored``); the full original stays immutable in
   olo.db.
 * Provider-record documents (``ledger:<record_id>:v<version>``) — one per
@@ -131,6 +131,7 @@ from olo.memory.documents import (
     counterparty_documents,
 )
 from olo.memory.provenance import PROVIDER_STATE
+from olo.canonical import direction_of, projected
 from olo.participants import (CALENDAR_KINDS, document_owners, email_context,
                               owner_of_document, rendered_content, superseded_document)
 from olo.signals import format_utc, signal_handle
@@ -323,7 +324,8 @@ def _descriptor(kind: str, payload: dict) -> str:
 
 
 def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, source: str,
-                 contact_id: str, contact_info: dict, extra_metadata: dict, role: str = "") -> dict:
+                 contact_id: str, contact_info: dict, extra_metadata: dict, role: str = "",
+                 direction: Optional[str] = None) -> dict:
     """One Hindsight retain item for a stored signal (for *contact_id* in *role*, decision A).
 
     The entity link is the verified canonical contact (*contact_id*, '' when none) and its
@@ -365,7 +367,7 @@ def _signal_item(row: sqlite3.Row, payload: dict, content: str, sha256: str, *, 
     who = (f"{display_name} ({company})" if display_name and company
            else display_name or company)
     kind = payload.get("kind", row["kind"])
-    direction = _email_direction(kind, payload)
+    direction = direction or _email_direction(kind, payload)
     if direction:
         # Sender and recipient stated, so a model reading the business's own first-person
         # words does not attribute them to the counterparty (Neon's re-audit).
@@ -402,6 +404,8 @@ def _signal_documents(
     for row in rows:
         if row["commitment_outcome"] == "superseded" or row["kind"] == CALENDAR_KIND:
             continue                   # a calendar part is its email's evidence, not a document
+        if not projected(conn, source, row["external_id"], row["kind"]):
+            continue                   # one representation of a message (olo.canonical, R13)
         # Only verified identities reach the commitment stage, so only they
         # wait for its outcome; others are projected without a customer link.
         if (await_commitment and row["kind"] in _AWAITS_COMMITMENT
@@ -444,7 +448,9 @@ def _signal_documents(
             if mine is None:
                 continue
             item = _signal_item(row, payload, mine, sha, source=source, contact_id=contact,
-                                contact_info=contact_info, extra_metadata=extra, role=role)
+                                contact_info=contact_info, extra_metadata=extra, role=role,
+                                direction=direction_of(conn, source, row["external_id"],
+                                                       row["kind"], payload))
             item["document_id"] = doc   # one per participant of several (olo.participants)
             # Only prose with a verified customer scope is consolidated: unlinked prose would be
             # consolidated over its own tags ({ym:YYYY-MM}), pooling every unverified sender.
@@ -1737,6 +1743,8 @@ def _obsolete_signal_document(conn, doc: str) -> bool:
         return True
     _, handle = owner_of_document(doc)
     row = signal_by_handle(conn, handle) if handle.startswith("sig:") else None
+    if row is not None and not projected(conn, row[1], row[2], row[3]):
+        return True                    # a message's other representation (olo.canonical, R13)
     outcome = row and conn.execute(
         "SELECT commitment_outcome FROM signal_resolution WHERE source=? AND signal_id=?",
         (row[1], row[2])).fetchone()

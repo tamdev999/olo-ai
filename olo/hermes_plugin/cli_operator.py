@@ -70,17 +70,16 @@ def _cmd_revoke(args: argparse.Namespace) -> None:
 
 
 def _cmd_review(args: argparse.Namespace) -> None:
+    from olo.canonical import ambiguous_signals
     conn = _conn()
-    ambiguous = conn.execute(
-        "SELECT source, signal_id, identity_reason FROM signal_resolution"
-        " WHERE identity_status='ambiguous' ORDER BY source, signal_id").fetchall()
+    ambiguous = ambiguous_signals(conn)
     print(f"Ambiguous signal identities: {len(ambiguous)}")
     for r in ambiguous:
-        print(f"  {r[0]}/{r[1]}: {r[2] or '-'}")
-        # Each contested address stays listed until decided (decision A, per address).
-        for email, decided in conn.execute(
-                "SELECT DISTINCT email, decided_contact_id FROM signal_addresses WHERE source=?"
-                " AND signal_id=? AND disposition='contested' ORDER BY email", (r[0], r[1])):
+        # Once per message, its records named; each contested address once, listed until
+        # decided (decision A, per address; olo.canonical, R10).
+        print(f"  {r['source']}/{r['records'][0]}: {r['reason'] or '-'}"
+              + (f" (records: {', '.join(r['records'])})" if len(r["records"]) > 1 else ""))
+        for email, decided in sorted(r["addresses"].items()):
             print(f"    {email}: " + (f"decided for {decided}" if decided else "contested"))
     try:
         conflicts = conn.execute(

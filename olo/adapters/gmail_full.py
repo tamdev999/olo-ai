@@ -448,8 +448,14 @@ def run_backfill_batch(
         # P0-C: Only 404 (get_message_full returns None) is skippable.
         raw_msg = client.get_message_full(msg_id)
         if not raw_msg:
+            # 404 — deleted since listing.  Recorded as evidence that its content can no
+            # longer arrive, which ends any wait for it (olo.canonical, R3).
+            signals.append(NormalizedSignal(
+                source=source, external_id=f"u:{msg_id}", kind="email.content_unavailable",
+                occurred_at=datetime.now(UTC), subject=None,
+                payload={"message_id": msg_id, "reason": "not found when its content was fetched"}))
             last_id = msg_id
-            continue  # 404 — deleted since listing; skip gracefully
+            continue
 
         from olo.adapters.gmail_calendar import calendar_signal
         sigs = [build_email_content_signal(source, raw_msg, run_id)]

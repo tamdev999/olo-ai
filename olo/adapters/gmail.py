@@ -738,6 +738,14 @@ class GmailAdapter(MonitorAdapter):
                 cal = calendar_signal(self.source, client, raw_full)
                 if cal is not None:
                     out.append(cal)
+            else:
+                # Not found when its content was fetched (deleted between the two reads): the
+                # recorded evidence that ends the wait for its content (olo.canonical, R3).
+                out.append(NormalizedSignal(
+                    source=self.source, external_id=f"u:{msg_id}",
+                    kind="email.content_unavailable", occurred_at=sig.occurred_at,
+                    subject=None, payload={"message_id": msg_id, "history_id": record_id,
+                                           "reason": "not found when its content was fetched"}))
         return out
 
     def _message_to_signal(self, msg: Mapping, record_id: str) -> Optional[NormalizedSignal]:
