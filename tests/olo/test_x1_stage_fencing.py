@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import inspect
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -153,12 +154,16 @@ def test_r1_a_superseded_holder_leaves_no_intent_that_blocks_the_owed_refresh(co
     next holder refreshes what is owed at once instead of waiting out the request timeout."""
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
-    run_business(conn, SOURCE, business_cfg(hs, tmp_path), clock(12), owner="first")
+    # Written once: the file's time dates config:enforced, and a rewrite in a later second would
+    # change its rendering, owing a replacement whose clear the refresh then waits for (§5) -- a
+    # second obligation this scenario does not set up.
+    base = business_cfg(hs, tmp_path)
+    run_business(conn, SOURCE, base, clock(12), owner="first")
     owner_fact(conn, "hours", "We open at nine.", retract=True,
                stated_at="2026-12-11T12:10:00+00:00")
     a_clock = Clock(at(13))
     taken: list[str] = []
-    cfg = business_cfg(hs, tmp_path, guard=PausingGuard(
+    cfg = replace(base, usage_guard=PausingGuard(
         "_refresh_owed", lambda: taken.append(_successor_takes_the_lease(tmp_path, a_clock,
                                                                           at(13)))))
     with pytest.raises(LeaseLost):
@@ -169,8 +174,8 @@ def test_r1_a_superseded_holder_leaves_no_intent_that_blocks_the_owed_refresh(co
     other = connect(tmp_path / "olo.db")
     finish_run(LEASE, taken[0], "succeeded", other, clock=lambda: at(13) + timedelta(minutes=17))
     other.close()
-    later = run_business(conn, SOURCE, business_cfg(hs, tmp_path),
-                         lambda: at(13) + timedelta(minutes=25), owner="next")
+    later = run_business(conn, SOURCE, base, lambda: at(13) + timedelta(minutes=25),
+                         owner="next")
     assert later["mental_models_refresh"] != "waiting"
     assert len(hs.refreshes) == 2
 
