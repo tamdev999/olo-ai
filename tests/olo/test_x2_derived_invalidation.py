@@ -19,29 +19,59 @@ Synthetic data and in-process doubles only."""
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 
 import pytest
 
 from olo.hindsight.client import HindsightAPIError
 from olo.memory.recall import recall_business
-from olo.projection import PROSE_STRATEGY, _fingerprint, run_projection_stage
+from olo.projection import PROSE_STRATEGY, _fingerprint
 from olo.store import connect
 from tests.olo.memory.world import owner_fact
 from tests.olo.test_s5_pipeline import Guard
 from tests.olo.test_x1_remediation import BIZ, CP, both_cfg, clock, run_business
 from tests.olo.test_x2_participants import SOURCE
-from tests.olo.test_x2_replacement import (  # noqa: F401  (fixtures)
+from tests.olo.test_x2_replacement import (
     Delta,
     alice_recall,
-    db,
     deleted_before_retained,
     item,
     renamed_pipeline,
     stage,
-    world,
 )
 
 pytestmark = pytest.mark.not_integration
+
+
+@pytest.fixture
+def db(tmp_path):
+    from olo.store import migrate
+    c = connect(tmp_path / "olo.db")
+    migrate(c)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def world(tmp_path):
+    from tests.olo.memory.world import build
+    c = build(tmp_path)
+    c.execute("INSERT INTO olo_bindings VALUES ('business_id', 'biz', ?)",
+              ("2026-12-11T12:00:00+00:00",))
+    c.commit()
+    owner_fact(c, "hours", "We open at nine.")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def children():
+    procs: list[subprocess.Popen] = []
+    yield procs
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+            p.wait(10)
 
 
 def prose(doc: str, contact: str = "cid_a", **over) -> dict:
@@ -464,5 +494,3 @@ def test_the_supervisor_starts_a_server_configured_as_olo_relies_on(
     start(svc, s, T0.isoformat(), spawn=spawn)
     assert len(calls) == 1
 
-
-from tests.olo.test_hindsight_service import children  # noqa: E402,F401  (fixture)

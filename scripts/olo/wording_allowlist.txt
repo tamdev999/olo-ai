@@ -72,6 +72,7 @@ olo/google/oauth.py | upgrade_credentials | keyword | 1 | field | the error fiel
 olo/google/transport.py | _headers | keyword | 1 | field | an HTTP header name
 olo/hermes_plugin/cli.py | <module> | regex | 3 | identifier | source, option key and alias syntax of CLI arguments
 olo/hindsight/client.py | _request | keyword | 5 | identifier | Hindsight API paths and the operation_id field of a request body
+olo/hindsight_derived.py | adopt | keyword | 1 | field | presence of the outbox's retained_scope column (PRAGMA table_info), during migration
 olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
 olo/ledger.py | _cited_revision | keyword | 1 | identifier | a version's notes naming its signal (sig:) and whether the signals table exists, during migration
 olo/ledger.py | _old_rows | keyword | 2 | field | pre-X1 table and column names present in an older database, during migration

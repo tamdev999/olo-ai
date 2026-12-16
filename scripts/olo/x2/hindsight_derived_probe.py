@@ -33,17 +33,17 @@ from typing import Any
 import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hindsight_async_probe as ap  # noqa: E402
+import hindsight_async_probe as ap
 
-from olo import projection  # noqa: E402
-from olo.hindsight.client import HindsightAPIError  # noqa: E402
-from olo.hindsight_derived import learned_current  # noqa: E402
-from olo.hindsight_replace import confirmed_renderings  # noqa: E402
-from olo.hindsight_unsettled import unsettled_operations  # noqa: E402
-from olo.projection import (PROSE_STRATEGY, ProjectionConfig, ProjectionLimits,  # noqa: E402
+from olo import projection
+from olo.hindsight.client import HindsightAPIError
+from olo.hindsight_derived import learned_current
+from olo.hindsight_replace import confirmed_renderings
+from olo.hindsight_unsettled import unsettled_operations
+from olo.projection import (PROSE_STRATEGY, ProjectionConfig, ProjectionLimits,
                             run_projection_stage)
-from olo.signals import format_utc  # noqa: E402
-from olo.store import connect, migrate  # noqa: E402
+from olo.signals import format_utc
+from olo.store import connect, migrate
 
 CP, BIZ = "x2dcp", "x2dbiz"
 LIMIT_S = 40          # the server's consolidation and reflect wall-clock limits, for item 9
@@ -159,7 +159,7 @@ class DRun(ap.Run):
 
 
 def ts(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def no_cancel_sent(r: DRun, ops: list[str]) -> bool:
