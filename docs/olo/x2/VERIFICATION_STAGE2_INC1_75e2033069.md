@@ -21,7 +21,7 @@
 | R15 readers | timeline, review (`hermes olo review`), health | One entry per canonical signal |
 | Specification | §5, §6, §11 | Fable's text. The Bcc-asymmetry and duplicate-copy carry-forwards are closed in the living lists. The backfill age policy is recorded as an open product-owner decision, and discovery's obligations are carried forward. The X2 Stage 1 acceptance record is left as accepted |
 
-## Verification inventory (`tests/olo/test_x2_canonical.py`, 33 tests)
+## Verification inventory (`tests/olo/test_x2_canonical.py`, 31 tests)
 
 | Fable's case | Tests | Result |
 |---|---|---|
