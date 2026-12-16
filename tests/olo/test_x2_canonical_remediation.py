@@ -23,8 +23,8 @@ from olo.canonical import Waiting, ambiguous_signals, basis, participant_conflic
 from olo.memory.timeline import read_scoped
 from tests.olo.test_x2_canonical import (A_ID, AT, B_ID, C_ID, held, lose_blob, message,
                                          people, sig)
-from tests.olo.test_x2_participants import (ALICE, BOB, CAROL, DAVE, SOURCE, crm, decide,
-                                            dispute, pipeline, resolve, with_conn)
+from tests.olo.test_x2_participants import (ALICE, BOB, CAROL, DAVE, OWNER, SOURCE, crm,
+                                            decide, dispute, pipeline, resolve, with_conn)
 
 pytestmark = pytest.mark.not_integration
 
@@ -233,3 +233,95 @@ def test_historical_conflicts_are_counted_per_message_and_address(tmp_path) -> N
     with_conn(p, as_before)
     assert with_conn(p, participant_conflicts) == {"participant_vs_participant": 3,
                                                    "own_vs_participant": 1}
+
+
+# ── Disposition-only re-settlement (architectural review of cfdde9a04d, R1) ─────
+
+def _recorded(p, *msg_ids: str) -> dict:
+    """Everything re-settlement writes for the messages' records: resolution (status, reason,
+    updated), dispositions and participants."""
+    ids = [h for m in msg_ids for h in (m, f"c:{m}")]
+    marks = ",".join("?" * len(ids))
+
+    def read(c) -> dict:
+        return {
+            "resolution": sorted(tuple(r) for r in c.execute(
+                "SELECT signal_id, identity_status, identity_reason, updated_at FROM"
+                f" signal_resolution WHERE signal_id IN ({marks})", ids)),
+            "addresses": sorted(tuple(r) for r in c.execute(
+                "SELECT signal_id, role, email, disposition, contact_id, decided_contact_id"
+                f" FROM signal_addresses WHERE signal_id IN ({marks})", ids)),
+            "participants": sorted(tuple(r) for r in c.execute(
+                "SELECT signal_id, contact_id, role FROM signal_participants"
+                f" WHERE signal_id IN ({marks})", ids)),
+        }
+    return with_conn(p, read)
+
+
+def _disposition(p, signal_id: str, email: str) -> str:
+    return with_conn(p, lambda c: c.execute(
+        "SELECT disposition FROM signal_addresses WHERE signal_id=? AND email=?",
+        (signal_id, email)).fetchone()[0])
+
+
+def test_an_alias_learned_later_becomes_own_on_both_records_and_nothing_else_moves(
+        tmp_path) -> None:
+    """unknown → own on a settled two-record message: neither status nor participants change,
+    yet the dispositions are committed (§6: settled again by the same rules), once.  Another
+    message the change does not touch is not written at all."""
+    from tests.olo.test_x2_participants import received_without_business
+    alias = "desk@biz.example"
+    p = pipeline(tmp_path)
+    people(p)
+    p.run(*message("m0", sent=True, to=(CAROL,), day=1),
+          *message("m1", sent=False, frm=ALICE, to=(alias,), day=2),
+          *message("m2", sent=False, frm=BOB, to=(OWNER,), day=3))
+    assert statuses(p) == {"m1": "resolved", "c:m1": "resolved"}
+    assert {_disposition(p, h, alias) for h in ("m1", "c:m1")} == {"unknown"}
+    assert received_without_business(p) == 1
+    m1_people, m2_before = _recorded(p, "m1")["participants"], _recorded(p, "m2")
+
+    # The business sends from the alias: it is the business's from now on.
+    p.run(*message("m3", sent=True, frm=alias, to=(CAROL,), day=4))
+    assert {_disposition(p, h, alias) for h in ("m1", "c:m1")} == {"own"}
+    assert statuses(p) == {"m1": "resolved", "c:m1": "resolved"}
+    assert _recorded(p, "m1")["participants"] == m1_people          # A: from, unchanged
+    assert received_without_business(p) == 0
+    assert _recorded(p, "m2") == m2_before                          # untouched, not rewritten
+
+    settled = _recorded(p, "m1", "m2")
+    for _ in range(2):
+        p.run()
+    assert _recorded(p, "m1", "m2") == settled                      # committed once, not churned
+
+
+def test_an_address_contested_since_is_recorded_on_an_ambiguous_message_by_the_run(
+        tmp_path) -> None:
+    """unknown → contested on a two-record message still ambiguous on another address: the
+    run records it contested on both records (N2), so review asks about it before the operator
+    decides the first; status and participants do not change."""
+    p = pipeline(tmp_path)
+    people(p)
+    dispute(p, ALICE, B_ID)
+    p.run(*message("m1", sent=True, to=(ALICE, DAVE)),
+          *message("m2", sent=False, frm=BOB, to=(OWNER,), day=3))
+    assert statuses(p) == {"m1": "ambiguous", "c:m1": "ambiguous"}
+    assert {_disposition(p, h, DAVE) for h in ("m1", "c:m1")} == {"unknown"}
+    m2_before = _recorded(p, "m2")
+
+    crm(p.db, "crm1", AT, (D_ID, "Dave Dunn", (DAVE,)))
+    dispute(p, DAVE, B_ID)
+    p.run()
+    assert {_disposition(p, h, DAVE) for h in ("m1", "c:m1")} == {"contested"}
+    assert statuses(p) == {"m1": "ambiguous", "c:m1": "ambiguous"}
+    assert _recorded(p, "m1")["participants"] == []
+    assert DAVE not in json.dumps(with_conn(p, lambda c: c.execute(
+        "SELECT contact_id FROM signal_participants WHERE signal_id IN ('m1','c:m1')"
+    ).fetchall()))
+    review = with_conn(p, ambiguous_signals)
+    assert len(review) == 1 and set(review[0]["addresses"]) == {ALICE, DAVE}
+    assert _recorded(p, "m2") == m2_before
+
+    settled = _recorded(p, "m1", "m2")
+    p.run()
+    assert _recorded(p, "m1", "m2") == settled

@@ -374,19 +374,20 @@ def _rollback(conn) -> None:
 
 
 def _message_outcomes(conn, source: str, records: list, now: str,
-                      own_identifiers) -> tuple[dict, dict]:
+                      own_identifiers) -> tuple[dict, dict, bool]:
     """Inside the caller's write transaction: each record of one canonical message settled
-    together (olo.participants.settle_message) — signal id → its _Outcome — and the contacts
-    created."""
+    together (olo.participants.settle_message) — signal id → its _Outcome — the contacts
+    created, and whether any record's recorded dispositions changed."""
     from olo.participants import settle_message
     settled = settle_message(conn, source=source, records=records,
                              own_identifiers=own_identifiers, now=now)
+    changed = any(settled.changed.values())
     if settled.ambiguous:
         why = (f"{len(settled.contested)} contested address(es), claimed by more than one "
                f"contact or in recorded dispute: {', '.join(settled.contested)}")[:500]
-        return {sid: _Outcome(ambiguous=True, reason=why) for sid, *_ in records}, {}
+        return {sid: _Outcome(ambiguous=True, reason=why) for sid, *_ in records}, {}, changed
     return ({sid: _Outcome(settled.participants[sid]) for sid, *_ in records},
-            settled.created)
+            settled.created, changed)
 
 
 def _unsettled_records(conn, sig, source: str) -> list:
@@ -420,8 +421,8 @@ def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now
         records = _unsettled_records(conn, sig, source)
         try:
             if len(records) > 1:
-                outcomes, created = _message_outcomes(conn, source, records, now,
-                                                      own_identifiers)
+                outcomes, created, _ = _message_outcomes(conn, source, records, now,
+                                                         own_identifiers)
             else:
                 outcome, created, _ = _participant_outcome(conn, sig, source, now,
                                                            own_identifiers, "pending")
@@ -663,11 +664,14 @@ def _restate_messages(conn, source: str, rows: list, identifier_map: dict, clock
         now = format_utc(clock())
         try:
             conn.execute("BEGIN IMMEDIATE")
-            outcomes, created = _message_outcomes(conn, source, settled, now, own_identifiers)
+            outcomes, created, changed = _message_outcomes(conn, source, settled, now,
+                                                           own_identifiers)
             moved = [sid for sid, o in outcomes.items()
                      if _status_of(o) != next(r[4] for r in settled if r[0] == sid)
                      or o.participants != participants_recorded(conn, source, sid)]
-            if not moved:
+            # A disposition alone may move (unknown → own, unknown → contested on a message
+            # still ambiguous): committed with the message; nothing moved, nothing written.
+            if not (moved or changed):
                 _rollback(conn)
                 continue
             for sid, outcome in outcomes.items():
