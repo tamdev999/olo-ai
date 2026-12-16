@@ -408,25 +408,26 @@ def _contested_target(conn: sqlite3.Connection, source: str, signal_id: str, con
                                  "signal; name the address")
 
 
-def _settled_by_decision(conn: sqlite3.Connection, source: str, signal_id: str, kind: str,
-                         payload: dict, contact_id: str, now: str,
-                         status: str) -> tuple[dict, tuple]:
-    """Inside the decision's transaction: the signal settled under the ordinary rule
-    (olo.participants.settle) once no address on it is contested — ``(participants,
-    contested)``; the decided contact joins as its counterparty when no address on it is
-    settled to that contact.  *status* is the signal's identity now (M1): a settled signal is
-    never made ambiguous by an address contested since."""
+def _settled_by_decision(conn: sqlite3.Connection, source: str, signal_id: str,
+                         contact_id: str, now: str) -> tuple[dict, tuple]:
+    """Inside the decision's transaction: every record of the signal's canonical message
+    settled together under the ordinary rule (olo.participants.settle_message), once no address
+    on any of them is contested — ``(participants by record, contested)``.  The decided contact
+    joins the decided record as its counterparty when no address on the message is settled to
+    that contact.  A message no record of which was settled is checked across all its records
+    before any is resolved (N2: an address contested since, on either record, keeps it
+    ambiguous); a settled one is never made ambiguous by an address contested since."""
     from olo.adapters.contacts import load_own_identifiers
-    from olo.participants import settle
-    (occurred,) = conn.execute("SELECT occurred_at FROM signals WHERE source=? AND external_id=?",
-                               (source, signal_id)).fetchone()
-    settled = settle(conn, source=source, signal_id=signal_id, kind=kind, payload=payload,
-                     occurred_at=occurred, own_identifiers=load_own_identifiers(conn), now=now,
-                     status=status)
-    found = dict(settled.participants)
-    if not settled.contested and contact_id not in found:
-        found[contact_id] = "counterparty"
-    return found, settled.contested
+    from olo.participants import message_records, settle_message
+    settled = settle_message(conn, source=source,
+                             records=message_records(conn, source, signal_id),
+                             own_identifiers=load_own_identifiers(conn), now=now)
+    if settled.ambiguous:
+        return {}, settled.contested
+    found = {sid: dict(people) for sid, people in settled.participants.items()}
+    if not any(contact_id in people for people in found.values()):
+        found[signal_id][contact_id] = "counterparty"
+    return found, ()
 
 
 def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, source: str,
@@ -495,10 +496,10 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
         remaining = [e for e in contested if e != target]
         found: dict = {}
         if not remaining:
-            # Settling may find another address contested since (N2): it is recorded with the
-            # decision, the signal stays ambiguous and the address is listed for its own.
-            found, still = _settled_by_decision(conn, source, signal_id, row[0], payload,
-                                                contact_id, now, row[2])
+            # Settling may find another address contested since (N2), on any record of the
+            # message: it is recorded with the decision, the message stays ambiguous and the
+            # address is listed for its own.
+            found, still = _settled_by_decision(conn, source, signal_id, contact_id, now)
             remaining = list(still)
         if remaining:
             did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject, "assign",
@@ -506,24 +507,32 @@ def assign_signal_identity(conn: sqlite3.Connection, grant: OperatorGrant, sourc
                          f"signal; {len(remaining)} contested address(es) remain: "
                          f"{', '.join(remaining)}")
             number_decision(conn, source, signal_id, did)
-            conn.execute(
-                "UPDATE signal_resolution SET identity_reason=?, updated_at=? WHERE signal_id=?"
-                " AND source=?", (f"{len(remaining)} contested address(es) remain, claimed by "
-                                  f"more than one contact or in recorded dispute: "
-                                  f"{', '.join(remaining)}"[:500], now, signal_id, source))
+            from olo.participants import message_records
+            why = (f"{len(remaining)} contested address(es) remain, claimed by more than one "
+                   f"contact or in recorded dispute: {', '.join(remaining)}")[:500]
+            for sid, *_rest, status in message_records(conn, source, signal_id):
+                if status == "ambiguous" or sid == signal_id:
+                    conn.execute("UPDATE signal_resolution SET identity_reason=?, updated_at=?"
+                                 " WHERE signal_id=? AND source=?", (why, now, sid, source))
             conn.execute("COMMIT")
             return did
-        plan = assignment_plan(conn, source, signal_id, several=len(found) > 1)
+        union: dict = {}
+        for people in found.values():
+            union.update(people)
+        plan = assignment_plan(conn, source, signal_id, several=len(union) > 1)
         did = _audit(conn, now, g.actor, g.grant_id, "signal_identity", subject,
                      "assign", contact_id, reason,
                      "applied" + (f"; {plan.reason}" if plan.reason else ""))
         number_decision(conn, source, signal_id, did)
-        conn.execute(
-            "UPDATE signal_resolution SET identity_status='resolved', identity_reason=?,"
-            " processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
-            (f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
-             signal_id, source))
-        record_participants(conn, source, signal_id, found)
+        # Every record of the message settled in this transaction (olo.canonical, R9, R10).
+        for sid, people in found.items():
+            conn.execute(
+                "UPDATE signal_resolution SET identity_status=?, identity_reason=?,"
+                " processed_at=?, updated_at=? WHERE signal_id=? AND source=?",
+                ("resolved" if people or sid == signal_id else "unresolved",
+                 f"operator {g.actor} (decision {did}): {reason}"[:500], now, now,
+                 sid, source))
+            record_participants(conn, source, sid, people)
         assign_record(conn, plan, source, signal_id, contact_id, decision_id=did, now=now)
         conn.execute("COMMIT")
     except AssignmentRefused as exc:

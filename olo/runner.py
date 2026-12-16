@@ -373,26 +373,41 @@ def _rollback(conn) -> None:
         conn.execute("ROLLBACK")
 
 
-def _pending_siblings(conn, sig, source: str) -> list:
-    """The message's other records still pending (olo.canonical: one signal; records available
-    together settle together, R8)."""
-    from olo.canonical import siblings
-    from olo.participants import PARTICIPANT_KINDS
-    ids = [sid for sid in siblings(conn, source, sig.external_id)
-           if (conn.execute("SELECT identity_status FROM signal_resolution WHERE signal_id=?"
-                            " AND source=?", (sid, source)).fetchone() or ("",))[0] == "pending"]
-    return [s for s in (_load_stored_signals(conn, source, ids) if ids else [])
-            if s.kind in PARTICIPANT_KINDS]
+def _message_outcomes(conn, source: str, records: list, now: str,
+                      own_identifiers) -> tuple[dict, dict]:
+    """Inside the caller's write transaction: each record of one canonical message settled
+    together (olo.participants.settle_message) — signal id → its _Outcome — and the contacts
+    created."""
+    from olo.participants import settle_message
+    settled = settle_message(conn, source=source, records=records,
+                             own_identifiers=own_identifiers, now=now)
+    if settled.ambiguous:
+        why = (f"{len(settled.contested)} contested address(es), claimed by more than one "
+               f"contact or in recorded dispute: {', '.join(settled.contested)}")[:500]
+        return {sid: _Outcome(ambiguous=True, reason=why) for sid, *_ in records}, {}
+    return ({sid: _Outcome(settled.participants[sid]) for sid, *_ in records},
+            settled.created)
+
+
+def _unsettled_records(conn, sig, source: str) -> list:
+    """The records of *sig*'s message still unsettled (pending or ambiguous), *sig* first,
+    when none of them is settled (olo.canonical, R8/R10: they settle together); else *sig*
+    alone."""
+    from olo.participants import message_records
+    records = message_records(conn, source, sig.external_id)
+    if any(r[4] in ("resolved", "unresolved") for r in records):
+        return [r for r in records if r[0] == sig.external_id]
+    return [r for r in records if r[4] in ("pending", "ambiguous")]
 
 
 def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now: str,
                                own_identifiers) -> str:
     """Settle one pending email or calendar event in one write transaction — its new contacts,
     dispositions, participant set and status together, or nothing (decision A; F3) — with the
-    other record of its message when that is pending too (olo.canonical, R8: settled together;
-    R10: if neither was settled, a contested address on either makes both ambiguous).  Returns
-    its status; '' when it was not pending, 'pending' when it is left for the next run.  A
-    failure to settle is recorded as the signal's failure; one to record the outcome raises,
+    other record of its message when neither is settled yet (olo.canonical, R8: settled
+    together; R10: a contested address on either leaves both ambiguous, nothing created).
+    Returns its status; '' when it was not pending, 'pending' when it is left for the next run.
+    A failure to settle is recorded as the signal's failure; one to record the outcome raises,
     and the row stays pending (the stage resumes it next run)."""
     from olo.adapters.contacts import IdentityResolutionError
     conn.execute("BEGIN IMMEDIATE")
@@ -402,19 +417,15 @@ def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now
         if row is None or row[0] != "pending":
             _rollback(conn)
             return ""
-        group = [sig, *_pending_siblings(conn, sig, source)]
-        settled: list = []
+        records = _unsettled_records(conn, sig, source)
         try:
-            from olo.participants import first_contested
-            # Neither record settled: a contested address on either makes the message
-            # ambiguous as a whole, so neither creates a contact (R10).
-            whole = len(group) == 1 or not any(first_contested(
-                conn, source, m.external_id, m.kind, m.payload, own_identifiers) for m in group)
-            for member in group:
-                outcome, created, _ = _participant_outcome(conn, member, source, now,
-                                                           own_identifiers, "pending",
-                                                           create=whole)
-                settled.append((member, outcome, created))
+            if len(records) > 1:
+                outcomes, created = _message_outcomes(conn, source, records, now,
+                                                      own_identifiers)
+            else:
+                outcome, created, _ = _participant_outcome(conn, sig, source, now,
+                                                           own_identifiers, "pending")
+                outcomes = {sig.external_id: outcome}
         except IdentityResolutionError:
             raise
         except Exception as exc:  # health: allow BLE001 -- recorded as the signal's failure
@@ -424,18 +435,17 @@ def _settle_participant_signal(conn, sig, source: str, identifier_map: dict, now
                                    str(exc) or type(exc).__name__, now)
             conn.execute("COMMIT")
             return "failed"
-        if any(o.ambiguous for _, o, _ in settled):
-            why = "; ".join(sorted({o.reason for _, o, _ in settled if o.ambiguous and o.reason}))
-            settled = [(m, _Outcome(ambiguous=True, reason=why[:500]), {}) for m, _, _ in settled]
-        for member, outcome, _ in settled:
-            _record_outcome(conn, member.external_id, source, member.kind, outcome, now)
+        statuses = {r[0]: r[4] for r in records} or {sig.external_id: "pending"}
+        for sid, outcome in outcomes.items():
+            kind = next((r[1] for r in records if r[0] == sid), sig.kind)
+            _record_outcome(conn, sid, source, kind, outcome, now,
+                            restate=None if statuses.get(sid) == "pending" else "again")
         conn.execute("COMMIT")
     except IdentityResolutionError:
         _rollback(conn)
         return "pending"
-    for _, _, created in settled:
-        identifier_map.update({("email", e): c for e, c in created.items() if c})
-    return _status_of(settled[0][1])
+    identifier_map.update({("email", e): c for e, c in created.items() if c})
+    return _status_of(outcomes[sig.external_id])
 
 
 def _settle_single_signal(conn, sig, source: str, identifier_map: dict, clock, now: str,
@@ -598,8 +608,8 @@ def _resettle_signals(
     (restated, failed)."""
     from olo.participants import affected_addresses
     emails = affected_addresses(conn, source, own_identifiers)
-    if not emails:
-        return 0, 0
+    if not emails:          # still: ambiguity orphaned beside a settled record
+        return _restate_messages(conn, source, [], identifier_map, clock, own_identifiers)
     marks = ",".join("?" * len(emails))
     rows = conn.execute(
         "SELECT DISTINCT sr.signal_id, sr.identity_status, sr.contact_id, s.kind, s.payload, s.id"
@@ -610,8 +620,74 @@ def _resettle_signals(
         "   AND sr.identity_status IN ('resolved','unresolved','ambiguous')"
         f"   AND a.disposition IN ('unknown','contested') AND a.email IN ({marks})"
         " ORDER BY s.id", (source, *emails)).fetchall()
-    return _restate_rows(conn, source, [tuple(r)[:5] for r in rows], identifier_map, clock,
-                         own_identifiers, "again")
+    return _restate_messages(conn, source, [tuple(r)[:5] for r in rows], identifier_map,
+                             clock, own_identifiers)
+
+
+def _orphaned_ambiguity(conn: sqlite3.Connection, source: str) -> list:
+    """Ambiguous records whose message is settled by its other record (olo.canonical, R10:
+    a settled message is never ambiguous) — left so before canonical settlement."""
+    from olo.canonical import canonical_id, identity_status
+    rows = conn.execute(
+        "SELECT sr.signal_id, sr.identity_status, sr.contact_id, s.kind, s.payload, s.id"
+        " FROM signal_resolution sr JOIN signals s"
+        "   ON s.external_id = sr.signal_id AND s.source = sr.source"
+        " WHERE sr.source=? AND sr.identity_status='ambiguous' AND sr.participants_rule = 1"
+        "   AND s.kind IN ('email.sent','email.received','email.content') ORDER BY s.id",
+        (source,)).fetchall()
+    return [tuple(r)[:5] for r in rows if identity_status(
+        conn, source, canonical_id(r[3], r[0])) in ("resolved", "unresolved")]
+
+
+def _restate_messages(conn, source: str, rows: list, identifier_map: dict, clock,
+                      own_identifiers) -> tuple[int, int]:
+    """Re-settle *rows* by canonical message: a record whose message has another record is
+    settled with it in one write transaction (olo.participants.settle_message), whatever that
+    record's own addresses — so a message decided or released on one record is settled on
+    both, and none is left ambiguous beside a settled one; any other record as before.  A
+    failure rolls the message back for the next run.  Returns (restated, failed)."""
+    from olo.canonical import canonical_id
+    from olo.participants import message_records
+    from olo.signals import format_utc
+    singles, seen, restated, failed = [], set(), 0, 0
+    for row in [*rows, *_orphaned_ambiguity(conn, source)]:
+        key = canonical_id(row[3], row[0])
+        if key in seen:
+            continue
+        seen.add(key)
+        records = message_records(conn, source, row[0])
+        settled = [r for r in records if r[4] in ("resolved", "unresolved", "ambiguous")]
+        if len(settled) < 2:
+            singles.append(row)
+            continue
+        now = format_utc(clock())
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            outcomes, created = _message_outcomes(conn, source, settled, now, own_identifiers)
+            moved = [sid for sid, o in outcomes.items()
+                     if _status_of(o) != next(r[4] for r in settled if r[0] == sid)
+                     or o.participants != participants_recorded(conn, source, sid)]
+            if not moved:
+                _rollback(conn)
+                continue
+            for sid, outcome in outcomes.items():
+                kind = next(r[1] for r in settled if r[0] == sid)
+                restated += _record_outcome(conn, sid, source, kind, outcome, now,
+                                            restate="again")
+            conn.execute("COMMIT")
+            identifier_map.update({("email", e): c for e, c in created.items() if c})
+        except Exception:  # health: allow BLE001 -- left as it was; the next run retries it
+            _rollback(conn)
+            failed += 1
+    r, f = _restate_rows(conn, source, singles, identifier_map, clock, own_identifiers, "again")
+    return restated + r, failed + f
+
+
+def participants_recorded(conn, source: str, signal_id: str) -> dict:
+    """One record's own recorded participant set (contact → role)."""
+    return {cid: role for cid, role in conn.execute(
+        "SELECT contact_id, role FROM signal_participants WHERE source=? AND signal_id=?",
+        (source, signal_id))}
 
 
 # ── Recoverable identity (S3) ─────────────────────────────────────────────────

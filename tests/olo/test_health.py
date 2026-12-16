@@ -48,7 +48,10 @@ class TestRecordedHealth:
         r = p.run(content("m1", sent=True, body=COMMIT_BODY, day=1))
         assert {k: v[0] for k, v in _rows(p).items()} == {
             "ingest": "ok", "identity": "ok", "commitment": "ok", "projection": "ok",
-            "operator": "ok"}
+            "operator": "ok",
+            # The steps run before the stages, each recorded (X2 Stage 2: a failure of one
+            # degrades the run).
+            "participants": "ok", "resettlement": "ok", "canonical": "ok"}
         assert r.degraded == ()
 
     def test_unprepared_bank_is_degraded_not_success(self, tmp_path) -> None:

@@ -241,14 +241,14 @@ def _switched(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
 def representation(conn: sqlite3.Connection, source: str, canonical: str
                    ) -> Optional[tuple[str, str]]:
     """``(representation, record id)`` projected for a canonical signal (R13): its content once
-    readable — and from then on, whatever happens to it — otherwise its metadata; its record
-    for any other signal; None when nothing is stored."""
+    the switch to it is durably recorded (``record_switches``: content found readable) — and
+    from then on, whatever happens to it — otherwise its metadata; its record for any other
+    signal; None when nothing is stored.  Nothing acts on a switch not recorded."""
     found = records(conn, source, canonical)
     if RECORD in found:
         return RECORD, found[RECORD][0]
     content = found.get(CONTENT)
-    if content is not None and (_switched(conn, source, canonical)
-                                or readable(conn, source, content)):
+    if content is not None and _switched(conn, source, canonical):
         return CONTENT, content[0]
     if METADATA in found:
         return METADATA, found[METADATA][0]
@@ -256,11 +256,12 @@ def representation(conn: sqlite3.Connection, source: str, canonical: str
 
 
 def projected(conn: sqlite3.Connection, source: str, external_id: str, kind: str) -> bool:
-    """Whether this record is its canonical signal's representation (R13): False only for a
-    metadata record whose content is, or once was, readable."""
-    if kind not in METADATA_KINDS:
+    """Whether this record is its canonical signal's representation (R13): a message's metadata
+    until the switch to its content is recorded, its content from then on (or when it has no
+    metadata); any other record always."""
+    if kind not in METADATA_KINDS and kind != CONTENT_KIND:
         return True
-    rep = representation(conn, source, external_id)
+    rep = representation(conn, source, canonical_id(kind, external_id))
     return rep is None or rep[1] == external_id
 
 
@@ -366,14 +367,15 @@ def participant_conflicts(conn: sqlite3.Connection, source: Optional[str] = None
     business's own against a participant.  Both entries stand; counted for health."""
     out = {"participant_vs_participant": 0, "own_vs_participant": 0}
     rows = conn.execute(
-        "SELECT m.disposition, m.contact_id, c.disposition, c.contact_id FROM signal_addresses m"
+        "SELECT m.disposition, m.contact_id, c.disposition, c.contact_id, m.source,"
+        " m.signal_id, m.email FROM signal_addresses m"
         " JOIN signal_addresses c ON c.source = m.source AND c.signal_id = 'c:' || m.signal_id"
         "  AND c.email = m.email"
         " JOIN signals s ON s.source = m.source AND s.external_id = m.signal_id"
         "  AND s.kind IN ('email.sent','email.received')"
         f"{' WHERE m.source=?' if source else ''}", (source,) if source else ())
     seen = set()
-    for md, mc, cd, cc in rows:
+    for md, mc, cd, cc, src, sid, email in rows:
         pair = {md, cd}
         if md == cd == "participant" and mc != cc:
             key = "participant_vs_participant"
@@ -381,8 +383,8 @@ def participant_conflicts(conn: sqlite3.Connection, source: Optional[str] = None
             key = "own_vs_participant"
         else:
             continue
-        if (key, mc, cc) not in seen:
-            seen.add((key, mc, cc))
+        if (key, src, sid, email) not in seen:          # each address of each message once
+            seen.add((key, src, sid, email))
             out[key] += 1
     return out
 
@@ -407,11 +409,19 @@ class Waiting:
 
 
 def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Waiting | None:
-    """The basis a decision would be judged on now (R3), ``Waiting``, or None (not stored)."""
+    """The basis a decision would be judged on now (R3), ``Waiting``, or None (not stored).
+    Withheld (``Waiting``) while any record's identity is still being settled, while content
+    is readable but its switch not yet recorded, and while switched content is unreadable —
+    the metadata never returns after a switch (R13)."""
     from olo.participants import participants_of
     found = records(conn, source, canonical)
     if not found:
         return None
+    if conn.execute(
+            "SELECT 1 FROM signal_resolution WHERE source=? AND signal_id IN (?, ?)"
+            " AND identity_status='pending'", (source, canonical,
+                                               CONTENT_PREFIX + canonical)).fetchone():
+        return Waiting("identity settlement pending")
     status = identity_status(conn, source, canonical)
     people = tuple(sorted(participants_of(conn, source, next(iter(found.values()))[0])))
 
@@ -420,9 +430,12 @@ def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Wait
     if RECORD in found:
         return judged(RECORD, found[RECORD])
     content = found.get(CONTENT)
-    if content is not None and (_switched(conn, source, canonical)
-                                or readable(conn, source, content)):
+    if content is not None and _switched(conn, source, canonical):
+        if not readable(conn, source, content):
+            return Waiting("content switched but unreadable")
         return judged(CONTENT, content)
+    if content is not None and readable(conn, source, content):
+        return Waiting("content readable; its switch is not yet recorded")
     if METADATA in found:
         if content is None and provides_content(conn, source) and unavailable(
                 conn, source, canonical) is None:
@@ -518,8 +531,7 @@ def summary(conn: sqlite3.Connection) -> dict[str, int]:
         if isinstance(now, Waiting):
             out["waiting_for_content"] += 1
         found = records(conn, source, canonical)
-        if CONTENT in found and not _switched(conn, source, canonical):
-            # record_switches runs before health each run: content not switched is unreadable
+        if CONTENT in found and not readable(conn, source, found[CONTENT]):
             out["unreadable_content"] += 1
         if direction(conn, source, canonical)[1]:
             out["direction_disagreements"] += 1
@@ -541,7 +553,8 @@ def conditions(conn: sqlite3.Connection) -> list[str]:
                    " that provides it (no timer: content, a deletion or a failed fetch ends it)")
     if s["unreadable_content"]:
         out.append(f"{s['unreadable_content']} message(s) have full content stored but"
-                   " unreadable; their metadata is the basis")
+                   " unreadable: before the switch their metadata is the basis; after it no"
+                   " decision is made on them and their learned memory is withheld")
     if s["direction_disagreements"]:
         out.append(f"{s['direction_disagreements']} message(s) whose records disagree on sent or"
                    " received are treated as counterparty-authored")

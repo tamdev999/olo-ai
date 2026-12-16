@@ -547,16 +547,18 @@ def test_a_crash_at_each_step_leaves_one_canonical_signal(tmp_path, step) -> Non
 
 
 def test_a_failed_switch_is_recorded_and_made_next_run(tmp_path, monkeypatch) -> None:
-    """The durable switch is its own transaction: if it fails the run is degraded, projection
-    still reads readable content as the representation, and the next run records it."""
+    """The durable switch is its own transaction: if it fails the run is degraded and nothing
+    acts on the switch (neither representation is projected meanwhile); the next run records
+    it."""
     p = pipeline(tmp_path)
     people(p)
     md, ct = message("m1", sent=True, to=(ALICE,))
     monkeypatch.setattr("olo.canonical.record_switches", lambda *a, **k: (_ for _ in ()).throw(
         RuntimeError("disk full")))
     p.run(md, ct)
-    assert sig("m1", content=True) in held(p) and sig("m1") not in held(p)
+    assert sig("m1", content=True) not in held(p) and sig("m1") not in held(p)
     monkeypatch.undo()
     p.run()
     assert with_conn(p, lambda c: c.execute(
         "SELECT record_id FROM canonical_representation").fetchone()[0]) == "c:m1"
+    assert sig("m1", content=True) in held(p) and sig("m1") not in held(p)

@@ -61,6 +61,7 @@ from typing import Optional
 __all__ = [
     "PARTICIPANT_KINDS",
     "Address",
+    "MessageSettlement",
     "Settlement",
     "addresses",
     "affected_addresses",
@@ -75,6 +76,7 @@ __all__ = [
     "is_claimant",
     "is_participant",
     "known_participants",
+    "message_records",
     "names_outside_party",
     "number_decision",
     "outside_addresses",
@@ -86,6 +88,7 @@ __all__ = [
     "record_participants",
     "rendered_content",
     "settle",
+    "settle_message",
     "strongest",
     "superseded_document",
 ]
@@ -469,6 +472,74 @@ def _carry_from_siblings(conn: sqlite3.Connection, source: str, signal_id: str, 
         if found is not None:
             prior[(a.role, a.email)] = replace(found, role=a.role, name=a.name or found.name)
     return settled
+
+
+@dataclass(frozen=True)
+class MessageSettlement:
+    """Every record of one canonical message settled together (``settle_message``):
+    ``ambiguous`` with the message's ``contested`` addresses, or each record's participants
+    (signal id → contact → role); the contacts created, and whether each record's recorded
+    dispositions changed."""
+    ambiguous: bool
+    contested: tuple
+    participants: dict
+    created: dict
+    changed: dict
+
+
+def settle_message(conn: sqlite3.Connection, *, source: str, records: list,
+                   own_identifiers: Iterable[tuple[str, str]], now: str) -> MessageSettlement:
+    """Settle every record of one canonical message inside the caller's write transaction
+    (olo.canonical, R8, R10).  *records*: ``(signal id, kind, payload, occurred at, status)``.
+
+    When no record was settled before (initial settlement), every record is settled first
+    without creating a contact, under a savepoint: a contested address on any of them leaves
+    the whole message ambiguous — recorded so, nothing created.  Only when none is contested is
+    the trial undone and every record settled for real, contacts created as the rule allows.
+    Once any record is settled, each re-settles under that settlement (never ambiguous)."""
+    records = list(records)
+    initial = len(records) > 1 and not any(r[4] in ("resolved", "unresolved") for r in records)
+
+    def run(create: bool) -> dict:
+        return {sid: settle(conn, source=source, signal_id=sid, kind=kind, payload=payload,
+                            occurred_at=occurred, own_identifiers=own_identifiers, now=now,
+                            status=status, create=create)
+                for sid, kind, payload, occurred, status in records}
+    if initial:
+        conn.execute("SAVEPOINT olo_message")
+        trial = run(create=False)
+        contested = tuple(sorted({e for t in trial.values() for e in t.contested}))
+        if contested:
+            conn.execute("RELEASE SAVEPOINT olo_message")
+            return MessageSettlement(True, contested, {sid: {} for sid in trial}, {},
+                                     {sid: t.changed for sid, t in trial.items()})
+        conn.execute("ROLLBACK TO SAVEPOINT olo_message")
+        conn.execute("RELEASE SAVEPOINT olo_message")
+    done = run(create=True)
+    contested = tuple(sorted({e for t in done.values() for e in t.contested}))
+    created: dict = {}
+    for t in done.values():
+        created.update(t.created)
+    return MessageSettlement(bool(contested), contested,
+                             {sid: ({} if contested else dict(t.participants))
+                              for sid, t in done.items()},
+                             created, {sid: t.changed for sid, t in done.items()})
+
+
+def message_records(conn: sqlite3.Connection, source: str, signal_id: str) -> list:
+    """``(signal id, kind, payload, occurred at, identity status)`` of every record of the
+    canonical message *signal_id* belongs to (itself first)."""
+    from olo.canonical import siblings
+    out = []
+    for sid in (signal_id, *siblings(conn, source, signal_id)):
+        row = conn.execute(
+            "SELECT s.kind, s.payload, s.occurred_at, sr.identity_status FROM signals s"
+            " JOIN signal_resolution sr ON sr.signal_id=s.external_id AND sr.source=s.source"
+            " WHERE s.source=? AND s.external_id=?", (source, sid)).fetchone()
+        if row is not None and row[0] in PARTICIPANT_KINDS:
+            payload = json.loads(row[1]) if isinstance(row[1], str) else dict(row[1] or {})
+            out.append((sid, row[0], payload, row[2], row[3]))
+    return out
 
 
 def _key(r: _Row) -> tuple:

@@ -116,6 +116,10 @@ def _nonzero(counts: dict, keys) -> dict:
     return out
 
 
+#: Steps of a run, before its stages, whose failure is recorded (olo.runner: ``ds["errors"]``).
+_STEPS = ("participants", "resettlement", "canonical")
+
+
 def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: str,
                error: Optional[str], fetched: int, inserted: int,
                identity: tuple[int, int, int], commitment_enabled: bool,
@@ -156,6 +160,16 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
             degraded.append(f"identity failed (its signals stay pending): {id_err[:160]}")
         elif failed:
             degraded.append(f"identity: {failed} signals failed resolution")
+
+        # The steps run before the stages (re-settlement, the participant-rule migration, the
+        # representation switch): each recorded, and a failure degrades the run.
+        for step in _STEPS:
+            err = stage_errors.get(step)
+            status = ("degraded" if err and err.endswith("left for the next run")
+                      else "failed" if err else "ok")
+            _upsert(conn, source, step, now, status, {"error": err[:300]} if err else {}, None)
+            if err:
+                degraded.append(f"{step} {status}: {err[:160]}")
 
         for stage, enabled, counts, keys in (
                 ("commitment", commitment_enabled, commitment, ()),

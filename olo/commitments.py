@@ -205,8 +205,8 @@ def _settle_message(conn: sqlite3.Connection, source: str, sid: str, kind: str,
     mailbox's content record of it is readable — never another mailbox's, and never unreadable
     content — and waits for it only while that mailbox provides content and nothing records
     that it can no longer arrive."""
-    from olo.canonical import (CONTENT, CONTENT_KIND, METADATA_KINDS, provides_content, records,
-                               representation, unavailable)
+    from olo.canonical import (CONTENT, CONTENT_KIND, METADATA_KINDS, provides_content, readable,
+                               records, representation, unavailable)
 
     def settle(outcome: Optional[str], reason: str) -> None:
         conn.execute("BEGIN IMMEDIATE")
@@ -219,7 +219,10 @@ def _settle_message(conn: sqlite3.Connection, source: str, sid: str, kind: str,
         settle(OUTCOME_SUPERSEDED, "full content (email.content) is the authoritative"
                " representation")
         return OUTCOME_SUPERSEDED
-    if CONTENT in records(conn, source, sid):
+    found = records(conn, source, sid)
+    if CONTENT in found:
+        if readable(conn, source, found[CONTENT]):
+            return OUTCOME_AWAITING_CONTENT    # readable: superseded once its switch is recorded
         # Content stored but unreadable: not an upgrade; the metadata stays the basis (health
         # names it).
         settle(None, f"full content ({CONTENT_KIND}) stored but unreadable")
