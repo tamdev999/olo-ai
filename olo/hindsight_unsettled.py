@@ -50,10 +50,11 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 
-__all__ = ["OPEN", "cancel", "conditions", "hold_open", "open_retirements", "refusal", "refused",
-           "stop_children", "unsettled_operations", "unsettled_retains"]
+__all__ = ["OPEN", "cancel", "conditions", "hold_open", "open_retirements", "overdue", "refusal",
+           "refused", "stop_children", "unsettled_operations", "unsettled_retains"]
 
 #: ``hindsight_pending_retirements.reason`` of a retirement deleted while an unsettled operation
 #: may still write the document: it is final only once they settle and the document is absent.
@@ -116,7 +117,8 @@ def unsettled_retains(conn: sqlite3.Connection, bank_id: str) -> dict[str, list[
 def unsettled_operations(conn: sqlite3.Connection, bank_id: str, kinds: tuple[str, ...]
                          ) -> list[str]:
     """Operations of *kinds* on *bank_id* that may still write: in flight, or cancelled with no
-    restart since (a budget stop's sweep records the server's own as ``server``)."""
+    restart since (before X2 Stage 1 a budget stop's sweep recorded the server's own as
+    ``server``; those rows still wait on restart evidence)."""
     rows = conn.execute(
         f"SELECT operation_id, status, COALESCE(settled_at, submitted_at) FROM hindsight_operations"
         f" WHERE bank_id=? AND kind IN ({','.join('?' * len(kinds))})"
@@ -141,6 +143,17 @@ def stop_children(client: Any, bank_id: str, reply: dict) -> bool:
     return done
 
 
+def overdue(conn: sqlite3.Connection, bank_id: str, now: datetime, minutes: int) -> list[str]:
+    """Consolidations and model requests of *bank_id* still running *minutes* after Olo
+    submitted them.  Reported, never cancelled (§5): Hindsight ends stalled work itself — a
+    consolidation after its wall timeout without progress, a refresh after reflect's."""
+    cutoff = (now - timedelta(minutes=minutes)).isoformat()
+    return [r[0] for r in conn.execute(
+        "SELECT operation_id FROM hindsight_operations WHERE bank_id=? AND status='submitted'"
+        " AND kind IN ('consolidation','mental_model') AND operation_id NOT LIKE 'intent:%'"
+        " AND submitted_at < ? ORDER BY submitted_at", (bank_id, cutoff))]
+
+
 def open_retirements(conn: sqlite3.Connection, bank_id: str) -> list[str]:
     return [r[0] for r in conn.execute(
         "SELECT document_id FROM hindsight_pending_retirements WHERE bank_id=? AND reason=?",
@@ -154,17 +167,28 @@ def hold_open(conn: sqlite3.Connection, cfg: Any, doc: str, is_open: bool,
     later runs wait without deleting again.  Once the operations settle it is deleted again and
     must be confirmed absent by a read (else True: tried again next run) before the caller makes
     the retirement final, owing the refresh once more."""
+    from olo.hindsight.lease import begin_held
+    from olo.hindsight_derived import WHOLE_BANK, owe_invalidation, row_scope
     from olo.hindsight_replace import _deleted, _held, owe_refresh
+
+    def owe(reason: str) -> None:            # before each deletion is sent (§5)
+        begin_held(conn, cfg.lease)
+        owe_invalidation(conn, cfg.bank_id, row_scope(conn, cfg.bank_id, doc)
+                         if cfg.role == "counterparty" else WHOLE_BANK, now, reason)
+        conn.execute("COMMIT")
     if doc not in waiting:
-        if not is_open or (_deleted(cfg.client, cfg.bank_id, doc)
-                           and _held(cfg.client, cfg.bank_id, doc) is False):
+        if not is_open:
+            return False                     # the caller makes the retirement final
+        owe(f"retired {doc} (deleted again)")
+        if _deleted(cfg.client, cfg.bank_id, doc) and _held(cfg.client, cfg.bank_id,
+                                                            doc) is False:
             return False                     # the caller makes the retirement final
         counts["retire_failed"] = counts.get("retire_failed", 0) + 1
         return True
     counts["retire_waiting"] = counts.get("retire_waiting", 0) + 1
     if is_open:
         return True
-    from olo.hindsight.lease import begin_held
+    owe(f"retired {doc} (open)")
     if not _deleted(cfg.client, cfg.bank_id, doc):
         counts["retire_failed"] = counts.get("retire_failed", 0) + 1
         return True

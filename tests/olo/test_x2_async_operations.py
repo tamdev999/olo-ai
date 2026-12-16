@@ -533,8 +533,10 @@ class TestMentalModels:
                              " AND status='submitted' AND operation_id LIKE 'intent:%'"
                              ).fetchone()[0] == 2
 
-    def test_a_cancelled_refresh_holds_off_another_until_a_restart(
-            self, world, tmp_path, supervisor_world) -> None:
+    def test_an_overdue_refresh_is_reported_and_holds_off_another_until_it_ends(
+            self, world, tmp_path) -> None:
+        """Ruling A2: Olo never cancels a refresh on timeout (Hindsight ends a stalled one
+        itself); it reports it overdue and requests none beside it until it has ended."""
         hs = Delta()
         cfg = both_cfg(hs, tmp_path)   # written once: its file's time dates config:enforced
         run_business(world, SOURCE, cfg, lambda: at(0), owner="biz")
@@ -544,15 +546,18 @@ class TestMentalModels:
         run_business(world, SOURCE, cfg, lambda: at(20), owner="biz")
         asked = len(hs.refreshes)
         assert asked > 0
-        run_business(world, SOURCE, cfg, lambda: at(90), owner="biz")
-        assert any(op.startswith("refresh-") for op in hs.cancelled)    # timed out
-        hs.refresh_status = "completed"
+        overdue = run_business(world, SOURCE, cfg, lambda: at(90), owner="biz")
+        assert not any(op.startswith("refresh-") for op in hs.cancelled)
+        assert overdue["business_bank"]["operations_overdue"] == asked
         run_business(world, SOURCE, cfg, lambda: at(100), owner="biz")
-        assert len(hs.refreshes) == asked                       # none beside the cancelled one
-        supervisor_world.restart(110)
-        hs.refreshed_at = iso(120)
+        assert len(hs.refreshes) == asked                       # none beside the running one
+        for op in [o for o in hs.ops if o.startswith("refresh-")]:
+            hs.ops[op] = "completed"                            # it ended …
+        for key, model in hs.models.items():
+            if key[0] == BIZ:
+                model.update(content="refreshed", last_refreshed_at=iso(110))
         run_business(world, SOURCE, cfg, lambda: at(120), owner="biz")
-        assert len(hs.refreshes) == asked + 2
+        assert refresh_due(world) == [] and len(hs.refreshes) == asked   # … and settled it
 
     def test_an_owed_refresh_is_not_settled_while_a_swept_refresh_may_still_write(
             self, world, tmp_path, supervisor_world) -> None:

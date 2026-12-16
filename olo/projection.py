@@ -117,8 +117,10 @@ from olo.signal_content import (
     load_content,
     prepare_signal,
 )
-from olo.hindsight_unsettled import (OPEN, cancel, hold_open, open_retirements, refusal,
-                                     refused, unsettled_operations, unsettled_retains)
+from olo.hindsight_derived import (discharge, last_clear, owe_invalidation, owed_scopes,
+                                   retained_scope, row_scope)
+from olo.hindsight_unsettled import (OPEN, cancel, hold_open, open_retirements, overdue,
+                                     refusal, refused, unsettled_operations, unsettled_retains)
 from olo.ledger import OPERATOR_DECISION, PROVIDER_SOURCE_KINDS, utc_instant
 from olo.memory.documents import (
     BUSINESS_SCOPE_TAG,
@@ -1091,9 +1093,10 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
 
     completed → documents confirmed; failed/partial → failed (retried within
     max_attempts_per_doc / max_consolidation_attempts); unknown to the server
-    (404/not_found) in a later stage run → lost and retried; still running past
-    operation_timeout_minutes → cancelled, a retain's child operations with it
-    (olo.hindsight_unsettled ``cancel``).  A transient polling error leaves it be.
+    (404/not_found) in a later stage run → lost and retried; a retain still running past
+    operation_timeout_minutes → cancelled with its child operations (olo.hindsight_unsettled
+    ``cancel``); a consolidation or model request past it → reported overdue, never cancelled
+    (Hindsight ends stalled work itself, §5).  A transient polling error leaves it be.
     """
     out = _outcome_counts()
     rows = conn.execute(
@@ -1117,6 +1120,8 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
             if state != "cancelled" and now_dt - datetime.fromisoformat(submitted_at) < timedelta(
                     minutes=cfg.limits.operation_timeout_minutes):
                 continue
+            if state != "cancelled" and kind != "retain":
+                continue                     # reported overdue (``overdue``), never cancelled
             if not cancel(cfg.client, cfg.bank_id, op, reply):
                 continue                     # not every part cancelled: again next run
             _record_cancelled(out, conn, cfg, op, kind, now,
@@ -1132,23 +1137,6 @@ def _poll_in_flight(conn, cfg: ProjectionConfig, now_dt: datetime, now: str) -> 
     return out
 
 
-def _unrecorded(conn, cfg: ProjectionConfig, task_type: Optional[str]) -> list[str]:
-    """Operations but retains (of *task_type*, None for any) the server is still running on this
-    bank that olo.db does not record, read through the server's paged listing."""
-    from olo.hindsight.client import iter_operations
-    known = {r[0] for r in conn.execute(
-        "SELECT operation_id FROM hindsight_operations WHERE bank_id=?", (cfg.bank_id,))}
-    found = []
-    for status in ("pending", "processing"):
-        for o in iter_operations(cfg.client, status=status, task_type=task_type,
-                                 bank_id=cfg.bank_id):
-            op = str(o.get("id") or o.get("operation_id") or "")
-            if op and op not in known and op not in found and (
-                    o.get("task_type") or o.get("operation_type")) not in ("batch_retain", "retain"):
-                found.append(op)
-    return found
-
-
 def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
                     now_dt: datetime, now: str, out: dict) -> Optional[str]:
     """The server operation behind a persisted mental-model request whose reply was never
@@ -1156,7 +1144,7 @@ def _resolve_intent(conn, cfg: ProjectionConfig, intent: str, submitted_at: str,
     the intent was written, that olo.db does not know — whatever its status, because a fast
     request may have finished before this poll (polling then settles it).  It is adopted (the
     intent row takes its id).  An operation a budget stop already cancelled and recorded as an
-    unrecorded server operation (``_cancel_in_flight``) is the same request: the intent takes
+    unrecorded server operation (a budget stop did so before X2) is the same request: the intent takes
     it over, settled as that sweep recorded it (R2).  None found once the request is older than
     ``operation_timeout_minutes``: settled lost — never completed (the owed refresh still
     decides whether the models are fresh).  Returns the adopted id, or None to leave it."""
@@ -1226,60 +1214,14 @@ def _request_on_server(conn, cfg: ProjectionConfig, model: str,
     return None
 
 
-def _cancel_in_flight(conn, cfg: ProjectionConfig, now: str, why: str) -> dict[str, int]:
-    """Budget exhausted: cancel every operation but a retain in flight on the business's banks —
-    the consolidations and mental-model requests olo.db records, and any the server is running
-    that it does not, recorded as they are cancelled (F6).  Retains finish and settle normally:
-    Olo cancels a retain only on timeout (§5 Unsettled operations)."""
-    out = _outcome_counts()
-    for bank in [cfg.bank_id, *(b for b, _ in cfg.peers)]:
-        bank_cfg = replace(cfg, bank_id=bank, peers=())
-        for op, kind in conn.execute(
-                "SELECT operation_id, kind FROM hindsight_operations"
-                " WHERE bank_id=? AND status='submitted' AND kind != 'retain'", (bank,)).fetchall():
-            if op.startswith(INTENT_PREFIX):
-                continue                     # no server id: the sweep below cancels it
-            try:
-                bank_cfg.client.cancel_operation(op, bank_id=bank)
-            except LeaseLost:
-                raise
-            except Exception:
-                continue
-            _record_cancelled(out, conn, bank_cfg, op, kind, now, why)
-        try:
-            running = _unrecorded(conn, bank_cfg, None)
-        except LeaseLost:
-            raise
-        except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
-            out["sweep_failed"] = out.get("sweep_failed", 0) + 1
-            continue
-        for op in running:
-            try:
-                bank_cfg.client.cancel_operation(op, bank_id=bank)
-            except LeaseLost:
-                raise
-            except Exception:  # health: allow BLE001 -- counted; the next stop sweeps again
-                out["sweep_unresolved"] = out.get("sweep_unresolved", 0) + 1
-                continue
-            _begin(conn, cfg.lease)
-            conn.execute(
-                "INSERT OR IGNORE INTO hindsight_operations (operation_id, bank_id, source,"
-                " submitted_at, doc_count, prose_count, status, settled_at, detail, kind)"
-                " VALUES (?,?,'',?,0,0,'cancelled',?,?,'server')",
-                (op, bank, now, now, f"{why}: an operation olo.db did not record, cancelled"))
-            conn.execute("COMMIT")
-            out["swept_cancelled"] = out.get("swept_cancelled", 0) + 1
-    return out
-
-
 def _add(counts: dict[str, int], more: dict[str, int]) -> None:
     for k, v in more.items():
         counts[k] = counts.get(k, 0) + v
 
 
 def _guard_stops(conn, cfg: ProjectionConfig, window_start: str, now: str, counts: dict) -> bool:
-    """True when the usage budget forbids more work; on overspend every operation in flight
-    on the business's banks but a retain is cancelled (``_cancel_in_flight``).
+    """True when the usage budget forbids more work.  Nothing is cancelled: work already
+    admitted finishes, and nothing new is submitted (§5 Unsettled operations).
 
     The budget is the business's total (Fable F6): spend is the window's recorded hour
     buckets of every bank of the business (``window_spend``, summed), each bank's refreshed
@@ -1296,7 +1238,6 @@ def _guard_stops(conn, cfg: ProjectionConfig, window_start: str, now: str, count
     counts["window_spend_usd"] = round(spent, 6)
     if spent >= cfg.usage_guard.budget_usd:
         counts["budget_exceeded"] = 1
-        _add(counts, _cancel_in_flight(conn, cfg, now, "usage budget exceeded"))
         return True
     return False
 
@@ -1325,14 +1266,15 @@ def _attempts_since_new_prose(conn, bank_id: str) -> int:
     Reaching the trigger again means prose memories are still pending, so each
     of these attempts — failed, cancelled, lost, or completed without draining
     them (the server reports a skipped job as completed) — was unproductive.
-    New prose resets the count.  rowid is insertion order.
+    New prose resets the count, and so does a clear of learned memory (olo.hindsight_derived).
+    rowid is insertion order.
     """
     return conn.execute(
         "SELECT COUNT(*) FROM hindsight_operations"
-        " WHERE bank_id=? AND kind='consolidation' AND rowid > COALESCE("
+        " WHERE bank_id=? AND kind='consolidation' AND submitted_at > ? AND rowid > COALESCE("
         "   (SELECT MAX(rowid) FROM hindsight_operations WHERE bank_id=? AND kind='retain'"
         "      AND status='completed' AND prose_count > 0), 0)",
-        (bank_id, bank_id)).fetchone()[0]
+        (bank_id, last_clear(conn, bank_id), bank_id)).fetchone()[0]
 
 
 def _consolidations_in_window(conn, bank_id: str, window_start: str) -> int:
@@ -1397,6 +1339,9 @@ def _consolidate(conn, cfg: ProjectionConfig, source: str, window_start: str,
         return
     if unsettled_operations(conn, cfg.bank_id, ("consolidation", "server")):
         counts["consolidation_in_flight"] = 1   # or cancelled, and it may still write (§5)
+        return
+    if owed_scopes(conn, cfg.bank_id):
+        counts["consolidation_held"] = 1        # learned memory is cleared first (§5)
         return
     pending = _prose_pending(cfg, counts)
     if not pending:
@@ -1476,7 +1421,8 @@ def _enqueue(conn, cfg: ProjectionConfig, source: str, op: str, now: str,
     for item, fp in batch:
         conn.execute("INSERT INTO hindsight_operation_docs VALUES (?,?)",
                      (op, item["document_id"]))
-        admit(conn, cfg.bank_id, item["document_id"], fp, op)   # never over another rendering
+        admit(conn, cfg.bank_id, item["document_id"], fp, op,     # never over another rendering
+              retained_scope(item, cfg.role))
 
 
 # ── Stage ─────────────────────────────────────────────────────────────────────
@@ -1581,6 +1527,16 @@ def run_projection_stage(
         return counts
     _reconcile(conn, cfg, now_dt, now, counts)
     _retire(conn, cfg, {i["document_id"] for i in desired}, now, counts)
+    rendering = {i["document_id"]: _fingerprint(i) for i in desired}
+
+    def deleting(doc: str, basis: Optional[str]) -> bool:
+        """A replacement or retirement of *doc* this stage still owes (§5 Derived
+        invalidation): a document neither desired nor retirable is never deleted, so it never
+        holds the clear back (recall withholds its scope: olo.hindsight_derived)."""
+        if doc in rendering:
+            return basis != rendering[doc]
+        return _retirable(conn, cfg.role, doc)
+    discharge(conn, cfg, now, counts, deleting)   # learned memory cleared once deletions are
 
     try:
         window_start = _window(conn, cfg, now_dt, now)
@@ -1601,9 +1557,13 @@ def run_projection_stage(
     todo = _changed_documents(conn, cfg, desired, counts)
     stopped = _submit(conn, cfg, source, todo, window_start, run_mark, now, counts, _fault)
     _add(counts, _poll_in_flight(conn, cfg, now_dt, now))
+    discharge(conn, cfg, now, counts, deleting)   # done and consolidations settled (§5)
+    late = overdue(conn, cfg.bank_id, now_dt, cfg.limits.operation_timeout_minutes)
+    if late:
+        counts["operations_overdue"] = len(late)
     if stopped:
         return counts
-    # Work still running server-side is cancelled if spend went over (retains finish).
+    # Over budget, nothing new starts; work already admitted finishes (§5).
     in_flight = sum(_submitted(conn, cfg.bank_id, k) for k in ("retain", "consolidation",
                                                                "mental_model"))
     if in_flight and _guard_stops(conn, cfg, window_start, now, counts):
@@ -1697,8 +1657,7 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
         " WHERE o.bank_id=? AND o.status='submitted'", (cfg.bank_id,))}
     tracked = {r[0]: "tracked" for r in conn.execute(
         "SELECT signal_id FROM hindsight_projection WHERE bank_id=? ORDER BY signal_id",
-        (cfg.bank_id,)) if r[0].startswith(RETIRED_PREFIXES[cfg.role])
-        or (cfg.role == "counterparty" and _obsolete_signal_document(conn, r[0]))}
+        (cfg.bank_id,)) if _retirable(conn, cfg.role, r[0])}
     pending = {r[0]: "open" if r[1] == OPEN else "pending" for r in conn.execute(
         "SELECT document_id, reason FROM hindsight_pending_retirements WHERE bank_id=?",
         (cfg.bank_id,))}
@@ -1712,6 +1671,10 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
             continue
         if hold_open(conn, cfg, doc, why == "open", waiting, now, counts):
             continue                         # an unsettled retain may still write it (§5)
+        _begin(conn, cfg.lease)              # owed before the deletion is sent (§5)
+        owe_invalidation(conn, cfg.bank_id, row_scope(conn, cfg.bank_id, doc)
+                         if cfg.role == "counterparty" else "*", now, f"retired {doc}")
+        conn.execute("COMMIT")
         try:
             cfg.client.delete_document(doc, bank_id=cfg.bank_id)
         except HindsightAPIError as exc:
@@ -1741,6 +1704,12 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
         counts["retire_pending"] = conn.execute(
             "SELECT COUNT(*) FROM hindsight_pending_retirements WHERE bank_id=?",
             (cfg.bank_id,)).fetchone()[0]
+
+
+def _retirable(conn, role: str, doc: str) -> bool:
+    """A tracked document ``_retire`` deletes once olo.db no longer wants it."""
+    return doc.startswith(RETIRED_PREFIXES[role]) or (
+        role == "counterparty" and _obsolete_signal_document(conn, doc))
 
 
 def _obsolete_signal_document(conn, doc: str) -> bool:
@@ -1904,9 +1873,10 @@ def _refresh_owed(conn, cfg: ProjectionConfig, source: str, window_start: str, n
             counts["mental_models_refresh"] = "requested"
             return
     if unsettled_operations(conn, cfg.bank_id, ("mental_model", "server")) or open_retirements(
-            conn, cfg.bank_id):
+            conn, cfg.bank_id) or owed_scopes(conn, cfg.bank_id):
         # A model request in flight or cancelled (a refresh has no checkpoint) is never joined by
-        # a second it could overwrite (F6, §5); a retirement held open owes its refresh until final.
+        # a second it could overwrite (F6, §5); a retirement held open owes its refresh until final;
+        # and models are refreshed only after the bank's learned memory is cleared (§5).
         counts["mental_models_refresh"] = "waiting"
         return
     made = conn.execute("SELECT COUNT(*) FROM hindsight_refresh_requests WHERE bank_id=?"

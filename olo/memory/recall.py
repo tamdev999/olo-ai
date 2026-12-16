@@ -36,7 +36,12 @@ Hindsight fail closed:
   never passes (F3);
 * a derived item (an observation, a mental model) only if it cites source memories and every
   one of them comes from a document that passes the same check — so derived memory cannot carry
-  what its sources could not.
+  what its sources could not;
+* and, because those citations are Hindsight's claim rather than proof of everything the text
+  drew on, a derived item only while its scope's learned memory is current: no invalidation of
+  that counterparty (or of the business bank) is owed, and every consolidated document the server
+  may hold in it is in its current rendering (olo.hindsight_derived).  That state is read before
+  the recall request is sent.
 
 Provenance comes from where an item came from, never from its text: a fact extracted from a
 document takes that document's label (olo.memory.provenance), and anything Hindsight derived
@@ -91,6 +96,7 @@ class _Registry:
         self._ledger: Optional[dict[str, str]] = None
         self._fresh: Optional[set[str]] = None
         self._confirmed: Optional[dict[str, str]] = None
+        self._current: Optional[dict[str, str]] = None
 
     def fresh(self, doc: str) -> bool:
         """The server's copy of *doc* is the one Olo confirmed for its current rendering."""
@@ -102,6 +108,25 @@ class _Registry:
                        + counterparty_documents(self.conn, STRUCTURED_STRATEGY)}
             self._fresh = {d for d, fp in self.confirmed().items() if current.get(d) == fp}
         return doc in self._fresh
+
+    def current(self, doc: str) -> Optional[str]:
+        """The fingerprint of *doc*'s rendering olo.db produces now (None: not projected)."""
+        if doc.startswith(("sig:", "sigfor:")):
+            from olo.participants import owner_of_document
+            from olo.projection import _fingerprint, _signal_documents
+            from olo.store import signal_by_handle
+            signal = signal_by_handle(self.conn, owner_of_document(doc)[1])
+            if signal is None:
+                return None
+            return next((_fingerprint(i) for i in _signal_documents(
+                self.conn, signal[1], False, signal[2]) if i["document_id"] == doc), None)
+        if self._current is None:
+            from olo.memory.documents import counterparty_documents
+            from olo.projection import STRUCTURED_STRATEGY, _fingerprint, _ledger_documents
+            self._current = {item["document_id"]: _fingerprint(item) for item in
+                             _ledger_documents(self.conn)
+                             + counterparty_documents(self.conn, STRUCTURED_STRATEGY)}
+        return self._current.get(doc)
 
     def confirmed(self) -> dict[str, str]:
         """The bank's renderings confirmed under the replacement contract (§5 Replacement):
@@ -185,6 +210,8 @@ class _BusinessAuthority:
         admitted = business_bank(conn, enforced_config=enforced_config).items
         held = {r[0] for r in conn.execute("SELECT document_id FROM business_bank_holds")}
         confirmed = confirmed_renderings(conn, bank_id)
+        self.renderings = {item["document_id"]: _fingerprint(item) for item in admitted
+                           if item["document_id"] not in held}
         self.labels = {
             item["document_id"]: item["metadata"]["provenance"] for item in admitted
             if item["document_id"] not in held
@@ -208,7 +235,8 @@ def _sources_pass(r: dict, source_facts: dict, label_of) -> bool:
     return True
 
 
-def _label(resp: dict, tag: str, label_of) -> RecallResult:
+def _label(resp: dict, tag: str, label_of, learned: bool) -> RecallResult:
+    """Label each item; a derived one only while *learned* (its scope is current)."""
     out = RecallResult()
     source_facts = resp.get("source_facts") or {}
     for r in resp.get("results") or []:
@@ -218,8 +246,8 @@ def _label(resp: dict, tag: str, label_of) -> RecallResult:
         kind = r.get("type") or ""
         doc = r.get("document_id")
         if kind in _DERIVED_TYPES:
-            provenance: Optional[str] = (LEARNED if _sources_pass(r, source_facts, label_of)
-                                         else None)
+            provenance: Optional[str] = (LEARNED if learned and _sources_pass(
+                r, source_facts, label_of) else None)
         else:
             provenance = label_of(doc) if doc else None
         if provenance is None:
@@ -234,11 +262,13 @@ def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, con
     """Recall from one counterparty's memory only."""
     if not contact_id.startswith("cid_"):
         raise ValueError("a counterparty recall is scoped to one rolodex contact")
+    from olo.hindsight_derived import learned_current
     tag = f"ent:{contact_id}"
+    reg = _Registry(conn, bank_id)
+    learned = learned_current(conn, bank_id, tag, reg.current)     # read before the request
     resp = client.recall(query, tags=[tag], tags_match="all_strict", max_tokens=max_tokens,
                          trace=False, bank_id=bank_id, include_source_facts=True)
-    reg = _Registry(conn, bank_id)
-    return _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id))
+    return _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id), learned)
 
 
 def recall_business(conn: sqlite3.Connection, client: Any, bank_id: str, query: str, *,
@@ -249,8 +279,10 @@ def recall_business(conn: sqlite3.Connection, client: Any, bank_id: str, query: 
     *enforced_config* is the executor's configuration file the business bank renders (the one
     the projection uses); without it, no ``config:enforced`` item passes.  A systemic failure
     of the business bank's gate (BusinessBankRefused) admits nothing: it propagates."""
+    from olo.hindsight_derived import WHOLE_BANK, learned_current
+    authority = _BusinessAuthority(conn, bank_id, enforced_config)  # read before the request
+    learned = learned_current(conn, bank_id, WHOLE_BANK, authority.renderings.get)
     resp = client.recall(query, tags=[BUSINESS_SCOPE_TAG], tags_match="all_strict",
                          max_tokens=max_tokens, trace=False, bank_id=bank_id,
                          include_source_facts=True)
-    authority = _BusinessAuthority(conn, bank_id, enforced_config)
-    return _label(resp, BUSINESS_SCOPE_TAG, authority.label)
+    return _label(resp, BUSINESS_SCOPE_TAG, authority.label, learned)

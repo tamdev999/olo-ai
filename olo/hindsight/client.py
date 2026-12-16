@@ -696,6 +696,43 @@ class HindsightClient:
                   ("limit", "1")] + [("tags", t) for t in tags]
         path = self._bank_path("/memories/list", bank_id) + "?" + urllib.parse.urlencode(params)
         return int(_request(self._cfg, "GET", path)["total"])
+    def list_memories(
+        self,
+        *,
+        type: Optional[str] = None,
+        consolidation_state: Optional[str] = None,
+        tags: Optional[list[str]] = None,
+        limit: int = 100,
+        offset: int = 0,
+        bank_id: Optional[str] = None,
+    ) -> dict:
+        """The bank's memories of *type* ('observation', …) or source memories in
+        *consolidation_state* ('done': consolidated), carrying any of *tags* (strictly), a page
+        at a time: ``{"items": [...], "total": N}``; an observation names its
+        ``source_memory_ids``.
+        GET /v1/default/banks/{bank_id}/memories/list
+        """
+        params = [("limit", str(limit)), ("offset", str(offset))]
+        params += [("type", type)] if type else []
+        params += [("consolidation_state", consolidation_state)] if consolidation_state else []
+        if tags:
+            params += [("tags_match", "any_strict")] + [("tags", t) for t in tags]
+        path = self._bank_path("/memories/list", bank_id) + "?" + urllib.parse.urlencode(params)
+        return _request(self._cfg, "GET", path)
+    def clear_observations(self, bank_id: Optional[str] = None) -> dict:
+        """Delete every observation of the bank and requeue its sources for consolidation.
+        DELETE /v1/default/banks/{bank_id}/observations
+        """
+        return _request(self._cfg, "DELETE", self._bank_path("/observations", bank_id))
+    def clear_memory_observations(self, memory_id: str, bank_id: Optional[str] = None) -> dict:
+        """Delete every observation derived from memory *memory_id* and requeue it; the memory
+        stays.  (With the bank's auto-consolidation on, Hindsight would also start an unscoped
+        consolidation: Olo prepares its banks with it off.)
+        DELETE /v1/default/banks/{bank_id}/memories/{memory_id}/observations
+        """
+        path = self._bank_path(
+            f"/memories/{urllib.parse.quote(memory_id, safe='')}/observations", bank_id)
+        return _request(self._cfg, "DELETE", path)
     def get_observation_history(
         self, memory_id: str, bank_id: Optional[str] = None
     ) -> dict:

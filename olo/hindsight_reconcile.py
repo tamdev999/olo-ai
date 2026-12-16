@@ -245,6 +245,10 @@ def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: st
             (bank_id,)) if r[0] in wanted]
         for doc in docs:
             _unconfirm(conn, bank_id, doc)
+        from olo.hindsight_derived import WHOLE_BANK, owe_invalidation
+        if conn.execute("SELECT 1 FROM hindsight_projection WHERE bank_id=? AND"
+                        " COALESCE(retained_scope, '*') != ''", (bank_id,)).fetchone():
+            owe_invalidation(conn, bank_id, WHOLE_BANK, now, f"bank lost ({trigger})")
         n = len(docs)
         report = ReconcileReport(bank_missing=True)
         conn.execute(
@@ -313,6 +317,10 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
                     report.retired.append(doc)    # no longer projected: nothing to redo
                 elif server is None:
                     report.missing.append(doc)
+                    # Unexpectedly absent: what was learned from it is invalidated (§5).
+                    from olo.hindsight_derived import owe_invalidation, row_scope
+                    owe_invalidation(conn, bank_id, "*" if _role(conn, bank_id) == "business"
+                                     else row_scope(conn, bank_id, doc), now, f"missing {doc}")
                     _unconfirm(conn, bank_id, doc)
                 elif wanted is None:
                     report.obsolete.append(doc)   # its retirement failed: still on the server

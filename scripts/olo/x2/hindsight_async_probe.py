@@ -2,7 +2,10 @@
 """X2 Stage 1 asynchronous-operation safety against a real, disposable Hindsight 1.2.1, with the
 delayed loopback stub model (scripts/olo/x2/hindsight_delay_stub.py): Fable's seven targeted
 scenarios, delayed mental-model and consolidation operations, and Fable's three server
-assumptions (docs/olo/x2/HINDSIGHT_ASYNC_REAL.md).
+assumptions (docs/olo/x2/HINDSIGHT_ASYNC_REAL.md).  Since X2 Stage 1's derived-memory ruling,
+checks C1, C2, M2 and M3 expect what ruling A2 specifies -- an overdue consolidation or refresh is
+reported, never cancelled, and settles without a restart -- and D2 that Olo clears what D shows
+(scripts/olo/x2/hindsight_derived_probe.py covers the ruling's own items).
 
 Driven through Olo's own paths — the projection stage (``run_projection_stage``), its outbox and
 operation records, health (``olo.health.assess``), and Olo's supervisor (``olo.hindsight_service``:
@@ -696,9 +699,11 @@ def mental_model_prepare(r: Run) -> None:
 
 
 def consolidation_prepare(r: Run) -> None:
-    """A consolidation Olo triggered is cancelled on timeout while its model call is held: its
-    observations are written after the acknowledgment, and Olo triggers no other until a
-    restart."""
+    """A consolidation Olo triggered runs past Olo's own timeout while its model call is held:
+    Olo reports it overdue and cancels nothing (Hindsight ends a stalled one itself), and
+    triggers no other while it runs; once it ends Olo records it and, with new prose pending,
+    triggers the next -- no restart needed (X2 Stage 1 ruling A2; replaces the expectations of
+    C1 and C2 at f3ad8e925b)."""
     r.stub.hold("consolidation", 1)                         # the next consolidation is held
     r.items[CP] = [item("x2a:c1", "The customer prefers morning calls.", "Email · c1")]
     r.until_confirmed(CP, "x2a:c1")
@@ -707,23 +712,29 @@ def consolidation_prepare(r: Run) -> None:
     ops = [x[0] for x in r.conn.execute("SELECT operation_id FROM hindsight_operations WHERE"
                                         " bank_id=? AND kind='consolidation' ORDER BY rowid",
                                         (CP,))]
-    cancelled = r.cancel_runs(CP, ops[-1:])
+    cancels = len(r.cancels)
+    overdue = r.stage(CP, timeout=0)
+    n = len(r.server_ops(CP, "consolidation"))
     obs_before = len(r.observations(CP))
     r.stub.release("consolidation")
     wrote = wait_until(lambda: len(r.observations(CP)) > obs_before, 60)
+    r.check("C1 a consolidation past Olo's timeout is reported overdue, never cancelled, and Olo"
+            " triggers no other while it runs",
+            bool(held) and overdue.get("operations_overdue") == 1 and len(r.cancels) == cancels
+            and overdue.get("consolidation_in_flight") == 1
+            and len(r.server_ops(CP, "consolidation")) == n,
+            trigger_run=counts, olo_consolidations=ops, overdue_run=overdue,
+            cancel_requests=r.cancels[cancels:], observations_written=bool(wrote))
+    wait_until(lambda: r.op(CP, ops[-1]).get("status") == "completed", 60)
     r.items[CP].append(item("x2a:c2", "The customer pays by card.", "Email · c2"))
     r.until_confirmed(CP, "x2a:c2")                         # new prose memories pending
-    n = len(r.server_ops(CP, "consolidation"))
-    waiting = r.stage(CP)
-    r.marks["consolidation"] = {"server_consolidations": n}
-    r.check("C1 a cancelled consolidation writes its observations after the acknowledgment, and"
-            " Olo triggers no other while it is unsettled",
-            bool(held) and cancelled.get("consolidation_cancelled") == 1 and bool(wrote)
-            and len(r.server_ops(CP, "consolidation")) == n
-            and waiting.get("consolidation_in_flight") == 1,
-            trigger_run=counts, olo_consolidations=ops, cancel_run=cancelled,
-            observations_before_release=obs_before,
-            observations_after_release=len(r.observations(CP)), next_run=waiting)
+    wait_until(lambda: r.stage(CP) is not None and len(r.server_ops(CP, "consolidation")) > n,
+               60, 2)
+    r.check("C2 once it ends Olo records it completed and triggers the next consolidation, with"
+            " no restart",
+            r.olo_status(ops[-1]) == "completed" and len(r.server_ops(CP, "consolidation")) > n,
+            olo_status=r.olo_status(ops[-1]),
+            server_consolidations=len(r.server_ops(CP, "consolidation")), before=n)
 
 
 def deletion_during_consolidation(r: Run) -> None:
@@ -766,6 +777,12 @@ def deletion_during_consolidation(r: Run) -> None:
                      "observations_with_deleted_wording_citing_only_surviving_facts": stale,
                      "of_which_every_cited_document_is_confirmed": admitted}})
     print(f"[{r.results[-1]['verdict']}] D deletion during consolidation", flush=True)
+    cleared = wait_until(lambda: not r.stage(CP).get("invalidation_owed") and not any(
+        "10 April" in (o.get("text") or "") for o in r.observations(CP)), 120, 3)
+    r.check("D2 Olo then clears the scope's observations (derived invalidation): nothing worded"
+            " from the deleted rendering remains",
+            bool(cleared), remaining=[o.get("text") for o in r.observations(CP)
+                                      if "10 April" in (o.get("text") or "")])
 
 
 # ── After the restart ─────────────────────────────────────────────────────────
@@ -840,9 +857,11 @@ def s6_after(r: Run, restarted_at: str) -> None:
             refresh_settled=bool(done), olo_model_requests=r.olo_model_requests())
 
 
-def olo_refresh_phase(r: Run, server: Server) -> None:
-    """Olo's own refresh request, cancelled on timeout while its model call is held: it writes
-    after the acknowledgment; Olo requests no other until a restart, and then does."""
+def olo_refresh_phase(r: Run) -> None:
+    """Olo's own refresh runs past Olo's timeout while its model call is held: reported overdue,
+    never cancelled; Olo requests no other while it runs; once it ends the owed refresh settles
+    with no restart (X2 Stage 1 ruling A2; replaces the expectations of M2 and M3 at
+    f3ad8e925b)."""
     keep = r.items[BIZ]
     r.items[BIZ] = keep + [item("fact:m1", "We close at five.", "Owner fact", bank=BIZ)]
     r.until_confirmed(BIZ, "fact:m1")
@@ -853,37 +872,22 @@ def olo_refresh_phase(r: Run, server: Server) -> None:
     ops = [x[0] for x in r.conn.execute("SELECT operation_id FROM hindsight_operations WHERE"
                                         " bank_id=? AND kind='mental_model' AND status='submitted'",
                                         (BIZ,))]
-    cancel = r.cancel_runs(BIZ, ops)
-    ack = now_dt()
-    n = r.olo_model_requests()
-    r.stub.release("reflect_final")
-    models = {}
-    for mid in ("olo-business-operations", "olo-owner-responses"):
-        wait_until(lambda m=mid: (r.client.get_mental_model(m, bank_id=BIZ) or {}).get(
-            "last_refreshed_at", "") >= format_utc(ack)[:19], 60)
-        models[mid] = r.client.get_mental_model(mid, bank_id=BIZ).get("last_refreshed_at")
-    wait = r.stage(BIZ)
-    r.check("M2 Olo's refresh, cancelled on timeout, still writes; Olo requests no other while"
-            " it is unsettled",
-            bool(held) and cancel.get("mental_model_cancelled", 0) >= 1
+    cancels, n = len(r.cancels), r.olo_model_requests()
+    wait = r.stage(BIZ, timeout=0)
+    r.check("M2 Olo's refresh past its timeout is reported overdue, never cancelled; Olo requests"
+            " no other while it runs",
+            bool(held) and wait.get("operations_overdue", 0) >= 1 and len(r.cancels) == cancels
             and r.olo_model_requests() == n and wait.get("mental_models_refresh") == "waiting",
-            request_run=asked, olo_requests=ops, cancel_run=cancel,
-            cancel_acknowledged_at=format_utc(ack), models_refreshed_at=models, next_run=wait)
-    restart = server.crash_and_recover()
-    after = r.stage(BIZ)
-    settled = wait_until(lambda: r.stage(BIZ) and r.conn.execute(
+            request_run=asked, olo_requests=ops, overdue_run=wait,
+            cancel_requests=r.cancels[cancels:])
+    events = r.conn.execute("SELECT COUNT(*) FROM hindsight_service_events").fetchone()[0]
+    r.stub.release("reflect_final")
+    settled = wait_until(lambda: r.stage(BIZ) is not None and r.conn.execute(
         "SELECT COUNT(*) FROM hindsight_refresh_due").fetchone()[0] == 0, 180, 3)
-    r.check("M3 after a restart Olo requests the owed refresh and it settles",
-            r.olo_model_requests() > n and bool(settled),
-            restart=restart, run=after, refresh_settled=bool(settled))
-
-
-def consolidation_after(r: Run) -> None:
-    n = r.marks["consolidation"]["server_consolidations"]
-    counts = r.stage(CP)
-    r.check("C2 after the restart Olo triggers the next consolidation",
-            len(r.server_ops(CP, "consolidation")) > n,
-            stage=counts, server_consolidations=len(r.server_ops(CP, "consolidation")))
+    r.check("M3 once it ends the owed refresh settles, with no restart",
+            bool(settled) and r.conn.execute("SELECT COUNT(*) FROM hindsight_service_events"
+                                             ).fetchone()[0] == events,
+            refresh_settled=bool(settled), olo_statuses={o: r.olo_status(o) for o in ops})
 
 
 # ── Assumptions 2 and 3 ───────────────────────────────────────────────────────
@@ -981,8 +985,7 @@ def main() -> int:
         r.marks["evidence_after"] = restart_evidence(r.conn)(cancel_at)
         s3_after(r, restart, mark)
         s6_after(r, restarted_at)
-        consolidation_after(r)
-        olo_refresh_phase(r, server)
+        olo_refresh_phase(r)
         deletion_during_consolidation(r)
         from olo.hindsight_service import stop
         stop(r.conn, format_utc(now_dt()))           # Olo's stop: terminate, wait for the exit

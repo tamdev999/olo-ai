@@ -312,25 +312,32 @@ class TestConsolidation:
         assert r2.projection["consolidation_retries_exhausted"] == 1
         assert p.hindsight.consolidations == []
 
-    def test_stale_consolidation_is_cancelled(self, tmp_path, clock) -> None:
+    def test_an_overdue_consolidation_is_reported_never_cancelled(self, tmp_path, clock) -> None:
+        """§5 (X2, ruling A2): Hindsight ends a stalled consolidation itself; Olo reports it
+        overdue, cancels nothing, and starts no second one beside it."""
         p = Pipeline(tmp_path)
         p.hindsight.consolidation_status = "processing"
         p.run(*_signals(1), clock=clock)
         [op] = _ops(p, "consolidation")
         clock.advance(minutes=61)
         r = p.run(clock=clock)
-        assert r.projection["consolidation_cancelled"] == 1 and op in p.hindsight.cancelled
-        assert _ops(p, "consolidation")[op] == "cancelled"
+        assert r.projection["operations_overdue"] == 1 and p.hindsight.cancelled == []
+        assert _ops(p, "consolidation") == {op: "submitted"}
+        p.hindsight.ops[op] = "completed"                      # Hindsight ended it
+        assert p.run(clock=clock).projection["consolidation_completed"] == 1
 
-    def test_overspend_cancels_running_consolidation(self, tmp_path, clock) -> None:
+    def test_overspend_cancels_nothing_and_submits_nothing(self, tmp_path, clock) -> None:
+        """§5 (X2, ruling A1): on a budget stop admitted work finishes and nothing new starts."""
         p = Pipeline(tmp_path)
         p.hindsight.consolidation_status = "processing"
         p.run(*_signals(1), clock=clock)
         [op] = _ops(p, "consolidation")
         p.guard.exceeded = True
-        r = p.run(clock=clock)                                 # nothing new to submit
-        assert r.projection["budget_exceeded"] == 1
-        assert r.projection["consolidation_cancelled"] == 1 and op in p.hindsight.cancelled
+        r = p.run(*_signals(2)[1:], clock=clock)
+        assert r.projection["budget_exceeded"] == 1 and r.projection["submitted"] == 0
+        assert p.hindsight.cancelled == [] and _ops(p, "consolidation") == {op: "submitted"}
+        p.hindsight.ops[op] = "completed"
+        assert p.run(clock=clock).projection["consolidation_completed"] == 1   # settles itself
 
     def test_guard_stop_prevents_the_trigger(self, tmp_path, clock) -> None:
         p = Pipeline(tmp_path)

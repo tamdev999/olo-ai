@@ -117,6 +117,9 @@ class Hindsight:
         self.unknown_strategy_retains: list[tuple[str, str]] = []   # (bank, strategy)
         self.written: dict[str, dict[str, str]] = {}   # bank → document → updated_at
         self.deleted: list[tuple[str, str]] = []       # (bank, document) deletions
+        #: bank → observations ``{"id", "text", "tags", "sources"}``; the clears requested.
+        self.observations: dict[str, list[dict]] = {}
+        self.clears: list[tuple[str, str]] = []        # (bank, "*" or a memory id)
 
     # Bank configuration
     def get_bank_config(self, bank_id=None):
@@ -207,6 +210,40 @@ class Hindsight:
         self.ops[operation_id] = "cancelled"
         self.cancelled.append(operation_id)
         return {"status": "cancelled"}
+
+    # Observations (Hindsight 1.2.1): the bank-wide clear deletes every one and requeues every
+    # source memory of the bank; the per-memory clear deletes those citing the memory and
+    # requeues it.
+    def list_memories(self, *, type=None, consolidation_state=None, tags=None, limit=100,
+                      offset=0, bank_id=None):
+        # A source memory is consolidated ('done') once an observation cites it.
+        if type == "observation":
+            found = [{"id": o["id"], "text": o["text"], "tags": o.get("tags") or [],
+                      "source_memory_ids": list(o["sources"])}
+                     for o in self.observations.get(bank_id, [])]
+        else:
+            assert consolidation_state == "done"
+            cited = {s for o in self.observations.get(bank_id, []) for s in o["sources"]}
+            found = [{"id": f["id"], "tags": f["tags"]} for (b, _), fs in
+                     getattr(self, "facts", {}).items() if b == bank_id for f in fs
+                     if f["id"] in cited]
+        found = [m for m in found if not tags or set(tags) & set(m["tags"])]
+        return {"items": found[offset:offset + limit], "total": len(found)}
+
+    def clear_observations(self, bank_id=None):
+        gone = self.observations.pop(bank_id, [])
+        self.clears.append((bank_id, "*"))
+        facts = [f for (b, _), fs in getattr(self, "facts", {}).items() if b == bank_id
+                 for f in fs]
+        self.pending[bank_id] = len(facts) or len({s for o in gone for s in o["sources"]})
+        return {"deleted_count": len(gone)}
+
+    def clear_memory_observations(self, memory_id, bank_id=None):
+        before = self.observations.get(bank_id, [])
+        self.observations[bank_id] = [o for o in before if memory_id not in o["sources"]]
+        self.clears.append((bank_id, memory_id))
+        self.pending[bank_id] = self.pending.get(bank_id, 0) + 1
+        return {"deleted_count": len(before) - len(self.observations[bank_id])}
 
     def get_document(self, document_id, bank_id=None):
         from olo.hindsight.client import HindsightAPIError

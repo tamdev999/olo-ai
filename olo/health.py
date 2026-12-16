@@ -52,6 +52,10 @@ PROJECTION_DEGRADED = (
     # X2 unsettled operations (§5): a changed rendering, or a retirement, waiting on an
     # operation that may still write the document (released by a Hindsight restart).
     "replace_waiting", "replace_waiting_documents", "retire_waiting",
+    # X2 derived memory (§5 Derived invalidation): learned memory that could not be cleared yet
+    # (waiting on a consolidation, or a failed clear); a consolidation or model request overdue
+    # (reported, never cancelled: Hindsight ends stalled work itself).
+    "invalidation_waiting", "invalidation_failed", "operations_overdue",
 )
 #: The business bank's counters that also mean it is not healthy: documents olo.db does not
 #: want found in it, and deletions still owed (F7).
@@ -388,6 +392,8 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     out.extend(_business_bank_conditions(conn))
     from olo.hindsight_unsettled import conditions as unsettled_conditions
     out.extend(Condition("degraded", "hindsight", m) for m in unsettled_conditions(conn))
+    from olo.hindsight_derived import conditions as derived_conditions
+    out.extend(Condition("attention", "hindsight", m) for m in derived_conditions(conn))
     from olo.hindsight_service import supervisor_conditions
     for severity, message in supervisor_conditions(conn, now):
         out.append(Condition(severity, "hindsight", message))

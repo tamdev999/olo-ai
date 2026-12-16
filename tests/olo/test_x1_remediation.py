@@ -370,21 +370,15 @@ def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(con
     assert "srv-other" not in rows and "srv-old" not in rows
 
 
-def test_f6_an_in_flight_refresh_is_never_doubled_and_is_cancelled_on_timeout(conn,
-                                                                            tmp_path) -> None:
-    """A refresh owed after a deletion is requested once while it runs; past its timeout it
-    is cancelled, and requested again only once Hindsight has restarted: a cancelled refresh
-    may still write (§5 Unsettled operations, X2)."""
-    from tests.olo.test_x2_async_operations import StandIn, at
-    sup = StandIn(conn, tmp_path / "businesses" / "biz", BIZ)
-    try:
-        sup.start(-60)
-        _f6_refresh_cancelled_on_timeout(conn, tmp_path, sup, at)
-    finally:
-        sup.close()
+def test_f6_an_in_flight_refresh_is_never_doubled_and_never_cancelled(conn, tmp_path) -> None:
+    """A refresh owed after a deletion is requested once while it runs; past its timeout it is
+    reported overdue, not cancelled (Hindsight ends a stalled refresh itself: §5 Unsettled
+    operations, X2 ruling A2), and none is requested beside it until it has ended."""
+    from tests.olo.test_x2_async_operations import at
+    _f6_refresh_overdue(conn, tmp_path, at)
 
 
-def _f6_refresh_cancelled_on_timeout(conn, tmp_path, sup, at) -> None:
+def _f6_refresh_overdue(conn, tmp_path, at) -> None:
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
     cfg = business_cfg(hs, tmp_path, operation_timeout_minutes=30)
@@ -401,14 +395,13 @@ def _f6_refresh_cancelled_on_timeout(conn, tmp_path, sup, at) -> None:
                                  lambda: datetime(2026, 12, 11, 13, 10, tzinfo=UTC))
     assert len(hs.refreshes) == first and again["mental_models_refresh"] == "requested"
     later = run_projection_stage(conn, SOURCE, cfg, clock(15))
-    assert later["mental_model_cancelled"] == 2
-    assert {op for op in hs.cancelled if op.startswith("refresh-")} == {
-        f"refresh-{m}-{i}" for i, m in ((1, "olo-business-operations"),
-                                        (2, "olo-owner-responses"))}
-    assert len(hs.refreshes) == first                      # the cancelled one may still write
-    sup.restart(190)
+    assert later["operations_overdue"] == 2 and later["mental_model_cancelled"] == 0
+    assert not [op for op in hs.cancelled if op.startswith("refresh-")]
+    assert len(hs.refreshes) == first                      # it may still write: none beside it
+    for op in [o for o in hs.ops if o.startswith("refresh-")]:
+        hs.ops[op] = "failed"                              # Hindsight ended it
     run_projection_stage(conn, SOURCE, cfg, lambda: at(200))
-    assert len(hs.refreshes) == first + 2                  # requested again, after the restart
+    assert len(hs.refreshes) == first + 2                  # requested again once it has ended
 
 
 
@@ -610,8 +603,12 @@ def test_f3_held_documents_and_ghost_profiles_are_refused(conn, tmp_path) -> Non
     owner_fact(conn, "hours", "We open at eight.", stated_at="2026-12-11T14:00:00+00:00")
     del hs.delete_document
     run_projection_stage(conn, SOURCE, cfg, clock(14))
-    got = recall_business(conn, client, BIZ, "hours?")
+    got = recall_business(conn, client, BIZ, "hours?", enforced_config=cfg.enforced_config)
     assert [i.document_id for i in got.items] == ["fact:hours", None]
+    # Without the executor's configuration, config:enforced's current rendering is unknown, so
+    # the bank's learned memory is withheld (§5 Derived invalidation); the fact still passes.
+    got = recall_business(conn, client, BIZ, "hours?")
+    assert [i.document_id for i in got.items] == ["fact:hours"]
 
 
 def test_f3_a_stale_server_copy_and_another_configuration_are_refused(conn, tmp_path) -> None:

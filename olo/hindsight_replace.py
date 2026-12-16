@@ -80,14 +80,16 @@ def bases(conn: sqlite3.Connection, bank_id: str, docs: Iterable[str]) -> dict[s
 
 
 def admit(conn: sqlite3.Connection, bank_id: str, doc: str, fingerprint: str,
-          operation_id: str) -> None:
+          operation_id: str, scope: str = "*") -> None:
     """Record the submission of *doc*'s rendering *fingerprint* (caller's transaction), only
-    over a server copy confirmed absent or of this same rendering; else ReplacementRefused."""
+    over a server copy confirmed absent or of this same rendering; else ReplacementRefused.
+    *scope*: the observation scope it is retained under (olo.hindsight_derived)."""
     n = conn.execute(
         "UPDATE hindsight_projection SET content_sha256=?, operation_id=?, status='pending',"
-        " confirmed_at=NULL, server_basis=? WHERE signal_id=? AND bank_id=?"
+        " confirmed_at=NULL, server_basis=?, retained_scope=? WHERE signal_id=? AND bank_id=?"
         " AND server_basis IN (?, ?)",
-        (fingerprint, operation_id, fingerprint, doc, bank_id, ABSENT, fingerprint)).rowcount
+        (fingerprint, operation_id, fingerprint, scope, doc, bank_id, ABSENT,
+         fingerprint)).rowcount
     if n != 1:
         raise ReplacementRefused(f"{doc}: the server may hold another rendering; it is deleted"
                                  " and confirmed absent before it is retained")
@@ -148,11 +150,16 @@ def _clear_one(conn: sqlite3.Connection, cfg: Any, doc: str, now: str, counts: d
     if held is None:
         return False
     if held:
+        # Recorded before the deletion is sent: what the business bank's models, and the
+        # document's scope's learned memory, drew from it (olo.hindsight_derived).
+        from olo.hindsight.lease import begin_held
+        from olo.hindsight_derived import WHOLE_BANK, owe_invalidation, row_scope
+        scope = row_scope(conn, cfg.bank_id, doc) if cfg.role == "counterparty" else WHOLE_BANK
+        begin_held(conn, cfg.lease)
         if cfg.role == "business":
-            from olo.hindsight.lease import begin_held
-            begin_held(conn, cfg.lease)
             owe_refresh(conn, cfg.bank_id, now, f"replaced {doc}")
-            conn.execute("COMMIT")
+        owe_invalidation(conn, cfg.bank_id, scope, now, f"replaced {doc}")
+        conn.execute("COMMIT")
         if not _deleted(cfg.client, cfg.bank_id, doc) or _held(cfg.client, cfg.bank_id,
                                                                 doc) is not False:
             return False

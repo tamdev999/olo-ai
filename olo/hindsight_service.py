@@ -22,6 +22,9 @@ A pass probes the server, then acts:
   tenant auth off / wrong    ``misconfigured``: never restarted — another
   key                        business's server may hold the port, and a
                              restart cannot fix configuration
+  (any start or restart)     ``misconfigured`` when the server's effective
+                             settings break what Olo relies on
+                             (``configuration_violations``): not started
   stopped by an operator     none (``start`` again)
   down, within start grace   ``starting``
   down / unhealthy           restart after ``unhealthy_after`` failed passes
@@ -66,8 +69,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-__all__ = ["Probe", "ServiceSpec", "business_home", "configure", "migrate", "probe",
-           "service_status", "start", "stop", "supervise_once"]
+__all__ = ["HindsightMisconfigured", "Probe", "ServiceSpec", "business_home", "configuration_violations",
+           "configure", "migrate", "probe", "service_status", "start", "stop", "supervise_once"]
 
 START_GRACE = timedelta(minutes=3)
 UNHEALTHY_AFTER = 3
@@ -321,9 +324,55 @@ def start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
         return _start(conn, spec, now, spawn=spawn, event=event)
 
 
+class HindsightMisconfigured(ValueError):
+    """The server's effective configuration breaks what Olo relies on; it is not started."""
+
+
+#: Settings Olo relies on (Fable's ruling A5): name → (what it must be, whether a value passes).
+_REQUIRED: dict[str, tuple[str, Callable[[str], bool]]] = {
+    "HINDSIGHT_API_WORKERS": ("unset or 1", lambda v: v == "1"),
+    "HINDSIGHT_API_OPERATION_RETENTION_DAYS": ("unset or 0", lambda v: v == "0"),
+    "HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT": ("unset or above 0", lambda v: _positive(v)),
+    "HINDSIGHT_API_REFLECT_WALL_TIMEOUT": ("unset or above 0", lambda v: _positive(v)),
+}
+
+
+def _positive(value: str) -> bool:
+    try:
+        return float(value) > 0
+    except ValueError:
+        return False
+
+
+def _effective_settings(spec: ServiceSpec) -> dict[str, str]:
+    """The required settings the server will read.  Hindsight 1.2.1 loads the nearest ``.env``
+    found from its working directory (its home) upward, over its process environment
+    (``load_dotenv(find_dotenv(usecwd=True), override=True)``); the environment Olo starts it
+    in (``_environment``) sets none of them.  An unset one takes Hindsight's default, which
+    satisfies every requirement."""
+    from dotenv import dotenv_values
+    found = next((d / ".env" for d in (spec.home, *spec.home.parents) if (d / ".env").is_file()),
+                 None)
+    values = dotenv_values(found, encoding="utf-8") if found else {}
+    return {k: (v or "").strip() for k, v in values.items() if k in _REQUIRED}
+
+
+def configuration_violations(spec: ServiceSpec) -> list[str]:
+    """Each required setting the server's effective configuration breaks (empty: fine).  One
+    worker, no pruning of finished operations, and the server's own time limits on consolidation
+    and reflect are what Olo's settlement rules rest on (§5, §11).  Another Hindsight server on
+    the same database is not detectable here: a stated deployment assumption."""
+    settings = _effective_settings(spec)
+    return [f"{name}={settings[name]!r} (must be {rule})" for name, (rule, ok) in _REQUIRED.items()
+            if name in settings and not ok(settings[name])]
+
+
 def _start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
            spawn: Callable[[ServiceSpec], tuple[int, float]], event: str) -> int:
     migrate(conn)
+    violations = configuration_violations(spec)
+    if violations:
+        raise HindsightMisconfigured("Hindsight not started: " + "; ".join(violations))
     st = _state(conn)
     if _alive(st["pid"], st["create_time"]):
         raise RuntimeError(f"Hindsight for {spec.business_id} is already running (pid {st['pid']})")
@@ -487,6 +536,9 @@ def _supervise(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
         return save("crashloop", failures=failures,
                     detail=f"{max_restarts} restarts within {restart_window}; start it manually "
                            "after fixing the cause (see hindsight.log)")
+    violations = configuration_violations(spec)
+    if violations:                          # never started, never restarted (A5)
+        return save("misconfigured", failures=failures, detail="; ".join(violations)[:500])
     if alive:
         _stop(conn, now, reason=f"unhealthy for {failures} checks: {result.detail}")
     _start(conn, spec, now, spawn=spawn,

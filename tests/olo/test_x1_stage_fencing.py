@@ -190,22 +190,12 @@ def test_r1_a_superseded_holder_records_no_consolidation_failure(conn, tmp_path)
                         ).fetchone()[0] == 0
 
 
-def test_r2_a_lost_refresh_reply_swept_by_a_budget_stop_is_adopted(conn, tmp_path) -> None:
-    """ADV 2: a refresh request's reply is lost, and before polling adopts its operation the
-    counterparty bank's budget stop cancels it as an operation olo.db did not record.  The
-    intent takes that cancelled operation over at once — it is not held for the request
-    timeout — and, since a cancelled refresh may still write (§5 Unsettled operations, X2),
-    the owed refresh is requested again once the budget allows and Hindsight has restarted."""
-    from tests.olo.test_x2_async_operations import StandIn
-    sup = StandIn(conn, tmp_path / "businesses" / "biz", BIZ)
-    try:
-        sup.start(-60)
-        _r2_swept_refresh_is_adopted(conn, tmp_path, sup)
-    finally:
-        sup.close()
-
-
-def _r2_swept_refresh_is_adopted(conn, tmp_path, sup) -> None:
+def test_r2_a_lost_refresh_reply_is_adopted_and_a_budget_stop_cancels_nothing(conn,
+                                                                              tmp_path) -> None:
+    """ADV 2, under X2 Stage 1 (ruling A1): a refresh request's reply is lost, and the
+    counterparty bank then stops on budget.  The stop cancels nothing and submits nothing; the
+    intents are adopted from Hindsight's listing, nothing is requested beside them, and the
+    owed refresh settles once they complete — no restart needed."""
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
     cp_guard, biz_guard = Guard(), Guard()
@@ -233,23 +223,28 @@ def _r2_swept_refresh_is_adopted(conn, tmp_path, sup) -> None:
         "operations": [o for o in hs.listed if bank_id == BIZ and status in (None, o["status"])
                        and task_type in (None, o["task_type"])][offset:offset + limit],
         "total": len(hs.listed) if bank_id == BIZ else 0}
-    # The counterparty bank has work and is over budget: its stop sweeps both banks first.
     _new_message(conn, "m-new", "A new message.")
     cp_guard.exceeded = True
     stopped = run_business(conn, SOURCE, cfg, lambda: at(13) + timedelta(minutes=5), owner="r")
-    assert stopped["budget_exceeded"] == 1 and stopped["swept_cancelled"] == 2
+    assert stopped["budget_exceeded"] == 1 and "swept_cancelled" not in stopped
+    assert hs.cancelled == [] and stopped["submitted"] == 0
     assert conn.execute("SELECT COUNT(*) FROM hindsight_operations WHERE operation_id"
-                        " LIKE 'intent:%'").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM hindsight_operations WHERE kind='server'"
-                        ).fetchone()[0] == 0
+                        " LIKE 'intent:%'").fetchone()[0] == 0      # adopted
+    assert {r[0] for r in conn.execute("SELECT status FROM hindsight_operations WHERE"
+                                       " kind='mental_model' AND operation_id LIKE 'refresh-%'"
+                                       )} == {"submitted"}
     cp_guard.budget_usd = biz_guard.budget_usd = 1_000_000.0       # the budget allows again
     run_business(conn, SOURCE, cfg, lambda: at(13) + timedelta(minutes=10), owner="r")
-    # The swept refreshes were cancelled and may still write (§5 Unsettled operations, X2):
-    # none is requested beside them until Hindsight has restarted.
-    assert len(hs.refreshes) == 2
-    sup.restart(72)
+    assert len(hs.refreshes) == 2                                   # none beside them
+    for op in hs.listed:
+        op["status"] = "completed"
+        hs.ops[op["id"]] = "completed"
+    for key, model in hs.models.items():
+        if key[0] == BIZ:
+            model.update(content="refreshed", last_refreshed_at="2026-12-11T13:15:00Z")
     run_business(conn, SOURCE, cfg, lambda: at(13) + timedelta(minutes=20), owner="r")
-    assert len(hs.refreshes) == 4
+    assert len(hs.refreshes) == 2
+    assert conn.execute("SELECT COUNT(*) FROM hindsight_refresh_due").fetchone()[0] == 0
 
 
 def test_r3_the_business_profiles_signal_reference_is_migrated(conn) -> None:

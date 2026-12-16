@@ -8,6 +8,12 @@
 #   bash scripts/olo/x2/hindsight_isolation_run.sh real OUT.json [STOP_USD]  # deployed model, spend capped
 #   OLO_CANDIDATE=<sha> bash scripts/olo/x2/hindsight_isolation_run.sh async OUT.json  # asynchronous
 #        operations (scripts/olo/x2/hindsight_async_probe.py): the delayed stub model, no spend
+#   OLO_CANDIDATE=<sha> bash scripts/olo/x2/hindsight_isolation_run.sh derived OUT.json  # derived
+#        memory invalidation (scripts/olo/x2/hindsight_derived_probe.py): delayed stub, no spend
+#   OLO_CANDIDATE=<sha> OLO_MODEL_KEY_FILE=<owner's key file> \
+#   bash scripts/olo/x2/hindsight_isolation_run.sh derived-real OUT.json [STOP_USD]  # item 12
+#        (scripts/olo/x2/hindsight_derived_real_probe.py): deployed model, spend capped (default
+#        0.5 USD); run only once independent review approves it
 #
 # The Olo code under test is an archive of OLO_CANDIDATE, which has no default: a run names the
 # commit it verifies, so the working tree does not influence the result; the isolation probe itself
@@ -37,9 +43,11 @@ SNAP=/var/tmp/olo-x2h-snap
 LEGACY=${OLO_LEGACY-f3fa3b9e8e3627cd19d44f10fd47daf5c63582c8}
 LSNAP=/var/tmp/olo-x2h-legacy
 W=/var/tmp/olo-x1-probe                 # the X1 stack's working directory
-case "$MODE" in stub|real|async) ;; *) echo "mode is stub, real or async" >&2; exit 2 ;; esac
+case "$MODE" in stub|real|async|derived|derived-real) ;;
+  *) echo "mode is stub, real, async, derived or derived-real" >&2; exit 2 ;; esac
+[[ $MODE == derived-real && -z ${3:-} ]] && STOP=0.5
 SHA=$(git -C "$REPO" rev-parse --verify "$SHA^{commit}")
-if [[ $MODE == real && ! -r ${OLO_MODEL_KEY_FILE:-} ]]; then
+if [[ ($MODE == real || $MODE == derived-real) && ! -r ${OLO_MODEL_KEY_FILE:-} ]]; then
   echo "[run] real mode needs OLO_MODEL_KEY_FILE naming the owner's key file: stopping" >&2; exit 1
 fi
 KEY_FILE=${OLO_MODEL_KEY_FILE:-}
@@ -60,22 +68,32 @@ cleanup() {
 }
 trap cleanup EXIT
 FLAG=--stub-llm
-[[ $MODE == real ]] && FLAG=--real-model
+[[ $MODE == real || $MODE == derived-real ]] && FLAG=--real-model
 OLO_PYTHONPATH="$SNAP" bash "$STACK" up $FLAG
 unset OLO_MODEL_KEY_FILE DEEPSEEK_API_KEY HINDSIGHT_API_LLM_API_KEY
-if [[ $MODE == async ]]; then
+if [[ $MODE == async || $MODE == derived ]]; then
   # The delayed stub model on ::1:18933; the probe replaces the stack's server with one Olo's
   # supervisor runs (same environment, this model), recording its pid where `down` finds it.
   setsid nohup "$OLO_PY" -I "$SNAP/scripts/olo/x2/hindsight_delay_stub.py" --port 18933 \
     >"$W/delay_stub.log" 2>&1 </dev/null &
   echo $! >"$W/delay_stub.pid"
   for _ in $(seq 1 20); do curl -s -o /dev/null --max-time 2 "http://[::1]:18933/v1/models" && break; sleep 1; done
-  (cd "$SNAP" && TZ=UTC PYTHONPATH="$SNAP" "$OLO_PY" "$SNAP/scripts/olo/x2/hindsight_async_probe.py" \
-     --key-file "$W/tenant.key" --work-dir "$W/x2async" --repo "$SNAP" --candidate "$SHA" \
-     --json-out "$W/result.json") 2>&1 | tee "$W/probe.log" || echo "[run] the probe reported a FAIL"
+  if [[ $MODE == async ]]; then
+    ARGS=("$SNAP/scripts/olo/x2/hindsight_async_probe.py" --work-dir "$W/x2async" --repo "$SNAP")
+  else
+    ARGS=("$SNAP/scripts/olo/x2/hindsight_derived_probe.py" --work-dir "$W/x2derived")
+  fi
+  (cd "$SNAP" && TZ=UTC PYTHONPATH="$SNAP" "$OLO_PY" "${ARGS[@]}" --key-file "$W/tenant.key" \
+     --candidate "$SHA" --json-out "$W/result.json") 2>&1 | tee "$W/probe.log" \
+     || echo "[run] the probe reported a FAIL"
   cp "$W/result.json" "$OUT"
   echo "[run] results written to $OUT"
   exit 0
+fi
+if [[ $MODE == derived-real ]]; then
+  (cd "$SNAP" && TZ=UTC PYTHONPATH="$SNAP" "$OLO_PY" "$SNAP/scripts/olo/x2/hindsight_derived_real_probe.py" \
+     --key-file "$W/tenant.key" --work-dir "$W/x2dreal" --candidate "$SHA" --stop-at-usd "$STOP" \
+     --json-out "$W/result.json") 2>&1 | tee "$W/probe.log" || echo "[run] the probe reported a FAIL"
 fi
 # The probe's own Hermes home, inside the stack's working directory (removed on down): probe 4c
 # enrols a synthetic operator, whose verifier must never reach a real home's operator store.
@@ -84,7 +102,7 @@ mkdir -p "$HERMES_HOME"
 COMMON=(--base-url "http://[::1]:18931" --key-file "$W/tenant.key" --mode "$MODE"
         --stop-at-usd "$STOP" --legacy-bank-prefix "x2legacy$MODE")
 LEGACY_ARGS=()
-if [[ -n $LEGACY ]]; then
+if [[ -n $LEGACY && $MODE != derived-real ]]; then
   rm -rf "$LSNAP"; mkdir -p "$LSNAP"
   git -C "$REPO" archive "$LEGACY" olo tests | tar -x -C "$LSNAP"
   echo "[run] legacy phase with $(git -C "$REPO" rev-parse "$LEGACY")"
@@ -92,8 +110,9 @@ if [[ -n $LEGACY ]]; then
      --work-dir "$W/legacy" --json-out "$W/legacy_result.json") 2>&1 | tee "$W/legacy.log"
   LEGACY_ARGS=(--legacy-work "$W/legacy")
 fi
-(cd "$SNAP" && TZ=UTC PYTHONPATH="$SNAP" "$OLO_PY" "$PROBE" "${COMMON[@]}" "${LEGACY_ARGS[@]}" \
-   --bank-prefix "x2$MODE" --work-dir "$W/x2" --json-out "$W/result.json") 2>&1 | tee "$W/probe.log"
+[[ $MODE == derived-real ]] || (cd "$SNAP" && TZ=UTC PYTHONPATH="$SNAP" "$OLO_PY" "$PROBE" \
+   "${COMMON[@]}" "${LEGACY_ARGS[@]}" --bank-prefix "x2$MODE" --work-dir "$W/x2" \
+   --json-out "$W/result.json") 2>&1 | tee "$W/probe.log"
 
 key_value() {  # prints the key from KEY_FILE (a bare key, or a dotenv naming it); for grep -F only
   local name value
@@ -107,7 +126,7 @@ key_value() {  # prints the key from KEY_FILE (a bare key, or a dotenv naming it
   fi
   tr -d '[:space:]' <"$KEY_FILE"; echo
 }
-if [[ $MODE == real ]]; then
+if [[ $MODE == real || $MODE == derived-real ]]; then
   n=0
   for f in "$W/result.json" "$W/server.log" "$W/probe.log" "$W/legacy.log" "$W/legacy_result.json"; do
     [[ -f $f ]] && n=$((n + $(grep -c -F -f <(key_value) "$f" || true)))
