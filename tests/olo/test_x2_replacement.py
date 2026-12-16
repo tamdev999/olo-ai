@@ -566,7 +566,11 @@ class TestBusinessBank:
             self, world, tmp_path, monkeypatch) -> None:
         import olo.hindsight_replace as replace
         hs = Delta()
-        run_business(world, SOURCE, both_cfg(hs, tmp_path), clock(12), owner="biz")
+        # Written once: the executor configuration file dates config:enforced by its modification
+        # time, so rewriting it for each run would replace config:enforced too whenever a rewrite
+        # landed in a later second — and, sorted first, it would take the lease loss below.
+        cfg = both_cfg(hs, tmp_path)
+        run_business(world, SOURCE, cfg, clock(12), owner="biz")
         owner_fact(world, "hours", "We open at ten.", stated_at="2026-12-10T10:00:00+00:00")
         real = replace._deleted
 
@@ -576,14 +580,13 @@ class TestBusinessBank:
 
         monkeypatch.setattr(replace, "_deleted", deleted_then_lost)
         with pytest.raises(LeaseLost):
-            run_business(world, SOURCE, both_cfg(hs, tmp_path), clock(13), owner="biz")
+            run_business(world, SOURCE, cfg, clock(13), owner="biz")
         assert "fact:hours" not in hs.docs(BIZ)
         assert (BIZ, "replaced fact:hours") in refresh_due(world)          # durable
-        cfg = both_cfg(hs, tmp_path).business
         assert "fact:hours" not in {i.document_id for i in recall_business(
-            world, hs, BIZ, "hours?", enforced_config=cfg.enforced_config).items}
+            world, hs, BIZ, "hours?", enforced_config=cfg.business.enforced_config).items}
         monkeypatch.setattr(replace, "_deleted", real)
-        run_business(world, SOURCE, both_cfg(hs, tmp_path), clock(14), owner="successor")
+        run_business(world, SOURCE, cfg, clock(14), owner="successor")
         assert [c for c, b, d in hs.calls if b == BIZ and d == "fact:hours"] == [
             "retain", "delete", "retain"]
         assert all("nine" not in f["text"] for f in hs.facts[(BIZ, "fact:hours")])
