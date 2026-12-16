@@ -1,0 +1,148 @@
+{
+  "candidate": "b333846c40150b091c3852a24647d31cb9eedbfc",
+  "stop_at_usd": 0.5,
+  "started_at": "2026-12-16T09:24:27.893085Z",
+  "results": [
+    {
+      "check": "12 one document among several corrected with the deployed model: the old date, first seen as a fact and an observation, is gone from the counterparty's facts, observations and recall; the corrected date is a fact and is recalled; the other documents' facts survive; learned memory was withheld until cleared",
+      "verdict": "PASS",
+      "observed": {
+        "old_facts_before": [
+          "Order R-100 for the walnut table ships on 10 April. | When: 10 April"
+        ],
+        "observations_with_old_wording_before": [
+          "Order R-100 for the walnut table ships on 10 April."
+        ],
+        "remaining_with_old_wording": [],
+        "corrected_facts": [
+          "Order R-100 for the walnut table ships on 24 April. | When: 24 April"
+        ],
+        "recall_texts": [
+          "Order R-100 for the walnut table ships on 24 April. | When: 24 April",
+          "Order R-100 for the walnut table ships on 24 April.",
+          "The customer paid the deposit for order R-100 by bank transfer. | Involving: The customer",
+          "The customer paid the deposit for order R-100 by bank transfer.",
+          "The customer requested that the walnut table be delivered after 5 pm. | Involving: The customer",
+          "The customer prefers to be contacted by email rather than phone. | Involving: the customer",
+          "The customer prefers to be contacted by email rather than phone.",
+          "The customer requested that the walnut table be delivered after 5 pm."
+        ],
+        "surviving_documents": [
+          "sig:x2dreal:2",
+          "sig:x2dreal:3",
+          "sig:x2dreal:4"
+        ],
+        "learned_withheld_before_projection": true,
+        "spend_before_correction": {
+          "input_tokens": 22692,
+          "output_tokens": 1097,
+          "usd": 0.008124
+        },
+        "spend_total": {
+          "input_tokens": 35905,
+          "output_tokens": 1917,
+          "usd": 0.013072
+        }
+      }
+    }
+  ],
+  "stages": [
+    {
+      "at": "2026-12-16T09:24:27.994944Z",
+      "counts": {
+        "submitted": 4,
+        "bank_prepared": "updated",
+        "consolidation_deferred": 1
+      },
+      "spend": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "usd": 0.0
+      }
+    },
+    {
+      "at": "2026-12-16T09:24:33.060329Z",
+      "counts": {
+        "unchanged": 4,
+        "consolidation_submitted": 1,
+        "confirmed": 4,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 4,
+        "window_spend_usd": 0.004247
+      },
+      "spend": {
+        "input_tokens": 12639,
+        "output_tokens": 379,
+        "usd": 0.004247
+      }
+    },
+    {
+      "at": "2026-12-16T09:24:38.090567Z",
+      "counts": {
+        "unchanged": 4,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      },
+      "spend": {
+        "input_tokens": 22692,
+        "output_tokens": 1097,
+        "usd": 0.008124
+      }
+    },
+    {
+      "at": "2026-12-16T09:24:38.196388Z",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 3,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.008124,
+        "replaced": 1,
+        "invalidation_owed": [
+          "ent:cid_x2dreal"
+        ],
+        "invalidation_cleared": 1,
+        "consolidation_deferred": 1
+      },
+      "spend": {
+        "input_tokens": 22692,
+        "output_tokens": 1097,
+        "usd": 0.008124
+      }
+    },
+    {
+      "at": "2026-12-16T09:24:41.759727Z",
+      "counts": {
+        "unchanged": 4,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 4,
+        "window_spend_usd": 0.009194
+      },
+      "spend": {
+        "input_tokens": 25852,
+        "output_tokens": 1199,
+        "usd": 0.009194
+      }
+    },
+    {
+      "at": "2026-12-16T09:24:46.827067Z",
+      "counts": {
+        "unchanged": 4,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      },
+      "spend": {
+        "input_tokens": 35905,
+        "output_tokens": 1917,
+        "usd": 0.013072
+      }
+    }
+  ],
+  "spend": {
+    "input_tokens": 35905,
+    "output_tokens": 1917,
+    "usd": 0.013072
+  },
+  "finished_at": "2026-12-16T09:24:46.876821Z"
+}
