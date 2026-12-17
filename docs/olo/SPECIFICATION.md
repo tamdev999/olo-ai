@@ -436,7 +436,7 @@ Everything written on an item must be safe for every member of its audience to s
 
 - **E1** Each item version permanently records the audience it was written for: its statement, reasons, handoffs, waits, proposals and approver comments. Expansion never relabels an old version.
 - **E2** A view may read a version's text only if everyone the view serves was in that version's audience. The operator can read every version.
-- **E3** Expansion fails closed: one transaction settles the new party, sets the new audience, increases the version, supersedes any waiting proposal and leaves the statement blank. Until a new statement is written, the item cannot be prepared or shown as a candidate; signals that need it as a candidate wait and are retried.
+- **E3** Expansion fails closed. Settlement or an upgrade that finds a new party makes the signal's decision owed. That reconsideration decision, in one transaction, sets the new audience, increases the version, supersedes any waiting proposal and leaves the statement blank. Until that decision, the item keeps its narrower audience, so nothing is exposed to the new party. No preparation turn is started for the item, and no turn's result is accepted, while any signal it answers has a decision owed (X2 Stage 2, increment 2 acceptance, Fable). Until a new statement is written, the item cannot be prepared or shown as a candidate; signals that need it as a candidate wait and are retried.
 - **E4** The new statement is written only from signals visible to the whole new audience. The writer never receives the old statement, reasons or proposals.
 - **E5** A turn started before expansion cannot produce a usable result: its output belongs to the old version and is readable only under E2. The next turn starts a new session, with no earlier transcript.
 - **E6** Old versions stay in the timelines and memory of their original audience and are never copied to an added participant.
@@ -1199,6 +1199,45 @@ The independent verification of `e6b08f56ad` passed it with one note: a newest r
 | An undetermined item's message settled while it waits for its content switch | No decision owed until the wait ends; on `e6b08f56ad` T6 reported one |
 | A finished item reopened while selection merges two other items with each other | The decision is "reopened"; on `e6b08f56ad` "kept" |
 
+### X2 Stage 2, increment 2 acceptance
+
+X2 Stage 2, increment 2 (work items and candidate gathering) accepted with implementation 8e82474d46, recorded by a documentation-only commit on it. Technical Neon passed e6b08f56ad with one note, N1, which 8e82474d46 corrects. Architectural Neon passed 8e82474d46. Fable found it aligned with the approved rulings (W1–W8, M1–M8, S1–S3, E1–E7, K1–K5, P1–P5, T1–T6) and ready to accept with no code change. The full Linux suite on 8e82474d46, run from a checkout verified at that exact commit, passed 2,888 tests with 0 failed and 2 skipped.
+
+Fable also accepted six implementation choices beyond the rulings' text:
+- P3 applies to every record;
+- a Calendar deletion stub and a revision the ledger refused withhold the record;
+- an attendee-only revision is linked through the provider stage's own outcome;
+- on reconsideration, selection decides only merges;
+- only a safe stop's neutral reason crosses to a merge survivor;
+- the stale check covers the audience and what each request was shown.
+
+E3's wording is corrected (section 6): expansion is written by the signal's reconsideration decision, not by settlement's own transaction.
+
+Verdicts, Fable's disposition and evidence: `docs/olo/x2/ACCEPTANCE_X2_STAGE2_INC2.md`.
+
+Three new obligations. None is a defect in this increment, because nothing yet depends on them (Fable):
+
+1. **No preparation while a decision is owed.** The dispatcher does not start a turn for an item, or accept a turn's result, while any signal the item answers has a decision owed.
+2. **Merged handoff reasons for the operator.** A survivor may be handed off with an empty reason after a merge. The operator's view shows the absorbed item's reason, so that every handoff reaching a person is reasoned (I13).
+3. **One judgement time.** Any caller of `apply()` passes the same time used for gathering, as `discover()` does; otherwise the stale check could reject valid decisions.
+
+Preserved:
+- **Clock:** W8.
+- **X3:** M6, E5, E2 and E7, M5's handoff of a withheld signal still needing a response, Bcc isolation in handoffs, and proposals keyed by item and version and checked with `usable`.
+- **Timelines and memory:** E6.
+- **Integrated discovery run:**
+  - scheduling by `decision_owed`;
+  - retrying waiting and undecided signals;
+  - restating blocked items;
+  - the promise check on an upgrade;
+  - ending every wait for content;
+  - counting failed identity settlements as undecided.
+- **Operator:** K3's single view.
+- **Models:** Jev and triage replacing the typed doubles, with same-matter quality measured on labelled material.
+- **Provider neutrality:** only Calendar has a newest-revision reader, and candidate gathering still reads Calendar payload fields when rendering a signal. Both go with the provider-record shape decision (I10, X3).
+
+How a commitment made to several participants is recorded (architect) and whether backfilled mail may open work (product owner) remain open (Outstanding decisions).
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1282,8 +1321,11 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - a failed identity settlement is recovered or counted as undecided;
   - `outside_parties` counts the combined message before it restricts email context;
   - discovery's own outputs keep Bcc isolation.
-  The work-item and candidate-gathering foundation meets obligations 1, 2, 4, 7 and 8 for items, reasons and model requests (section 11, X2 work items). Still owed by the integrated discovery run: the promise check on an upgrade (3, with the commitment writer); every wait for content ending (5, with the backfill decision); counting a signal whose identity settlement failed as undecided, never complete (6: it already receives no decision); and Bcc isolation in handoffs (8, X3). Its remediation (section 11, X2 work items remediation) withholds a decision while any record's identity is pending or failed.
-- **X3:** the internal-only owner-fact decision; the provider-record shape (I10); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+  The work-item and candidate-gathering foundation meets obligations 1, 2, 4, 7 and 8 for items, reasons and model requests (section 11, X2 work items). Still owed by the integrated discovery run: the promise check on an upgrade (3, with the commitment writer); every wait for content ending (5, with the backfill decision); counting a signal whose identity settlement failed as undecided, never complete (6: it already receives no decision); and Bcc isolation in handoffs (8, X3). Its remediation (section 11, X2 work items remediation) withholds a decision while any record's identity is pending or failed. Added at increment 2's acceptance (section 11):
+  - no preparation turn is started, and no result accepted, for an item while any signal it answers has a decision owed;
+  - the operator's view shows an absorbed item's handoff reason when its survivor is handed off with none (I13);
+  - every caller of `apply()` passes the time used for gathering.
+- **X3:** the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
 - **Housekeeping, unscheduled:** split `olo/projection.py` and remove its size waiver.
@@ -1316,3 +1358,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 Stage 2, increment 1 acceptance with implementation a760bb40fc (recorded at a2feb72147): both Neon verdicts PASS; Fable's sign-off, accepting two implementation choices (no action on an unrecorded switch, no decision while waiting); eight discovery obligations, four of them new; the backfill decision left open (Fable's disposition) | Product owner, X2 Stage 2 increment 1 acceptance | Section 11 |
 | X2 work items remediation: a survivor reads its whole merge tree and takes the absorbed item's identified addresses; reconsideration keeps the answering item and still runs the passes, so other items are informed, stopped or merged; an undetermined or hidden item is matched in the decision that identifies it, and a change of audience kind makes its decision owed; merge chains are written once and malformed answers are no answer; no decision while any record's identity is pending or failed; the answering item's version is checked when written; handoff-only items take no preparation status; relative days are calendar days. Linked provider records with no counterparty are stated, through the provider-record layer, only to those on the newest revision, with current state only (Fable's P1–P5 and T1–T6) | Product owner, X2 work items remediation | Sections 6 and 11 |
 | X2 work items hardening: a newest revision the ledger refused withholds its record (P2); the stale check covers the signal's audience and what each request's view was shown (W5); T6 owes nothing while the signal waits; a reconsidered item's decision is "reopened" by the items merged with it only | Product owner, X2 work items hardening | Sections 6 and 11 |
+| X2 Stage 2, increment 2 acceptance with implementation 8e82474d46: both Neon verdicts PASS; Fable's sign-off, accepting six implementation choices; the full Linux suite on that commit; E3 corrected so that expansion is written by the signal's reconsideration decision; three new obligations (no preparation while a decision is owed, merged handoff reasons for the operator, one judgement time); the commitment-to-several-participants and backfill decisions left open (Fable's disposition) | Product owner, X2 Stage 2 increment 2 acceptance | Sections 6 and 11 |
