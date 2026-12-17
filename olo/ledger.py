@@ -1038,8 +1038,9 @@ class NewestRevision:
 
     ``status``: ``found`` (``source``/``signal_id`` name its stored signal), ``missing`` (none
     stored, or no reader for the record's type), ``unreadable`` (a revision's provider time,
-    or the parties of the newest, cannot be read from what is stored) or ``unprocessed`` (the
-    provider-record stage has not yet recorded the newest).  A revision older than another is
+    or the parties of the newest, cannot be read from what is stored), ``unprocessed`` (the
+    provider-record stage has not yet recorded the newest) or ``refused`` (the ledger refused
+    the newest for good: the record's state predates it).  A revision older than another is
     never the newest, whenever it arrived."""
     status: str
     source: str = ""

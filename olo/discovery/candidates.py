@@ -39,6 +39,11 @@ places each piece only in a context every reader of it may see.  Nothing reads w
   opaque reference, its status and current time, nothing else.  An omitted record is simply
   absent; a record still links signals and items (K2) without being shown.
 * **Merged items (W7).**  An item's signals are those of its whole merge tree.
+* **Scope (W5, M1).**  A gathering's ``scope`` is everything its requests are restricted to:
+  the signal's audience, every candidate and its version, the blocked ones, and what each
+  view — the shared one, each participant's, and selection's — is shown: recipients, thread
+  messages, candidates and records.  A judgement is written only while the scope gathered then
+  is still the scope.
 """
 from __future__ import annotations
 
@@ -49,6 +54,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Optional
 
 from olo.discovery.audience import (
+    BUSINESS,
+    UNKNOWN_AUTHOR,
     Kind,
     SignalAudience,
     reach,
@@ -68,8 +75,8 @@ __all__ = [
     "items_linked",
     "linked",
     "linked_records",
+    "selection_view",
     "shared_signals",
-    "snapshot",
     "view_context",
     "words",
 ]
@@ -145,6 +152,14 @@ class Gathering:
     blocked: tuple[str, ...] = ()
     #: M7: some participant has unfinished work or an open commitment.
     open_work: bool = False
+    #: What each view is shown, by view: ``shared``, ``selection`` (when there are
+    #: candidates) and each participant's.
+    shown: tuple[tuple[str, tuple], ...] = ()
+
+    @property
+    def scope(self) -> tuple:
+        """W5, M1: everything the judgement's requests are restricted to."""
+        return self.audience, self.snapshot, self.blocked, self.shown
 
 
 # ── Time in words ────────────────────────────────────────────────────────────
@@ -382,7 +397,8 @@ def _revision_parties(conn: sqlite3.Connection, record_id: str
                       ) -> Optional[tuple[Kind, frozenset[str]]]:
     """P2: the kind and outside parties of the newest revision of the record's provider
     object (olo.ledger.newest_revision), or None — withheld — when that revision is missing,
-    unreadable, not yet processed, ambiguous, or its identity pending or failed."""
+    unreadable, not yet processed, refused by the ledger, ambiguous, or its identity pending
+    or failed."""
     from olo.canonical import canonical_of
     from olo.ledger import newest_revision
     found = newest_revision(conn, record_id)
@@ -552,17 +568,6 @@ def _candidates(conn: sqlite3.Connection, source: str, canonical: str, sig: Sign
     return out
 
 
-def snapshot(conn: sqlite3.Connection, source: str, canonical: str, now: str,
-             cfg: GatherConfig = GatherConfig(),
-             answering: Optional[str] = None) -> frozenset[tuple[str, int]]:
-    """The candidate set and versions a judgement must still match when written (W5)."""
-    sig = signal_audience(conn, source, canonical)
-    if sig is None:
-        return frozenset()
-    return frozenset((i.item_id, i.version)
-                     for i in _candidates(conn, source, canonical, sig, cfg, now, answering))
-
-
 def _view(conn: sqlite3.Connection, item: ItemVersion, now: str) -> CandidateView:
     return CandidateView(item.item_id, item.version, item.status, item.statement or "",
                          words(conn, item.opened_at, now),
@@ -575,6 +580,14 @@ def _shared_view(sig: SignalAudience) -> frozenset[str]:
     if sig.kind in (Kind.UNDETERMINED, Kind.HIDDEN):
         return frozenset()
     return sig.everyone if sig.single else sig.members
+
+
+def selection_view(sig: SignalAudience) -> frozenset[str]:
+    """S1/S3: whom a selection request serves — the author's view; the shared view for a
+    business or authorless message."""
+    if sig.author in (BUSINESS, UNKNOWN_AUTHOR) or sig.single:
+        return sig.everyone if sig.single else sig.members
+    return frozenset({sig.author})
 
 
 def _readable_by(conn: sqlite3.Connection, sig: SignalAudience, item: ItemVersion,
@@ -607,6 +620,14 @@ def _context(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalA
         _shown_records(conn, sig, view, records, now))
 
 
+def _restriction(context: Context) -> tuple:
+    """What one view is shown (W5): the signal's recipients, the thread messages, the
+    candidates and the records, held or not."""
+    held = context.counterparty.provider_records if context.counterparty else ()
+    return (context.signal.recipients, tuple(v.handle for v in context.thread),
+            tuple(c.item_id for c in context.candidates), context.records, held)
+
+
 def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
            cfg: GatherConfig = GatherConfig(),
            answering: Optional[str] = None) -> Optional[Gathering]:
@@ -629,15 +650,25 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
     row = _representation(conn, source, canonical)
     calendar = row is not None and row[1] in CALENDAR_KINDS
     records = linked_records(conn, source, canonical)
+    common = _context(conn, source, canonical, sig, view, shared, records, now, calendar,
+                      facts=sig.single)
+    private = {m: _context(conn, source, canonical, sig, frozenset({m}), items, records, now,
+                           calendar, facts=True) for m, items in sorted(mine.items())}
+    shown = [("shared", _restriction(common))]
+    if found:
+        chooser = selection_view(sig)
+        shown.append(("selection", _restriction(_context(
+            conn, source, canonical, sig, chooser, [], records, now, calendar,
+            facts=len(chooser) == 1))))
+    shown += [(m, _restriction(c)) for m, c in private.items()]
     return Gathering(
         audience=sig,
-        shared=_context(conn, source, canonical, sig, view, shared, records, now, calendar,
-                        facts=sig.single),
-        private={m: _context(conn, source, canonical, sig, frozenset({m}), items, records,
-                             now, calendar, facts=True) for m, items in sorted(mine.items())},
+        shared=common,
+        private=private,
         snapshot=frozenset((i.item_id, i.version) for i in found),
         blocked=tuple(i.item_id for i in held),
-        open_work=_open_work(conn, sig, found))
+        open_work=_open_work(conn, sig, found),
+        shown=tuple(shown))
 
 
 def view_context(conn: sqlite3.Connection, source: str, canonical: str, view: frozenset[str],

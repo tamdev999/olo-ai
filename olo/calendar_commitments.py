@@ -909,7 +909,9 @@ def newest_revision(conn: sqlite3.Connection, keys: tuple[str, ...]) -> NewestRe
     """The newest stored revision of the event the provider keys *keys* name, by Calendar's
     ``updated`` time (olo.ledger.newest_revision).  Unreadable when any stored revision's time
     is not a valid timestamp (which is newest cannot be known), or when the newest is a
-    deletion stub (Google omits its attendees: who is on the event is not stated)."""
+    deletion stub (Google omits its attendees: who is on the event is not stated).  Refused
+    when the ledger refused the newest for good (``ledger_invalid``): who it is for was never
+    recorded, and the record's state is from before it."""
     found = []
     for key in keys:
         calendar_id, _, event_id = key[len(PROVIDER_KEY_PREFIX):].rpartition(":")
@@ -931,10 +933,12 @@ def newest_revision(conn: sqlite3.Connection, keys: tuple[str, ...]) -> NewestRe
     _, source, external_id, payload = max(timed, key=lambda t: t[:3])
     if is_deletion_stub(payload):
         return NewestRevision("unreadable")
-    row = conn.execute("SELECT commitment_status FROM signal_resolution WHERE source=? AND"
-                       " signal_id=?", (source, external_id)).fetchone()
+    row = conn.execute("SELECT commitment_status, commitment_outcome FROM signal_resolution"
+                       " WHERE source=? AND signal_id=?", (source, external_id)).fetchone()
     if row is None or row[0] not in ("resolved", "skipped"):
         return NewestRevision("unprocessed")
+    if row[1] == OUTCOME_LEDGER_INVALID:
+        return NewestRevision("refused")
     return NewestRevision("found", source, external_id)
 
 

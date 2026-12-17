@@ -60,6 +60,7 @@ __all__ = [
     "canonical_of",
     "canonical_signals",
     "conditions",
+    "decidable",
     "direction",
     "direction_of",
     "effective",
@@ -455,12 +456,21 @@ def _last(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[sql
         (source, canonical)).fetchone()
 
 
+def decidable(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Basis]:
+    """The basis a decision may be judged on now, or None: nothing is decided while the signal
+    waits (``Waiting``) or its identity is not settled (pending, failed or skipped)."""
+    now = basis(conn, source, canonical)
+    if not isinstance(now, Basis) or now.identity_status in ("pending", "failed", "skipped"):
+        return None
+    return now
+
+
 def owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
     """Why a decision on this canonical signal is owed now (R5, R6), or None: never decided;
     content first readable after a metadata decision; a participant added; ambiguity ended.
-    Nothing is owed while it waits for content or its identity is not settled."""
-    now = basis(conn, source, canonical)
-    if not isinstance(now, Basis) or now.identity_status in ("pending", "failed", "skipped"):
+    Nothing is owed while it is not ``decidable``."""
+    now = decidable(conn, source, canonical)
+    if now is None:
         return None
     last = _last(conn, source, canonical)
     if last is None:

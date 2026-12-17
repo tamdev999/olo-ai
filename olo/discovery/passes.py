@@ -52,8 +52,6 @@ from dataclasses import dataclass
 from typing import Optional, Protocol
 
 from olo.discovery.audience import (
-    BUSINESS,
-    UNKNOWN_AUTHOR,
     Kind,
     Reach,
     SignalAudience,
@@ -65,6 +63,7 @@ from olo.discovery.candidates import (
     Gathering,
     SignalView,
     gather,
+    selection_view,
     shared_signals,
     view_context,
     words,
@@ -275,18 +274,11 @@ def _mergeable(conn: sqlite3.Connection, a: ItemVersion, b: ItemVersion) -> bool
                            a.kind == Kind.NONE and items_linked(conn, a.item_id, b.item_id))
 
 
-def _selection_view(sig: SignalAudience) -> frozenset[str]:
-    """S1/S3: the author's view; the shared view for a business or authorless message."""
-    if sig.author in (BUSINESS, UNKNOWN_AUTHOR) or sig.single:
-        return sig.everyone if sig.single else sig.members
-    return frozenset({sig.author})
-
-
 def _selection(conn: sqlite3.Connection, judge: Judge, source: str, canonical: str,
                sig: SignalAudience, shown: list[ItemVersion], now: str
                ) -> tuple[tuple[tuple[str, str], ...], dict[str, str], str]:
     """One S1 request over *shown*: ``(merges, where each item ends, the answer)``, checked."""
-    context = view_context(conn, source, canonical, _selection_view(sig), shown, now)
+    context = view_context(conn, source, canonical, selection_view(sig), shown, now)
     answer = _ask(judge.select, SelectionRequest(context), SelectionAnswer)
     items = {i.item_id: i for i in shown}
     if any(a not in items or b not in items or a == b for a, b in answer.merges):
@@ -428,6 +420,20 @@ def _merging(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: ItemVer
     return merges, [i.item_id for i in equal if ends[i.item_id] != ends[item.item_id]]
 
 
+def _joined(item_id: str, merges: tuple[tuple[str, str], ...]) -> frozenset[str]:
+    """*item_id* and every item *merges* join with it, directly or through a chain — not the
+    pairs merged only with each other."""
+    joined = {item_id}
+    grown = True
+    while grown:
+        grown = False
+        for a, b in merges:
+            if (a in joined) != (b in joined):
+                joined |= {a, b}
+                grown = True
+    return frozenset(joined)
+
+
 def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: ItemVersion,
                 change: Optional[Restatement], source: str, canonical: str, now: str
                 ) -> tuple[_Plan, str]:
@@ -454,9 +460,9 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
         plan.merges, apart = _merging(conn, judge, g, item, equal, identified, source,
                                       canonical, now)
         informs += apart
-    joined = {b for pair in plan.merges for b in pair}
     plan.reopen = shared.work
-    if shared.work and item.finished and all(current(conn, i).finished for i in joined):
+    if shared.work and item.finished and all(
+            current(conn, i).finished for i in _joined(item.item_id, plan.merges)):
         plan.decision = "reopened"
     plan.informs = tuple(sorted(set(informs) - {item.item_id}))
     return plan, shared.reason
@@ -465,12 +471,15 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
 def decision_owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
     """Why a decision on this canonical signal is owed now, or None: olo.canonical.owed's
     triggers, and (T6) a change of audience kind on a signal an undetermined or hidden item
-    answers — a Bcc recipient found to be the business's own adds no participant."""
-    from olo.canonical import owed
+    answers — a Bcc recipient found to be the business's own adds no participant.  Like
+    owed's, T6's trigger waits while the signal is not decidable (olo.canonical.decidable)."""
+    from olo.canonical import decidable, owed
     from olo.discovery.audience import signal_audience
     why = owed(conn, source, canonical)
     if why:
         return why
+    if decidable(conn, source, canonical) is None:
+        return None
     prior = answering_item(conn, source, canonical)
     if prior is None or current(conn, prior).kind not in HANDOFF_ONLY:
         return None
@@ -506,7 +515,7 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
         return Outcome("undecided", why=str(exc))
     effect = Effect(
         source, canonical, judged, g.snapshot, g.audience.kind, g.audience.members,
-        plan.decision, reason, plan.merges, change, plan.opens, plan.answers, plan.reopen,
+        g.scope, plan.decision, reason, plan.merges, change, plan.opens, plan.answers, plan.reopen,
         plan.informs, plan.stops, (item.item_id, item.version) if item else None)
     written, item = apply(conn, effect, now, cfg)
     return Outcome("decided", plan.decision, item) if written else Outcome("stale")

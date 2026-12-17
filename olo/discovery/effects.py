@@ -4,9 +4,10 @@ M4, M5; specification §6, Processed once and Work items).
 One transaction writes the decision (olo.canonical.record_decision), any new item, every
 attachment, version increase, superseded proposal, merge and safe stop, and the record of the
 audience judged and of each candidate item's version (``work_decisions``).  Before anything is
-written the judgement is checked against the database as it is now: if the signal's basis,
-the candidate set or any candidate's version changed while it was judged, nothing is written
-and the signal is judged again (W5).  A crash, or any refusal (a second opening, a second
+written the judgement is checked against the database as it is now: if the signal's basis or
+the gathering's scope (olo.discovery.candidates: its audience, the candidate set and each
+candidate's version, and what each view was shown) changed while it was judged, nothing is
+written and the signal is judged again (W5).  A crash, or any refusal (a second opening, a second
 answering item, a merge of unequal audiences), leaves the whole effect or none of it.
 
 The item already answering the signal is checked too (M1, T5): it must still answer it, at the
@@ -24,7 +25,7 @@ from typing import Optional
 
 from olo.canonical import Basis
 from olo.discovery.audience import Kind
-from olo.discovery.candidates import GatherConfig, snapshot
+from olo.discovery.candidates import GatherConfig, gather
 from olo.discovery.items import (
     ANSWERS,
     INFORMS,
@@ -73,6 +74,8 @@ class Effect:
     #: The audience judged: its kind and members (M5: what a later change is measured from).
     kind: Kind
     members: frozenset[str]
+    #: Everything the judgement's requests were restricted to (``Gathering.scope``).
+    scope: tuple
     decision: str
     reason: str = ""
     merges: tuple[tuple[str, str], ...] = ()
@@ -87,14 +90,16 @@ class Effect:
 
 
 def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> bool:
-    """W5, M1: the judgement still holds — the same candidates at the same versions, and the
-    same answering item (or none) at the same version."""
+    """W5, M1: the judgement still holds — the same answering item (or none) at the same
+    version, and the same scope: audience, candidates at the same versions, and what each
+    view was shown."""
     holder = e.prior[0] if e.prior else None
     if answering_item(conn, e.source, e.canonical) != holder:
         return False
     if e.prior and current(conn, holder).version != e.prior[1]:
         return False
-    return snapshot(conn, e.source, e.canonical, now, cfg, holder) == e.candidates
+    g = gather(conn, e.source, e.canonical, now, cfg, holder)
+    return g is not None and g.scope == e.scope
 
 
 def _write(conn: sqlite3.Connection, e: Effect, now: str) -> Optional[str]:
