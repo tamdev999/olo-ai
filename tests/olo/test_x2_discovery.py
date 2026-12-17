@@ -874,8 +874,10 @@ def test_every_row_of_the_reach_table(row) -> None:
 
 
 def test_two_ambiguous_messages_stay_separate_then_match_once_settled(tmp_path) -> None:
-    """K3: undetermined items accept nothing; once settled each takes its kind at a new
-    version, blocked until restated, and they may then merge."""
+    """K3, T1: undetermined items accept nothing; once settled, the first takes its kind at a
+    new version, blocked until restated; the second, settling beside it, is matched in the
+    decision that identifies it and merges with it — no third message (Fable's T1, replacing
+    the third message this test needed before)."""
     p = pipeline(tmp_path)
     people(p)
     dispute(p, ALICE, B_ID)
@@ -886,17 +888,13 @@ def test_two_ambiguous_messages_stay_separate_then_match_once_settled(tmp_path) 
     for m in ("m1", "m2"):
         decide(p.db, SOURCE, f"c:{m}", A_ID)
     run(p)
-    for n, (m, i) in enumerate((("m1", one), ("m2", two))):
-        assert judge_signal(p, m, Judge(), at(2 + n)).item == i
-        now = state(p, i)
-        assert now.kind == Kind.PARTIES and now.audience == frozenset({A})
-        assert now.statement is None
-        assert with_conn(p, lambda c, i=i: restate(c, i, Writer(), at(5)))
-    run(p, content("m3", sent=False, frm=ALICE, thread="tv"))
-    decide(p.db, SOURCE, "c:m3", A_ID)                # Alice's address is still disputed
-    run(p)
-    out = judge_signal(p, "m3", Judge(select=lambda r: SelectionAnswer(((one, two),), two)),
-                       at(6))
+    assert judge_signal(p, "m1", Judge(), at(2)).item == one
+    now = state(p, one)
+    assert now.kind == Kind.PARTIES and now.audience == frozenset({A})
+    assert now.statement is None
+    assert judge_signal(p, "m2", Judge(), at(3)).status == "waiting"   # one is blocked
+    assert with_conn(p, lambda c: restate(c, one, Writer(), at(5)))
+    out = judge_signal(p, "m2", Judge(), at(6))
     assert out.item == one and state(p, two).merged
 
 

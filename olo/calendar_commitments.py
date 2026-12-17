@@ -169,6 +169,7 @@ from olo.ledger import (
     STATUS_AWAITING_RESPONSE,
     STATUS_CANCELLED,
     STATUS_SCHEDULED,
+    NewestRevision,
     OutcomeKind,
     ProviderRevision,
     add_alias,
@@ -198,6 +199,7 @@ __all__ = [
     "event_key",
     "inherited_contact",
     "is_deletion_stub",
+    "newest_revision",
     "process_calendar_signal",
     "read_revision",
     "requeue_misjudged_occurrences",
@@ -901,6 +903,39 @@ def process_calendar_signal(
         conn.execute("ROLLBACK")
         raise
     return outcome
+
+
+def newest_revision(conn: sqlite3.Connection, keys: tuple[str, ...]) -> NewestRevision:
+    """The newest stored revision of the event the provider keys *keys* name, by Calendar's
+    ``updated`` time (olo.ledger.newest_revision).  Unreadable when any stored revision's time
+    is not a valid timestamp (which is newest cannot be known), or when the newest is a
+    deletion stub (Google omits its attendees: who is on the event is not stated)."""
+    found = []
+    for key in keys:
+        calendar_id, _, event_id = key[len(PROVIDER_KEY_PREFIX):].rpartition(":")
+        found += conn.execute(
+            "SELECT source, external_id, payload FROM signals WHERE kind IN"
+            f" ({','.join('?' * len(CALENDAR_EVENT_KINDS))})"
+            " AND json_extract(payload, '$.calendar_id')=? AND json_extract(payload,"
+            " '$.event_id')=?", (*sorted(CALENDAR_EVENT_KINDS), calendar_id, event_id)
+        ).fetchall()
+    if not found:
+        return NewestRevision("missing")
+    timed = []
+    for source, external_id, raw in found:
+        payload = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        at = utc_instant(str(payload.get("updated") or "").replace("Z", "+00:00"))
+        if at is None:
+            return NewestRevision("unreadable")
+        timed.append((at, source, external_id, payload))
+    _, source, external_id, payload = max(timed, key=lambda t: t[:3])
+    if is_deletion_stub(payload):
+        return NewestRevision("unreadable")
+    row = conn.execute("SELECT commitment_status FROM signal_resolution WHERE source=? AND"
+                       " signal_id=?", (source, external_id)).fetchone()
+    if row is None or row[0] not in ("resolved", "skipped"):
+        return NewestRevision("unprocessed")
+    return NewestRevision("found", source, external_id)
 
 
 def _carried(state: Optional[dict]) -> Optional[Step]:

@@ -1,6 +1,7 @@
 """olo.discovery — work items and candidate gathering (X2; specification §6, Candidate
 gathering and Work items; Fable's work-item identity and multi-participant isolation rulings
-W1–W8, M1–M8, and their follow-ups S1–S3, E1–E7, K1–K5).
+W1–W8, M1–M8, their follow-ups S1–S3, E1–E7, K1–K5, and the linked-record and K3-matching
+rulings P1–P5, T1–T6).
 
 Modules:
 
@@ -8,13 +9,16 @@ Modules:
   M1), and what a signal may do to an item: answer, inform or stop it (M3, S3, K3–K5).
 * ``items``      — work items: permanent identity, one opening per canonical signal, one
   answering item per signal, versions that keep their audience, merge, safe stop, audience
-  expansion that fails closed, and the read rule for versions (W1–W7, M4, M5, E1–E5).
+  expansion that fails closed, the read rule for versions, and merge trees (W1–W7, M4, M5,
+  E1–E5, T4).
 * ``candidates`` — retrieval by hard keys into separate shared and participant-private
-  contexts, with blocked candidates kept in view of scheduling (§6, M2, M7, M8, E3, K2).
+  contexts, with blocked candidates kept in view of scheduling, and linked provider records
+  read through the provider-record layer (§6, M2, M7, M8, E3, K2, P1–P5).
 * ``effects``    — a decision and its whole effect on work in one transaction, refused when
-  the signal's basis, the candidate set or a candidate's version changed (W5).
+  the signal's basis, the candidate set, a candidate's version or the answering item's
+  changed (W5, T5).
 * ``passes``     — the typed judging passes, selection and tie-break, reconsideration and
-  restatement (M2, M7, S1–S3, W6, E4).
+  restatement, and when a decision is owed (M2, M7, S1–S3, W6, E4, K3, T1–T6).
 
 Jev, generative triage, the commitment writer, the clock and preparation are not here; the
 judge and writer are typed protocols (``Judge``, ``Writer``).
@@ -25,7 +29,7 @@ from olo.discovery.audience import Kind, Reach, SignalAudience, signal_audience
 from olo.discovery.candidates import Gathering, GatherConfig, gather
 from olo.discovery.effects import Effect, apply
 from olo.discovery.items import ItemVersion, current, readable, usable
-from olo.discovery.passes import Judge, Outcome, Writer, discover, restate
+from olo.discovery.passes import Judge, Outcome, Writer, decision_owed, discover, restate
 
 __all__ = [
     "Effect",
@@ -40,6 +44,7 @@ __all__ = [
     "Writer",
     "apply",
     "current",
+    "decision_owed",
     "discover",
     "gather",
     "readable",

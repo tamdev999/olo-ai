@@ -289,11 +289,11 @@ Code prepares a canonical signal before any model sees anything. These are rules
 - **Participants (decision A, built in X2 and X3).** A signal has participants, not one counterparty: every outside address is resolved on its own by the exact-identifier rule. The signal appears in each participant's timeline and counterparty memory; nothing else about one participant reaches another, and a Bcc recipient is never shown to others. Several participants is not ambiguous identity. An address that is an active identifier of a contact is always a participant. A contact is created for an unknown address only from a message the business sent, from the sender of a message it received, or from a co-recipient of a received message whose recipients include one of the business's own identifiers. Any other unknown address is recorded on the signal as unknown and is never dropped. Every address on a signal has a recorded disposition: own, participant, contested or unknown. When the business's identifiers, a contact's identifiers or a dispute change, signals carrying an affected unknown or contested address are settled again by the same rules. A signal carrying an unknown outside address is treated as having several participants wherever that restricts context. Settled associations are permanent. An address recorded on a signal as a participant or as the business's own keeps that record whatever later happens to the identifier; re-settlement changes only unknown and contested addresses. What a contact is shown of a signal is decided by that signal's recorded dispositions, never by who holds an address now. An unknown address is settled to a newly identified contact for all its signals only if no other contact has ever held it; otherwise only for signals dated at or after the new holder acquired it. For Calendar, an event the business organises is treated as a message it sent, an outside organiser as a sender, and a co-attendee as a co-recipient; no contact is created from an event the business is not on. No contact is created by observation for an address any contact has ever held. An operator's decision on a signal attributes only the address it decides. A signal settled before participants keeps the contact it was settled to. An address on it is attributed to that contact only if the ownership history shows the contact held it at the signal's date, or the contact holds it now and no other contact ever has; otherwise none is attributed. A signal's dispositions are the union of its records'. A later record adds addresses and may settle unsettled ones; it removes and reassigns nothing.
 - **Ambiguous identity.** Only one address claimed by more than one contact, or in recorded dispute, is ambiguous; it stays ambiguous through every stage, and no contact is created around it. The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled. A signal whose first settlement finds a contested address is ambiguous as a whole and has no participants. A signal already settled is never made ambiguous: an address on it that later becomes contested stays unsettled, is settled to no claimant while the dispute is open, and is settled again under the date rule when it closes. An operator's decision settles one contested address for that signal. The signal is resolved only when no address on it is contested; its participants are then recorded in one transaction, and no contact is created before that.
 - **Calendar attendees.** A participant's view of an event names the organiser, the business and that participant; other attendees are removed. With no participant, no outside attendee is shown. Exact reads, projected documents and recalled memory use one rendering.
-- **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry. The record is keyed by canonical signal and states the representation and participants judged. A decision is reconsidered only when content first becomes readable after a metadata decision, or when settlement adds a participant or ends ambiguity.
+- **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry. The record is keyed by canonical signal and states the representation and participants judged. A decision is reconsidered only when content first becomes readable after a metadata decision, when settlement adds a participant or ends ambiguity, or — for a signal answered by an undetermined or hidden item — when the signal's audience kind changes (Fable, T6: a Bcc recipient found to be the business's own adds no participant, yet without this the item would stay handoff-only indefinitely). A message any of whose records has identity pending or failed receives no decision.
 
 ### Candidate gathering
 
-For each canonical signal, code retrieves by hard keys only, per participant and per thread (decision A): the signal's authored text and sender; the counterparty's facts as code can state them — name, organisation, first and last interaction dates, and any owner facts scoped to that counterparty, verbatim (Fable, before X2; this replaces an earlier "one-line summary" that nothing produced); work items that are open, plus those finished within a configurable window (30 days by default) or in the same thread; open commitments; earlier messages in the same thread; provider records linked by ID; the business profile; and every relevant time fact computed and stated in words. Sharing a counterparty or a thread makes something a candidate. It never decides that two things are the same matter.
+For each canonical signal, code retrieves by hard keys only, per participant and per thread (decision A): the signal's authored text and sender; the counterparty's facts as code can state them — name, organisation, first and last interaction dates, and any owner facts scoped to that counterparty, verbatim (Fable, before X2; this replaces an earlier "one-line summary" that nothing produced); work items that are open, plus those finished within a configurable window (30 days by default) or in the same thread; open commitments; earlier messages in the same thread; provider records linked by ID; the business profile; and every relevant time fact computed and stated in words. Sharing a counterparty or a thread makes something a candidate. It never decides that two things are the same matter. A time fact's distance in days counts calendar dates in the business's time zone, never elapsed hours.
 
 **What may be a candidate (Fable, X2).** An item is a candidate only through a participant it has in common with the signal: a member of both audiences. Sharing a thread does not make an item a candidate if the two have no participant in common. Items and signals that both have no outside party, such as automated notices, are candidates only through a positive link: a provider thread in the same mailbox, or a linked provider record. The same automated sender, the same subject, or the absence of participants is never a link. Undetermined and hidden items (see Audience kinds below) are never candidates, and an undetermined signal has none.
 
@@ -306,6 +306,25 @@ For each canonical signal, code retrieves by hard keys only, per participant and
 - Counts of outside parties use the message's combined records, so an address found only in content counts.
 
 **Blocked candidates (Fable, E3).** An item whose audience was expanded and whose statement is not yet rewritten is never shown. It stays in view of scheduling: a signal that would have it as a candidate waits and is retried, so its temporary unavailability cannot open duplicate work.
+
+**The answering item is not its own candidate.** When a signal is reconsidered, the item already answering it keeps it whatever the passes say (W6), so it is not among the signal's candidates; its own version is checked when the decision is written (W5).
+
+**Linked provider records (Fable, P1–P5, X2).** Discovery reads a provider record only through the provider-record layer's neutral interface: the record's current state, and the newest stored revision of its provider object. It contains no provider's logic. A record held by a counterparty is stated only in that counterparty's own one-party context, from its current state. A record with no counterparty, such as a meeting with several outside attendees (decision A), follows P1–P5.
+
+- **P1 Who may see it.** The signal being judged must itself link to the record by ID; a shared thread is not enough. Code tests the signal's audience kind, never whether a view is empty: "none", "undetermined" and "hidden" signals all serve an empty view.
+
+| Context | The record is stated when |
+| --- | --- |
+| Shared, or one participant's | Everyone the context serves is an outside party on the newest revision |
+| Participant-free ("none") | The newest revision also has no outside party |
+| Undetermined or hidden signal | Never |
+
+- **P2 The newest revision, not the newest version.** Who is on the record is taken from the newest stored revision of its provider object, found by provider key and provider time. A revision that changes only attendees writes no new record version, so the newest version may still cite a revision naming someone since removed. A late revision is never the newest. The record is withheld when that revision is missing, unreadable, not yet processed, ambiguous, or its identity is pending or failed. A Calendar deletion stub omits its attendees, so who is on the event cannot be read from it: it withholds the record.
+- **P3 Current state only.** The state is the current holder's current state, recorded since the latest change of counterparty. "No counterparty" is not one continuous holder: an earlier period with none may have involved other people. Without such a state the record is omitted, never stated as having no time. The same rule applies to a record with a counterparty.
+- **P4 What is stated.** The record's type, an opaque reference, its status (scheduled, awaiting the business's response, or cancelled) and its current time in words. Never attendee names or counts, the organiser, title, description, location, provider key, a time it held before, its history, or why it has no counterparty. The signal itself is shown under its own visibility rules.
+- **P5 Omission and linking.** An omitted record is simply absent, with no notice or reason. Its ID still serves as a positive link (K2), which never permits showing its contents. Records do not enter restatement, which is written from signals only (E4).
+
+Being on the current event is what entitles someone to its current time. Someone removed from it, or who only received an email mentioning it, has no such entitlement.
 
 ### Jev
 
@@ -362,7 +381,7 @@ A work item is the unit of work: a permanent ID, its audience, its attached sign
 | A proposal is rejected | The item returns to `open` with the approver's reason in context. After a configurable number of rejections, two by default, it is handed off |
 | An approval expires | The item returns to preparation |
 | Execution is uncertain | The item is held as `handed_off` until reconciled |
-| Two items are one matter | Only items with equal audiences merge. The earlier-opened survives; the other takes the terminal `merged` status with a pointer to it; both versions increase |
+| Two items are one matter | Only items with equal audiences merge. The earlier-opened survives; the other takes the terminal `merged` status with a pointer to it; both versions increase. Nothing is moved: the survivor reads the signals, identified addresses and history of every item merged into it, at any depth. A handoff on either item stands, and only a safe stop's neutral reason crosses to the survivor; otherwise a finished survivor of an unfinished item becomes `open` (Fable, T4) |
 | A signal arrives on a finished item | It reopens with its history intact |
 | Preparation finds nothing is needed | It closes as `dismissed`, with the reason |
 
@@ -378,9 +397,9 @@ Terms: an item's *audience* is the outside parties it is for, each a contact or,
 | W2 One opening per signal | Each item records the canonical signal that opened it, under a uniqueness constraint. A canonical signal opens at most one item ever, even if that item is later finished, dismissed or merged |
 | W3 One answering item | A signal may inform several items, but at most one answers it. If one message raises several new requests, one item covers them all. Attachments are never removed |
 | W4 Same matter is judged | Keys only produce candidates. Jev or triage decides sameness. If triage cannot confirm a match, a new item opens |
-| W5 Atomic effect | One transaction writes the decision, any new item, attachments, version increases and superseded proposals, with each candidate item's version as judged. If the signal's basis, the candidate set or any candidate's version changed while it was judged, the result is discarded and the signal judged again |
-| W6 Reconsideration | An opened signal keeps its item, at a new version. If that item is finished or dismissed, the signal is judged again and may reopen only that item. A dismissed signal is judged afresh and may attach or open |
-| W7 Merge | Only items with equal audiences merge. The earlier-opened item survives; the other gets the terminal `merged` status and a pointer to the survivor; both versions increase. Later signals go to the survivor; a merge chain resolves to its final survivor. A proposal on a merged item cannot execute |
+| W5 Atomic effect | One transaction writes the decision, any new item, attachments, version increases and superseded proposals, with each candidate item's version as judged. If the signal's basis, the candidate set, any candidate's version, or the item answering the signal or its version changed while it was judged, the result is discarded and the signal judged again |
+| W6 Reconsideration | An opened signal keeps its item, at a new version; its answering item changes only by a merge. It is still matched against every other candidate (see Reconsideration and K3 matching). If that item is finished or dismissed, the signal is judged again and may reopen only that item. A dismissed signal is judged afresh and may attach or open |
+| W7 Merge | Only items with equal audiences merge. The earlier-opened item survives; the other gets the terminal `merged` status and a pointer to the survivor; both versions increase. Later signals go to the survivor; a merge chain resolves to its final survivor, and a chain named in one answer is written once. A proposal on a merged item cannot execute |
 | W8 Clock signals | A due signal's identity is the thing it concerns plus its due time. If it concerns an item, it attaches to that item. If it concerns a record, commitment or thread, it follows W2–W5 |
 
 The same email received in two mailboxes remains two canonical signals. The second joins the first's item by same-matter judgement, never by RFC Message-ID.
@@ -427,7 +446,7 @@ Settling an address is not expansion: the same party has been identified, existi
 
 #### Audience kinds (Fable, X2)
 
-An audience has an explicit kind; "empty" is never a stored or comparable value. Code derives the kind from the message's combined records, in this order. A signal whose identity is pending or failed has no kind and receives no decision.
+An audience has an explicit kind; "empty" is never a stored or comparable value. Code derives the kind from the message's combined records, in this order. A signal any of whose records has identity pending or failed has no kind and receives no decision: that record's addresses are not yet known.
 
 | Kind | When | What it may join |
 | --- | --- | --- |
@@ -437,9 +456,33 @@ An audience has an explicit kind; "empty" is never a stored or comparable value.
 | None | Identity is settled and there is no outside party, such as an automated notice or internal message | Only other "none" items, through a positive link |
 
 - **K2** Two "none" signals are candidates only if they share a provider thread in the same mailbox or a linked provider record; same matter is still judged.
-- **K3** Undetermined and hidden items are never shown as candidates, never accept another signal and never merge. When ambiguity ends or a visible party is found, the same item takes its new kind at a new version, and normal matching then applies, including a possible merge. The operator sees an undetermined item and its identity question as one matter.
+- **K3** Undetermined and hidden items are never shown as candidates, never accept another signal and never merge, and the store refuses them any preparation status: they may only be handed off, done or dismissed. When ambiguity ends or a visible party is found, the same item takes its new kind at a new version, and normal matching then applies, including a possible merge, in the decision that identifies it (T1). The operator sees an undetermined item and its identity question as one matter.
 - **K4** A message sent by Bcc to several people may still inform each one's own item, judged in that person's pass and view; neither item mentions the other recipient or connects the two.
 - **K5** W7's "equal audiences" means the same named parties, or two "none" items with a positive link. The absence of participants is never equality.
+
+#### Reconsideration and K3 matching (Fable, X2)
+
+A reconsidered signal keeps its answering item (W6): no second item opens, and the answering item changes only by a merge. The passes still judge the signal as it now is, against every other candidate. What they confirm is informed, or stopped safely, by the reach rules (M3, M4, K4); Jev may not dismiss it. If the body shows the signal belongs to another answering item of equal audience, the ordinary merge applies, through selection (S1), while the answering item keeps its audience. With no candidate in any context, an unfinished answering item keeps the signal without a request.
+
+- **T1 Timing.** When the item's own signal is reconsidered and its kind changes from undetermined or hidden, normal matching runs in that decision. One transaction writes the new kind, any merge, the other items' changes and the decision.
+- **T2 Why restatement is not needed first.** An undetermined or hidden item can never accept another signal or merge, so it holds only its opening signal: matching that signal is matching the item. Its old statement is neither needed nor shown.
+- **T3 Outcomes.** The passes run as if no item answered the signal, but no second item opens. With the newly identified item called I:
+
+| Normal matching finds | Effect |
+| --- | --- |
+| An answering item with an equal audience (two "none" items also need a K5 link) | I merges with it. If several qualify, S1 selects one |
+| An answering item with a different audience | I keeps the signal; the other item is informed |
+| Other matches | Informed, or stopped under M4 |
+| No match | I continues alone and is restated |
+
+If I is unfinished, "no work" does not close it, and a confirmed equal-audience match still merges. If I is finished and no work is found, it stays finished; matches are informed, with no merge.
+- **T4 State after a merge.** The survivor is the earlier-opened item (W7). If it is I, it stays blocked until restated from both items' shared signals; otherwise it keeps its own statement and is not blocked. A safe stop or any other unrelated handoff on either item is preserved, without carrying a reason written for one item's audience to the other: only a safe stop's neutral reason crosses (E1). Otherwise, if either item was unfinished, the result is unfinished; a finished survivor never swallows open work. A handoff made only because identity was unknown ends, and the item returns to `open`.
+- **T5 Failure and concurrency.** If a pass fails, an answer is malformed or a candidate is blocked, nothing is written; I stays handoff-only and the decision remains owed. I's own version is part of the stale check. Restatement follows as a separate step, is retried on failure and triggers no further matching. Later signals wait while I is blocked, then see it normally.
+- **T6 One additional trigger.** A signal answered by an undetermined or hidden item is owed reconsideration whenever its audience kind changes.
+
+T2 does not apply to an ordinary item whose audience expands: it may hold several signals, and one signal matching two items does not prove the items are the same. Where both items have statements, W7's comparison happens through S1 during reconsideration. Where expansion has blocked one, the other is informed at once, and the two are compared the next time a signal concerning both is judged.
+
+A typed answer of the wrong shape (a missing or mistyped field, a merge or choice outside what was shown) is no answer: nothing is written and the signal stays owed (S2).
 
 ### The clock
 
@@ -1113,6 +1156,37 @@ Fable's work-item identity and multi-participant isolation rulings (W1–W8, M1�
 
 Carried forward, not demonstrable before their milestone: W8 due signals (the clock); M6 recipients, E5 sessions and transcripts, and markers in rejection comments and proposals (X3); E6 work items in timelines and memory (when items are projected); M5's handoff of an item whose withheld signal still needs a response (preparation decides what needs one, X3); and the operator's single view of an undetermined item with its identity question (K3). Same-matter quality belongs to the labelled evaluation.
 
+### Verified by running: X2 work items remediation
+
+Both independent reviews of `c45d7d9c12` failed it. Their established defects were reproduced on `c45d7d9c12` and corrected, and Fable's two further rulings were built: linked provider records with no counterparty (P1–P5, replacing the implementation's choice to show none) and K3 matching in the identifying decision (T1–T6). Linked records are read through two neutral provider-record functions (`olo.ledger.held_state`, `olo.ledger.newest_revision`, with Calendar's reader behind the latter). Each case was run through Olo's own paths on synthetic data: messages settled by the worker, calendar events and invitations through the real adapters against the fake Google server, deterministic typed judge doubles recording every request (`tests/olo/test_x2_discovery_remediation.py`):
+
+| Case | Observed |
+| --- | --- |
+| A survivor restated after its absorbed item's signal names Bob | The restatement request holds that signal; on `c45d7d9c12` it held none |
+| A notice in an absorbed item's thread; an address identified on the absorbed item only | Linked to the survivor and its candidate; the survivor's early versions readable by that contact |
+| An upgrade naming Bob in Bcc and concerning a joint item | Bob's own item informed in his own pass, the joint item stopped with the neutral reason, the answering item kept; on `c45d7d9c12` no pass ran |
+| An upgrade whose body shows an earlier equal-audience matter | Selection merges the two; the earlier survives and answers |
+| Jev dismissing a finished item's signal; a malformed answer of every field shape; a chain, repeat or reversal of merges | No answer, nothing written, retried; the merges written once. On `c45d7d9c12` these were accepted or crashed |
+| A message whose other record's identity failed | No audience and no decision |
+| A handoff-only item asked to prepare; relative days across midnight | Refused; business calendar days |
+| A held record whose highest version is another counterparty's late revision | Its holder's current state only; on `c45d7d9c12` the other counterparty's slot |
+| An event with Alice and Bob; an attendee-only revision replacing Bob with Carol | Stated to Alice and Bob with status and time only; then absent from contexts serving Bob, stated to Alice and Carol |
+| An email to Alice and Bob linking Alice's own event, or Alice and Carol's | Neither stated, nothing about them; Alice's own email states her event in her context |
+| Notices, and ambiguous or hidden messages, linking records | A notice sees only a record with no outside party; the others see none |
+| Several parties, then Alice, then two others; a change of counterparty with no state since | Only the state recorded since the last change; otherwise omitted |
+| A late, unprocessed, ambiguous, failed, unreadable or deleted newest revision | The late one ignored; each of the others withholds the record |
+| Two notices linked only through a withheld record | Candidates of each other; no request holds the record |
+| An ambiguous message settling beside Alice's item, with either opened first | Merged in that decision; the earlier survives, blocked only if it is the identified item, then restated from both items' signals |
+| A different-audience match; no match; several equal matches; a shared item | Informed; alone and restated; selection names the one merged; stopped safely |
+| A finished item merging with an unfinished one; a safe stop or a private-reason handoff on the absorbed item; an identity handoff | Unfinished; the handoff stands with only the neutral reason; ends on identification |
+| Hidden to parties by the message's other record; Bcc recipients reduced to one by an own address; undetermined to none with and without a link | Merged or informed as T3; the kind change alone makes the decision owed (T6); none merges only through a link |
+| A judge failure, a crash at each write, a blocked candidate, a concurrent change to the identified item | Nothing written and the decision still owed; the retry succeeds |
+| A signal arriving before restatement; the old statement | Waits, then joins without a duplicate; in no request |
+
+`tests/olo/test_x2_discovery.py` changed in one test: two settled ambiguous messages now merge in the second message's own decision (T1), where a third message was needed before.
+
+Carried forward, not demonstrable before their milestone: as for X2 work items above; the integrated discovery run schedules signals by `decision_owed`, restates blocked items and retries waiting signals; P2's newest revision is read for Calendar only, the one record type built.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1196,7 +1270,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - a failed identity settlement is recovered or counted as undecided;
   - `outside_parties` counts the combined message before it restricts email context;
   - discovery's own outputs keep Bcc isolation.
-  The work-item and candidate-gathering foundation meets obligations 1, 2, 4, 7 and 8 for items, reasons and model requests (section 11, X2 work items). Still owed by the integrated discovery run: the promise check on an upgrade (3, with the commitment writer); every wait for content ending (5, with the backfill decision); counting a signal whose identity settlement failed as undecided, never complete (6: it already receives no decision); and Bcc isolation in handoffs (8, X3).
+  The work-item and candidate-gathering foundation meets obligations 1, 2, 4, 7 and 8 for items, reasons and model requests (section 11, X2 work items). Still owed by the integrated discovery run: the promise check on an upgrade (3, with the commitment writer); every wait for content ending (5, with the backfill decision); counting a signal whose identity settlement failed as undecided, never complete (6: it already receives no decision); and Bcc isolation in handoffs (8, X3). Its remediation (section 11, X2 work items remediation) withholds a decision while any record's identity is pending or failed.
 - **X3:** the internal-only owner-fact decision; the provider-record shape (I10); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
@@ -1228,3 +1302,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 Stage 2 canonicalization: a message is one canonical signal from its first record onward, keyed by its source and provider message ID; content is authoritative once readable, judged and matched per mailbox; a signal's dispositions are the union of its records'; the processed record is keyed by canonical signal, states the representation and participants judged, and is reconsidered only on a representation upgrade or a settlement that adds a participant or ends ambiguity; one representation of a canonical signal is projected; the Bcc-asymmetry and duplicate-copy carry-forwards closed (Fable's canonicalization rulings R1–R16) | Product owner, X2 Stage 2 increment 1 | Sections 5, 6 and 11 |
 | X2 work-item identity and multi-participant isolation: permanent item IDs, one opening per canonical signal, one answering item, atomic decision effects validated against basis and candidate versions, reconsideration, merge of equal audiences and the `merged` status, due-signal identity (W1–W8); audiences excluding Bcc recipients, separate shared and participant passes, the reach table, safe stop, audience changes, recipients, dismissal and hidden parties (M1–M8); the answering item chosen in the author's view with a fixed tie-break (S1–S3); versions keep their audience, expansion fails closed and is restated only from shared signals (E1–E7); explicit audience kinds and positive links (K1–K5). Triage names one answering item; "one call per signal" becomes one shared pass plus participant passes; a thread alone makes no candidate (Fable's rulings and follow-up rulings) | Product owner, X2 work items and candidate gathering | Sections 6 and 11 |
 | X2 Stage 2, increment 1 acceptance with implementation a760bb40fc (recorded at a2feb72147): both Neon verdicts PASS; Fable's sign-off, accepting two implementation choices (no action on an unrecorded switch, no decision while waiting); eight discovery obligations, four of them new; the backfill decision left open (Fable's disposition) | Product owner, X2 Stage 2 increment 1 acceptance | Section 11 |
+| X2 work items remediation: a survivor reads its whole merge tree and takes the absorbed item's identified addresses; reconsideration keeps the answering item and still runs the passes, so other items are informed, stopped or merged; an undetermined or hidden item is matched in the decision that identifies it, and a change of audience kind makes its decision owed; merge chains are written once and malformed answers are no answer; no decision while any record's identity is pending or failed; the answering item's version is checked when written; handoff-only items take no preparation status; relative days are calendar days. Linked provider records with no counterparty are stated, through the provider-record layer, only to those on the newest revision, with current state only (Fable's P1–P5 and T1–T6) | Product owner, X2 work items remediation | Sections 6 and 11 |

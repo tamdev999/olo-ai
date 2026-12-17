@@ -19,8 +19,12 @@
 * **Expansion fails closed (E3).**  Adding a party writes a version with no statement; until a
   statement is written from what the whole new audience may see (``write_statement``) the item
   is ``blocked``: never prepared nor shown as a candidate.
-* **Merge (W7).**  Equal audiences only; the earlier-opened item survives, the other takes the
-  terminal ``merged`` status with a pointer to it; both versions increase.
+* **Merge (W7, T4).**  Equal audiences only; the earlier-opened item survives, the other takes
+  the terminal ``merged`` status with a pointer to it; both versions increase.  Nothing is
+  moved: the survivor reads its whole merge tree (``merged_tree``) — every signal attached to
+  an item merged into it, at any depth — and takes the absorbed item's identified addresses.
+  A handoff on either item survives (only a safe stop's neutral reason crosses items); a
+  finished survivor never swallows open work.
 * **Safe stop (M4).**  ``stop`` hands a shared item off with a neutral reason; the link to the
   private signal that caused it is operator-only (``operator_links``).
 * **Proposals.**  Proposals arrive in X3.  A waiting proposal is superseded by any new version
@@ -49,8 +53,10 @@ __all__ = [
     "attach",
     "blocked",
     "current",
+    "expands",
     "identify",
     "merge",
+    "merged_tree",
     "open_item",
     "operator_links",
     "readable",
@@ -68,6 +74,10 @@ STATUSES = ("open", "preparing", "awaiting_approval", "awaiting_counterparty", "
 FINISHED = ("done", "dismissed")
 MERGED = "merged"
 ANSWERS, INFORMS = "answers", "informs"
+#: K1: items of these kinds are for handoff only — never prepared, never a candidate.
+HANDOFF_ONLY = (Kind.UNDETERMINED, Kind.HIDDEN)
+#: The only lifecycle changes a blocked or handoff-only item may take (E3, K1).
+_UNPREPARED = ("handed_off", "dismissed", "done")
 #: M4: the only reason a stopped shared item states.
 STOPPED_REASON = "Related activity needs a person's review before this continues."
 
@@ -243,6 +253,14 @@ def survivor(conn: sqlite3.Connection, item_id: str) -> str:
         seen.add(item_id)
 
 
+def merged_tree(conn: sqlite3.Connection, item_id: str) -> tuple[str, ...]:
+    """The item and every item merged into it, at any depth (W7): whose signals, history and
+    operator links the item reads as its own.  Merging moves nothing."""
+    return tuple(r[0] for r in conn.execute(
+        "WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT v.item_id FROM work_item_versions v"
+        " JOIN tree ON v.merged_into = tree.id) SELECT id FROM tree ORDER BY id", (item_id,)))
+
+
 def answering_item(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
     """The item answering this signal, at the end of its merge chain (None: none answers)."""
     row = conn.execute("SELECT item_id FROM work_item_signals WHERE source=? AND"
@@ -295,12 +313,13 @@ def usable(conn: sqlite3.Connection, item_id: str, version: int) -> bool:
     except KeyError:
         return False
     return now.version == version and not (now.merged or now.finished or blocked(now)
-                                           or now.kind in (Kind.UNDETERMINED, Kind.HIDDEN))
+                                           or now.kind in HANDOFF_ONLY)
 
 
 def operator_links(conn: sqlite3.Connection, item_id: str) -> list[dict]:
     """Operator-only (M4, M8): the private signals that stopped this item, and the item that
-    answers each.  Never given to a model or to preparation."""
+    answers each.  Never given to a model or to preparation.  An item merged into this one
+    keeps its own links (``merged_tree``)."""
     return [{"version": v, "source": s, "signal": c, "related_item": r} for v, s, c, r in
             conn.execute("SELECT version, source, canonical_id, related_item_id FROM"
                          " work_item_operator_links WHERE item_id=? ORDER BY version",
@@ -358,11 +377,20 @@ def attach(conn: sqlite3.Connection, item_id: str, source: str, canonical: str,
     prev = current(conn, item_id)
     if prev.merged:
         raise MergeRefused(f"{item_id} is merged; signals go to {survivor(conn, item_id)}")
+    held = None
+    if relation == ANSWERS:
+        row = conn.execute("SELECT item_id FROM work_item_signals WHERE source=? AND"
+                           " canonical_id=? AND relation=?", (source, canonical, ANSWERS)
+                           ).fetchone()
+        held = row[0] if row else None
+        if held is not None and held not in merged_tree(conn, item_id):
+            raise sqlite3.IntegrityError(f"{source}:{canonical} is answered by {held}")
     status = "open" if (reopen and relation == ANSWERS and prev.finished) else None
     new = _next(conn, prev, now, f"{relation} {source}:{canonical}", status=status)
-    conn.execute("INSERT OR IGNORE INTO work_item_signals (item_id, source, canonical_id,"
-                 " relation, version, recorded_at) VALUES (?,?,?,?,?,?)",
-                 (item_id, source, canonical, relation, new.version, now))
+    if held is None:          # an item of its merge tree already answers it: recorded there
+        conn.execute("INSERT OR IGNORE INTO work_item_signals (item_id, source, canonical_id,"
+                     " relation, version, recorded_at) VALUES (?,?,?,?,?,?)",
+                     (item_id, source, canonical, relation, new.version, now))
     return new
 
 
@@ -389,25 +417,45 @@ def transition(conn: sqlite3.Connection, item_id: str, version: int, status: str
     prev = current(conn, item_id)
     if prev.version != version or status not in _LIFECYCLE[prev.status]:
         return False
-    if blocked(prev) and status not in ("handed_off", "dismissed", "done"):
-        return False                                   # E3: not prepared until restated
+    if (blocked(prev) or prev.kind in HANDOFF_ONLY) and status not in _UNPREPARED:
+        return False                   # E3: not prepared until restated; K1: handoff only
     _next(conn, prev, now, f"status {status}", status=status, reason=reason)
     return True
 
 
+def _merged_state(keep: ItemVersion, gone: ItemVersion) -> tuple[Optional[str], str]:
+    """T4: the survivor's status and reason.  A handoff on either item stands; only a safe
+    stop's neutral reason crosses to the other item (E1: a reason is written for its own
+    item's audience).  Otherwise unfinished work keeps the survivor unfinished."""
+    if keep.status == "handed_off":
+        return None, keep.reason
+    if gone.status == "handed_off":
+        return "handed_off", STOPPED_REASON if gone.reason == STOPPED_REASON else ""
+    if keep.finished and not gone.finished:
+        return "open", keep.reason
+    return None, keep.reason
+
+
 def merge(conn: sqlite3.Connection, a: str, b: str, linked: bool, now: str) -> str:
     """W7: merge two current items of equal audience (K5); the earlier-opened survives, the
-    other becomes ``merged`` into it, both versions increase.  Returns the survivor."""
+    other becomes ``merged`` into it, both versions increase.  The survivor takes the other's
+    identified addresses (the same parties) and its state follows T4.  Returns the survivor."""
     from olo.discovery.audience import equal_audiences
     first, second = (current(conn, i) for i in (a, b))
     if a == b or first.merged or second.merged:
         raise MergeRefused("only two distinct current items merge")
-    known = {**_identified(conn, a), **_identified(conn, b)}
+    mine, theirs = _identified(conn, a), _identified(conn, b)
+    if any(theirs[k] != v for k, v in mine.items() if k in theirs):
+        raise MergeRefused("one address is identified as two contacts")
+    known = {**mine, **theirs}
     if not equal_audiences(first.kind, _as_identified(first.audience, known), second.kind,
                            _as_identified(second.audience, known), linked):
         raise MergeRefused("audiences differ")
     keep, gone = sorted((first, second), key=lambda v: (v.opened_at, v.item_id))
-    _next(conn, keep, now, f"merged {gone.item_id} into this")
+    for address, contact in sorted(_identified(conn, gone.item_id).items()):
+        identify(conn, keep.item_id, address, contact, now)
+    status, reason = _merged_state(keep, gone)
+    _next(conn, keep, now, f"merged {gone.item_id} into this", status=status, reason=reason)
     _next(conn, gone, now, f"merged into {keep.item_id}", status=MERGED,
           merged_into=keep.item_id)
     return keep.item_id
@@ -432,17 +480,35 @@ def restate_audience(conn: sqlite3.Connection, item_id: str, kind: Kind,
     for address, contact in sorted(identified.items()):
         if address in prev.audience:
             identify(conn, item_id, address, contact, now)
-    known = _identified(conn, item_id)
-    kept = _as_identified(prev.audience, known)
-    final = kept | frozenset(members)
-    expanded = (final != kept) or kind != prev.kind
+    kept, final, expanded = _widened(prev, _identified(conn, item_id), kind, members)
     if not expanded and kept == prev.audience:
         return None
     if not expanded:
         return _next(conn, prev, now, "address identified", members=kept)
+    # K3, T4: a handoff made only because identity was unknown ends once it is known (a
+    # handoff-only item is handed off for nothing else: it is never a candidate).
+    status = "open" if (prev.kind in HANDOFF_ONLY and kind not in HANDOFF_ONLY
+                        and prev.status == "handed_off") else None
     # E3/E4: nothing written for the narrower audience is carried into the wider one.
-    return _next(conn, prev, now, "audience expanded", kind=kind, members=final,
-                 statement=None, reason="")
+    return _next(conn, prev, now, "audience expanded", status=status, kind=kind,
+                 members=final, statement=None, reason="")
+
+
+def _widened(prev: ItemVersion, known: dict[str, str], kind: Kind,
+             members: frozenset[str]) -> tuple[frozenset[str], frozenset[str], bool]:
+    """``(audience as identified, audience after adding members, whether that expands)``."""
+    kept = _as_identified(prev.audience, known)
+    final = kept | frozenset(members)
+    return kept, final, final != kept or kind != prev.kind
+
+
+def expands(conn: sqlite3.Connection, item_id: str, kind: Kind, members: frozenset[str],
+            identified: dict[str, str]) -> bool:
+    """Whether ``restate_audience`` with these arguments would expand the item (read only)."""
+    prev = current(conn, item_id)
+    known = {**_identified(conn, item_id),
+             **{a: c for a, c in identified.items() if a in prev.audience}}
+    return _widened(prev, known, kind, members)[2]
 
 
 def write_statement(conn: sqlite3.Connection, item_id: str, version: int, statement: str,

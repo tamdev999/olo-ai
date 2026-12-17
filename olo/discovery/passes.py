@@ -20,11 +20,27 @@ context to what its readers may see, and applies rules to the typed answers.
   does code break the tie: unfinished first, audience equal to the signal's, opened
   earliest, lowest ID.  A failed or invalid answer is no tie: nothing is written and the
   signal stays owed.
-* **Reconsideration (W6, M5).**  A signal an item answers keeps it, at a new version; the
-  item's audience follows the parties settlement or an upgrade newly made visible.  A finished
-  item is judged again and may be reopened, only it.  Any other owed signal is judged afresh.
+* **Reconsideration (W6, M5, R5, K3; Fable's T1–T6).**  A signal an item answers keeps it, at a
+  new version: it never opens a second item, and its answering item changes only by a merge.
+  The item's audience follows the parties settlement or an upgrade newly made visible.  The
+  passes still run on the signal as it now is, the answering item not among the candidates:
+  what they confirm is informed or stopped safely by the reach rules (M3, M4, K4), and an
+  answering item of equal audience may merge with it — through selection (S1), and only
+  while the answering item keeps its audience (one signal matching two items does not prove
+  them the same; a newly expanded item is compared at a later signal).  An undetermined or
+  hidden item whose signal now has a kind holds only that signal, so it is matched as the
+  signal: an equal-audience answering item merges with it in this decision, before
+  restatement (T1–T3).  "No work" never closes an unfinished item; a finished one stays
+  finished with nothing merged into it, or is reopened when there is work.  With no
+  candidate in any context an unfinished item keeps the signal without a request.
+* **Owed (T6).**  ``decision_owed``: olo.canonical's triggers, and a change of audience kind on
+  a signal an undetermined or hidden item answers.
 * **Restatement (E4).**  An expanded item is restated from the signals its whole new audience
-  may see; the writer never receives the old statement, reasons or proposals.
+  may see; the writer never receives the old statement, reasons or proposals.  It is a step
+  of its own, retried on failure, and matches nothing.
+* **Answers are checked (S2, W7).**  A malformed answer, a field of the wrong type, a merge or
+  choice outside what was shown, or a Jev dismissal where none is allowed is no answer: nothing
+  is written and the signal stays owed.  Merges that chain into one survivor are written once.
 """
 from __future__ import annotations
 
@@ -54,7 +70,14 @@ from olo.discovery.candidates import (
     words,
 )
 from olo.discovery.effects import Effect, NewItem, Restatement, apply
-from olo.discovery.items import ItemVersion, answering_item, blocked, current
+from olo.discovery.items import (
+    HANDOFF_ONLY,
+    ItemVersion,
+    answering_item,
+    blocked,
+    current,
+    expands,
+)
 
 __all__ = [
     "EQUALLY_APPLICABLE",
@@ -68,6 +91,7 @@ __all__ = [
     "SharedAnswer",
     "SharedRequest",
     "Writer",
+    "decision_owed",
     "discover",
     "restate",
 ]
@@ -151,12 +175,33 @@ class _Invalid(Exception):
 
 # ── Asking ───────────────────────────────────────────────────────────────────
 
+def _names(value: object) -> bool:
+    return isinstance(value, frozenset) and all(isinstance(v, str) for v in value)
+
+
+def _pairs(value: object) -> bool:
+    return isinstance(value, tuple) and all(
+        isinstance(p, tuple) and len(p) == 2 and all(isinstance(v, str) for v in p)
+        for p in value)
+
+
+#: Each answer type's field shapes: an answer that does not have them is no answer.
+_SHAPES: dict[type, Callable[[object], bool]] = {
+    SharedAnswer: lambda a: (isinstance(a.work, bool) and isinstance(a.urgency, (int, float))
+                             and not isinstance(a.urgency, bool)
+                             and isinstance(a.statement, str) and isinstance(a.reason, str)
+                             and _names(a.same_matter) and isinstance(a.by, str)),
+    ParticipantAnswer: lambda a: _names(a.same_matter),
+    SelectionAnswer: lambda a: _pairs(a.merges) and isinstance(a.answers, str),
+}
+
+
 def _ask(call: Callable, request: object, kind: type) -> object:
     try:
         answer = call(request)
     except Exception as exc:                        # a failed model call is no answer
         raise _Invalid(f"{type(exc).__name__}") from exc
-    if not isinstance(answer, kind):
+    if not isinstance(answer, kind) or not _SHAPES[kind](answer):
         raise _Invalid("malformed answer")
     return answer
 
@@ -183,6 +228,8 @@ def _shared(judge: Judge, g: Gathering, may_dismiss: bool) -> SharedAnswer:
         raise _Invalid("unknown decider")
     if answer.work and not answer.statement.strip():
         raise _Invalid("work without a statement")
+    if answer.by == "jev" and not answer.work and not may_dismiss:
+        raise _Invalid("Jev may not dismiss this signal")          # M7
     return answer
 
 
@@ -235,28 +282,34 @@ def _selection_view(sig: SignalAudience) -> frozenset[str]:
     return frozenset({sig.author})
 
 
+def _selection(conn: sqlite3.Connection, judge: Judge, source: str, canonical: str,
+               sig: SignalAudience, shown: list[ItemVersion], now: str
+               ) -> tuple[tuple[tuple[str, str], ...], dict[str, str], str]:
+    """One S1 request over *shown*: ``(merges, where each item ends, the answer)``, checked."""
+    context = view_context(conn, source, canonical, _selection_view(sig), shown, now)
+    answer = _ask(judge.select, SelectionRequest(context), SelectionAnswer)
+    items = {i.item_id: i for i in shown}
+    if any(a not in items or b not in items or a == b for a, b in answer.merges):
+        raise _Invalid("selection merged an item it was not shown")
+    if not all(_mergeable(conn, items[a], items[b]) for a, b in answer.merges):
+        raise _Invalid("selection merged items of unequal audience")
+    if answer.answers != EQUALLY_APPLICABLE and answer.answers not in items:
+        raise _Invalid("selection named no shown item")
+    return answer.merges, _merged(answer.merges, items), answer.answers
+
+
 def _select(conn: sqlite3.Connection, judge: Judge, source: str, canonical: str,
             sig: SignalAudience, eligible: list[ItemVersion], now: str
             ) -> tuple[tuple[tuple[str, str], ...], str, list[str]]:
     """``(merges, answering item, items informed instead)``."""
     if len(eligible) == 1:
         return (), eligible[0].item_id, []
-    context = view_context(conn, source, canonical, _selection_view(sig), eligible, now)
-    answer = _ask(judge.select, SelectionRequest(context), SelectionAnswer)
+    merges, ends, said = _selection(conn, judge, source, canonical, sig, eligible, now)
     items = {i.item_id: i for i in eligible}
-    if any(a not in items or b not in items or a == b for a, b in answer.merges):
-        raise _Invalid("selection merged an item it was not shown")
-    if not all(_mergeable(conn, items[a], items[b]) for a, b in answer.merges):
-        raise _Invalid("selection merged items of unequal audience")
-    ends = _merged(answer.merges, items)
-    standing = sorted({ends[i] for i in items})
-    if answer.answers == EQUALLY_APPLICABLE:
-        chosen = _tie_break(conn, sig, [items[i] for i in standing]).item_id
-    elif answer.answers in items:
-        chosen = ends[answer.answers]
-    else:
-        raise _Invalid("selection named no shown item")
-    return answer.merges, chosen, [i for i in standing if i != chosen]
+    standing = sorted(set(ends.values()))
+    chosen = (_tie_break(conn, sig, [items[i] for i in standing]).item_id
+              if said == EQUALLY_APPLICABLE else ends[said])
+    return merges, chosen, [i for i in standing if i != chosen]
 
 
 @dataclass
@@ -289,8 +342,6 @@ def _fresh(conn: sqlite3.Connection, judge: Judge, g: Gathering, source: str,
     sig = g.audience
     private = _participants(judge, g)
     shared = _shared(judge, g, may_dismiss=not (g.open_work or private))
-    if shared.by == "jev" and not shared.work and (g.open_work or private):
-        raise _Invalid("Jev may not dismiss this signal")
     sorted_ = _classify(conn, source, canonical, sig, shared.same_matter | private)
     plan = _Plan(stops=tuple(i.item_id for i in sorted_[Reach.STOP]))
     informs = [i.item_id for i in sorted_[Reach.INFORM]]
@@ -349,18 +400,85 @@ def _restatement(conn: sqlite3.Connection, item_id: str, source: str, canonical:
     return Restatement(item_id, kind, added, known)
 
 
-def _kept(conn: sqlite3.Connection, judge: Judge, g: Gathering, item_id: str,
-          source: str, canonical: str) -> tuple[_Plan, str]:
-    """W6: the answering item keeps the signal at a new version; a finished one is judged
-    again and may be reopened — only it."""
-    item = current(conn, item_id)
-    plan = _Plan(answers=item_id, decision="kept")
-    if not item.finished:
+def _ids_of(items: list[ItemVersion]) -> list[str]:
+    return [i.item_id for i in items]
+
+
+def _equal_to_signal(conn: sqlite3.Connection, source: str, canonical: str,
+                     sig: SignalAudience, item: ItemVersion) -> bool:
+    """T3: *item*'s audience is the one a newly identified item takes from this signal."""
+    from olo.discovery.audience import equal_audiences
+    from olo.discovery.candidates import linked
+    return equal_audiences(sig.kind, sig.members, item.kind, _audience(conn, item),
+                           item.kind == Kind.NONE and linked(conn, source, canonical,
+                                                             item.item_id))
+
+
+def _merging(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: ItemVersion,
+             equal: list[ItemVersion], identified: bool, source: str, canonical: str,
+             now: str) -> tuple[tuple[tuple[str, str], ...], list[str]]:
+    """``(merges, equal items left apart — informed)``.  A newly identified item merges with
+    the one S1 selects (T3); an item that keeps its audience is compared with them in one
+    selection, which may merge it (S1, W7) — the signal stays its (W6)."""
+    sig = g.audience
+    if identified:
+        merges, chosen, others = _select(conn, judge, source, canonical, sig, equal, now)
+        return merges + ((item.item_id, chosen),), others
+    merges, ends, _ = _selection(conn, judge, source, canonical, sig, [item, *equal], now)
+    return merges, [i.item_id for i in equal if ends[i.item_id] != ends[item.item_id]]
+
+
+def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: ItemVersion,
+                change: Optional[Restatement], source: str, canonical: str, now: str
+                ) -> tuple[_Plan, str]:
+    """W6, R5, M3, M4, K3 (T1–T3): the answering item keeps the signal; the passes judge the
+    signal as it now is against every other candidate."""
+    sig = g.audience
+    plan = _Plan(answers=item.item_id, decision="kept")
+    if not item.finished and not (g.shared.candidates or g.private):
         return plan, "kept by its answering item"
+    private = _participants(judge, g)
     shared = _shared(judge, g, may_dismiss=False)
+    found = _classify(conn, source, canonical, sig, shared.same_matter | private)
+    plan.stops = tuple(_ids_of(found[Reach.STOP]))
+    informs = _ids_of(found[Reach.INFORM])
+    identified = item.kind in HANDOFF_ONLY and sig.kind not in HANDOFF_ONLY
+    widened = blocked(item) or (change is not None and expands(
+        conn, change.item_id, change.kind, change.added, change.identified))
+    equal = [] if (item.finished and not shared.work) or (widened and not identified) else [
+        x for x in found[Reach.ANSWER]
+        if (_equal_to_signal(conn, source, canonical, sig, x) if identified
+            else _mergeable(conn, item, x))]
+    informs += [x.item_id for x in found[Reach.ANSWER] if x not in equal]
+    if equal:
+        plan.merges, apart = _merging(conn, judge, g, item, equal, identified, source,
+                                      canonical, now)
+        informs += apart
+    joined = {b for pair in plan.merges for b in pair}
     plan.reopen = shared.work
-    plan.decision = "reopened" if shared.work else "kept"
+    if shared.work and item.finished and all(current(conn, i).finished for i in joined):
+        plan.decision = "reopened"
+    plan.informs = tuple(sorted(set(informs) - {item.item_id}))
     return plan, shared.reason
+
+
+def decision_owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
+    """Why a decision on this canonical signal is owed now, or None: olo.canonical.owed's
+    triggers, and (T6) a change of audience kind on a signal an undetermined or hidden item
+    answers — a Bcc recipient found to be the business's own adds no participant."""
+    from olo.canonical import owed
+    from olo.discovery.audience import signal_audience
+    why = owed(conn, source, canonical)
+    if why:
+        return why
+    prior = answering_item(conn, source, canonical)
+    if prior is None or current(conn, prior).kind not in HANDOFF_ONLY:
+        return None
+    last_kind, _ = _last_judged(conn, source, canonical)
+    sig = signal_audience(conn, source, canonical)
+    if sig is not None and last_kind is not None and sig.kind != last_kind:
+        return "audience kind changed"
+    return None
 
 
 # ── Entry points ─────────────────────────────────────────────────────────────
@@ -368,27 +486,28 @@ def _kept(conn: sqlite3.Connection, judge: Judge, g: Gathering, item_id: str,
 def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge, now: str,
              cfg: GatherConfig = GatherConfig()) -> Outcome:
     """Judge one canonical signal whose decision is owed and write its effect atomically."""
-    from olo.canonical import Basis, basis, owed
-    why = owed(conn, source, canonical)
+    from olo.canonical import Basis, basis
+    why = decision_owed(conn, source, canonical)
     judged = basis(conn, source, canonical)
-    g = gather(conn, source, canonical, now, cfg) if why else None
+    prior = answering_item(conn, source, canonical)
+    item = current(conn, prior) if prior else None          # its version is checked (M1)
+    g = gather(conn, source, canonical, now, cfg, prior) if why else None
     if g is None or not isinstance(judged, Basis):
         return Outcome("not_owed")
     if g.blocked:
         return Outcome("waiting", why="a candidate is being restated")
-    prior = answering_item(conn, source, canonical)
+    change = _restatement(conn, prior, source, canonical, g.audience) if prior else None
     try:
-        if prior is not None:
-            plan, reason = _kept(conn, judge, g, prior, source, canonical)
+        if item is not None:
+            plan, reason = _reconsider(conn, judge, g, item, change, source, canonical, now)
         else:
             plan, reason = _fresh(conn, judge, g, source, canonical, now)
     except _Invalid as exc:
         return Outcome("undecided", why=str(exc))
     effect = Effect(
         source, canonical, judged, g.snapshot, g.audience.kind, g.audience.members,
-        plan.decision, reason, plan.merges,
-        _restatement(conn, prior, source, canonical, g.audience) if prior else None,
-        plan.opens, plan.answers, plan.reopen, plan.informs, plan.stops)
+        plan.decision, reason, plan.merges, change, plan.opens, plan.answers, plan.reopen,
+        plan.informs, plan.stops, (item.item_id, item.version) if item else None)
     written, item = apply(conn, effect, now, cfg)
     return Outcome("decided", plan.decision, item) if written else Outcome("stale")
 

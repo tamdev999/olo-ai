@@ -27,6 +27,18 @@ places each piece only in a context every reader of it may see.  Nothing reads w
 * **Blocked candidates (E3).**  An expanded item not yet restated is never shown, but stays in
   the gathering (``blocked``) and in its ``snapshot``: the signal waits rather than being
   judged without it, so its temporary unavailability cannot open duplicate work.
+* **Reconsideration (W6).**  The item that already answers the signal is not its own candidate:
+  it keeps the signal whatever the passes say (``answering``).
+* **Provider records (P1–P5).**  A record is read only through the provider-record layer
+  (olo.ledger): its current state (``held_state``), never a version row, and — for a record
+  with no counterparty — the parties of its newest revision (``newest_revision``).  A record
+  held by a counterparty is stated only in that counterparty's own one-party context.  A
+  record with none is stated in a context only when everyone it serves is an outside party on
+  the newest revision (for a signal with no outside party: when that revision has none
+  either); never for an undetermined or hidden signal.  The line gives the record's type, an
+  opaque reference, its status and current time, nothing else.  An omitted record is simply
+  absent; a record still links signals and items (K2) without being shown.
+* **Merged items (W7).**  An item's signals are those of its whole merge tree.
 """
 from __future__ import annotations
 
@@ -42,7 +54,7 @@ from olo.discovery.audience import (
     reach,
     signal_audience,
 )
-from olo.discovery.items import ItemVersion, blocked, current
+from olo.discovery.items import ItemVersion, blocked, current, merged_tree
 
 __all__ = [
     "BusinessFacts",
@@ -118,6 +130,8 @@ class Context:
     business: BusinessFacts
     counterparty: Optional[CounterpartyFacts]
     candidates: tuple[CandidateView, ...]
+    #: Linked provider records with no counterparty that everyone served may see (P1–P4).
+    records: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,12 +176,28 @@ def words(conn: sqlite3.Connection, value: Optional[str], now: Optional[str] = N
     zone = _zone(conn)
     local = moment.astimezone(zone)
     text = f"{local:%A} {local.day} {local:%B %Y} at {local:%H:%M} ({zone})"
+    return text + _distance(local.date(), zone, now)
+
+
+def _distance(day, zone, now: Optional[str]) -> str:
+    """How many of the business's calendar days *day* is from *now* (NB3: calendar dates in
+    the business's time zone, never elapsed hours)."""
     ref = _instant(now) if now else None
-    if ref is not None:
-        days = (ref - moment).days
-        text += {0: ", today"}.get(days, f", {abs(days)} day{'s' if abs(days) != 1 else ''}"
-                                         f" {'ago' if days > 0 else 'ahead'}")
-    return text
+    if ref is None:
+        return ""
+    days = (ref.astimezone(zone).date() - day).days
+    return {0: ", today"}.get(days, f", {abs(days)} day{'s' if abs(days) != 1 else ''}"
+                                    f" {'ago' if days > 0 else 'ahead'}")
+
+
+def _day_words(conn: sqlite3.Connection, value: Optional[str], now: str) -> str:
+    """A calendar date (an all-day slot) in words, with its distance from *now*."""
+    from datetime import date
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    return f"{day:%A} {day.day} {day:%B %Y}" + _distance(day, _zone(conn), now)
 
 
 # ── The signal and its thread, as a view sees them ───────────────────────────
@@ -294,7 +324,9 @@ def _business(conn: sqlite3.Connection) -> BusinessFacts:
 
 def linked_records(conn: sqlite3.Connection, source: str, canonical: str) -> frozenset[str]:
     """Provider records linked by ID to the signal: a record version citing one of its
-    records, or a meeting its invitation names by iCalendar UID."""
+    records, the record the provider-record stage recorded one of them on (a revision that
+    changed nothing still names its record), or a meeting its invitation names by iCalendar
+    UID."""
     from olo.canonical import records
     from olo.ledger import alias_target
     from olo.signal_content import load_prepared_signal
@@ -304,6 +336,10 @@ def linked_records(conn: sqlite3.Connection, source: str, canonical: str) -> fro
             found |= {r[0] for r in conn.execute(
                 "SELECT DISTINCT record_id FROM provider_record_versions WHERE notes=?",
                 (f"sig:{source}:{row[0]}",))}
+            found |= {r[0] for r in conn.execute(
+                "SELECT r.id FROM signal_resolution sr JOIN provider_records r"
+                " ON r.id = sr.commitment_id WHERE sr.source=? AND sr.signal_id=?",
+                (source, row[0]))}
             for uid in load_prepared_signal(conn, source, row[0]).ical_uids:
                 target = alias_target(conn, f"ical:{uid}")
                 found |= {target} if target else set()
@@ -319,16 +355,65 @@ def _interactions(conn: sqlite3.Connection, contact_id: str) -> tuple[Optional[s
         (contact_id,)).fetchone()
 
 
+def _when(conn: sqlite3.Connection, start: Optional[str], day: Optional[str], now: str) -> str:
+    return words(conn, start, now) if start else _day_words(conn, day, now)
+
+
 def _record_line(conn: sqlite3.Connection, record_id: str, now: str) -> str:
-    row = conn.execute(
-        "SELECT r.record_type, v.slot_start, v.slot_date, v.in_force FROM provider_records r"
-        " JOIN provider_record_versions v ON v.record_id = r.id WHERE r.id=?"
-        " ORDER BY v.version DESC LIMIT 1", (record_id,)).fetchone()
-    if row is None:
+    """P4: the record's type, an opaque reference, its status and its current time — from
+    its current holder's current state (olo.ledger.held_state), or nothing ('').  Never a
+    person, a title, a provider key, a time it held before or its history."""
+    from olo.ledger import STATUS_AWAITING_RESPONSE, STATUS_CANCELLED, held_state
+    state = held_state(conn, record_id)
+    if state is None:
         return ""
-    state = "no longer in force" if row[3] == 0 else (
-        f"set for {words(conn, row[1], now) or row[2] or 'no stated time'}")
-    return f"{row[0]} {record_id}: {state}"
+    if state["status"] == STATUS_CANCELLED:
+        said = "cancelled"
+    elif state["status"] == STATUS_AWAITING_RESPONSE:
+        when = _when(conn, state["slot_start"], state["slot_date"], now)
+        said = f"awaiting the business's response, at {when}" if when else ""
+    else:
+        when = _when(conn, state["scheduled_start"], state["scheduled_date"], now)
+        said = f"scheduled for {when}" if when else ""
+    return f"{state['record_type']} {record_id}: {said}" if said else ""
+
+
+def _revision_parties(conn: sqlite3.Connection, record_id: str
+                      ) -> Optional[tuple[Kind, frozenset[str]]]:
+    """P2: the kind and outside parties of the newest revision of the record's provider
+    object (olo.ledger.newest_revision), or None — withheld — when that revision is missing,
+    unreadable, not yet processed, ambiguous, or its identity pending or failed."""
+    from olo.canonical import canonical_of
+    from olo.ledger import newest_revision
+    found = newest_revision(conn, record_id)
+    if found.status != "found":
+        return None
+    canonical = canonical_of(conn, found.source, found.signal_id)
+    sig = signal_audience(conn, found.source, canonical) if canonical else None
+    if sig is None or sig.kind not in (Kind.PARTIES, Kind.NONE):
+        return None
+    return sig.kind, sig.everyone
+
+
+def _shown_records(conn: sqlite3.Connection, sig: SignalAudience, view: frozenset[str],
+                   records: frozenset[str], now: str) -> tuple[str, ...]:
+    """P1: the linked records with no counterparty this context may state."""
+    from olo.ledger import counterparty
+    if sig.kind not in (Kind.PARTIES, Kind.NONE):
+        return ()
+    out = []
+    for record_id in sorted(records):
+        if counterparty(conn, record_id):
+            continue                          # stated in its holder's own context only
+        parties = _revision_parties(conn, record_id)
+        if parties is None:
+            continue
+        kind, members = parties
+        allowed = (kind == Kind.NONE) if sig.kind == Kind.NONE else (
+            kind == Kind.PARTIES and bool(view) and view <= members)
+        if allowed and (line := _record_line(conn, record_id, now)):
+            out.append(line)
+    return tuple(out)
 
 
 def _counterparty(conn: sqlite3.Connection, contact_id: str, records: frozenset[str],
@@ -383,9 +468,13 @@ def _items_of(conn: sqlite3.Connection, member: str) -> set[str]:
 
 
 def _item_signals(conn: sqlite3.Connection, item_id: str) -> list[tuple[str, str]]:
+    """Every signal attached to the item or to an item merged into it, first recorded first."""
+    tree = merged_tree(conn, item_id)
+    marks = ",".join("?" * len(tree))
     return [(r[0], r[1]) for r in conn.execute(
-        "SELECT DISTINCT source, canonical_id FROM work_item_signals WHERE item_id=?",
-        (item_id,))]
+        "SELECT source, canonical_id FROM work_item_signals WHERE item_id IN"
+        f" ({marks}) GROUP BY source, canonical_id ORDER BY MIN(recorded_at), source,"
+        " canonical_id", tree)]
 
 
 def linked(conn: sqlite3.Connection, source: str, canonical: str, item_id: str) -> bool:
@@ -440,9 +529,10 @@ def _audience_of(conn: sqlite3.Connection, item: ItemVersion) -> frozenset[str]:
 
 
 def _candidates(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalAudience,
-                cfg: GatherConfig, now: str) -> list[ItemVersion]:
+                cfg: GatherConfig, now: str, answering: Optional[str]) -> list[ItemVersion]:
     """Every item the signal may reach (``reach``) through a participant in common or a
-    positive link, in the window: current versions, merged items excluded."""
+    positive link, in the window: current versions, merged items and the item already
+    answering the signal excluded."""
     if sig.kind == Kind.UNDETERMINED:
         return []
     ids: set[str] = set()
@@ -450,6 +540,7 @@ def _candidates(conn: sqlite3.Connection, source: str, canonical: str, sig: Sign
         ids |= _items_of(conn, member)
     if sig.kind == Kind.NONE:
         ids |= _none_items(conn, source, canonical)
+    ids.discard(answering)
     out = []
     for item_id in sorted(ids):
         item = current(conn, item_id)
@@ -462,13 +553,14 @@ def _candidates(conn: sqlite3.Connection, source: str, canonical: str, sig: Sign
 
 
 def snapshot(conn: sqlite3.Connection, source: str, canonical: str, now: str,
-             cfg: GatherConfig = GatherConfig()) -> frozenset[tuple[str, int]]:
+             cfg: GatherConfig = GatherConfig(),
+             answering: Optional[str] = None) -> frozenset[tuple[str, int]]:
     """The candidate set and versions a judgement must still match when written (W5)."""
     sig = signal_audience(conn, source, canonical)
     if sig is None:
         return frozenset()
     return frozenset((i.item_id, i.version)
-                     for i in _candidates(conn, source, canonical, sig, cfg, now))
+                     for i in _candidates(conn, source, canonical, sig, cfg, now, answering))
 
 
 def _view(conn: sqlite3.Connection, item: ItemVersion, now: str) -> CandidateView:
@@ -500,9 +592,9 @@ def _owner(sig: SignalAudience, audience: frozenset[str]) -> str:
     return min(audience & sig.everyone)
 
 
-def _context(conn: sqlite3.Connection, source: str, canonical: str, view: frozenset[str],
-             items: list[ItemVersion], records: frozenset[str], now: str,
-             calendar: bool, facts: bool) -> Context:
+def _context(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalAudience,
+             view: frozenset[str], items: list[ItemVersion], records: frozenset[str],
+             now: str, calendar: bool, facts: bool) -> Context:
     signal = _signal_view(conn, source, canonical, view, now)
     if calendar and len(view) != 1:
         signal = SignalView(signal.handle, signal.sent, signal.author, (), signal.text)
@@ -511,18 +603,21 @@ def _context(conn: sqlite3.Connection, source: str, canonical: str, view: frozen
         words(conn, now), signal, _thread_views(conn, source, canonical, view, now),
         _business(conn),
         _counterparty(conn, viewer, records, now) if facts and viewer else None,
-        tuple(_view(conn, i, now) for i in items))
+        tuple(_view(conn, i, now) for i in items),
+        _shown_records(conn, sig, view, records, now))
 
 
 def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
-           cfg: GatherConfig = GatherConfig()) -> Optional[Gathering]:
+           cfg: GatherConfig = GatherConfig(),
+           answering: Optional[str] = None) -> Optional[Gathering]:
     """The shared and participant contexts of one canonical signal (None: its identity is
-    pending or failed, so it receives no decision)."""
+    pending or failed, so it receives no decision).  *answering*: the item already answering
+    it, which is not its candidate."""
     from olo.participants import CALENDAR_KINDS
     sig = signal_audience(conn, source, canonical)
     if sig is None:
         return None
-    found = _candidates(conn, source, canonical, sig, cfg, now)
+    found = _candidates(conn, source, canonical, sig, cfg, now, answering)
     held = [i for i in found if blocked(i)]
     shown = [i for i in found if not blocked(i)]
     view = _shared_view(sig)
@@ -536,14 +631,13 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
     records = linked_records(conn, source, canonical)
     return Gathering(
         audience=sig,
-        shared=_context(conn, source, canonical, view, shared, records, now, calendar,
+        shared=_context(conn, source, canonical, sig, view, shared, records, now, calendar,
                         facts=sig.single),
-        private={m: _context(conn, source, canonical, frozenset({m}), items, records, now,
-                             calendar, facts=True) for m, items in sorted(mine.items())},
+        private={m: _context(conn, source, canonical, sig, frozenset({m}), items, records,
+                             now, calendar, facts=True) for m, items in sorted(mine.items())},
         snapshot=frozenset((i.item_id, i.version) for i in found),
         blocked=tuple(i.item_id for i in held),
         open_work=_open_work(conn, sig, found))
-
 
 
 def view_context(conn: sqlite3.Connection, source: str, canonical: str, view: frozenset[str],
@@ -552,21 +646,19 @@ def view_context(conn: sqlite3.Connection, source: str, canonical: str, view: fr
     view may read each: S1's selection in the author's view)."""
     from olo.participants import CALENDAR_KINDS
     row = _representation(conn, source, canonical)
-    return _context(conn, source, canonical, view, items,
-                    linked_records(conn, source, canonical), now,
+    return _context(conn, source, canonical, signal_audience(conn, source, canonical), view,
+                    items, linked_records(conn, source, canonical), now,
                     row is not None and row[1] in CALENDAR_KINDS, facts=len(view) == 1)
 
 
 def shared_signals(conn: sqlite3.Connection, item_id: str, now: str) -> tuple[SignalView, ...]:
-    """The item's signals its whole current audience may see, as that audience sees them (M5,
-    E4): what a restated statement and preparation are given.  The rest stay recorded,
+    """The item's signals — its merge tree's included — its whole current audience may see, as
+    that audience sees them (M5, E4, T4): what a restated statement and preparation are given.  The rest stay recorded,
     withheld.  Never the item's earlier statements, reasons or proposals."""
     item = current(conn, item_id)
     audience = _audience_of(conn, item)
     out = []
-    for src, other in conn.execute(
-            "SELECT source, canonical_id FROM work_item_signals WHERE item_id=?"
-            " GROUP BY source, canonical_id ORDER BY MIN(version)", (item_id,)).fetchall():
+    for src, other in _item_signals(conn, item_id):
         if _visible_to(conn, src, other, audience):
             seen = _signal_view(conn, src, other, audience, now)
             if seen is not None:

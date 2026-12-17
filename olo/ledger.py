@@ -47,6 +47,12 @@ A withdrawn acceptance is provider state: the event exists at its current slot a
 business's response.  ``get_current_state`` reports it as ``awaiting_response`` with that slot,
 and the last slot the business held as history (``held_date``/``held_start``), never in force.
 
+Reading for others (Fable's P2, P3).  ``held_state`` is the current state as anyone outside the
+ledger may state it: the current holder's, recorded since the latest change of counterparty.
+``newest_revision`` names the newest stored revision of a record's provider object, found by
+provider key and provider time through the provider's own reader (``_REVISION_READERS``), so
+a caller learns who is on the object now without reading any provider's format.
+
 Counterparty (specification §5).  The counterparty is a versioned attribute.  A change of
 verified counterparty is one ``counterparty_changed`` version written by ``reassign``; it changes
 no state, never merges or edits contacts, and earlier versions keep the counterparty they had.
@@ -93,6 +99,7 @@ __all__ = [
     "ApplyResult",
     "AuthorizationError",
     "LedgerIntegrityError",
+    "NewestRevision",
     "OutcomeKind",
     "ProviderRevision",
     "add_alias",
@@ -101,11 +108,13 @@ __all__ = [
     "counterparty",
     "get_all_versions",
     "get_current_state",
+    "held_state",
     "holder_states",
     "is_provider_key",
     "is_valid_iso_date",
     "latest_version",
     "migrate",
+    "newest_revision",
     "reassign",
     "record",
     "record_for_key",
@@ -1006,3 +1015,55 @@ def state_of(states: list[dict]) -> dict:
         "occurred_at": pick("occurred_at"),
         "notes": pick("notes") or "",
     }
+
+
+# ── Reading for others (Fable's P2, P3) ───────────────────────────────────────
+
+def held_state(conn: sqlite3.Connection, record_id: str) -> Optional[dict]:
+    """The record's current state (``get_current_state``) when its current holder has one
+    recorded since the latest change of counterparty, else None.  An earlier period under the
+    same holder — "no counterparty" included, which may have meant other people — is history,
+    never the current state."""
+    state = get_current_state(conn, record_id)
+    if state is None or state["status"] is None:
+        return None
+    changed = max((v["version"] for v in get_all_versions(conn, record_id)
+                   if v["change"] == COUNTERPARTY_CHANGED), default=0)
+    return state if state["version"] > changed else None
+
+
+@dataclass(frozen=True)
+class NewestRevision:
+    """The newest stored revision of a record's provider object (``newest_revision``).
+
+    ``status``: ``found`` (``source``/``signal_id`` name its stored signal), ``missing`` (none
+    stored, or no reader for the record's type), ``unreadable`` (a revision's provider time,
+    or the parties of the newest, cannot be read from what is stored) or ``unprocessed`` (the
+    provider-record stage has not yet recorded the newest).  A revision older than another is
+    never the newest, whenever it arrived."""
+    status: str
+    source: str = ""
+    signal_id: str = ""
+
+
+def _calendar_revision(conn: sqlite3.Connection, keys: tuple[str, ...]) -> NewestRevision:
+    from olo.calendar_commitments import newest_revision as calendar_newest
+    return calendar_newest(conn, keys)
+
+
+#: record type → the provider's reader of its newest stored revision.
+_REVISION_READERS = {CALENDAR_EVENT: _calendar_revision}
+
+
+def newest_revision(conn: sqlite3.Connection, record_id: str) -> NewestRevision:
+    """The newest stored revision of the record's provider object, by provider key (the
+    record's own and those it holds as aliases) and provider time."""
+    row = conn.execute("SELECT record_type, provider_key FROM provider_records WHERE id=?",
+                       (record_id,)).fetchone()
+    reader = _REVISION_READERS.get(row[0]) if row else None
+    if reader is None:
+        return NewestRevision("missing")
+    keys = {row[1]} | {r[0] for r in conn.execute(
+        "SELECT alias FROM provider_record_aliases WHERE record_id=? AND basis='provider_key'",
+        (record_id,))}
+    return reader(conn, tuple(sorted(keys)))

@@ -8,6 +8,12 @@ written the judgement is checked against the database as it is now: if the signa
 the candidate set or any candidate's version changed while it was judged, nothing is written
 and the signal is judged again (W5).  A crash, or any refusal (a second opening, a second
 answering item, a merge of unequal audiences), leaves the whole effect or none of it.
+
+The item already answering the signal is checked too (M1, T5): it must still answer it, at the
+version it was judged at.  The answering item's audience is restated first, so that matching
+in the same decision (K3, T1) merges it as identified; each merge is written between the
+pair's current survivors, so a chain of merges that ends where one already did is written
+once.
 """
 from __future__ import annotations
 
@@ -22,11 +28,14 @@ from olo.discovery.candidates import GatherConfig, snapshot
 from olo.discovery.items import (
     ANSWERS,
     INFORMS,
+    answering_item,
     attach,
+    current,
     merge,
     open_item,
     restate_audience,
     stop,
+    survivor,
 )
 
 __all__ = [
@@ -73,22 +82,37 @@ class Effect:
     reopen: bool = False
     informs: tuple[str, ...] = ()
     stops: tuple[str, ...] = ()
+    #: The item answering the signal when judged, and its version then (None: none did).
+    prior: Optional[tuple[str, int]] = None
+
+
+def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> bool:
+    """W5, M1: the judgement still holds — the same candidates at the same versions, and the
+    same answering item (or none) at the same version."""
+    holder = e.prior[0] if e.prior else None
+    if answering_item(conn, e.source, e.canonical) != holder:
+        return False
+    if e.prior and current(conn, holder).version != e.prior[1]:
+        return False
+    return snapshot(conn, e.source, e.canonical, now, cfg, holder) == e.candidates
 
 
 def _write(conn: sqlite3.Connection, e: Effect, now: str) -> Optional[str]:
     from olo.discovery.candidates import items_linked
-    for a, b in e.merges:
-        merge(conn, a, b, items_linked(conn, a, b), now)
     if e.restate is not None:
         restate_audience(conn, e.restate.item_id, e.restate.kind, e.restate.added,
                          e.restate.identified, now)
-    answered = e.answers
+    for a, b in e.merges:
+        a, b = survivor(conn, a), survivor(conn, b)
+        if a != b:
+            merge(conn, a, b, items_linked(conn, a, b), now)
+    answered = survivor(conn, e.answers) if e.answers is not None else None
     if e.opens is not None:
         answered = open_item(conn, e.source, e.canonical, e.opens.kind, e.opens.members,
                              e.opens.statement, e.opens.reason, now)
-    elif e.answers is not None:
-        attach(conn, e.answers, e.source, e.canonical, ANSWERS, now, reopen=e.reopen)
-    for item_id in e.informs:
+    elif answered is not None:
+        attach(conn, answered, e.source, e.canonical, ANSWERS, now, reopen=e.reopen)
+    for item_id in sorted({survivor(conn, i) for i in e.informs} - {answered}):
         attach(conn, item_id, e.source, e.canonical, INFORMS, now)
     for item_id in e.stops:
         stop(conn, item_id, e.source, e.canonical, now, related_item=answered)
@@ -103,9 +127,8 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
     from olo.canonical import record_decision
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if snapshot(conn, e.source, e.canonical, now, cfg) != e.candidates or not \
-                record_decision(conn, e.source, e.canonical, e.decision, e.basis, now,
-                                e.reason):
+        if not _still(conn, e, now, cfg) or not record_decision(
+                conn, e.source, e.canonical, e.decision, e.basis, now, e.reason):
             conn.execute("ROLLBACK")
             return False, None
         (seq,) = conn.execute("SELECT MAX(seq) FROM processed_signals WHERE source=? AND"

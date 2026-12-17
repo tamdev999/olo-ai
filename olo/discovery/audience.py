@@ -133,6 +133,16 @@ def _addresses(conn: sqlite3.Connection, source: str, ids: list[str]) -> list[tu
     return out
 
 
+def _unsettled(conn: sqlite3.Connection, source: str, ids: list[str]) -> bool:
+    """Some record's identity is still pending or has failed (obligation 6)."""
+    if not ids:
+        return False
+    marks = ",".join("?" * len(ids))
+    return conn.execute(
+        f"SELECT 1 FROM signal_resolution WHERE source=? AND signal_id IN ({marks})"
+        " AND identity_status IN ('pending','failed')", (source, *ids)).fetchone() is not None
+
+
 def _own_sender(conn: sqlite3.Connection, source: str, ids: list[str]) -> bool:
     if not ids:
         return False
@@ -163,12 +173,15 @@ def _author(conn: sqlite3.Connection, source: str, canonical: str,
 def signal_audience(conn: sqlite3.Connection, source: str,
                     canonical: str) -> Optional[SignalAudience]:
     """The canonical signal's audience (K1), or None while its identity is pending or failed
-    (it receives no decision: obligation 6)."""
+    (it receives no decision: obligation 6).  Every record counts: one record settled beside
+    another whose identity is pending or failed is no audience — that record's addresses are
+    not yet known."""
     from olo.canonical import identity_status
+    ids = _record_ids(conn, source, canonical)
     status = identity_status(conn, source, canonical)
-    if status not in _SETTLED and status != "ambiguous":
+    if (status not in _SETTLED and status != "ambiguous") or _unsettled(conn, source, ids):
         return None
-    found = _addresses(conn, source, _record_ids(conn, source, canonical))
+    found = _addresses(conn, source, ids)
     author = _author(conn, source, canonical, found)
     visible = frozenset(m for role, _, m in found if role != _BCC)
     blind = frozenset(m for _, _, m in found) - visible
