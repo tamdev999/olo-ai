@@ -978,6 +978,30 @@ Fable's canonicalization rulings R1–R16 (section 6, One event, one signal, Par
 
 Carried to discovery (no placeholder discovery was built): at most one work item per arrival order, the work-item effects of reconsideration, and the business-side promise check on an upgrade (Carry-forwards, X2).
 
+### X2 Stage 2, increment 1 acceptance
+
+X2 Stage 2, increment 1 (canonicalization) accepted with implementation a760bb40fc, recorded at a2feb72147, which adds only a verification record. Technical Neon and Architectural Neon both passed a760bb40fc. Fable found it aligned with rulings R1–R16 and ready to accept with no code change. Fable also accepted two implementation choices beyond the rulings' text:
+- nothing acts on a switch to content until the switch is recorded; if recording fails, projection waits and the run is degraded;
+- no decision is made while either record's identity is pending, or while switched content is unreadable.
+
+Verdicts, Fable's disposition and evidence: `docs/olo/x2/ACCEPTANCE_X2_STAGE2_INC1.md`.
+
+Discovery starts from this acceptance and inherits eight obligations. None is a defect in this increment, because nothing yet depends on them (Fable):
+
+1. Every arrival order gives at most one work item.
+2. On a representation upgrade, a dismissed message is judged again. An opened one keeps its work item at a new version.
+3. An upgraded business-side message gets one promise check, with no duplicate promise.
+4. Discovery judges on `basis()` and writes through `record_decision()` in the same transaction as the work effect. A refused write means judge again.
+5. Every wait must be able to end.
+   - Metadata stored before a mailbox provided content waits indefinitely if no backfill reaches it. Health shows the wait.
+   - Discovery cannot meet "100% of canonical signals receive a recorded decision" until such a message has its content or recorded evidence that it is unavailable.
+   - This is settled together with the backfill decision (Outstanding decisions).
+6. A signal whose identity settlement failed is never reported as owing a decision. Discovery must recover it or count it as undecided, never as complete.
+7. `outside_parties` counts one record's addresses, which is enough for its present Calendar-only use. Before discovery or X3 restricts email context with it, it must count the combined message, or an unknown Bcc address found only in content could be missed.
+8. Work items, reasons and handoffs scoped to one participant must not reveal a Bcc recipient, or say that one caused a restriction.
+
+Whether backfilled mail may open work remains an open product-owner decision.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1009,7 +1033,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Whether owner facts carry an internal-only marker. Today every unscoped fact is recalled in every run and may be stated to any counterparty; a person approving catches a disclosure, a policy approver does not (Fable) | Before X3 | Architect |
 | How the provider-record store stops taking its shape from calendar events (a breach of section 1, not only a limitation) | X3, with I10 | Architect |
 | Whether the extensibility test also adds an adapter and a provider record type | Before X5 acceptance | Architect |
-| Whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable) | Before discovery runs on a real mailbox | Product owner |
+| Whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable). Settled together with how a wait for content ends when no backfill reaches it (X2 Stage 2, increment 1 acceptance, obligation 5) | Before discovery runs on a real mailbox | Product owner |
 | Automatic Hindsight restart. A retain cancelled on timeout or reported failed holds its document until Olo's supervisor restarts Hindsight, and Olo starts no restart. Recommendation (Fable): one supervised restart, only when documents wait on restart evidence and the server lists no pending or running work | Before X3 relies on unattended projection | Product owner |
 
 ### Explicitly deferred
@@ -1054,7 +1078,12 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 
 ### Carry-forwards
 
-- **X2:** participants first, isolated and independently verified (decision A); the counterparty facts replacing the one-line summary (section 6); the model client and seam (decision B); automated-sender detection by whole tokens; a neutral name for the model key setting; the processed-signal record does not inherit the legacy `commitment_*` column names. Canonicalization (X2 Stage 2, increment 1) leaves to discovery: that every arrival order gives at most one work item; that on a representation upgrade a dismissed decision is judged again and an opened one keeps its work item at a new version (superseding a waiting proposal, never creating or closing one); and that a business-side upgrade runs the promise check once without duplicating a promise already recorded from that canonical signal.
+- **X2:** participants first, isolated and independently verified (decision A); the counterparty facts replacing the one-line summary (section 6); the model client and seam (decision B); automated-sender detection by whole tokens; a neutral name for the model key setting; the processed-signal record does not inherit the legacy `commitment_*` column names. Canonicalization (X2 Stage 2, increment 1) leaves to discovery: that every arrival order gives at most one work item; that on a representation upgrade a dismissed decision is judged again and an opened one keeps its work item at a new version (superseding a waiting proposal, never creating or closing one); and that a business-side upgrade runs the promise check once without duplicating a promise already recorded from that canonical signal. Added at its acceptance (obligations 4–8, section 11):
+  - discovery judges on `basis()` and writes through `record_decision()` with its work effect;
+  - every wait for content can end;
+  - a failed identity settlement is recovered or counted as undecided;
+  - `outside_parties` counts the combined message before it restricts email context;
+  - discovery's own outputs keep Bcc isolation.
 - **X3:** the internal-only owner-fact decision; the provider-record shape (I10); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
@@ -1084,3 +1113,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 derived-memory recovery corrections: a signal document whose signal is recorded as superseded is retired, while one merely not projected at present is kept, withholds its scope's learned memory and is named by health; the clear and learned recall wait for every deletion the scope owes, including a queued retirement of a document Olo does not track (whose scope is the whole bank); observations citing nothing left in a counterparty's scope owe the whole bank's invalidation, recorded before the bank-wide clear (Fable's disposition) | X2 Stage 1 derived-memory recovery corrections | Sections 5 and 11 |
 | X2 Stage 1 acceptance at b333846c40 (code aef4b0cc34): check 4b accepted on deterministic tests and on real Hindsight with a stub model, its real-model precondition not exercised in two authorized runs, both runs recorded as INCOMPLETE; the property rests on scope invalidation (Fable's final disposition) | Product owner, X2 Stage 1 acceptance | Section 11 |
 | X2 Stage 2 canonicalization: a message is one canonical signal from its first record onward, keyed by its source and provider message ID; content is authoritative once readable, judged and matched per mailbox; a signal's dispositions are the union of its records'; the processed record is keyed by canonical signal, states the representation and participants judged, and is reconsidered only on a representation upgrade or a settlement that adds a participant or ends ambiguity; one representation of a canonical signal is projected; the Bcc-asymmetry and duplicate-copy carry-forwards closed (Fable's canonicalization rulings R1–R16) | Product owner, X2 Stage 2 increment 1 | Sections 5, 6 and 11 |
+| X2 Stage 2, increment 1 acceptance with implementation a760bb40fc (recorded at a2feb72147): both Neon verdicts PASS; Fable's sign-off, accepting two implementation choices (no action on an unrecorded switch, no decision while waiting); eight discovery obligations, four of them new; the backfill decision left open (Fable's disposition) | Product owner, X2 Stage 2 increment 1 acceptance | Section 11 |
