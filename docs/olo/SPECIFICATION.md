@@ -1295,6 +1295,19 @@ Both independent reviews of `72ab98fd02` established defects; one passed it with
 
 Needs live verification, beyond the list above: whether the generative provider bills reasoning beyond the output limit. Each attempt's worst case assumes the output limit bounds what is billed. If it does not, the settled usage records what was billed, and the day's budget then stops later attempts.
 
+### Verified by running: the model clients against their providers
+
+Owner-authorised on 2026-12-18: the clients at `72f004ccd1`, unmodified, against the real generative provider and Jev, on synthetic data only, within $2 and 30 HTTP attempts per provider (`docs/olo/x2/LIVE_MODELS_72f004ccd1.md`). Spend: $0.13 billed by the generative provider (account balance $10.70 to $10.57) and about $0.0005 of Jev at list prices; 28 and 24 attempts.
+
+| Property | Observed |
+| --- | --- |
+| Generative requests | All six triage request kinds were answered first time in the shape asked for, with reasoning disabled. Every option in `OPTIONS` was accepted. An unknown model was refused (HTTP 400) and recorded as `refused` |
+| Generative usage | Prompt, completion, cache-hit and cache-miss tokens are reported, and reasoning tokens when the model reasons. The ledger settled each attempt at exactly the reported counts. Charging cache hits at the full input price, and off-peak calls at the peak price, over-estimates, never under-estimates |
+| Reasoning | The provider reasons by default. The output limit caps reasoning and answer together: at limits of 64, 300 and 32,768 tokens the reply stopped at the limit with no answer, recorded as `truncated`. Reasoning tokens are counted in the completion tokens and billed as output: 213,950 reasoning tokens moved the balance by the $0.13 they cost at the output price. So an attempt's admitted worst case bounds what it is billed, and the question above is closed. The worker's configuration must disable reasoning or give a limit that covers it |
+| Jev versions | `jev-1.14.0` and `jev-1.16.0` accept the same requests, echo their version, and report identical token counts for identical requests. `jev-latest` answers as 1.14.0 and `jev-preview` as 1.16.0; an unknown version is refused. Latency is about 0.1 s |
+| Jev answers | On seven synthetic cases 1.16.0 was more decisive: no-work answers of 0.00–0.02 against 0.03–0.21, and a no-promise message 0.03 against 0.50. One same-matter answer moved toward the middle (0.27 to 0.56). This is not calibration material. The pin stays `jev-1.14.0`; whether to move it is an outstanding decision |
+| Balances | Generative: $10.57, read from the provider's balance endpoint, which updates within minutes at a resolution of $0.01. Jev: no balance or usage endpoint exists; the console only |
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1322,6 +1335,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Whether A1's partial result (no supported `ctx` in a scheduled shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only) takes A1's "if false" path | X2 | Architect. Decided by decision B (product owner, 2026-12-13): it does; a provider-neutral client inside Olo |
 | How a capability's skill is referenced, since only a per-launch or per-job reference loads it in the restricted profile | X3 | Architect |
 | Whether Jev's unobservable billing terms (charged price, output tokens, refused requests) need confirming from the console or invoice | Before X2 relies on cost | Product owner |
+| Whether Jev's pin moves from `jev-1.14.0` to `jev-1.16.0`. Both serve Olo's requests unchanged (live verification, 2026-12-18). 1.16.0 is supported to at least 2028-12-16; 1.14.0 has no published retirement date. A threshold set is calibrated on one version (U4) | Before calibration material is run | Architect, with the product owner |
 | Who supplies the labelled calibration material and the held-out evaluation material, which the implementer must not see. A process requirement, not a design decision; X2's acceptance depends on it | Before X2 acceptance | Unassigned |
 | Whether owner facts carry an internal-only marker. Today every unscoped fact is recalled in every run and may be stated to any counterparty; a person approving catches a disclosure, a policy approver does not (Fable) | Before X3 | Architect |
 | How the provider-record store stops taking its shape from calendar events (a breach of section 1, not only a limitation) | X3, with I10 | Architect |

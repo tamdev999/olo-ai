@@ -1,0 +1,3827 @@
+{
+ "about": "Live verification of Olo's model clients at 72f004ccd1 against their real providers, synthetic data only. Keys were read in-process from their files and never recorded; request messages and Jev state are omitted (synthetic, built by the probe from olo.discovery.triage and olo.discovery.questions).",
+ "candidate": "72f004ccd14110e293452c1f13601352cf2aa980",
+ "generative": {
+  "endpoint_host": "api.deepseek.com",
+  "model": "deepseek-flash",
+  "attempts": [
+   {
+    "probe": "triage shared, work",
+    "attempt": 2,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2739,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 1.364,
+    "at": "2026-12-18T19:02:51Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"normal\", \"statement\": \"Reply to Riley Moss to confirm or decline moving Saturday's 40 sourdough loaves delivery to Sunday morning.\", \"reason\": \"The sender asks the bakery to confirm the new delivery date for the 40 sourdough loaves, which matches the open delivery commitment and item-a1.\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 686,
+      "completion_tokens": 86,
+      "total_tokens": 772,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 686
+     }
+    }
+   },
+   {
+    "probe": "triage shared, no work",
+    "attempt": 3,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2050,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.799,
+    "at": "2026-12-18T19:02:51Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"no_work\", \"same_matter\": [], \"urgency\": \"low\", \"statement\": \"\", \"reason\": \"The message is a milling newsletter that explicitly says no reply is needed, so it requires no action from the business.\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 477,
+      "completion_tokens": 52,
+      "total_tokens": 529,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 477
+     }
+    }
+   },
+   {
+    "probe": "triage shared, business promise",
+    "attempt": 4,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 3191,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.851,
+    "at": "2026-12-18T19:02:52Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"no_work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"normal\", \"statement\": \"\", \"reason\": \"The message is the business's own outgoing reply already confirming the move of the 40-loaf delivery to Sunday and the January price list by Monday; no further action or reply is needed from the business. It concerns the sourdough delivery work item.\", \"promise\": \"promise\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 817,
+      "completion_tokens": 91,
+      "total_tokens": 908,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 817
+     }
+    }
+   },
+   {
+    "probe": "triage participant",
+    "attempt": 5,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2130,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.578,
+    "at": "2026-12-18T19:02:53Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"same_matter\": [\"item-a1\"]}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 544,
+      "completion_tokens": 11,
+      "total_tokens": 555,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 544
+     }
+    }
+   },
+   {
+    "probe": "triage selection",
+    "attempt": 6,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2234,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.514,
+    "at": "2026-12-18T19:02:53Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"merges\": [], \"answers\": \"item-a1\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 563,
+      "completion_tokens": 13,
+      "total_tokens": 576,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 563
+     }
+    }
+   },
+   {
+    "probe": "triage restatement",
+    "attempt": 7,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 1361,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 1.136,
+    "at": "2026-12-18T19:02:54Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"statement\": \"Reply to Riley to confirm whether Saturday's delivery of 40 sourdough loaves can be moved to Sunday morning, by Thursday.\", \"reason\": \"Riley asks the business to move the delivery date and to confirm by Thursday, so a reply is needed.\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 310,
+      "completion_tokens": 58,
+      "total_tokens": 368,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 310
+     }
+    }
+   },
+   {
+    "probe": "triage shared, work, provider default reasoning",
+    "attempt": 8,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2708,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 2.137,
+    "at": "2026-12-18T19:02:57Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"high\", \"statement\": \"Reply to confirm whether the 40 sourdough loaves can be delivered on Sunday morning instead of Saturday.\", \"reason\": \"Northgate Cafe asks to move the Saturday delivery of 40 sourdough loaves to Sunday morning and requests confirmation; this concerns the open delivery item item-a1.\"}",
+        "reasoning_content_chars": 1397
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 711,
+      "completion_tokens": 387,
+      "total_tokens": 1098,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 299
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 711
+     }
+    }
+   },
+   {
+    "probe": "options: temperature, top_p, seed",
+    "attempt": 9,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "temperature": 0.2,
+     "top_p": 0.9,
+     "seed": 7,
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2778,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 1.091,
+    "at": "2026-12-18T19:02:58Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"normal\", \"statement\": \"Reply to Riley Moss confirming whether the 40 sourdough loaves can be delivered Sunday morning instead of Saturday.\", \"reason\": \"Riley asks the bakery to move Saturday's 40-loaf delivery to Sunday morning and to confirm. This concerns the open delivery item item-a1; the price list item is unrelated.\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 686,
+      "completion_tokens": 92,
+      "total_tokens": 778,
+      "prompt_tokens_details": {
+       "cached_tokens": 512
+      },
+      "prompt_cache_hit_tokens": 512,
+      "prompt_cache_miss_tokens": 174
+     }
+    }
+   },
+   {
+    "probe": "options: stop, penalties",
+    "attempt": 10,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "stop": [
+      "\n\n\n\n"
+     ],
+     "presence_penalty": 0,
+     "frequency_penalty": 0,
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2802,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.879,
+    "at": "2026-12-18T19:02:59Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"normal\", \"statement\": \"Reply to Riley Moss to confirm whether the Saturday sourdough delivery can move to Sunday morning, and note the changed date.\", \"reason\": \"Riley asks the bakery to reschedule Saturday's 40 sourdough loaves to Sunday morning and to confirm the change, which concerns the open delivery item item-a1.\"}"
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 686,
+      "completion_tokens": 92,
+      "total_tokens": 778,
+      "prompt_tokens_details": {
+       "cached_tokens": 512
+      },
+      "prompt_cache_hit_tokens": 512,
+      "prompt_cache_miss_tokens": 174
+     }
+    }
+   },
+   {
+    "probe": "options: reasoning_effort minimal",
+    "attempt": 11,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "reasoning_effort": "minimal",
+     "model": "deepseek-flash",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 2737,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 1.692,
+    "at": "2026-12-18T19:03:00Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"work\": \"work\", \"same_matter\": [\"item-a1\"], \"urgency\": \"high\", \"statement\": \"Reply to Riley confirming whether Saturday's 40 sourdough loaf delivery to Northgate Cafe can be moved to Sunday morning.\", \"reason\": \"Riley asks the business to confirm a change to the delivery date, and the delivery is due tomorrow with the stated confirmation deadline already past.\"}",
+        "reasoning_content_chars": 781
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 711,
+      "completion_tokens": 275,
+      "total_tokens": 986,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 190
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 711
+     }
+    }
+   },
+   {
+    "probe": "reasoning cap: 64 output tokens",
+    "attempt": 12,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "model": "deepseek-flash",
+     "max_tokens": 64,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 502,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.796,
+    "at": "2026-12-18T19:03:01Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 253
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 126,
+      "completion_tokens": 64,
+      "total_tokens": 190,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 64
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 126
+     }
+    }
+   },
+   {
+    "probe": "reasoning cap: 300 output tokens, effort high",
+    "attempt": 13,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 300,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 529,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 1.781,
+    "at": "2026-12-18T19:03:03Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 1035
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 126,
+      "completion_tokens": 300,
+      "total_tokens": 426,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 300
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 126
+     }
+    }
+   },
+   {
+    "probe": "unknown model is refused",
+    "attempt": 14,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "disabled"
+     },
+     "model": "olo-no-such-model",
+     "max_tokens": 1024,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 401,
+    "sent": true,
+    "status": 400,
+    "problem": "",
+    "seconds": 0.381,
+    "at": "2026-12-18T19:03:03Z",
+    "reply": {
+     "error": {
+      "message": "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed olo-no-such-model. (request_id: a4dd0a11-e14e-4275-ade0-2bf7deea88de)",
+      "type": "invalid_request_error",
+      "param": null,
+      "code": "invalid_request_error"
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 3",
+    "attempt": 17,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 521,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 2.175,
+    "at": "2026-12-18T19:03:26Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"answer\":\"571\",\"reason\":\"For even n, the 3×n domino-tiling counts satisfy a_n=4a_{n-2}-a_{n-4} with a_0=1 and a_2=3, giving a_4=11, a_6=41, a_8=153, a_10=571. A second independent profile/transfer-matrix count over the four possible boundary states gives the same result, 571.\"}",
+        "reasoning_content_chars": 970
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 129,
+      "completion_tokens": 406,
+      "total_tokens": 535,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 306
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 129
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 6",
+    "attempt": 18,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 500,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 2.371,
+    "at": "2026-12-18T19:03:26Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"answer\":\"6000\",\"reason\":\"Represent each number below 100000 as a 5-digit string with leading zeros; count 5-tuples of digits 0–9 summing to 23. Inclusion-exclusion gives C(27,4) - 5·C(17,4) + C(5,2)·C(7,4) = 17550 - 11900 + 350 = 6000. The all-zero string does not qualify, so the count remains 6000.\"}",
+        "reasoning_content_chars": 898
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 117,
+      "completion_tokens": 395,
+      "total_tokens": 512,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 286
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 117
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 1",
+    "attempt": 15,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 531,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 3.994,
+    "at": "2026-12-18T19:03:28Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"answer\":\"4608\",\"reason\":\"Divisibility by 11 requires the alternating digit sum to be 0 (since ±11 is impossible by parity), so the four odd-position digits must sum to 18. There are 8 four-digit subsets of {1,...,8} summing to 18, and each allows 4! arrangements in odd positions and 4! in even positions, giving 8·24·24=4608.\"}",
+        "reasoning_content_chars": 2021
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 126,
+      "completion_tokens": 908,
+      "total_tokens": 1034,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 815
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 126
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 2",
+    "attempt": 16,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 495,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 4.964,
+    "at": "2026-12-18T19:03:29Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"answer\":\"149800\",\"reason\":\"Using a root-of-unity filter modulo 7, the generating product has P(1)=2^20, while for each nontrivial 7th root ζ^j, P(ζ^j)=4 because ∏_{r=1}^6(1+ζ^r)=1 and residues 7,14 contribute a factor 4. Thus N0=(2^20+6·4)/7=1,048,600/7=149,800; verification: 149,800×7=1,048,576+24=2^20+24.\"}",
+        "reasoning_content_chars": 2685
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 123,
+      "completion_tokens": 1250,
+      "total_tokens": 1373,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 1118
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 123
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 4",
+    "attempt": 19,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 516,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 52.272,
+    "at": "2026-12-18T19:04:16Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "{\"answer\": \"4147\", \"reason\": \"A sieve count for 0≤n≤9999 gives 4148 primes, including n=0 (where the value is 41). For n=10000, the value 100010041 is composite (967×103423), so excluding n=0 and including n=10000 leaves 4148−1=4147.\"}",
+        "reasoning_content_chars": 37375
+       },
+       "logprobs": null,
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 127,
+      "completion_tokens": 14047,
+      "total_tokens": 14174,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 13964
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 127
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning, puzzle 5",
+    "attempt": 20,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 144.267,
+    "at": "2026-12-18T19:05:48Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 127888
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning to the limit, call 1",
+    "attempt": 22,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 145.658,
+    "at": "2026-12-18T19:13:55Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 118188
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning to the limit, call 2",
+    "attempt": 26,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 148.056,
+    "at": "2026-12-18T19:13:57Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 120691
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning to the limit, call 3",
+    "attempt": 24,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 149.551,
+    "at": "2026-12-18T19:13:59Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 122613
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning to the limit, call 5",
+    "attempt": 25,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 151.251,
+    "at": "2026-12-18T19:14:01Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 122766
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   },
+   {
+    "probe": "billing: reasoning to the limit, call 4",
+    "attempt": 23,
+    "host": "api.deepseek.com",
+    "path": "/chat/completions",
+    "request_fields": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "high",
+     "model": "deepseek-flash",
+     "max_tokens": 32768,
+     "response_format": {
+      "type": "json_object"
+     }
+    },
+    "request_bytes": 546,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 152.129,
+    "at": "2026-12-18T19:14:02Z",
+    "reply": {
+     "object": "chat.completion",
+     "model": "deepseek-flash",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content_chars": 126365
+       },
+       "logprobs": null,
+       "finish_reason": "length"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 122,
+      "completion_tokens": 32768,
+      "total_tokens": 32890,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 32768
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 122
+     }
+    }
+   }
+  ],
+  "ledger": [
+   {
+    "id": 1,
+    "at": "2026-12-18T19:02:49+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 686,
+    "output_tokens": 86,
+    "estimated": 0,
+    "cost_usd": 0.00030900000000000003
+   },
+   {
+    "id": 3,
+    "at": "2026-12-18T19:02:51+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 477,
+    "output_tokens": 52,
+    "estimated": 0,
+    "cost_usd": 0.00020549999999999995
+   },
+   {
+    "id": 5,
+    "at": "2026-12-18T19:02:51+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 817,
+    "output_tokens": 91,
+    "estimated": 0,
+    "cost_usd": 0.0003543000000000001
+   },
+   {
+    "id": 7,
+    "at": "2026-12-18T19:02:52+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage participant",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 544,
+    "output_tokens": 11,
+    "estimated": 0,
+    "cost_usd": 0.00017639999999999995
+   },
+   {
+    "id": 9,
+    "at": "2026-12-18T19:02:53+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage selection",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 563,
+    "output_tokens": 13,
+    "estimated": 0,
+    "cost_usd": 0.00018449999999999999
+   },
+   {
+    "id": 11,
+    "at": "2026-12-18T19:02:53+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage restatement",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 310,
+    "output_tokens": 58,
+    "estimated": 0,
+    "cost_usd": 0.00016259999999999994
+   },
+   {
+    "id": 13,
+    "at": "2026-12-18T19:02:54+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 711,
+    "output_tokens": 387,
+    "estimated": 0,
+    "cost_usd": 0.0006776999999999998
+   },
+   {
+    "id": 15,
+    "at": "2026-12-18T19:02:57+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 686,
+    "output_tokens": 92,
+    "estimated": 0,
+    "cost_usd": 0.0003162
+   },
+   {
+    "id": 17,
+    "at": "2026-12-18T19:02:58+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 686,
+    "output_tokens": 92,
+    "estimated": 0,
+    "cost_usd": 0.0003162
+   },
+   {
+    "id": 19,
+    "at": "2026-12-18T19:02:59+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "triage shared",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 711,
+    "output_tokens": 275,
+    "estimated": 0,
+    "cost_usd": 0.0005433
+   },
+   {
+    "id": 21,
+    "at": "2026-12-18T19:03:00+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 126,
+    "output_tokens": 64,
+    "estimated": 0,
+    "cost_usd": 0.0001146
+   },
+   {
+    "id": 23,
+    "at": "2026-12-18T19:03:01+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 126,
+    "output_tokens": 300,
+    "estimated": 0,
+    "cost_usd": 0.0003978
+   },
+   {
+    "id": 25,
+    "at": "2026-12-18T19:03:03+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "olo-no-such-model",
+    "purpose": "probe",
+    "outcome": "refused",
+    "status": 400,
+    "calls": 1,
+    "input_tokens": 401,
+    "output_tokens": 1024,
+    "estimated": 1,
+    "cost_usd": 0.0013491
+   },
+   {
+    "id": 27,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 126,
+    "output_tokens": 908,
+    "estimated": 0,
+    "cost_usd": 0.0011274000000000006
+   },
+   {
+    "id": 28,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 123,
+    "output_tokens": 1250,
+    "estimated": 0,
+    "cost_usd": 0.0015369000000000008
+   },
+   {
+    "id": 29,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 129,
+    "output_tokens": 406,
+    "estimated": 0,
+    "cost_usd": 0.0005259000000000028
+   },
+   {
+    "id": 30,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 117,
+    "output_tokens": 395,
+    "estimated": 0,
+    "cost_usd": 0.0005090999999999984
+   },
+   {
+    "id": 31,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 127,
+    "output_tokens": 14047,
+    "estimated": 0,
+    "cost_usd": 0.016894499999999996
+   },
+   {
+    "id": 32,
+    "at": "2026-12-18T19:03:24+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   },
+   {
+    "id": 39,
+    "at": "2026-12-18T19:11:29+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   },
+   {
+    "id": 40,
+    "at": "2026-12-18T19:11:29+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   },
+   {
+    "id": 41,
+    "at": "2026-12-18T19:11:29+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   },
+   {
+    "id": 42,
+    "at": "2026-12-18T19:11:29+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   },
+   {
+    "id": 43,
+    "at": "2026-12-18T19:11:29+00:00",
+    "day": "2026-12-18",
+    "service": "generative",
+    "model": "deepseek-flash",
+    "purpose": "probe",
+    "outcome": "truncated",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 122,
+    "output_tokens": 32768,
+    "estimated": 0,
+    "cost_usd": 0.039358199999999996
+   }
+  ],
+  "balance_reads": [
+   {
+    "balance": "before",
+    "status": 200,
+    "body": {
+     "is_available": true,
+     "balance_infos": [
+      {
+       "currency": "USD",
+       "total_balance": "10.70",
+       "granted_balance": "0.00",
+       "topped_up_balance": "10.70"
+      }
+     ]
+    },
+    "at": "2026-12-18T19:02:46Z"
+   },
+   {
+    "balance": "after small and big (phase A)",
+    "status": 200,
+    "body": {
+     "is_available": true,
+     "balance_infos": [
+      {
+       "currency": "USD",
+       "total_balance": "10.67",
+       "granted_balance": "0.00",
+       "topped_up_balance": "10.67"
+      }
+     ]
+    },
+    "at": "2026-12-18T19:11:21Z"
+   },
+   {
+    "balance": "after the five calls to the limit (phase B)",
+    "status": 200,
+    "body": {
+     "is_available": true,
+     "balance_infos": [
+      {
+       "currency": "USD",
+       "total_balance": "10.67",
+       "granted_balance": "0.00",
+       "topped_up_balance": "10.67"
+      }
+     ]
+    },
+    "at": "2026-12-18T19:16:10Z"
+   },
+   {
+    "balance": "phase B, eight minutes after",
+    "status": 200,
+    "body": {
+     "is_available": true,
+     "balance_infos": [
+      {
+       "currency": "USD",
+       "total_balance": "10.57",
+       "granted_balance": "0.00",
+       "topped_up_balance": "10.57"
+      }
+     ]
+    },
+    "at": "2026-12-18T19:22:15Z"
+   }
+  ]
+ },
+ "jev": {
+  "endpoint_host": "api.typesafe.ai",
+  "attempts": [
+   {
+    "probe": "reschedule request [jev-1.14.0]",
+    "attempt": 2,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1713,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.106,
+    "at": "2026-12-18T19:10:56Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.98
+      },
+      "urgency": {
+       "type": "score",
+       "score": 2.01,
+       "confidence": 0.45,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.01,
+        "1": 0.25,
+        "2": 0.46,
+        "3": 0.28
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.98
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.02
+      }
+     },
+     "usage": {
+      "input_tokens": 894,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "reschedule request [jev-1.16.0]",
+    "attempt": 3,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1713,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.141,
+    "at": "2026-12-18T19:10:56Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.96,
+       "confidence": 0.43,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.01,
+        "1": 0.29,
+        "2": 0.44,
+        "3": 0.26
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 1.0
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.0
+      }
+     },
+     "usage": {
+      "input_tokens": 894,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "newsletter [jev-1.14.0]",
+    "attempt": 4,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 889,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.095,
+    "at": "2026-12-18T19:10:56Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.03
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.0,
+       "confidence": 1.0,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 1.0,
+        "1": 0.0,
+        "2": 0.0,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 569,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "newsletter [jev-1.16.0]",
+    "attempt": 5,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 889,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.133,
+    "at": "2026-12-18T19:10:56Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.0
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.0,
+       "confidence": 1.0,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 1.0,
+        "1": 0.0,
+        "2": 0.0,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 569,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "business promise [jev-1.14.0]",
+    "attempt": 6,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 2064,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.218,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.65
+      },
+      "urgency": {
+       "type": "score",
+       "score": 2.07,
+       "confidence": 0.06,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.09,
+        "1": 0.17,
+        "2": 0.33,
+        "3": 0.41
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.96
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.58
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 0.98
+      }
+     },
+     "usage": {
+      "input_tokens": 1022,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "business promise [jev-1.16.0]",
+    "attempt": 7,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 2064,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.142,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.88
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.39,
+       "confidence": 0.18,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.22,
+        "1": 0.32,
+        "2": 0.32,
+        "3": 0.14
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.85
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 1.0
+      }
+     },
+     "usage": {
+      "input_tokens": 1022,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "business, no promise [jev-1.14.0]",
+    "attempt": 8,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 1742,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.126,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.21
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.37,
+       "confidence": 0.63,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.79,
+        "1": 0.09,
+        "2": 0.08,
+        "3": 0.04
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.03
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.97
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 0.5
+      }
+     },
+     "usage": {
+      "input_tokens": 895,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "business, no promise [jev-1.16.0]",
+    "attempt": 9,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 1742,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.086,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.02
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.15,
+       "confidence": 0.84,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.89,
+        "1": 0.07,
+        "2": 0.03,
+        "3": 0.01
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.0
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 1.0
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 0.03
+      }
+     },
+     "usage": {
+      "input_tokens": 895,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "cold enquiry [jev-1.14.0]",
+    "attempt": 10,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 876,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.13,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.96
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.12,
+       "confidence": 0.75,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.06,
+        "1": 0.76,
+        "2": 0.17,
+        "3": 0.01
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 571,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "cold enquiry [jev-1.16.0]",
+    "attempt": 11,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 876,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.125,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.98,
+       "confidence": 0.81,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.11,
+        "1": 0.81,
+        "2": 0.08,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 571,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "automated notice [jev-1.14.0]",
+    "attempt": 12,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 870,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.144,
+    "at": "2026-12-18T19:10:57Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.08
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.09,
+       "confidence": 0.91,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.94,
+        "1": 0.03,
+        "2": 0.03,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 573,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "automated notice [jev-1.16.0]",
+    "attempt": 13,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 870,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.101,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.01
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.04,
+       "confidence": 0.97,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.97,
+        "1": 0.03,
+        "2": 0.0,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 573,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "terse request [jev-1.14.0]",
+    "attempt": 14,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1611,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.179,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.93
+      },
+      "urgency": {
+       "type": "score",
+       "score": 2.17,
+       "confidence": 0.39,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.04,
+        "1": 0.14,
+        "2": 0.43,
+        "3": 0.39
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.27
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.04
+      }
+     },
+     "usage": {
+      "input_tokens": 874,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "terse request [jev-1.16.0]",
+    "attempt": 15,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1611,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.105,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "urgency": {
+       "type": "score",
+       "score": 2.43,
+       "confidence": 0.51,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.0,
+        "1": 0.03,
+        "2": 0.51,
+        "3": 0.46
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.56
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.01
+      }
+     },
+     "usage": {
+      "input_tokens": 874,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "reschedule request [jev-1.14.0] repeat",
+    "attempt": 16,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1713,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.093,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.98
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.79,
+       "confidence": 0.45,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.01,
+        "1": 0.36,
+        "2": 0.46,
+        "3": 0.17
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.97
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.02
+      }
+     },
+     "usage": {
+      "input_tokens": 894,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "reschedule request [jev-1.16.0] repeat",
+    "attempt": 17,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      }
+     }
+    },
+    "request_bytes": 1713,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.121,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.74,
+       "confidence": 0.24,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.01,
+        "1": 0.41,
+        "2": 0.41,
+        "3": 0.17
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 1.0
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.0
+      }
+     },
+     "usage": {
+      "input_tokens": 894,
+      "output_tokens": 72
+     }
+    }
+   },
+   {
+    "probe": "business promise [jev-1.14.0] repeat",
+    "attempt": 18,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 2064,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.104,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.66
+      },
+      "urgency": {
+       "type": "score",
+       "score": 2.02,
+       "confidence": 0.02,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.1,
+        "1": 0.17,
+        "2": 0.34,
+        "3": 0.39
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.96
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.56
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 0.98
+      }
+     },
+     "usage": {
+      "input_tokens": 1022,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "business promise [jev-1.16.0] repeat",
+    "attempt": 19,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[0]`."
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "instructions": "The message in `signal` concerns the same matter as the work item stated in `candidates[1]`."
+      },
+      "promise": {
+       "type": "noul",
+       "instructions": "The business makes a promise in the message in `signal`."
+      }
+     }
+    },
+    "request_bytes": 2064,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.096,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.9
+      },
+      "urgency": {
+       "type": "score",
+       "score": 1.37,
+       "confidence": 0.25,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.19,
+        "1": 0.38,
+        "2": 0.3,
+        "3": 0.13
+       }
+      },
+      "same:item-a1": {
+       "type": "noul",
+       "noul": 0.99
+      },
+      "same:item-b2": {
+       "type": "noul",
+       "noul": 0.87
+      },
+      "promise": {
+       "type": "noul",
+       "noul": 1.0
+      }
+     },
+     "usage": {
+      "input_tokens": 1022,
+      "output_tokens": 88
+     }
+    }
+   },
+   {
+    "probe": "automated notice [jev-1.14.0] repeat",
+    "attempt": 20,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.14.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 870,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.095,
+    "at": "2026-12-18T19:10:58Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.1
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.15,
+       "confidence": 0.83,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.9,
+        "1": 0.04,
+        "2": 0.05,
+        "3": 0.01
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 573,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "automated notice [jev-1.16.0] repeat",
+    "attempt": 21,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-1.16.0",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 870,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.117,
+    "at": "2026-12-18T19:10:59Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "work": {
+       "type": "noul",
+       "noul": 0.01
+      },
+      "urgency": {
+       "type": "score",
+       "score": 0.04,
+       "confidence": 0.97,
+       "legend": {
+        "0": "It can wait, or needs nothing from the business.",
+        "1": "It should be handled within a few days.",
+        "2": "It should be handled today.",
+        "3": "It needs the business's attention now."
+       },
+       "probabilities": {
+        "0": 0.97,
+        "1": 0.03,
+        "2": 0.0,
+        "3": 0.0
+       }
+      }
+     },
+     "usage": {
+      "input_tokens": 573,
+      "output_tokens": 34
+     }
+    }
+   },
+   {
+    "probe": "alias jev-latest",
+    "attempt": 22,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-latest",
+     "questions": {
+      "ok": {
+       "type": "noul",
+       "instructions": "The state is a note."
+      }
+     }
+    },
+    "request_bytes": 133,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.148,
+    "at": "2026-12-18T19:10:59Z",
+    "reply": {
+     "model": "jev-1.14.0",
+     "answers": {
+      "ok": {
+       "type": "noul",
+       "noul": 0.6
+      }
+     },
+     "usage": {
+      "input_tokens": 282,
+      "output_tokens": 20
+     }
+    }
+   },
+   {
+    "probe": "alias jev-preview",
+    "attempt": 23,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-preview",
+     "questions": {
+      "ok": {
+       "type": "noul",
+       "instructions": "The state is a note."
+      }
+     }
+    },
+    "request_bytes": 134,
+    "sent": true,
+    "status": 200,
+    "problem": "",
+    "seconds": 0.105,
+    "at": "2026-12-18T19:10:59Z",
+    "reply": {
+     "model": "jev-1.16.0",
+     "answers": {
+      "ok": {
+       "type": "noul",
+       "noul": 0.82
+      }
+     },
+     "usage": {
+      "input_tokens": 282,
+      "output_tokens": 20
+     }
+    }
+   },
+   {
+    "probe": "unknown version [jev-0.0.1]",
+    "attempt": 24,
+    "host": "api.typesafe.ai",
+    "path": "/v1/systemone",
+    "request_fields": {
+     "model": "jev-0.0.1",
+     "questions": {
+      "work": {
+       "type": "noul",
+       "instructions": "The message in `signal` requires the business to act or reply."
+      },
+      "urgency": {
+       "type": "score",
+       "instructions": "How urgent the message in `signal` is for the business.",
+       "criteria": [
+        "It can wait, or needs nothing from the business.",
+        "It should be handled within a few days.",
+        "It should be handled today.",
+        "It needs the business's attention now."
+       ]
+      }
+     }
+    },
+    "request_bytes": 888,
+    "sent": true,
+    "status": 400,
+    "problem": "",
+    "seconds": 0.077,
+    "at": "2026-12-18T19:10:59Z",
+    "reply": {
+     "detail": {
+      "error_type": "api_usage_error",
+      "message": "Unknown model: jev-0.0.1"
+     }
+    }
+   }
+  ],
+  "ledger": [
+   {
+    "id": 1,
+    "at": "2026-12-18T19:10:56+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 894,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 3.7548e-05
+   },
+   {
+    "id": 3,
+    "at": "2026-12-18T19:10:56+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 894,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 1.8774e-05
+   },
+   {
+    "id": 5,
+    "at": "2026-12-18T19:10:56+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 569,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 2.3898000000000004e-05
+   },
+   {
+    "id": 7,
+    "at": "2026-12-18T19:10:56+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 569,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 1.1949000000000002e-05
+   },
+   {
+    "id": 9,
+    "at": "2026-12-18T19:10:56+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 1022,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 4.2924e-05
+   },
+   {
+    "id": 11,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 1022,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 2.1462e-05
+   },
+   {
+    "id": 13,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 895,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 3.7590000000000004e-05
+   },
+   {
+    "id": 15,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 895,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 1.8795000000000002e-05
+   },
+   {
+    "id": 17,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 571,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 2.3982000000000002e-05
+   },
+   {
+    "id": 19,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 571,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 1.1991000000000001e-05
+   },
+   {
+    "id": 21,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 573,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 2.4066000000000003e-05
+   },
+   {
+    "id": 23,
+    "at": "2026-12-18T19:10:57+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 573,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 1.2033000000000002e-05
+   },
+   {
+    "id": 25,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 874,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 3.670800000000001e-05
+   },
+   {
+    "id": 27,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 874,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 1.8354000000000004e-05
+   },
+   {
+    "id": 29,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 894,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 3.7548e-05
+   },
+   {
+    "id": 31,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 894,
+    "output_tokens": 72,
+    "estimated": 0,
+    "cost_usd": 1.8774e-05
+   },
+   {
+    "id": 33,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 1022,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 4.2924e-05
+   },
+   {
+    "id": 35,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 1022,
+    "output_tokens": 88,
+    "estimated": 0,
+    "cost_usd": 2.1462e-05
+   },
+   {
+    "id": 37,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.14.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 573,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 2.4066000000000003e-05
+   },
+   {
+    "id": 39,
+    "at": "2026-12-18T19:10:58+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-1.16.0",
+    "purpose": "probe",
+    "outcome": "answered",
+    "status": 200,
+    "calls": 1,
+    "input_tokens": 573,
+    "output_tokens": 34,
+    "estimated": 0,
+    "cost_usd": 1.2033000000000002e-05
+   },
+   {
+    "id": 41,
+    "at": "2026-12-18T19:10:59+00:00",
+    "day": "2026-12-18",
+    "service": "jev",
+    "model": "jev-0.0.1",
+    "purpose": "probe",
+    "outcome": "refused",
+    "status": 400,
+    "calls": 1,
+    "input_tokens": 888,
+    "output_tokens": 0,
+    "estimated": 1,
+    "cost_usd": 3.7296e-05
+   }
+  ],
+  "results": [
+   {
+    "probe": "list models",
+    "status": 200,
+    "body": {
+     "models": [
+      {
+       "name": "jev-latest",
+       "description": "The latest iteration of TypeSafe's System One Model: Jev",
+       "release_date": "2026-10-22T02:00:00+00:00"
+      },
+      {
+       "name": "jev-preview",
+       "description": "Preview the next version of Jev before it gets promoted to jev-latest. Most of the time this is the same as jev-latest",
+       "release_date": "2026-10-14T20:14:00+00:00"
+      }
+     ]
+    }
+   },
+   {
+    "probe": "reschedule request [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "reschedule request",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.98,
+     "urgency": 0.6699999999999999,
+     "same:item-a1": 0.98,
+     "same:item-b2": 0.02
+    },
+    "seconds": 0.115
+   },
+   {
+    "probe": "reschedule request [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "reschedule request",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.99,
+     "urgency": 0.6533333333333333,
+     "same:item-a1": 1.0,
+     "same:item-b2": 0.0
+    },
+    "seconds": 0.151
+   },
+   {
+    "probe": "newsletter [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "newsletter",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.03,
+     "urgency": 0.0
+    },
+    "seconds": 0.104
+   },
+   {
+    "probe": "newsletter [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "newsletter",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.0,
+     "urgency": 0.0
+    },
+    "seconds": 0.144
+   },
+   {
+    "probe": "business promise [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "business promise",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.65,
+     "urgency": 0.69,
+     "same:item-a1": 0.96,
+     "same:item-b2": 0.58,
+     "promise": 0.98
+    },
+    "seconds": 0.226
+   },
+   {
+    "probe": "business promise [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "business promise",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.88,
+     "urgency": 0.4633333333333333,
+     "same:item-a1": 0.99,
+     "same:item-b2": 0.85,
+     "promise": 1.0
+    },
+    "seconds": 0.151
+   },
+   {
+    "probe": "business, no promise [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "business, no promise",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.21,
+     "urgency": 0.12333333333333334,
+     "same:item-a1": 0.03,
+     "same:item-b2": 0.97,
+     "promise": 0.5
+    },
+    "seconds": 0.135
+   },
+   {
+    "probe": "business, no promise [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "business, no promise",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.02,
+     "urgency": 0.049999999999999996,
+     "same:item-a1": 0.0,
+     "same:item-b2": 1.0,
+     "promise": 0.03
+    },
+    "seconds": 0.096
+   },
+   {
+    "probe": "cold enquiry [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "cold enquiry",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.96,
+     "urgency": 0.37333333333333335
+    },
+    "seconds": 0.139
+   },
+   {
+    "probe": "cold enquiry [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "cold enquiry",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.99,
+     "urgency": 0.32666666666666666
+    },
+    "seconds": 0.133
+   },
+   {
+    "probe": "automated notice [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "automated notice",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.08,
+     "urgency": 0.03
+    },
+    "seconds": 0.153
+   },
+   {
+    "probe": "automated notice [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "automated notice",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.01,
+     "urgency": 0.013333333333333334
+    },
+    "seconds": 0.111
+   },
+   {
+    "probe": "terse request [jev-1.14.0]",
+    "model": "jev-1.14.0",
+    "case": "terse request",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.93,
+     "urgency": 0.7233333333333333,
+     "same:item-a1": 0.27,
+     "same:item-b2": 0.04
+    },
+    "seconds": 0.188
+   },
+   {
+    "probe": "terse request [jev-1.16.0]",
+    "model": "jev-1.16.0",
+    "case": "terse request",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.99,
+     "urgency": 0.81,
+     "same:item-a1": 0.56,
+     "same:item-b2": 0.01
+    },
+    "seconds": 0.116
+   },
+   {
+    "probe": "reschedule request [jev-1.14.0] repeat",
+    "model": "jev-1.14.0",
+    "case": "reschedule request",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.98,
+     "urgency": 0.5966666666666667,
+     "same:item-a1": 0.97,
+     "same:item-b2": 0.02
+    },
+    "seconds": 0.102
+   },
+   {
+    "probe": "reschedule request [jev-1.16.0] repeat",
+    "model": "jev-1.16.0",
+    "case": "reschedule request",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.99,
+     "urgency": 0.58,
+     "same:item-a1": 1.0,
+     "same:item-b2": 0.0
+    },
+    "seconds": 0.13
+   },
+   {
+    "probe": "business promise [jev-1.14.0] repeat",
+    "model": "jev-1.14.0",
+    "case": "business promise",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.66,
+     "urgency": 0.6733333333333333,
+     "same:item-a1": 0.96,
+     "same:item-b2": 0.56,
+     "promise": 0.98
+    },
+    "seconds": 0.115
+   },
+   {
+    "probe": "business promise [jev-1.16.0] repeat",
+    "model": "jev-1.16.0",
+    "case": "business promise",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.9,
+     "urgency": 0.4566666666666667,
+     "same:item-a1": 0.99,
+     "same:item-b2": 0.87,
+     "promise": 1.0
+    },
+    "seconds": 0.106
+   },
+   {
+    "probe": "automated notice [jev-1.14.0] repeat",
+    "model": "jev-1.14.0",
+    "case": "automated notice",
+    "result": "answered",
+    "answered_by": "jev-1.14.0",
+    "values": {
+     "work": 0.1,
+     "urgency": 0.049999999999999996
+    },
+    "seconds": 0.104
+   },
+   {
+    "probe": "automated notice [jev-1.16.0] repeat",
+    "model": "jev-1.16.0",
+    "case": "automated notice",
+    "result": "answered",
+    "answered_by": "jev-1.16.0",
+    "values": {
+     "work": 0.01,
+     "urgency": 0.013333333333333334
+    },
+    "seconds": 0.127
+   },
+   {
+    "probe": "alias jev-latest",
+    "status": 200,
+    "model": "jev-1.14.0",
+    "usage": {
+     "input_tokens": 282,
+     "output_tokens": 20
+    }
+   },
+   {
+    "probe": "alias jev-preview",
+    "status": 200,
+    "model": "jev-1.16.0",
+    "usage": {
+     "input_tokens": 282,
+     "output_tokens": 20
+    }
+   },
+   {
+    "probe": "unknown version [jev-0.0.1]",
+    "model": "jev-0.0.1",
+    "case": "newsletter",
+    "result": "Refused",
+    "why": "Jev refused the request (HTTP 400)",
+    "seconds": 0.086
+   }
+  ]
+ }
+}
