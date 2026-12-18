@@ -151,7 +151,7 @@ Three patterns are adopted from Kanban's design without adopting Kanban: an idem
 
 | Question | Native candidate | Rule until verified |
 | --- | --- | --- |
-| Worker-side generative calls | Hermes `ctx.llm`, which offers structured output validated against a schema, host-owned credentials, a provider allowlist and a registrable task that can be routed to a chosen model | **Decided (decision B, product owner, 2026-12-13), closing assumption A1:** the X0.5 experiment found `ctx.llm` unsuitable from the scheduled path (no supported `ctx` in a no-agent shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only). The first worker-side call, built in X2, goes through one provider-neutral client inside Olo, as decision B specifies. Revisit if upstream closes these gaps |
+| Worker-side generative calls | Hermes `ctx.llm`, which offers structured output validated against a schema, host-owned credentials, a provider allowlist and a registrable task that can be routed to a chosen model | **Decided (decision B, product owner, 2026-12-13), closing assumption A1:** the X0.5 experiment found `ctx.llm` unsuitable from the scheduled path (no supported `ctx` in a no-agent shim, a self-asserted plugin identity, no budgets, an allowlist on overrides only). The first worker-side call, built in X2, goes through one provider-neutral client inside Olo, as decision B specifies (`olo.models.generative`, X2 Stage 2 increment 3). Revisit if upstream closes these gaps |
 | Capability playbooks | Hermes skills | The target is a Hermes skill per capability. The preparation profile currently disables skills. Playbooks stay as files owned by each capability until read-only skill loading is shown to work without exposing skill-management tools |
 | Olo's HTTP wrapper for Hindsight | The official `hindsight-client` library | Replace only if the library keeps the loopback-only, no-redirect guarantees. Not required for any milestone |
 
@@ -358,13 +358,29 @@ The model is pinned to a named version, `jev-1.14.0` at the time of writing, nev
 - Dismissal needs much stronger evidence than opening.
 - Jev alone never dismisses a signal from a counterparty with open work or commitments, or one in an active thread. Those go to triage.
 - The promise question uses the same three bands.
-- Every dismissal is recorded with its probability, is recoverable, and is sampled in audits.
-- Dismissal stays disabled until thresholds are calibrated. If Jev is unavailable, triage decides.
+- Every dismissal records its decider and evidence (U1–U6 below), is recoverable (W6) and is sampled in audits. Miss rates are reported separately for each decider.
+- Jev's dismissal stays disabled until thresholds are calibrated. If Jev is unavailable, triage decides.
 - A Jev decision only authorizes preparation. An injected message can at worst cause one wasted turn.
+
+**Two deciders (Fable's I3 ruling, U1–U7).** The specification read literally would let no signal be dismissed before calibration, so every newsletter and receipt would open work. I3's purpose is that a doubtful signal is never dropped; a model that read the signal and answered "no work" outright is not doubtful.
+
+| # | Ruling |
+| --- | --- |
+| U1 Two deciders | A signal is dismissed only by a conclusive no-work decision: Jev's, with a probability beyond the dismissal threshold in force, or triage's explicit typed answer |
+| U2 Triage's three values | Work, no work, or cannot tell. "Cannot tell" opens work (W4). A failed or malformed response is no answer: nothing is written and the signal is retried (S2). Neither ever dismisses |
+| U3 Before calibration | No dismissal threshold is in force, so Jev never dismisses alone. This is the same switch as M7, and triage is told only that Jev may not dismiss. Every dismissal is then triage's |
+| U4 Thresholds are a record | A threshold set is versioned and names the Jev version, the calibration material and who approved it. A provisional set may hold opening thresholds; its dismissal threshold is absent. A change of Jev version voids the set until it is recalibrated |
+| U5 No invented probability | Triage is never asked for a confidence number, and code never derives one. Its evidence is the typed answer, its reason, and the model and prompt versions |
+| U6 Jev's probability is always kept | Whenever Jev was asked, its probabilities are recorded, including when triage decided. If Jev was unavailable, the record says so. Code never compares probabilities to select (S2), and a participant pass's probabilities never enter another request (M2) |
+| U7 The promise question | The same rule: Jev alone cannot conclude "no promise" before calibration; triage decides it |
+
+A probability exactly at a threshold is not beyond it and goes to triage. Each decision on a signal records its outcome and who decided it; Jev's probability for each question asked, or that Jev was not asked or was unavailable; the threshold set in force, "none" included; for a Jev decision, the threshold it passed; for a triage decision, the typed answer, the reason, and the model and prompt versions; and the model version of each decider.
 
 ### Generative triage
 
 One structured generative call, in the worker, for what Jev could not settle: whether an uncertain signal is work, which one of several eligible items answers it, and whether two items are one matter. Triage may name several items a signal concerns, but only one that answers it (Fable, X2). It also writes the one-line statement of each new work item, since Jev cannot write. It has no tools and proposes nothing.
+
+Triage answers whether a signal is work in three values: work, no work, or cannot tell; "cannot tell" opens work (U2). It answers the promise question, when Jev has not settled it, in the same three values (U7). It is never asked for a confidence number, and a figure it volunteers is not stored (U5).
 
 ### The commitment writer
 
@@ -610,7 +626,7 @@ Each invariant applies from the milestone in which the component it constrains e
 | --- | --- | --- | --- |
 | I1 | No code inspects natural-language wording to route, reject, interpret or select an action | X0.5 | Every regular expression and keyword list in Olo is on a short allowlist of technical uses (identifiers, MIME, quoted-history removal); a build check fails on any other |
 | I2 | No stage before Jev can mark a canonical signal as finished | X2 | Trace each signal kind from storage to the Jev call |
-| I3 | Nothing uncertain is dismissed | X2 | Every dismissal has a recorded probability beyond the calibrated threshold; none exists before calibration |
+| I3 | Nothing uncertain is dismissed | X2 | Every dismissal records its decider. A Jev dismissal has a recorded probability beyond the dismissal threshold of the set in force; none exists while no dismissal threshold is in force. A triage dismissal has an explicit no-work answer with its reason |
 | I4 | The worker is the only writer of the authoritative database | X0.5 | File ownership and the executor's start-up refusal; no write call in agent or executor code |
 | I5 | The preparation agent has no write path except proposals and its own outcome store | X0.5 | The measured tool surface equals the declared one on every platform. At X0.5 the declared surface is empty |
 | I6 | Tools return only the run's counterparty's records and business information | X3 | Tests with injected instructions retrieve nothing else |
@@ -1238,6 +1254,30 @@ Preserved:
 
 How a commitment made to several participants is recorded (architect) and whether backfilled mail may open work (product owner) remain open (Outstanding decisions).
 
+### Verified by running: X2 Stage 2 increment 3, model access
+
+Decision B's model-access seam and the Jev client replace discovery's typed doubles behind the accepted `Judge` and `Writer` interfaces. Built in `olo/models/` (the seam `generative`, the `jev` client, the shared `transport`, `usage` ledger and answer `shapes`) and in `olo/discovery/` (`thresholds`, `evidence`, `questions`, `triage` and `deciders`). Every case ran with the real clients over HTTP against loopback endpoints that record each request, on synthetic data settled by the worker (`tests/olo/test_x2_models.py`, `tests/olo/test_x2_model_discovery.py`, `tests/olo/test_x2_dismissal_gate.py`). No paid call was made.
+
+| Property | Observed |
+| --- | --- |
+| Endpoints and keys | An endpoint off the allowlist, not HTTPS (loopback excepted), with a query or with credentials is refused. A redirect is a refusal; its target receives nothing. The key file must be owner-only and regular; the key travels only in the `Authorization` header and no error message contains it |
+| Structured answers | Fields the shape does not name are dropped. A value outside the shape, a missing field, blank or non-JSON content, a non-object, or an answer cut off at the output limit is refused, and its usage is still recorded |
+| Failures | A temporary status (429, 500, 502, 503, 529) or a timeout is retried within the call, each attempt accounted; what remains is unavailable. A refusal is final and not retried |
+| Budgets | A call whose worst case would pass the day's generative budget, or one more Jev call or its bytes over the day's Jev call or token budget, is refused before anything is sent. Usage is append-only, priced, and estimated when the service reports none |
+| Jev pinning | Aliases and unversioned names are refused in configuration; an answer from another model, without a probability, out of range or of the wrong type is refused whole |
+| Fable's 12 cases (U1–U7) | Each demonstrated: Jev's "no work" at 0.0, 0.01 and 0.3 with no dismissal threshold writes nothing; triage's "no work" dismisses and the record shows triage, its reason, model and prompt versions, Jev's probability and set "none"; "cannot tell" opens work; failed or malformed triage answers leave the signal undecided, then a retry decides it; with a calibrated set Jev dismisses below its threshold without a triage call, and a probability exactly at it goes to triage; open work or a private match bars Jev, and triage may dismiss; a Jev answer without a probability is refused (from the service: triage decides, the record says "refused"); a volunteered confidence figure is not stored; Jev down, slow or over budget: triage decides and the record says "unavailable"; after a Jev version change the old set permits nothing; a triage-dismissed signal is judged afresh when its content arrives; the promise question follows cases 1 and 2 |
+| Request isolation | A participant's Jev and triage requests carry their private candidate; the shared requests do not. No probability any pass received appears in any later request |
+| Opening thresholds | Under a provisional set Jev opens work beyond its opening threshold, triage still writing the statement, and never dismisses |
+| On `08e97ebb3d` | Jev alone dismissed a signal with no threshold set in force, and no decision recorded its decider (`test_x2_dismissal_gate.py`: both tests fail there, pass here). With the conclusion check removed from `passes`, nine of the new tests fail |
+
+Preflight, 2026-12-17 (documentation read; nothing live, no key read):
+
+- **Jev** (docs.typesafe.ai): `POST /v1/systemone` with a bearer key; answers keyed by question name; `usage.input_tokens` and `output_tokens`. `jev-1.14.0` remains current and is not deprecated. `jev-1.16.0` launched on 2026-12-16 as a long-term model (to at least 2028-12-16), at an introductory $0.021 per million input tokens to 2026-12-31 and $0.042 after; `jev-latest` still names 1.14.0 and `jev-preview` 1.16.0. Limits of 64k per request and 32k per question, unchanged. Rate limits are set per organisation in the console, with no figures published. Whether refused requests are billed is not stated.
+- **The generative provider configured for Hindsight**: its chat-completions API offers a JSON-object mode only, with no schema mode, so Olo checks the answer's shape itself; its current model's reasoning is on by default and is set through configuration (`request_options`), never in code. Concurrency, not request rate, is limited. Off-peak prices are half of peak.
+- **Credentials**: the generative key file exists (its size only was checked). By the owner's standing rule it is used only in the Hindsight server's environment; using it for the worker's client needs the owner's authorisation. No Jev key location is known, and none was searched for.
+
+Needs live verification or owner access before discovery relies on it: the Jev pin (1.14.0 as specified, or 1.16.0), its rate limits and billing terms (the outstanding console or invoice decision); the generative provider's billing of reasoning tokens; triage's quality on labelled material; and the calibration material that would let any dismissal threshold be approved.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1325,6 +1365,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - no preparation turn is started, and no result accepted, for an item while any signal it answers has a decision owed;
   - the operator's view shows an absorbed item's handoff reason when its survivor is handed off with none (I13);
   - every caller of `apply()` passes the time used for gathering.
+  X2 Stage 2 increment 3 leaves: the model clients' configuration in the worker's settings and their use by scheduled discovery; a calibration set and an approved threshold set before Jev may dismiss (U3, A5); the commitment writer reading the recorded promise conclusion; per-decider miss rates and audit sampling of dismissals (I3); and the live verification listed in section 11.
 - **X3:** the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
@@ -1359,3 +1400,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 work items remediation: a survivor reads its whole merge tree and takes the absorbed item's identified addresses; reconsideration keeps the answering item and still runs the passes, so other items are informed, stopped or merged; an undetermined or hidden item is matched in the decision that identifies it, and a change of audience kind makes its decision owed; merge chains are written once and malformed answers are no answer; no decision while any record's identity is pending or failed; the answering item's version is checked when written; handoff-only items take no preparation status; relative days are calendar days. Linked provider records with no counterparty are stated, through the provider-record layer, only to those on the newest revision, with current state only (Fable's P1–P5 and T1–T6) | Product owner, X2 work items remediation | Sections 6 and 11 |
 | X2 work items hardening: a newest revision the ledger refused withholds its record (P2); the stale check covers the signal's audience and what each request's view was shown (W5); T6 owes nothing while the signal waits; a reconsidered item's decision is "reopened" by the items merged with it only | Product owner, X2 work items hardening | Sections 6 and 11 |
 | X2 Stage 2, increment 2 acceptance with implementation 8e82474d46: both Neon verdicts PASS; Fable's sign-off, accepting six implementation choices; the full Linux suite on that commit; E3 corrected so that expansion is written by the signal's reconsideration decision; three new obligations (no preparation while a decision is owed, merged handoff reasons for the operator, one judgement time); the commitment-to-several-participants and backfill decisions left open (Fable's disposition) | Product owner, X2 Stage 2 increment 2 acceptance | Sections 6 and 11 |
+| X2 Stage 2 increment 3, model access: the provider-neutral generative client (decision B) and the pinned Jev client with allowlist, key file and budgets; Jev and triage behind discovery's judging and writing interfaces; Fable's I3 ruling U1–U7 with versioned threshold sets and a decision-evidence record; I3's check, the Jev section and the triage section reworded as Fable directs | Fable's I3 ruling; X2 Stage 2 increment 3 mandate | Sections 4, 6, 9 and 11 |

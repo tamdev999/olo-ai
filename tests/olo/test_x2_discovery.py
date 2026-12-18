@@ -31,6 +31,7 @@ from olo.discovery.audience import (
     reach,
 )
 from olo.discovery.candidates import gather
+from olo.discovery.evidence import NOT_ASKED, JevEvidence, PassEvidence, TriageEvidence
 from olo.discovery.items import (
     STOPPED_REASON,
     MergeRefused,
@@ -120,7 +121,8 @@ def dumped(obj: object) -> str:
 class Judge:
     """A deterministic typed judge: confirms every candidate it is shown unless told which,
     and records every request.  *echo* writes the whole shared request into the statement and
-    reason, as the most careless model could."""
+    reason, as the most careless model could.  Its evidence states what it is: Jev not asked,
+    and its own typed answer (U1: a dismissal carries triage's explicit "no work")."""
 
     def __init__(self, *, work: bool = True, by: str = "triage", confirm=None, select=None,
                  statement: str = "", echo: bool = False, during=None, fail_select=False):
@@ -140,8 +142,12 @@ class Judge:
             hook()
         text = dumped(request) if self.echo else (
             self.statement or f"Reply about {request.context.signal.handle}")
+        evidence = PassEvidence(
+            JevEvidence(NOT_ASKED),
+            TriageEvidence((("work", "work" if self.work else "no_work"),), text[:400],
+                           "typed double", "typed double"), "none")
         return SharedAnswer(self.work, 0.5, text if self.work else "", text[:400],
-                            self._same(request.context), self.by)
+                            self._same(request.context), self.by, evidence=evidence)
 
     def participant(self, request) -> ParticipantAnswer:
         self.requests.append(("participant", dumped(request)))

@@ -41,6 +41,13 @@ context to what its readers may see, and applies rules to the typed answers.
 * **Answers are checked (S2, W7).**  A malformed answer, a field of the wrong type, a merge or
   choice outside what was shown, or a Jev dismissal where none is allowed is no answer: nothing
   is written and the signal stays owed.  Merges that chain into one survivor are written once.
+* **Two deciders (Fable's U1–U7).**  Every "work" and "promise" conclusion is checked against
+  its decider (olo.discovery.evidence.conclusive): Jev concludes only strictly beyond a
+  threshold of the set in force for its version, and never "no" without a low threshold or
+  where it may not dismiss (M7); triage dismisses only by its explicit typed "no work".  The
+  decision's evidence — decider, the set in force ("none" included), Jev's probabilities or
+  why it gave none, triage's typed answers with model and prompt versions — is written with
+  the decision (``decision_evidence``).
 """
 from __future__ import annotations
 
@@ -52,6 +59,7 @@ from dataclasses import dataclass
 from typing import Optional, Protocol
 
 from olo.discovery.audience import (
+    BUSINESS,
     Kind,
     Reach,
     SignalAudience,
@@ -69,6 +77,7 @@ from olo.discovery.candidates import (
     words,
 )
 from olo.discovery.effects import Effect, NewItem, Restatement, apply
+from olo.discovery.evidence import Inconclusive, PassEvidence, TriageEvidence, conclusive
 from olo.discovery.items import (
     HANDOFF_ONLY,
     ItemVersion,
@@ -104,6 +113,8 @@ class SharedRequest:
     context: Context
     #: M7: whether Jev alone may dismiss this signal.  The reason is never given.
     jev_may_dismiss: bool
+    #: The business wrote the message: the promise question is asked (U7).
+    business_side: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,8 +124,12 @@ class SharedAnswer:
     statement: str
     reason: str
     same_matter: frozenset[str]
-    #: Who decided: ``jev`` or ``triage``.
+    #: Who decided whether there is work: ``jev`` or ``triage``.
     by: str
+    #: Business-side messages only (U7): whether the business makes a promise.
+    promise: Optional[bool] = None
+    #: What each decider was asked and said (U1–U6).
+    evidence: Optional[PassEvidence] = None
 
 
 @dataclass(frozen=True)
@@ -124,8 +139,10 @@ class ParticipantRequest:
 
 @dataclass(frozen=True)
 class ParticipantAnswer:
-    """Item IDs only: no free text leaves a participant pass."""
+    """Item IDs only: no free text leaves a participant pass.  Its evidence goes to the record
+    alone, never into another request (M2, U6)."""
     same_matter: frozenset[str]
+    evidence: Optional[PassEvidence] = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +155,7 @@ class SelectionAnswer:
     merges: tuple[tuple[str, str], ...]
     #: The item the message responds to, or ``EQUALLY_APPLICABLE``.
     answers: str
+    evidence: Optional[TriageEvidence] = None
 
 
 @dataclass(frozen=True)
@@ -184,14 +202,20 @@ def _pairs(value: object) -> bool:
         for p in value)
 
 
+def _of(value: object, kind: type) -> bool:
+    return value is None or isinstance(value, kind)
+
+
 #: Each answer type's field shapes: an answer that does not have them is no answer.
 _SHAPES: dict[type, Callable[[object], bool]] = {
     SharedAnswer: lambda a: (isinstance(a.work, bool) and isinstance(a.urgency, (int, float))
                              and not isinstance(a.urgency, bool)
                              and isinstance(a.statement, str) and isinstance(a.reason, str)
-                             and _names(a.same_matter) and isinstance(a.by, str)),
-    ParticipantAnswer: lambda a: _names(a.same_matter),
-    SelectionAnswer: lambda a: _pairs(a.merges) and isinstance(a.answers, str),
+                             and _names(a.same_matter) and isinstance(a.by, str)
+                             and _of(a.promise, bool) and _of(a.evidence, PassEvidence)),
+    ParticipantAnswer: lambda a: _names(a.same_matter) and _of(a.evidence, PassEvidence),
+    SelectionAnswer: lambda a: (_pairs(a.merges) and isinstance(a.answers, str)
+                                and _of(a.evidence, TriageEvidence)),
 }
 
 
@@ -219,16 +243,24 @@ def _participants(judge: Judge, g: Gathering) -> frozenset[str]:
     return frozenset(confirmed)
 
 
-def _shared(judge: Judge, g: Gathering, may_dismiss: bool) -> SharedAnswer:
-    answer = _ask(judge.shared, SharedRequest(g.shared, may_dismiss), SharedAnswer)
+def _shared(conn: sqlite3.Connection, judge: Judge, g: Gathering,
+            may_dismiss: bool) -> SharedAnswer:
+    business = g.audience.author == BUSINESS
+    answer = _ask(judge.shared, SharedRequest(g.shared, may_dismiss, business), SharedAnswer)
+    if answer.promise is not None and not business:
+        raise _Invalid("a promise answer on a message the business did not write")
     if not answer.same_matter <= _ids(g.shared) or not 0.0 <= answer.urgency <= 1.0:
         raise _Invalid("shared pass answer out of range")
-    if answer.by not in ("jev", "triage"):
-        raise _Invalid("unknown decider")
     if answer.work and not answer.statement.strip():
         raise _Invalid("work without a statement")
-    if answer.by == "jev" and not answer.work and not may_dismiss:
-        raise _Invalid("Jev may not dismiss this signal")          # M7
+    promise = answer.evidence.conclusion("promise") if answer.evidence else None
+    try:                                              # U1–U3, U7, M7
+        conclusive(conn, "work", answer.work, answer.by, answer.evidence, may_dismiss)
+        if answer.promise is not None:
+            conclusive(conn, "promise", answer.promise, promise.by if promise else "",
+                       answer.evidence)
+    except Inconclusive as exc:
+        raise _Invalid(str(exc)) from None
     return answer
 
 
@@ -333,7 +365,7 @@ def _fresh(conn: sqlite3.Connection, judge: Judge, g: Gathering, source: str,
     """A signal no item answers: judged afresh (W4, M2, M3, M7, S1–S3)."""
     sig = g.audience
     private = _participants(judge, g)
-    shared = _shared(judge, g, may_dismiss=not (g.open_work or private))
+    shared = _shared(conn, judge, g, may_dismiss=not (g.open_work or private))
     sorted_ = _classify(conn, source, canonical, sig, shared.same_matter | private)
     plan = _Plan(stops=tuple(i.item_id for i in sorted_[Reach.STOP]))
     informs = [i.item_id for i in sorted_[Reach.INFORM]]
@@ -444,7 +476,7 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
     if not item.finished and not (g.shared.candidates or g.private):
         return plan, "kept by its answering item"
     private = _participants(judge, g)
-    shared = _shared(judge, g, may_dismiss=False)
+    shared = _shared(conn, judge, g, may_dismiss=False)
     found = _classify(conn, source, canonical, sig, shared.same_matter | private)
     plan.stops = tuple(_ids_of(found[Reach.STOP]))
     informs = _ids_of(found[Reach.INFORM])
@@ -490,6 +522,52 @@ def decision_owed(conn: sqlite3.Connection, source: str, canonical: str) -> Opti
     return None
 
 
+# ── The record ───────────────────────────────────────────────────────────────
+
+class _Recorder:
+    """The judge, with each answer kept in the order asked, for the decision's evidence."""
+
+    def __init__(self, judge: Judge) -> None:
+        self._judge = judge
+        self.shared_answers: list[SharedAnswer] = []
+        self.participants: list[ParticipantAnswer] = []
+        self.selections: list[SelectionAnswer] = []
+
+    def shared(self, request: SharedRequest) -> SharedAnswer:
+        answer = self._judge.shared(request)
+        self.shared_answers.append(answer)
+        return answer
+
+    def participant(self, request: ParticipantRequest) -> ParticipantAnswer:
+        answer = self._judge.participant(request)
+        self.participants.append(answer)
+        return answer
+
+    def select(self, request: SelectionRequest) -> SelectionAnswer:
+        answer = self._judge.select(request)
+        self.selections.append(answer)
+        return answer
+
+    def record(self, g: Gathering) -> dict:
+        """``decider``, ``thresholds``, ``jev_model`` and ``evidence`` for the Effect."""
+        from olo.discovery.evidence import dumps
+        shared = self.shared_answers[-1] if self.shared_answers else None
+        ev = shared.evidence if shared else None
+        # Participant passes run in party order (``_participants``).
+        evidence = {
+            "shared": None if shared is None else {
+                "work": shared.work, "by": shared.by, "promise": shared.promise,
+                "evidence": ev},
+            "participants": {party: answer.evidence for party, answer
+                             in zip(sorted(g.private), self.participants)},
+            "selections": [answer.evidence for answer in self.selections],
+        }
+        return {"decider": shared.by if shared else "rule",
+                "thresholds": ev.thresholds if ev else "",
+                "jev_model": ev.jev.model if ev else "",
+                "evidence": dumps(evidence)}
+
+
 # ── Entry points ─────────────────────────────────────────────────────────────
 
 def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge, now: str,
@@ -506,17 +584,20 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
     if g.blocked:
         return Outcome("waiting", why="a candidate is being restated")
     change = _restatement(conn, prior, source, canonical, g.audience) if prior else None
+    recorder = _Recorder(judge)
     try:
         if item is not None:
-            plan, reason = _reconsider(conn, judge, g, item, change, source, canonical, now)
+            plan, reason = _reconsider(conn, recorder, g, item, change, source, canonical,
+                                       now)
         else:
-            plan, reason = _fresh(conn, judge, g, source, canonical, now)
+            plan, reason = _fresh(conn, recorder, g, source, canonical, now)
     except _Invalid as exc:
         return Outcome("undecided", why=str(exc))
     effect = Effect(
         source, canonical, judged, g.snapshot, g.audience.kind, g.audience.members,
         g.scope, plan.decision, reason, plan.merges, change, plan.opens, plan.answers, plan.reopen,
-        plan.informs, plan.stops, (item.item_id, item.version) if item else None)
+        plan.informs, plan.stops, (item.item_id, item.version) if item else None,
+        **recorder.record(g))
     written, item = apply(conn, effect, now, cfg)
     return Outcome("decided", plan.decision, item) if written else Outcome("stale")
 

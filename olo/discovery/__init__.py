@@ -19,9 +19,14 @@ Modules:
   changed (W5, T5).
 * ``passes``     — the typed judging passes, selection and tie-break, reconsideration and
   restatement, and when a decision is owed (M2, M7, S1–S3, W6, E4, K3, T1–T6).
+* ``thresholds`` — Jev's threshold sets as a versioned record, and which is in force (U3, U4).
+* ``evidence``   — who may conclude what (U1–U3, U7) and the decision-evidence record (U5, U6).
+* ``questions``  — Jev's four generic questions and the state they are asked on.
+* ``triage``     — generative triage's requests and the typed answers it must give (U2, U5).
+* ``deciders``   — Jev and triage behind the ``Judge`` and ``Writer`` interfaces.
 
-Jev, generative triage, the commitment writer, the clock and preparation are not here; the
-judge and writer are typed protocols (``Judge``, ``Writer``).
+The clients themselves are in ``olo.models``.  The commitment writer, the clock and preparation
+are not here.
 """
 from __future__ import annotations
 

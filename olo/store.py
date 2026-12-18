@@ -502,6 +502,12 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         adopt_canonical(conn)
         from olo.discovery.items import adopt as adopt_work_items
         adopt_work_items(conn)
+        from olo.discovery.evidence import adopt as adopt_decision_evidence
+        adopt_decision_evidence(conn)
+        from olo.discovery.thresholds import adopt as adopt_thresholds
+        adopt_thresholds(conn)
+        from olo.models.usage import adopt as adopt_model_usage
+        adopt_model_usage(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:

@@ -15,6 +15,10 @@ version it was judged at.  The answering item's audience is restated first, so t
 in the same decision (K3, T1) merges it as identified; each merge is written between the
 pair's current survivors, so a chain of merges that ends where one already did is written
 once.
+
+The decision's evidence (olo.discovery.evidence) is written in the same transaction.  If the
+threshold set in force for the Jev version judged with changed while it was judged, the record
+would name a set no longer in force: nothing is written and the signal is judged again.
 """
 from __future__ import annotations
 
@@ -87,6 +91,13 @@ class Effect:
     stops: tuple[str, ...] = ()
     #: The item answering the signal when judged, and its version then (None: none did).
     prior: Optional[tuple[str, int]] = None
+    #: Who decided whether there is work (``jev``, ``triage``, or ``rule`` when no one was
+    #: asked), the threshold set in force when judged ("" when not stated), the Jev version
+    #: judged with, and the evidence as olo.discovery.evidence.dumps gives it.
+    decider: str = "rule"
+    thresholds: str = ""
+    jev_model: str = ""
+    evidence: str = "{}"
 
 
 def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> bool:
@@ -98,6 +109,10 @@ def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> 
         return False
     if e.prior and current(conn, holder).version != e.prior[1]:
         return False
+    if e.thresholds:
+        from olo.discovery.thresholds import version_in_force
+        if version_in_force(conn, e.jev_model) != e.thresholds:
+            return False
     g = gather(conn, e.source, e.canonical, now, cfg, holder)
     return g is not None and g.scope == e.scope
 
@@ -143,6 +158,8 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
             " candidates) VALUES (?,?,?,?,?,?)",
             (e.source, e.canonical, seq, e.kind.value, json.dumps(sorted(e.members)),
              json.dumps(sorted([list(c) for c in e.candidates]))))
+        from olo.discovery.evidence import write as write_evidence
+        write_evidence(conn, e.source, e.canonical, seq, e.decider, e.thresholds, e.evidence)
         answered = _write(conn, e, now)
         conn.execute("COMMIT")
     except BaseException:
