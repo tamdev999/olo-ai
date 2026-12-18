@@ -25,10 +25,13 @@ class Invalid(ValueError):
     """The answer does not have the shape asked for."""
 
 
-def text(max_len: int) -> Check:
+def text(max_len: int, *, required: bool = False) -> Check:
+    """Text of at most *max_len* characters, stripped; *required*: not blank."""
     def check(value: object) -> str:
         if not isinstance(value, str) or len(value) > max_len:
             raise Invalid(f"expected text of at most {max_len} characters")
+        if required and not value.strip():
+            raise Invalid("expected text, not a blank")
         return value.strip()
     return check
 

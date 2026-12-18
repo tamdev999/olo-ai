@@ -60,7 +60,8 @@ SYSTEM = (
 #: Triage's urgency levels, as a position from 0 to 1.
 URGENCY = {"low": 0.0, "normal": 1 / 3, "high": 2 / 3, "immediate": 1.0}
 
-STATEMENT, REASON = text(300), text(500)
+#: A reason is required: a dismissal carries one (I3).
+STATEMENT, REASON = text(300), text(500, required=True)
 
 
 @dataclass(frozen=True)

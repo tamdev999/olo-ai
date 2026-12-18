@@ -31,7 +31,13 @@ from olo.discovery.audience import (
     reach,
 )
 from olo.discovery.candidates import gather
-from olo.discovery.evidence import NOT_ASKED, JevEvidence, PassEvidence, TriageEvidence
+from olo.discovery.evidence import (
+    NOT_ASKED,
+    Conclusion,
+    JevEvidence,
+    PassEvidence,
+    TriageEvidence,
+)
 from olo.discovery.items import (
     STOPPED_REASON,
     MergeRefused,
@@ -122,7 +128,8 @@ class Judge:
     """A deterministic typed judge: confirms every candidate it is shown unless told which,
     and records every request.  *echo* writes the whole shared request into the statement and
     reason, as the most careless model could.  Its evidence states what it is: Jev not asked,
-    and its own typed answer (U1: a dismissal carries triage's explicit "no work")."""
+    and its own typed answer (U1: a dismissal carries triage's explicit "no work"; U7: a message
+    the business wrote has a promise answer, "no promise")."""
 
     def __init__(self, *, work: bool = True, by: str = "triage", confirm=None, select=None,
                  statement: str = "", echo: bool = False, during=None, fail_select=False):
@@ -142,12 +149,16 @@ class Judge:
             hook()
         text = dumped(request) if self.echo else (
             self.statement or f"Reply about {request.context.signal.handle}")
+        promise = False if request.business_side else None     # U7: asked of these only
+        typed = (("work", "work" if self.work else "no_work"),) + (
+            (("promise", "no_promise"),) if request.business_side else ())
+        conclusions = (Conclusion("promise", False, "triage"),) if request.business_side else ()
         evidence = PassEvidence(
             JevEvidence(NOT_ASKED),
-            TriageEvidence((("work", "work" if self.work else "no_work"),), text[:400],
-                           "typed double", "typed double"), "none")
+            TriageEvidence(typed, text[:400], "typed double", "typed double"), "none",
+            conclusions)
         return SharedAnswer(self.work, 0.5, text if self.work else "", text[:400],
-                            self._same(request.context), self.by, evidence=evidence)
+                            self._same(request.context), self.by, promise, evidence)
 
     def participant(self, request) -> ParticipantAnswer:
         self.requests.append(("participant", dumped(request)))

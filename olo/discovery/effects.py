@@ -159,7 +159,8 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
             (e.source, e.canonical, seq, e.kind.value, json.dumps(sorted(e.members)),
              json.dumps(sorted([list(c) for c in e.candidates]))))
         from olo.discovery.evidence import write as write_evidence
-        write_evidence(conn, e.source, e.canonical, seq, e.decider, e.thresholds, e.evidence)
+        write_evidence(conn, e.source, e.canonical, seq, e.decision, e.decider,
+                       e.thresholds, e.evidence)
         answered = _write(conn, e, now)
         conn.execute("COMMIT")
     except BaseException:

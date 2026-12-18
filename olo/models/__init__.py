@@ -4,8 +4,10 @@ triage; I11).
 Modules:
 
 * ``transport``  — one JSON request to an allowlisted endpoint: key file, HTTPS (loopback
-  excepted), no redirects, per-attempt timeouts and bounded retries.
-* ``usage``      — the append-only usage ledger and per-day budgets.
+  excepted), no redirects, per-attempt timeouts, bounded retries and bounded replies; each
+  attempt admitted before it is sent.
+* ``usage``      — the append-only usage ledger (every attempt admitted, then settled) and
+  per-day budgets.
 * ``shapes``     — the typed shape a structured answer must have; unnamed fields are dropped.
 * ``generative`` — the model-access seam: the one provider-neutral generative client.
 * ``jev``        — the Jev client: pinned version, typed questions, call and token budgets.

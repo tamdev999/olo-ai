@@ -7,10 +7,20 @@
 * **Key file.** An owner-only regular file holding the key alone, or ``NAME=value`` lines
   from which the configured name is read.  The key is read when a client is built, kept in
   memory only and sent only in the ``Authorization`` header.  No message here contains it.
+* **Each attempt is admitted and settled.** Before every attempt the caller's ``admit``
+  charges the attempt's worst case to the budget, or refuses it (``OverBudget``) and nothing
+  more is sent.  Every attempt ends in an ``Attempt``: not sent (the connection failed before
+  any byte of the request left), sent with no reply (a timeout, a dropped connection — the
+  service may still bill it), or a reply.  Retried attempts are settled here by the caller's
+  ``settle``; the final reply is returned with its admission for the caller to settle once it
+  knows what the reply was.  An attempt interrupted by anything else keeps its admission: the
+  worst case stands.
 * **Timeouts and retries.** Each attempt has its own timeout.  A connection failure, a
   timeout or a status the service names as temporary (429, 500, 502, 503, 529) is retried
-  after a growing pause, at most ``attempts`` times in all; ``Retry-After`` lengthens the
-  pause up to a cap.  Anything else is final.
+  after a growing pause, at most ``attempts`` times in all (``MAX_ATTEMPTS`` at most);
+  ``Retry-After`` lengthens the pause up to a cap.  Anything else is final.
+* **Bounded replies.** At most ``MAX_REPLY_BYTES`` of a reply are read; a longer reply is
+  not an answer.
 """
 from __future__ import annotations
 
@@ -24,23 +34,31 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TypeVar
 
 __all__ = [
+    "MAX_ATTEMPTS",
+    "MAX_REPLY_BYTES",
+    "Attempt",
     "Endpoint",
     "ModelError",
     "Refused",
-    "Reply",
     "Unavailable",
     "endpoint",
     "post_json",
     "read_key",
 ]
 
+T = TypeVar("T")
+
 #: Statuses the services document as temporary.
 TEMPORARY = frozenset({429, 500, 502, 503, 529})
 #: The longest pause a ``Retry-After`` header may ask for.
 MAX_PAUSE_S = 30.0
+#: The most attempts any model call may make.
+MAX_ATTEMPTS = 5
+#: The most bytes of a reply that are read.
+MAX_REPLY_BYTES = 1 << 20
 
 
 class ModelError(Exception):
@@ -49,11 +67,6 @@ class ModelError(Exception):
 
 class Unavailable(ModelError):
     """No answer: the service could not be reached, timed out or stayed overloaded."""
-
-    def __init__(self, message: str, reached: int = 0, sent: int = 0) -> None:
-        super().__init__(message)
-        #: Attempts that got an HTTP reply, and the bytes each sent (for accounting).
-        self.reached, self.sent = reached, sent
 
 
 class Refused(ModelError):
@@ -120,13 +133,17 @@ def read_key(path: str, name: str = "") -> str:
 
 
 @dataclass(frozen=True)
-class Reply:
-    status: int
-    body: object
-    #: Bytes sent per attempt: an upper bound on the tokens one attempt can be billed for.
-    sent: int
-    #: Attempts that got an HTTP reply, this one included.
-    reached: int = 1
+class Attempt:
+    """How one attempt ended."""
+    #: Whether the request may have reached the service (and so may be billed).
+    sent: bool
+    #: The reply's HTTP status; None when no reply came.
+    status: Optional[int] = None
+    #: The reply parsed as JSON; None when absent, too long or not JSON.
+    body: object = None
+    retry_after: Optional[str] = None
+    #: Why there is no reply or no body ("" when the body parsed).
+    problem: str = ""
 
 
 def _pause(attempt: int, retry_after: Optional[str], base: float) -> float:
@@ -138,43 +155,56 @@ def _pause(attempt: int, retry_after: Optional[str], base: float) -> float:
     return min(wait, MAX_PAUSE_S)
 
 
+def _parsed(status: int, retry_after: Optional[str], raw: bytes) -> Attempt:
+    if len(raw) > MAX_REPLY_BYTES:
+        return Attempt(True, status, None, retry_after, "reply too long")
+    try:
+        body = json.loads(raw.decode("utf-8")) if raw.strip() else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return Attempt(True, status, None, retry_after, "reply not JSON")
+    return Attempt(True, status, body, retry_after, "" if body is not None else "empty reply")
+
+
 def _once(ep: Endpoint, path: str, headers: dict[str, str], data: bytes,
-          timeout: float) -> tuple[int, Optional[str], bytes]:
+          timeout: float) -> Attempt:
     cls = http.client.HTTPSConnection if ep.scheme == "https" else http.client.HTTPConnection
     conn = cls(ep.host, ep.port, timeout=timeout)
     try:
-        conn.request("POST", ep.path + path, body=data, headers=headers)
-        resp = conn.getresponse()
-        return resp.status, resp.getheader("Retry-After"), resp.read()
+        try:
+            conn.connect()                       # nothing of the request has left yet
+        except (OSError, http.client.HTTPException) as exc:
+            return Attempt(False, problem=type(exc).__name__)
+        try:
+            conn.request("POST", ep.path + path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read(MAX_REPLY_BYTES + 1)
+        except (OSError, http.client.HTTPException) as exc:    # timeouts included
+            return Attempt(True, problem=type(exc).__name__)
+        return _parsed(resp.status, resp.getheader("Retry-After"), raw)
     finally:
         conn.close()
 
 
 def post_json(ep: Endpoint, path: str, key: str, body: dict, *, timeout: float,
-              attempts: int, pause: float = 1.0, extra_headers: Optional[dict] = None,
-              sleep: Callable[[float], None] = time.sleep) -> Reply:
-    """POST *body* as JSON.  Returns the final reply (any status); raises Unavailable when no
-    attempt got a reply that is not temporary."""
+              attempts: int, admit: Callable[[int], T], settle: Callable[[T, Attempt], None],
+              pause: float = 1.0, extra_headers: Optional[dict] = None,
+              sleep: Callable[[float], None] = time.sleep) -> tuple[Attempt, T]:
+    """POST *body* as JSON, admitting each attempt first (``admit(bytes)``, which may raise
+    ``OverBudget``).  Returns the final reply that is not temporary, with its admission still
+    to settle; raises Unavailable when no attempt got one."""
+    if not 0 < attempts <= MAX_ATTEMPTS:
+        raise ValueError(f"attempts must be 1 to {MAX_ATTEMPTS}")
     data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json", "Accept": "application/json",
                "Authorization": f"Bearer {key}", **(extra_headers or {})}
-    last, reached = "no attempt", 0
-    for attempt in range(max(1, attempts)):
-        retry_after = None
-        try:
-            status, retry_after, raw = _once(ep, path, headers, data, timeout)
-        except (OSError, http.client.HTTPException) as exc:    # timeouts included
-            last = type(exc).__name__
-        else:
-            reached += 1
-            if status not in TEMPORARY:
-                try:
-                    parsed = json.loads(raw.decode("utf-8")) if raw.strip() else None
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    parsed = None
-                return Reply(status, parsed, len(data), reached)
-            last = f"HTTP {status}"
+    last = "no attempt"
+    for attempt in range(attempts):
+        admission = admit(len(data))
+        got = _once(ep, path, headers, data, timeout)
+        if got.status is not None and got.status not in TEMPORARY:
+            return got, admission
+        settle(admission, got)
+        last = got.problem if got.status is None else f"HTTP {got.status}"
         if attempt + 1 < attempts:
-            sleep(_pause(attempt, retry_after, pause))
-    raise Unavailable(f"model endpoint unavailable after {max(1, attempts)} attempts ({last})",
-                      reached, len(data))
+            sleep(_pause(attempt, got.retry_after, pause))
+    raise Unavailable(f"model endpoint unavailable after {attempts} attempts ({last})")

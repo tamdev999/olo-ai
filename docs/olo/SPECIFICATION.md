@@ -374,13 +374,13 @@ The model is pinned to a named version, `jev-1.14.0` at the time of writing, nev
 | U6 Jev's probability is always kept | Whenever Jev was asked, its probabilities are recorded, including when triage decided. If Jev was unavailable, the record says so. Code never compares probabilities to select (S2), and a participant pass's probabilities never enter another request (M2) |
 | U7 The promise question | The same rule: Jev alone cannot conclude "no promise" before calibration; triage decides it |
 
-A probability exactly at a threshold is not beyond it and goes to triage. Each decision on a signal records its outcome and who decided it; Jev's probability for each question asked, or that Jev was not asked or was unavailable; the threshold set in force, "none" included; for a Jev decision, the threshold it passed; for a triage decision, the typed answer, the reason, and the model and prompt versions; and the model version of each decider.
+A probability exactly at a threshold is not beyond it and goes to triage. Each decision on a signal records its outcome and who decided it; Jev's probability for each question asked, or that Jev was not asked or was unavailable; the threshold set in force, "none" included; for a Jev decision, the threshold it passed; for a triage decision, the typed answer, the reason, and the model and prompt versions; and the model version of each decider. The outcome recorded is the decision itself, so a dismissal (no work, and no item informed) is told apart from a signal that only informed existing items. Each candidate's same-matter conclusion is recorded on its own, with its decider and, for Jev, the threshold it passed, and is checked like the work question. A triage dismissal without its reason is no answer, and a message the business wrote is not decided without its promise answer.
 
 ### Generative triage
 
 One structured generative call, in the worker, for what Jev could not settle: whether an uncertain signal is work, which one of several eligible items answers it, and whether two items are one matter. Triage may name several items a signal concerns, but only one that answers it (Fable, X2). It also writes the one-line statement of each new work item, since Jev cannot write. It has no tools and proposes nothing.
 
-Triage answers whether a signal is work in three values: work, no work, or cannot tell; "cannot tell" opens work (U2). It answers the promise question, when Jev has not settled it, in the same three values (U7). It is never asked for a confidence number, and a figure it volunteers is not stored (U5).
+Triage answers whether a signal is work in three values: work, no work, or cannot tell; "cannot tell" opens work (U2). It answers the promise question, when Jev has not settled it, in the same three values (U7). It is never asked for a confidence number, and a figure it volunteers is not stored (U5). Every answer carries its reason; an answer without one is no answer, so triage never dismisses without saying why.
 
 ### The commitment writer
 
@@ -1278,6 +1278,23 @@ Preflight, 2026-12-17 (documentation read; nothing live, no key read):
 
 Needs live verification or owner access before discovery relies on it: the Jev pin (1.14.0 as specified, or 1.16.0), its rate limits and billing terms (the outstanding console or invoice decision); the generative provider's billing of reasoning tokens; triage's quality on labelled material; and the calibration material that would let any dismissal threshold be approved.
 
+### Verified by running: X2 Stage 2 increment 3 remediation
+
+Both independent reviews of `72ab98fd02` established defects; one passed it with notes, the other failed it on three. Each was reproduced on `72ab98fd02` and corrected, with the real clients over HTTP against loopback endpoints and through discovery on synthetic data (`tests/olo/test_x2_inc3_remediation.py`: 41 tests, 38 of which fail on `72ab98fd02`). These rows correct the increment 3 record above where it differs.
+
+| Defect on `72ab98fd02` | Now |
+| --- | --- |
+| Configured `request_options` could set the output limit under another name, tools or functions, server-side search, storage or a dearer service tier; only six field names were refused, and the options stayed a mutable mapping after validation | Configuration may set only a checked list of options (`olo.models.generative.OPTIONS`: sampling, a stop sequence, and whether and how hard the model reasons), each with its permitted values. Validated options are frozen. They are checked again as each request is built, and the seam writes its own fields — model, messages, output limit, response format — last |
+| A sent attempt that timed out was recorded at no cost; retried attempts made one call in the call count; the budget was checked once per call; Jev's attempts were unbounded; an interrupted call left no record | Every attempt is admitted before it is sent: its worst case is charged in the same statement that checks the day's budget, so retries are checked one by one against what is left. It is then settled by how it ended: the reported usage; the worst case when the service reported none or the outcome is uncertain (no reply, a temporary status); or nothing when the connection failed before any byte was sent. An attempt never settled keeps its worst case. Both clients allow at most five attempts |
+| Triage could dismiss with a blank reason (I3) | The reason is required in triage's answer, and a triage dismissal without one is no answer, whichever judge built it |
+| Replies were read whole | At most 1 MiB is read; a longer reply is not an answer and its worst case stands |
+| A refused, malformed or cut-off reply was recorded as answered | Each attempt is recorded as answered, refused, malformed, truncated, temporary, no reply or not sent (`model_attempts`) |
+| A judge could leave a business-side message's promise unanswered | It is no answer: the promise is answered on exactly the messages the business wrote (U7) |
+| Same-matter conclusions were not recorded per candidate, and the record did not tell a dismissal from a signal that only informed items | Each candidate's conclusion is recorded with its decider and, for Jev, the threshold it passed, and is checked as the work question is; the record names the decision |
+| The owner-only key-file test failed on Windows, where there are no mode bits to check | The mode and link checks are tested on POSIX hosts, where they apply; the protection itself is unchanged |
+
+Needs live verification, beyond the list above: whether the generative provider bills reasoning beyond the output limit. Each attempt's worst case assumes the output limit bounds what is billed. If it does not, the settled usage records what was billed, and the day's budget then stops later attempts.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1401,3 +1418,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 work items hardening: a newest revision the ledger refused withholds its record (P2); the stale check covers the signal's audience and what each request's view was shown (W5); T6 owes nothing while the signal waits; a reconsidered item's decision is "reopened" by the items merged with it only | Product owner, X2 work items hardening | Sections 6 and 11 |
 | X2 Stage 2, increment 2 acceptance with implementation 8e82474d46: both Neon verdicts PASS; Fable's sign-off, accepting six implementation choices; the full Linux suite on that commit; E3 corrected so that expansion is written by the signal's reconsideration decision; three new obligations (no preparation while a decision is owed, merged handoff reasons for the operator, one judgement time); the commitment-to-several-participants and backfill decisions left open (Fable's disposition) | Product owner, X2 Stage 2 increment 2 acceptance | Sections 6 and 11 |
 | X2 Stage 2 increment 3, model access: the provider-neutral generative client (decision B) and the pinned Jev client with allowlist, key file and budgets; Jev and triage behind discovery's judging and writing interfaces; Fable's I3 ruling U1–U7 with versioned threshold sets and a decision-evidence record; I3's check, the Jev section and the triage section reworded as Fable directs | Fable's I3 ruling; X2 Stage 2 increment 3 mandate | Sections 4, 6, 9 and 11 |
+| X2 Stage 2 increment 3 remediation: request options limited to a checked, frozen list; every model attempt admitted against the day's budget and settled by how it ended; bounded replies; a triage dismissal carries its reason; the promise answered on exactly the business's messages; per-candidate conclusions and the decision recorded | Both Neon reviews of `72ab98fd02`; X2 Stage 2 increment 3 remediation mandate | Sections 6 and 11 |

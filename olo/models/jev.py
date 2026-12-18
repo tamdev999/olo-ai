@@ -10,23 +10,25 @@ the model.
   never an alias, and every answer must say it came from that version.  An answer from any
   other model is refused.
 * **Allowlist and key.** As for every model endpoint (olo.models.transport).
-* **Budgets.** Calls and billable input tokens per UTC day.  A request is refused before it is
-  sent when one more call, or its bytes as an upper bound on its tokens, would pass either.
-  Usage is written to the ledger (olo.models.usage), estimated from bytes when the reply
-  reports none.  Jev's output tokens are documented as free; they are recorded, not priced.
+* **Budgets.** Calls and billable input tokens per UTC day.  Every attempt, retries included,
+  is admitted before it is sent as one call and its bytes as an upper bound on its tokens,
+  and is not sent when either would pass the day's budget.  Each attempt is settled in the
+  ledger by how it ended (olo.models.usage), at the reported usage or, when none is reported
+  or the outcome is uncertain, at that worst case.  Jev's output tokens are documented as
+  free; they are recorded, not priced.  At most ``MAX_ATTEMPTS`` attempts, as for every model.
 * **Answers are checked.** Every question asked must be answered, with its own type and a
-  probability in range.  Anything else refuses the whole answer: no partial answer is used.
+  probability in range, by the pinned version.  Anything else refuses the whole answer
+  (``malformed`` in the ledger): no partial answer is used.
 """
 from __future__ import annotations
 
-import json
 import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from olo.models.transport import Refused, Unavailable, endpoint, post_json, read_key
-from olo.models.usage import Ledger, OverBudget
+from olo.models.transport import MAX_ATTEMPTS, Attempt, Refused, endpoint, post_json, read_key
+from olo.models.usage import Charge, Ledger, Limits, Ticket
 
 __all__ = [
     "JevAnswer",
@@ -76,6 +78,9 @@ class JevConfig:
         _whole("calls_per_day", self.calls_per_day)
         _whole("input_tokens_per_day", self.input_tokens_per_day)
         _whole("attempts", self.attempts)
+        if self.attempts > MAX_ATTEMPTS:
+            raise ValueError(f"attempts must be at most {MAX_ATTEMPTS}")
+        object.__setattr__(self, "allowed_hosts", tuple(self.allowed_hosts))
         for name in ("input_usd_per_mtok", "timeout_s"):
             value = getattr(self, name)
             if (not isinstance(value, (int, float)) or isinstance(value, bool)
@@ -168,9 +173,15 @@ class JevClient:
     def model(self) -> str:
         return self.cfg.model
 
-    def _record(self, purpose: str, outcome: str, i: int, o: int, estimated: bool) -> None:
-        self.ledger.record(SERVICE, self.cfg.model, purpose, outcome, i, o,
-                           i * self.cfg.input_usd_per_mtok / 1_000_000, estimated)
+    def _admit(self, purpose: str) -> Callable[[int], Ticket]:
+        price = self.cfg.input_usd_per_mtok
+
+        def admit(size: int) -> Ticket:
+            return self.ledger.admit(SERVICE, self.cfg.model, purpose,
+                                     Charge(1, size, 0, size * price / 1_000_000),
+                                     Limits(calls=self.cfg.calls_per_day,
+                                            input_tokens=self.cfg.input_tokens_per_day))
+        return admit
 
     def ask(self, purpose: str, state: object, questions: Mapping[str, Question]) -> JevAnswer:
         """Every question answered on *state*, or ``OverBudget``, ``Unavailable`` or
@@ -179,30 +190,36 @@ class JevClient:
             raise ValueError("ask at least one question")
         body = {"model": self.cfg.model, "state": state,
                 "questions": {name: _wire(q) for name, q in questions.items()}}
-        size = len(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-        spent = self.ledger.spent(SERVICE)
-        if (spent.calls + 1 > self.cfg.calls_per_day
-                or spent.input_tokens + size > self.cfg.input_tokens_per_day):
-            raise OverBudget("the day's Jev budget does not cover this call")
-        try:
-            reply = post_json(self._ep, "/v1/systemone", self._key, body,
-                              timeout=self.cfg.timeout_s, attempts=self.cfg.attempts,
-                              sleep=self._sleep)
-        except Unavailable as exc:
-            self._record(purpose, "unavailable", exc.reached * exc.sent, 0, True)
-            raise
-        if reply.reached > 1:
-            self._record(purpose, "retried", (reply.reached - 1) * reply.sent, 0, True)
-        if reply.status != 200 or not isinstance(reply.body, dict):
-            self._record(purpose, f"http_{reply.status}", reply.sent, 0, True)
-            raise Refused(f"Jev refused the request (HTTP {reply.status})")
-        usage = reply.body.get("usage")
+        reply, ticket = post_json(self._ep, "/v1/systemone", self._key, body,
+                                  timeout=self.cfg.timeout_s, attempts=self.cfg.attempts,
+                                  admit=self._admit(purpose), settle=self.ledger.unanswered,
+                                  sleep=self._sleep)
+        return self._settled(ticket, reply, questions)
+
+    def _settled(self, ticket: Ticket, reply: Attempt, questions: Mapping[str, Question]
+                 ) -> JevAnswer:
+        body = reply.body if isinstance(reply.body, dict) else None
+        usage = body.get("usage") if body is not None else None
         i = usage.get("input_tokens") if isinstance(usage, dict) else None
         o = usage.get("output_tokens") if isinstance(usage, dict) else None
         counted = all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                       for v in (i, o))
-        self._record(purpose, "answered", i if counted else reply.sent, o if counted else 0,
-                     not counted)
-        if reply.body.get("model") != self.cfg.model:
-            raise Refused("Jev answered from a model other than the pinned version")
-        return JevAnswer(self.cfg.model, _answers(reply.body, questions))
+        actual = Charge(1, i, o, i * self.cfg.input_usd_per_mtok / 1_000_000) if counted \
+            else None
+        values: dict[str, float] = {}
+        if reply.status != 200:
+            outcome, why = "refused", f"Jev refused the request (HTTP {reply.status})"
+        elif body is None:
+            outcome, why = "malformed", reply.problem or "Jev's reply is not an answer"
+        elif body.get("model") != self.cfg.model:
+            outcome, why = "malformed", "Jev answered from a model other than the pinned version"
+        else:
+            try:
+                values = _answers(body, questions)
+                outcome, why = "answered", ""
+            except Refused as exc:
+                outcome, why = "malformed", str(exc)
+        self.ledger.settle(ticket, outcome, reply.status, actual)
+        if outcome != "answered":
+            raise Refused(why)
+        return JevAnswer(self.cfg.model, values)

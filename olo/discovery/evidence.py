@@ -3,10 +3,12 @@
 **Two deciders (U1).**  A signal is dismissed only by a conclusive "no": Jev's, with a
 probability strictly beyond the low threshold of the set in force (olo.discovery.thresholds),
 or triage's explicit typed answer.  Triage answers in three values — work, no work, cannot
-tell — and "cannot tell" opens work (U2, W4).  Jev concludes nothing while no set is in force,
-and never "no" while the set in force has no low threshold (U3), or while Jev may not dismiss
-the signal (M7).  The promise question follows the same rules (U7).  ``conclusive`` enforces
-this on every answer, whoever built it: a conclusion that fails is no answer.
+tell — and "cannot tell" opens work (U2, W4); a triage "no" carries its reason (I3).  Jev
+concludes nothing while no set is in force, and never "no" while the set in force has no low
+threshold (U3), or while Jev may not dismiss the signal (M7).  The promise question follows
+the same rules (U7).  Each candidate's same-matter question is concluded the same way, and
+recorded per candidate.  ``conclusive`` enforces this on every answer, whoever built it: a
+conclusion that fails is no answer.
 
 **No invented probability (U5).**  Triage is never asked for a confidence figure, and its
 answer's shape names none, so none can be stored.  Triage's evidence is its typed answer, its
@@ -17,8 +19,10 @@ record, triage's decision included; when it was unavailable or its answer refuse
 says so.  A participant pass's probabilities are recorded here and enter no other request (M2).
 
 **The record.**  ``decision_evidence`` holds, beside each decision in ``processed_signals``,
-the decider of the work question, the threshold set in force ("none" included) and every
-pass's evidence.  It is written in the decision's own transaction and is append-only.
+the decision itself — so a dismissal (``no_work``) is told from a signal that only informed
+items (``informed``) — the decider of the work question, the threshold set in force ("none"
+included) and every pass's evidence, with each conclusion and the threshold a Jev conclusion
+passed.  It is written in the decision's own transaction and is append-only.
 """
 from __future__ import annotations
 
@@ -56,6 +60,7 @@ _DDL = (
     source        TEXT NOT NULL,
     canonical_id  TEXT NOT NULL,
     seq           INTEGER NOT NULL,
+    decision      TEXT NOT NULL,
     decider       TEXT NOT NULL,
     thresholds    TEXT NOT NULL,
     evidence      TEXT NOT NULL,
@@ -105,11 +110,13 @@ class TriageEvidence:
 
 @dataclass(frozen=True)
 class Conclusion:
-    """One question's outcome and who drew it; for Jev, the threshold it passed."""
+    """One question's outcome and who drew it; for Jev, the threshold it passed.  A
+    same-matter conclusion names its candidate (*item*)."""
     question: str
     yes: bool
     by: str
     threshold: Optional[float] = None
+    item: str = ""
 
 
 @dataclass(frozen=True)
@@ -120,8 +127,13 @@ class PassEvidence:
     thresholds: str
     conclusions: tuple[Conclusion, ...] = ()
 
-    def conclusion(self, question: str) -> Optional[Conclusion]:
-        return next((c for c in self.conclusions if c.question == question), None)
+    def conclusion(self, question: str, item: str = "") -> Optional[Conclusion]:
+        return next((c for c in self.conclusions if c.question == question and c.item == item),
+                    None)
+
+    def same_matter(self) -> tuple[Conclusion, ...]:
+        """The per-candidate same-matter conclusions."""
+        return tuple(c for c in self.conclusions if c.question == "same")
 
 
 class Inconclusive(ValueError):
@@ -129,8 +141,10 @@ class Inconclusive(ValueError):
 
 
 def _jev(conn: sqlite3.Connection, question: str, yes: bool, ev: PassEvidence,
-         may_say_no: bool) -> None:
-    p = ev.jev.value(question) if ev.jev.status == ANSWERED else None
+         may_say_no: bool, item: str) -> None:
+    from olo.discovery.questions import same_name
+    name = same_name(item) if question == "same" else question
+    p = ev.jev.value(name) if ev.jev.status == ANSWERED else None
     if p is None:
         raise Inconclusive("a Jev answer without a probability")
     s = in_force(conn, ev.jev.model)
@@ -141,27 +155,39 @@ def _jev(conn: sqlite3.Connection, question: str, yes: bool, ev: PassEvidence,
         raise Inconclusive("Jev may not dismiss this signal")
     if band(p, high, low) != ("high" if yes else "low"):
         raise Inconclusive("Jev's probability is not beyond the threshold in force")
-    c = ev.conclusion(question)
+    c = ev.conclusion(question, item)
     if c is None or c.by != "jev" or c.yes != yes or c.threshold != (high if yes else low):
         raise Inconclusive("the record does not name the threshold Jev passed")
 
 
+def _triage_same(yes: bool, ev: Optional[PassEvidence], item: str) -> None:
+    named = ev.triage.answer("same_matter") if ev is not None and ev.triage else None
+    if not isinstance(named, (tuple, list, frozenset)) or (item in named) != yes:
+        raise Inconclusive("the record contradicts triage's same-matter answer")
+
+
 def conclusive(conn: sqlite3.Connection, question: str, yes: bool, by: str,
-               ev: Optional[PassEvidence], may_say_no: bool = True) -> None:
-    """U1–U3, U7: raise ``Inconclusive`` unless *by* may conclude *yes* on *question*."""
+               ev: Optional[PassEvidence], may_say_no: bool = True, item: str = "") -> None:
+    """U1–U3, U7: raise ``Inconclusive`` unless *by* may conclude *yes* on *question* (for
+    ``same``, on candidate *item*)."""
     if ev is not None and ev.thresholds != version_in_force(conn, ev.jev.model):
         raise Inconclusive("the record names a threshold set that is not in force")
     if by == "jev":
         if ev is None:
             raise Inconclusive("a Jev answer without a probability")
-        _jev(conn, question, yes, ev, may_say_no)
+        _jev(conn, question, yes, ev, may_say_no, item)
         return
     if by != "triage":
         raise Inconclusive("unknown decider")
+    if question == "same":
+        _triage_same(yes, ev, item)
+        return
     said = ev.triage.answer(question) if ev is not None and ev.triage is not None else None
     yes_value, no_value, unsure = TRIAGE_VALUES[question]
     if not yes and said != no_value:
         raise Inconclusive("a dismissal without triage's explicit answer")
+    if not yes and not ev.triage.reason.strip():
+        raise Inconclusive("a triage dismissal without its reason")
     if yes and said is not None and said not in (yes_value, unsure):
         raise Inconclusive("the record contradicts the answer")
 
@@ -179,10 +205,10 @@ def dumps(evidence: dict) -> str:
     return json.dumps(evidence, sort_keys=True, default=as_json)
 
 
-def write(conn: sqlite3.Connection, source: str, canonical: str, seq: int, decider: str,
-          thresholds: str, evidence: str) -> None:
+def write(conn: sqlite3.Connection, source: str, canonical: str, seq: int, decision: str,
+          decider: str, thresholds: str, evidence: str) -> None:
     """Inside the decision's transaction; *evidence* as ``dumps`` gives it."""
     conn.execute(
-        "INSERT INTO decision_evidence (source, canonical_id, seq, decider, thresholds,"
-        " evidence) VALUES (?,?,?,?,?,?)",
-        (source, canonical, seq, decider, thresholds, evidence))
+        "INSERT INTO decision_evidence (source, canonical_id, seq, decision, decider,"
+        " thresholds, evidence) VALUES (?,?,?,?,?,?,?)",
+        (source, canonical, seq, decision, decider, thresholds, evidence))

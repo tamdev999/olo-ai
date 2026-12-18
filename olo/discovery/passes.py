@@ -44,10 +44,13 @@ context to what its readers may see, and applies rules to the typed answers.
 * **Two deciders (Fable's U1–U7).**  Every "work" and "promise" conclusion is checked against
   its decider (olo.discovery.evidence.conclusive): Jev concludes only strictly beyond a
   threshold of the set in force for its version, and never "no" without a low threshold or
-  where it may not dismiss (M7); triage dismisses only by its explicit typed "no work".  The
-  decision's evidence — decider, the set in force ("none" included), Jev's probabilities or
-  why it gave none, triage's typed answers with model and prompt versions — is written with
-  the decision (``decision_evidence``).
+  where it may not dismiss (M7); triage dismisses only by its explicit typed "no work", with
+  its reason.  A message the business wrote always has a promise answer, and no other
+  message has one (U7).  Each candidate's same-matter conclusion is checked the same way and
+  must agree with the items confirmed.  The decision's evidence — the decision, its decider,
+  the set in force ("none" included), Jev's probabilities or why it gave none, triage's typed
+  answers with model and prompt versions, each conclusion — is written with the decision
+  (``decision_evidence``).
 """
 from __future__ import annotations
 
@@ -233,12 +236,26 @@ def _ids(context: Context) -> frozenset[str]:
     return frozenset(c.item_id for c in context.candidates)
 
 
-def _participants(judge: Judge, g: Gathering) -> frozenset[str]:
+def _same_matter(conn: sqlite3.Connection, confirmed: frozenset[str], shown: frozenset[str],
+                 evidence: Optional[PassEvidence]) -> None:
+    """Each recorded same-matter conclusion is one its decider may draw (a Jev conclusion
+    beyond a threshold in force) on a candidate shown, and agrees with the answer."""
+    for c in evidence.same_matter() if evidence else ():
+        if c.item not in shown or (c.item in confirmed) != c.yes:
+            raise _Invalid("a same-matter conclusion contradicts the answer")
+        try:
+            conclusive(conn, "same", c.yes, c.by, evidence, item=c.item)
+        except Inconclusive as exc:
+            raise _Invalid(str(exc)) from None
+
+
+def _participants(conn: sqlite3.Connection, judge: Judge, g: Gathering) -> frozenset[str]:
     confirmed: set[str] = set()
     for _, context in sorted(g.private.items()):
         answer = _ask(judge.participant, ParticipantRequest(context), ParticipantAnswer)
         if not answer.same_matter <= _ids(context):
             raise _Invalid("participant pass named an item it was not shown")
+        _same_matter(conn, answer.same_matter, _ids(context), answer.evidence)
         confirmed |= answer.same_matter
     return frozenset(confirmed)
 
@@ -247,12 +264,16 @@ def _shared(conn: sqlite3.Connection, judge: Judge, g: Gathering,
             may_dismiss: bool) -> SharedAnswer:
     business = g.audience.author == BUSINESS
     answer = _ask(judge.shared, SharedRequest(g.shared, may_dismiss, business), SharedAnswer)
-    if answer.promise is not None and not business:
-        raise _Invalid("a promise answer on a message the business did not write")
+    if (answer.promise is not None) != business:     # U7: asked on exactly these messages
+        raise _Invalid("a business-side message without its promise answer" if business
+                       else "a promise answer on a message the business did not write")
     if not answer.same_matter <= _ids(g.shared) or not 0.0 <= answer.urgency <= 1.0:
         raise _Invalid("shared pass answer out of range")
     if answer.work and not answer.statement.strip():
         raise _Invalid("work without a statement")
+    if not answer.work and not answer.reason.strip():
+        raise _Invalid("no work without its reason")
+    _same_matter(conn, answer.same_matter, _ids(g.shared), answer.evidence)
     promise = answer.evidence.conclusion("promise") if answer.evidence else None
     try:                                              # U1–U3, U7, M7
         conclusive(conn, "work", answer.work, answer.by, answer.evidence, may_dismiss)
@@ -364,7 +385,7 @@ def _fresh(conn: sqlite3.Connection, judge: Judge, g: Gathering, source: str,
            canonical: str, now: str) -> tuple[_Plan, str]:
     """A signal no item answers: judged afresh (W4, M2, M3, M7, S1–S3)."""
     sig = g.audience
-    private = _participants(judge, g)
+    private = _participants(conn, judge, g)
     shared = _shared(conn, judge, g, may_dismiss=not (g.open_work or private))
     sorted_ = _classify(conn, source, canonical, sig, shared.same_matter | private)
     plan = _Plan(stops=tuple(i.item_id for i in sorted_[Reach.STOP]))
@@ -475,7 +496,7 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
     plan = _Plan(answers=item.item_id, decision="kept")
     if not item.finished and not (g.shared.candidates or g.private):
         return plan, "kept by its answering item"
-    private = _participants(judge, g)
+    private = _participants(conn, judge, g)
     shared = _shared(conn, judge, g, may_dismiss=False)
     found = _classify(conn, source, canonical, sig, shared.same_matter | private)
     plan.stops = tuple(_ids_of(found[Reach.STOP]))

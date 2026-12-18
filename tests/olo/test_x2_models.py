@@ -17,7 +17,7 @@ from olo.models.generative import GenerativeClient, GenerativeConfig
 from olo.models.jev import JevClient, JevConfig, Noul, Score
 from olo.models.shapes import Shape, choice, text
 from olo.models.transport import Refused, Unavailable, endpoint, read_key
-from olo.models.usage import Ledger, OverBudget
+from olo.models.usage import Charge, Ledger, Limits, OverBudget, Spent
 from olo.store import connect, migrate
 from tests.olo.loopback_models import (
     GENERATIVE_MODEL,
@@ -75,8 +75,9 @@ def jev(tmp_path, conn, server, **kw) -> JevClient:
 
 
 def usage(conn) -> list[tuple]:
+    """Each attempt as settled (olo.models.usage's ``model_attempts``)."""
     return conn.execute("SELECT service, outcome, input_tokens, output_tokens, estimated,"
-                        " cost_usd FROM model_usage ORDER BY id").fetchall()
+                        " cost_usd FROM model_attempts ORDER BY id").fetchall()
 
 
 # ── Endpoints and keys ───────────────────────────────────────────────────────
@@ -97,17 +98,24 @@ def test_a_loopback_endpoint_on_the_allowlist_is_accepted() -> None:
     assert endpoint("http://127.0.0.1:8080/v1", ("127.0.0.1",)).port == 8080
 
 
-def test_the_key_file_is_read_as_a_bare_key_or_by_name_and_must_be_owner_only(tmp_path) -> None:
+def test_the_key_file_is_read_as_a_bare_key_or_by_name(tmp_path) -> None:
     assert read_key(key_file(tmp_path)) == KEY
     named = key_file(tmp_path, f"# model\nOTHER=x\nMODEL_KEY='{KEY}'", name="env")
     assert read_key(named, "MODEL_KEY") == KEY
     with pytest.raises(ValueError):
         read_key(named)                       # several lines and no name: which is the key?
-    loose = key_file(tmp_path, name="loose")
-    os.chmod(loose, 0o640)
-    with pytest.raises(ValueError) as exc:
-        read_key(loose)
-    assert KEY not in str(exc.value)
+
+
+@pytest.mark.platforms("posix")
+def test_a_key_file_others_may_read_or_a_link_is_refused(tmp_path) -> None:
+    """POSIX permission bits and links.  Windows has no mode bits to check (its ACLs are the
+    profile's), and creating a link there needs a privilege a test does not hold."""
+    for mode in (0o640, 0o604, 0o660):
+        loose = key_file(tmp_path, name=f"loose{mode:o}")
+        os.chmod(loose, mode)
+        with pytest.raises(ValueError) as exc:
+            read_key(loose)
+        assert KEY not in str(exc.value)
     link = tmp_path / "link"
     link.symlink_to(key_file(tmp_path, name="target"))
     with pytest.raises(ValueError):
@@ -157,21 +165,21 @@ def answer_ok(seen) -> Reply:
     return _raw_answer(seen, {"work": "work", "reason": "x"})
 
 
-@pytest.mark.parametrize("content, finish", [
-    ({"work": "maybe", "reason": "x"}, "stop"),          # a value outside the choice
-    ({"reason": "x"}, "stop"),                           # a field missing
-    ("not json", "stop"),
-    ("   ", "stop"),                                     # blank content
-    ({"work": "work", "reason": "x"}, "length"),         # cut off at the output limit
-    (["work"], "stop"),                                  # not an object
+@pytest.mark.parametrize("content, finish, outcome", [
+    ({"work": "maybe", "reason": "x"}, "stop", "malformed"),   # a value outside the choice
+    ({"reason": "x"}, "stop", "malformed"),                    # a field missing
+    ("not json", "stop", "malformed"),
+    ("   ", "stop", "malformed"),                              # blank content
+    ({"work": "work", "reason": "x"}, "length", "truncated"),  # cut off at the output limit
+    (["work"], "stop", "malformed"),                           # not an object
 ])
 def test_an_answer_not_of_the_shape_is_refused_and_still_accounted(tmp_path, db, content,
-                                                                   finish) -> None:
+                                                                   finish, outcome) -> None:
     with Loopback(lambda s: _raw_answer(s, content, finish)) as server:
         with pytest.raises(Refused):
             gen(tmp_path, db, server).complete("t", "system", "user", SHAPE)
     [row] = usage(db)
-    assert row[:4] == ("generative", "answered", 100, 20) and row[4] == 0
+    assert row[:4] == ("generative", outcome, 100, 20) and row[4] == 0
 
 
 def test_provider_options_come_from_configuration_and_cannot_override_the_request(
@@ -193,7 +201,7 @@ def test_a_temporary_failure_is_retried_and_both_attempts_are_accounted(tmp_path
         done = gen(tmp_path, db, server).complete("t", "s", "u", SHAPE)
     assert done.value["work"] == "work" and len(server.seen) == 2
     rows = usage(db)
-    assert [r[1] for r in rows] == ["retried", "answered"] and rows[0][4] == 1
+    assert [r[1] for r in rows] == ["temporary", "answered"] and rows[0][4] == 1
 
 
 def test_a_timeout_on_every_attempt_is_unavailable(tmp_path, db) -> None:
@@ -201,8 +209,9 @@ def test_a_timeout_on_every_attempt_is_unavailable(tmp_path, db) -> None:
         with pytest.raises(Unavailable):
             gen(tmp_path, db, server, timeout_s=0.2, attempts=2).complete("t", "s", "u", SHAPE)
         assert len(server.seen) == 2
-    [row] = usage(db)
-    assert row[1] == "unavailable"
+    rows = usage(db)
+    assert [r[1] for r in rows] == ["no_reply", "no_reply"]
+    assert all(r[3] == 200 and r[4] == 1 for r in rows)       # each at its worst case
 
 
 def test_a_refusal_is_final_and_not_retried(tmp_path, db) -> None:
@@ -214,7 +223,7 @@ def test_a_refusal_is_final_and_not_retried(tmp_path, db) -> None:
 
 def test_the_days_budget_is_refused_before_anything_is_sent(tmp_path, db) -> None:
     lg = ledger(db)
-    lg.record("generative", GENERATIVE_MODEL, "earlier", "answered", 0, 0, 0.9999, False)
+    lg.admit("generative", GENERATIVE_MODEL, "earlier", Charge(1, 0, 0, 0.9999), Limits())
     with Loopback(answer_ok) as server:
         with pytest.raises(OverBudget):
             gen(tmp_path, db, server).complete("t", "s", "u", SHAPE)
@@ -240,9 +249,11 @@ def test_reported_usage_is_priced_and_a_missing_report_is_estimated(tmp_path, db
 
 
 def test_the_usage_ledger_is_append_only(tmp_path, db) -> None:
-    ledger(db).record("jev", JEV_MODEL, "t", "answered", 1, 0, 0.0, False)
+    ledger(db).admit("jev", JEV_MODEL, "t", Charge(1, 1, 0, 0.0), Limits())
     with pytest.raises(sqlite3.DatabaseError):
         db.execute("DELETE FROM model_usage")
+    with pytest.raises(sqlite3.DatabaseError):
+        db.execute("UPDATE model_usage SET cost_usd = 0")
 
 
 # ── Jev ──────────────────────────────────────────────────────────────────────
@@ -313,3 +324,39 @@ def test_jev_usage_is_recorded_with_its_input_price(tmp_path, db) -> None:
     [(service, outcome, i, o, estimated, cost)] = usage(db)
     assert (service, outcome, estimated) == ("jev", "answered", 0)
     assert cost == pytest.approx(i * 0.042 / 1_000_000) and o == 5
+
+
+# ── The ledger: admitted, then settled ───────────────────────────────────────
+
+def test_an_attempt_is_admitted_at_its_worst_case_and_settled_to_what_was_reported(
+        tmp_path, db) -> None:
+    lg = ledger(db)
+    ticket = lg.admit("generative", GENERATIVE_MODEL, "t", Charge(1, 500, 200, 0.5),
+                      Limits(usd=1.0))
+    assert lg.spent("generative") == Spent(1, 500, 200, 0.5)
+    lg.settle(ticket, "answered", 200, Charge(1, 90, 12, 0.1))
+    assert lg.spent("generative") == Spent(1, 90, 12, pytest.approx(0.1))
+    with pytest.raises(sqlite3.IntegrityError):             # settled once
+        lg.settle(ticket, "answered", 200, Charge(1, 90, 12, 0.1))
+    with pytest.raises(OverBudget):                         # 0.1 + 0.95 > 1.0
+        lg.admit("generative", GENERATIVE_MODEL, "t", Charge(1, 0, 0, 0.95), Limits(usd=1.0))
+    assert lg.spent("generative").calls == 1
+
+
+def test_a_settlement_is_dated_with_its_admission(tmp_path, db) -> None:
+    times = iter(["2026-12-17T23:59:59+00:00", "2026-12-18T00:00:05+00:00"])
+    lg = Ledger(db, lambda: next(times))
+    ticket = lg.admit("jev", JEV_MODEL, "t", Charge(1, 100, 0, 0.0), Limits(calls=5))
+    lg.settle(ticket, "not_sent", None, Charge(0, 0, 0, 0.0))
+    assert ledger(db, "2026-12-17T12:00:00+00:00").spent("jev") == Spent(0, 0, 0, 0.0)
+    assert [tuple(r) for r in db.execute("SELECT outcome, calls FROM model_attempts")] == [
+        ("not_sent", 0)]
+
+
+def test_an_unknown_outcome_is_refused(tmp_path, db) -> None:
+    lg = ledger(db)
+    ticket = lg.admit("jev", JEV_MODEL, "t", Charge(1, 1, 0, 0.0), Limits())
+    with pytest.raises(ValueError):
+        lg.settle(ticket, "retried", None, None)
+    assert [tuple(r) for r in db.execute("SELECT outcome FROM model_attempts")] == [
+        ("unsettled",)]

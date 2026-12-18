@@ -15,7 +15,7 @@ from typing import Optional
 import pytest
 
 from olo.discovery import discover
-from olo.discovery.deciders import JEV_DISMISSED, ModelWriter, model_judge
+from olo.discovery.deciders import JEV_NO_WORK, ModelWriter, model_judge
 from olo.discovery.evidence import (
     ANSWERED,
     NOT_ASKED,
@@ -138,7 +138,15 @@ def jev_values(ev: dict) -> dict:
 
 
 def conclusions(ev: dict) -> dict:
-    return {c["question"]: c for c in ev["shared"]["evidence"]["conclusions"]}
+    """The shared pass's work and promise conclusions, by question."""
+    return {c["question"]: {k: v for k, v in c.items() if k != "item"}
+            for c in ev["shared"]["evidence"]["conclusions"] if c["question"] != "same"}
+
+
+def same_conclusions(evidence: dict) -> dict:
+    """A pass's per-candidate same-matter conclusions, by item."""
+    return {c["item"]: (c["yes"], c["by"], c["threshold"])
+            for c in evidence["conclusions"] if c["question"] == "same"}
 
 
 def triage_said(**answer) -> TriageScript:
@@ -300,6 +308,38 @@ def test_5b_a_jev_dismissal_must_name_the_threshold_it_passed(tmp_path) -> None:
     good = jev_said(False, 0.05, thresholds=CALIBRATED.version, threshold=0.1)
     assert with_conn(p, lambda c: discover(c, SOURCE, "m1", Forged(good), at(2))
                      ).decision == "no_work"
+
+
+def test_5c_a_candidates_jev_conclusion_must_pass_its_threshold_and_match_the_answer(
+        tmp_path) -> None:
+    """Per-candidate same-matter conclusions are checked like work's: beyond the threshold
+    in force, naming it, and agreeing with the items confirmed."""
+    p = pipeline(tmp_path)
+    people(p)
+    run(p, content("m0", sent=False, frm=ALICE, thread="ta"))
+    alices = opened(p, "m0", at(0))
+    advance(p, alices, "done")
+    run(p, content("m1", sent=False, frm=ALICE, thread="tb"))
+    put(p, CALIBRATED)
+    before = tables(p)
+
+    def forged(p_same: float, confirmed: frozenset, threshold: float = 0.9):
+        ev = PassEvidence(
+            JevEvidence(ANSWERED, JEV_MODEL, "q", ((f"same:{alices}", p_same),)),
+            TriageEvidence((("work", "work"),), "r", GENERATIVE_MODEL, SHARED),
+            CALIBRATED.version, (Conclusion("work", True, "triage"),
+                                 Conclusion("same", True, "jev", threshold, alices)))
+        return Forged(lambda r: SharedAnswer(True, 0.5, "Reply.", "r", confirmed, "triage",
+                                             None, ev))
+    for judge in (forged(0.5, frozenset({alices})),           # not beyond the threshold
+                  forged(0.95, frozenset({alices}), 0.5),     # names another threshold
+                  forged(0.95, frozenset())):                 # contradicts the answer
+        out = with_conn(p, lambda c: discover(c, SOURCE, "m1", judge, at(1)))
+        assert out.status == "undecided"
+    assert tables(p) == before
+    out = with_conn(p, lambda c: discover(c, SOURCE, "m1", forged(0.95, frozenset({alices})),
+                                          at(2)))
+    assert out.status == "decided"
 
 
 def test_6_open_work_or_a_private_match_still_bars_jev_and_triage_may_dismiss(tmp_path) -> None:
@@ -513,7 +553,7 @@ def test_triage_over_its_budget_sends_nothing_and_the_signal_waits(tmp_path) -> 
         assert not m.triage.seen and len(m.jev.seen) == 1
     assert tables(p) == before
     rows = with_conn(p, lambda c: [tuple(r) for r in c.execute(
-        "SELECT service, outcome FROM model_usage")])
+        "SELECT service, outcome FROM model_attempts")])
     assert rows == [("jev", "answered")]
 
 

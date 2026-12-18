@@ -11,14 +11,16 @@ recorded (U6).  Jev unavailable, over budget or refused: triage decides, and the
 which (U6).  Triage failing gives no answer: the signal stays undecided and is retried (S2).
 
 * **Shared pass.**  Work: Jev beyond the opening threshold opens; Jev beyond the dismissal
-  threshold dismisses only where Jev may dismiss (M7) — and then, if Jev also settled every
-  candidate and the promise question, no triage call is made.  Otherwise triage answers what
+  threshold concludes "no work" only where Jev may dismiss (M7) — and then, if Jev also
+  settled every candidate and the promise question, no triage call is made.  Otherwise triage answers what
   Jev left: work in three values (``cannot_tell`` opens work, U2), the candidates Jev did not
   settle, and the promise; it always writes the statement and reason, since Jev cannot
   write.  Urgency is Jev's when Jev answered, else triage's level.
 * **Participant pass.**  Same-matter only, on the participant's context; triage is asked only
   about the candidates Jev did not settle, and answers with item IDs.  Its probabilities go to
   the record and into no other request (M2).
+* **Every conclusion is recorded**, per question and, for same-matter, per candidate: who drew
+  it and, for Jev, the threshold it passed.
 * **Selection and restatement.**  Triage alone: Jev has no question for them.
 
 Code compares probabilities only with thresholds, never with each other (S2).
@@ -61,8 +63,9 @@ __all__ = [
     "model_judge",
 ]
 
-#: The reason recorded when Jev's dismissal settles a pass without triage.
-JEV_DISMISSED = "Jev: no work, beyond the dismissal threshold in force."
+#: The reason recorded when Jev's "no work" settles a pass without triage.  Whether the
+#: signal was dismissed or only informed items is the decision's (decision_evidence).
+JEV_NO_WORK = "Jev: no work, beyond the no-work threshold in force."
 
 
 class Generative(Protocol):
@@ -80,6 +83,13 @@ class Jev(Protocol):
 def _ask_triage(client: Generative, request: triage.Request) -> tuple[dict, str]:
     done = client.complete(request.purpose, triage.SYSTEM, request.user, request.shape)
     return done.value, done.model
+
+
+def _triage_same(judge_ids: tuple[str, ...], named: object) -> list[Conclusion]:
+    """Triage's per-candidate conclusions: each candidate it was asked about."""
+    if not set(named) <= set(judge_ids):
+        raise Refused("triage named an item it was not asked about")
+    return [Conclusion("same", i in named, "triage", item=i) for i in judge_ids]
 
 
 class ModelJudge:
@@ -119,12 +129,15 @@ class ModelJudge:
         return getattr(self.thresholds, QUESTIONS[question][0 if yes else 1])
 
     def _candidates(self, context: Context, values: Optional[dict[str, float]]
-                    ) -> tuple[set[str], tuple[str, ...]]:
-        """``(confirmed by Jev, left to triage)``; those below the low threshold are neither."""
+                    ) -> tuple[set[str], tuple[str, ...], list[Conclusion]]:
+        """``(confirmed by Jev, left to triage, Jev's per-candidate conclusions)``; those
+        below the low threshold are neither confirmed nor asked."""
         bands = {c.item_id: self._band(values, questions.same_name(c.item_id), "same")
                  for c in context.candidates}
+        settled = [Conclusion("same", b == "high", "jev", self._threshold("same", b == "high"),
+                              i) for i, b in bands.items() if b != "between"]
         return ({i for i, b in bands.items() if b == "high"},
-                tuple(i for i, b in bands.items() if b == "between"))
+                tuple(i for i, b in bands.items() if b == "between"), settled)
 
     def shared(self, request: SharedRequest) -> SharedAnswer:
         context = request.context
@@ -138,7 +151,8 @@ class ModelJudge:
         if settled == "high" or (settled == "low" and may_dismiss):
             work = settled == "high"
             conclusions.append(Conclusion("work", work, "jev", self._threshold("work", work)))
-        confirmed, judge_ids = self._candidates(context, values)
+        confirmed, judge_ids, same = self._candidates(context, values)
+        conclusions += same
         promise: Optional[bool] = None
         ask_promise = False
         if request.business_side:
@@ -150,14 +164,13 @@ class ModelJudge:
                 conclusions.append(Conclusion("promise", promise, "jev",
                                               self._threshold("promise", promise)))
         if work is False and not judge_ids and not ask_promise:
-            return SharedAnswer(False, values["urgency"], "", JEV_DISMISSED,
+            return SharedAnswer(False, values["urgency"], "", JEV_NO_WORK,
                                 frozenset(confirmed), "jev", promise,
                                 PassEvidence(jev, None, self._version, tuple(conclusions)))
         request_ = triage.shared(context, work=work, judge_ids=judge_ids,
                                  ask_promise=ask_promise, jev_may_dismiss=may_dismiss)
         value, model = _ask_triage(self.triage, request_)
-        if not set(value["same_matter"]) <= set(judge_ids):
-            raise Refused("triage named an item it was not asked about")
+        conclusions += _triage_same(judge_ids, value["same_matter"])
         by = "jev" if work is not None else "triage"
         if work is None:
             work = value["work"] != "no_work"                   # U2: cannot tell opens work
@@ -178,17 +191,17 @@ class ModelJudge:
     def participant(self, request: ParticipantRequest) -> ParticipantAnswer:
         context = request.context
         jev, values = self._jev("jev participant", context, questions.participant(context))
-        confirmed, judge_ids = self._candidates(context, values)
+        confirmed, judge_ids, conclusions = self._candidates(context, values)
         said: Optional[TriageEvidence] = None
         if judge_ids:
             request_ = triage.participant(context, judge_ids)
             value, model = _ask_triage(self.triage, request_)
-            if not set(value["same_matter"]) <= set(judge_ids):
-                raise Refused("triage named an item it was not asked about")
+            conclusions += _triage_same(judge_ids, value["same_matter"])
             confirmed |= set(value["same_matter"])
             said = TriageEvidence((("same_matter", value["same_matter"]),), "", model,
                                   request_.prompt)
-        return ParticipantAnswer(frozenset(confirmed), PassEvidence(jev, said, self._version))
+        return ParticipantAnswer(frozenset(confirmed), PassEvidence(jev, said, self._version,
+                                                                    tuple(conclusions)))
 
     def select(self, request: SelectionRequest) -> SelectionAnswer:
         request_ = triage.select(request.context)
