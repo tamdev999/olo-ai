@@ -1201,7 +1201,7 @@ The independent verification of `e6b08f56ad` passed it with one note: a newest r
 
 ### X2 Stage 2, increment 2 acceptance
 
-X2 Stage 2, increment 2 (work items and candidate gathering) accepted with implementation 8e82474d46, recorded by a documentation-only commit on it. Technical Neon passed e6b08f56ad with one note, N1, which 8e82474d46 corrects. Architectural Neon passed 8e82474d46. Fable found it aligned with the approved rulings (W1–W8, M1–M8, S1–S3, E1–E7, K1–K5, P1–P5, T1–T6) and ready to accept with no code change. The full Linux suite on 8e82474d46, run from a checkout verified at that exact commit, passed 2,888 tests with 0 failed and 2 skipped.
+X2 Stage 2, increment 2 (work items and candidate gathering) accepted with implementation 8e82474d46, recorded by a documentation-only commit on it. Both Neon reviews, the technical and the architectural, passed 8e82474d46. An earlier technical review passed e6b08f56ad with one note, N1, which 8e82474d46 corrects. Fable found it aligned with the approved rulings (W1–W8, M1–M8, S1–S3, E1–E7, K1–K5, P1–P5, T1–T6) and ready to accept with no code change. The full Linux suite on 8e82474d46, run from a checkout verified at that exact commit, passed 2,888 tests with 0 failed and 2 skipped.
 
 Fable also accepted six implementation choices beyond the rulings' text:
 - P3 applies to every record;
