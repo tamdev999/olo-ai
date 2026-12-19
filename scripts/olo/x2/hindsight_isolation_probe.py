@@ -25,6 +25,9 @@ leased, business-total path; 7b a corrected business fact with both mental model
 one-time upgrade, on a bank a pre-contract build projected (``--phase legacy`` run with that
 build first, then ``--legacy-work``).  The run that found the defect is preserved as committed
 in a37ccaf7c8 (docs/olo/x2/HINDSIGHT_ISOLATION_REAL.md).
+
+Extended for X2 commitment writing (Fable's C8, C19.3): probe 9 takes one commitment through a
+late change — unsettled while a replay is owed, then settled in a new form — and a retraction.
 """
 from __future__ import annotations
 
@@ -732,6 +735,7 @@ def run(a) -> dict:
         probe3_growth(pr)
         probe7_business(pr)
         probe7b_business_correction(pr, kiln)
+        probe9_commitments(pr)
         if pr.legacy_cp:
             probe8_upgrade(pr, Path(a.legacy_work))
     except CapReached as exc:
@@ -1022,6 +1026,82 @@ def probe5_retirement(pr: Probe) -> None:
                "units_with_phrase_left": [{"id": u["id"], "type": u.get("fact_type"),
                                            "document_id": u.get("document_id"),
                                            "text": excerpt(u.get("text"), 160)} for u in mark_left]})
+
+
+def probe9_commitments(pr: Probe) -> None:
+    """C8, C19.3: an unsettled commitment's document stays on the server, untouched and not
+    recalled; settled, its new form replaces it; retracted, it is gone."""
+    from olo.memory.business_commitments import (
+        CommitmentState,
+        append_version,
+        current_commitment,
+    )
+    from olo.promises.records import (
+        Replay,
+        owe_replay,
+        replays_owed,
+        settle_replays,
+        write_outcome,
+    )
+    cid, source = "bc-alice-delivery", f"sig:{GMAIL}:c:s1"
+    doc, alice, now = f"bc:{cid}", pr.cid("alice"), "2026-12-15T11:00:00+00:00"
+    q = "What delivery did the business promise Alice?"
+
+    def look() -> dict:
+        code, body = pr.doc(pr.cp, doc)
+        units = [u for u in pr.units(pr.cp) if u.get("document_id") == doc]
+        items = [i for i in pr.recall("alice", q).items if i.document_id == doc]
+        return {"http": code, "text": doc_text(body) if code == 200 else "",
+                "facts": sorted(u["id"] for u in units), "recalled": len(items)}
+
+    def write(step) -> None:
+        with pr._c() as c:
+            c.execute("BEGIN IMMEDIATE")
+            step(c)
+            c.execute("COMMIT")
+
+    def version(c, outcome: int, promise: str, due: str | None, status: str) -> None:
+        append_version(c, cid, alice, CommitmentState(promise, due, status), source_handle=source,
+                       derived_by="x2 probe fixture", recorded_at=now, outcome_id=outcome)
+
+    def late_change(c) -> None:
+        outcome = write_outcome(c, GMAIL, "s1", 1, "decision", "written", now)
+        version(c, outcome, "Deliver order ORD-5512 on 12 April", None, "open")
+        owe_replay(c, outcome, GMAIL, "s1", alice, now)
+
+    def settled(c) -> None:
+        owed = replays_owed(c, GMAIL, "s1")
+        outcome = write_outcome(c, GMAIL, "s1", 1, "replay:probe", "nothing", now)
+        settle_replays(c, GMAIL, "s1", frozenset(Replay(r.trigger, r.contact_id) for r in owed),
+                       outcome)
+
+    def retracted(c) -> None:
+        outcome = write_outcome(c, GMAIL, "s1", 2, "decision", "written", now)
+        state = current_commitment(c, cid)
+        version(c, outcome, state.promise, state.due_at, "retracted")
+    steps = {"before": look()}
+    for name, step in (("unsettled", late_change), ("settled", settled),
+                       ("retracted", retracted)):
+        write(step)
+        steps[f"{name}, before the stage"] = look()
+        pr.cron("counterparty", f"probe 9 {name}")
+        steps[name] = look()
+    before, held, after, gone = (steps[k] for k in ("before", "unsettled", "settled",
+                                                    "retracted"))
+    ok = (before["recalled"] > 0 and before["facts"]
+          and held["text"] == before["text"] and held["facts"] == before["facts"]
+          and steps["unsettled, before the stage"]["recalled"] == held["recalled"] == 0
+          and after["recalled"] > 0 and "12 April" in after["text"]
+          and not set(after["facts"]) & set(before["facts"])
+          and steps["retracted, before the stage"]["recalled"] == 0
+          and gone == {"http": 404, "text": "", "facts": [], "recalled": 0})
+    pr.result("9_commitments", bool(ok),
+              f"recalled {before['recalled']} before; unsettled: recalled {held['recalled']}, the"
+              f" server's copy unchanged ({held['text'] == before['text']}); settled: recalled"
+              f" {after['recalled']} in its new form, earlier facts left"
+              f" {len(set(after['facts']) & set(before['facts']))}; retracted: HTTP"
+              f" {gone['http']}, facts left {len(gone['facts'])}, recalled {gone['recalled']}",
+              {k: {**v, "text": excerpt(v["text"], 200)} for k, v in steps.items()})
 
 
 def probe2_isolation(pr: Probe, scan1: dict, scan2: dict, view: dict) -> None:

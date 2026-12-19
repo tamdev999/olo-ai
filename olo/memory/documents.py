@@ -478,8 +478,10 @@ def gate_business_documents(conn: sqlite3.Connection, items: list[dict]) -> Busi
 
 def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -> list[dict]:
     """Scoped owner facts, business commitments and outcomes, each in its counterparty's
-    memory only."""
-    from olo.memory.business_commitments import commitments_of
+    memory only.  A retracted commitment is no document (its copy is retired); an unsettled one
+    is not projected at present (its copy is kept, unrecalled: olo.projection)."""
+    from olo.memory.business_commitments import (RETRACTED, commitments_of,
+                                                 unsettled_counterparties)
     from olo.memory.outcomes import counterparty_text, outcomes_of
     from olo.memory.vault import current_facts
     items = []
@@ -500,7 +502,10 @@ def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -
              "version": str(f.version), "scope": f.scope_contact_id},
             structured_strategy,
             f"Owner-stated fact about counterparty {f.scope_contact_id}, verbatim", scopes, ents))
+    unsettled = unsettled_counterparties(conn)
     for c in commitments_of(conn):
+        if c.status == RETRACTED or c.contact_id in unsettled:
+            continue
         tags, scopes, ents = tagged(c.contact_id, "business_commitment")
         due = f" Due {c.due_at}." if c.due_at else ""
         items.append(_item(

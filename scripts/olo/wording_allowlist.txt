@@ -42,6 +42,7 @@ olo/adapters/gmail_full.py | _strip_body_data | normalised-text | 1 | mime | tex
 olo/adapters/gmail_full.py | build_email_content_signal | keyword | 1 | identifier | Gmail's SENT system label id
 olo/adapters/gmail_full.py | build_email_content_signal | regex | 1 | format | whitespace collapsed in the stored subject
 olo/adapters/gmail_full.py | canonical_message_doc | keyword | 1 | field | the payload field of a Gmail message
+olo/canonical.py | adopt | keyword | 1 | field | a stored table's column names (direction), during migration
 olo/content.py | _HTMLTextExtractor.get_text | regex | 2 | format | whitespace and blank lines collapsed after HTML-to-text
 olo/content.py | _HTMLTextExtractor.handle_endtag | normalised-text | 2 | mime | HTML tag names (skipped and block tags)
 olo/content.py | _HTMLTextExtractor.handle_starttag | normalised-text | 2 | mime | HTML tag names (skipped and block tags)
@@ -116,6 +117,7 @@ olo/memory/outcomes.py | _placeholders | regex | 1 | format | {name} placeholder
 olo/memory/schema.py | _business_refs | keyword | 1 | field | a stored table's column names (business_ref), during migration
 olo/memory/schema.py | _rebuild_outcome_records | keyword | 1 | field | a stored table's column names, copied when outcome_records is rebuilt during migration
 olo/memory/schema.py | _widen_bindings | keyword | 1 | field | a stored table's SQL definition (its binding names), during migration
+olo/memory/schema.py | _retractable_commitments | keyword | 2 | field | a stored table's SQL definition (the retracted status) and its DDL, during migration
 olo/memory/signal_migration.py | _associated | keyword | 1 | field | the table name whose rows have an associated signal source (provider_record_versions), during migration
 olo/memory/signal_migration.py | migrate_signal_references | keyword | 1 | identifier | stored references in the pre-canonical signal handle form (sig:), during migration
 olo/memory/timeline.py | <module> | regex | 1 | identifier | Olo's handle grammar (sig:, ledger:, bc:, outcome:, fact:)

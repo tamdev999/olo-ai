@@ -26,12 +26,12 @@ handles still open.  Above them:
   superseded path whatever its identity status or outcome (olo.projection).
 * **Direction (R12).**  If the records disagree on sent or received, the message is treated as
   counterparty-authored and counted in health.
-* **Processed record (R2, R5, R6).**  ``processed_signals`` holds, per canonical key, every
+* **Processed record (R2, R5, R6; C10).**  ``processed_signals`` holds, per canonical key, every
   decision appended in order — the decision, the representation judged (kind, record, hash),
-  the participants and identity status used — and never overwrites one.  ``basis`` is what a
+  the participants, identity status and direction used — and never overwrites one.  ``basis`` is what a
   decision would be judged on now, or ``Waiting``; ``owed`` says why reconsideration is owed:
   never decided, a representation upgrade (content first readable after a metadata decision),
-  a participant added, or ambiguity ended — the only triggers.  ``record_decision`` appends a
+  a participant added, ambiguity ended, or the direction changed (C10) — the only triggers.  ``record_decision`` appends a
   decision only if the basis it was judged on is still the current one (else the result is
   discarded and the signal judged again), inside the caller's transaction.  Discovery writes
   decisions; nothing here decides.
@@ -114,6 +114,7 @@ _DDL = (
     representation_sha256  TEXT NOT NULL,
     participants           TEXT NOT NULL,
     identity_status        TEXT NOT NULL,
+    direction              TEXT,
     PRIMARY KEY (source, canonical_id, seq)
 )""",
 )
@@ -123,6 +124,9 @@ def adopt(conn: sqlite3.Connection) -> None:
     """Migration (olo.store.migrate, in its transaction).  Idempotent."""
     for ddl in _DDL:
         conn.execute(ddl)
+    if "direction" not in {r[1] for r in conn.execute("PRAGMA table_info(processed_signals)")}:
+        # NULL: a decision from before the direction was recorded (C10); no trigger.
+        conn.execute("ALTER TABLE processed_signals ADD COLUMN direction TEXT")
 
 
 # ── Identity ─────────────────────────────────────────────────────────────────
@@ -404,6 +408,8 @@ class Basis:
     sha256: str
     participants: tuple[str, ...]
     identity_status: str
+    #: ``sent``, ``received`` (a disagreement reads as received, R12) or '' for no message.
+    direction: str = ""
 
 
 @dataclass(frozen=True)
@@ -430,8 +436,10 @@ def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Wait
     status = identity_status(conn, source, canonical)
     people = tuple(sorted(participants_of(conn, source, next(iter(found.values()))[0])))
 
+    said = direction(conn, source, canonical)[0] or ""
+
     def judged(rep: str, row: sqlite3.Row) -> Basis:
-        return Basis(rep, row[0], row[3] or "", people, status)
+        return Basis(rep, row[0], row[3] or "", people, status, said)
     if RECORD in found:
         return judged(RECORD, found[RECORD])
     content = found.get(CONTENT)
@@ -451,7 +459,7 @@ def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Wait
 
 def _last(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[sqlite3.Row]:
     return conn.execute(
-        "SELECT representation, participants, identity_status FROM processed_signals"
+        "SELECT representation, participants, identity_status, direction FROM processed_signals"
         " WHERE source=? AND canonical_id=? ORDER BY seq DESC LIMIT 1",
         (source, canonical)).fetchone()
 
@@ -466,8 +474,9 @@ def decidable(conn: sqlite3.Connection, source: str, canonical: str) -> Optional
 
 
 def owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
-    """Why a decision on this canonical signal is owed now (R5, R6), or None: never decided;
-    content first readable after a metadata decision; a participant added; ambiguity ended.
+    """Why a decision on this canonical signal is owed now (R5, R6, C10), or None: never decided;
+    content first readable after a metadata decision; a participant added; ambiguity ended; its
+    direction changed since it was judged.
     Nothing is owed while it is not ``decidable``."""
     now = decidable(conn, source, canonical)
     if now is None:
@@ -481,6 +490,8 @@ def owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]
         return "participant added"
     if last[2] == "ambiguous" and now.identity_status != "ambiguous":
         return "ambiguity ended"
+    if last[3] is not None and last[3] != now.direction:
+        return "direction changed"
     return None
 
 
@@ -495,11 +506,11 @@ def record_decision(conn: sqlite3.Connection, source: str, canonical: str, decis
                           " source=? AND canonical_id=?", (source, canonical)).fetchone()
     conn.execute(
         "INSERT INTO processed_signals (source, canonical_id, seq, decided_at, decision, reason,"
-        " representation, record_id, representation_sha256, participants, identity_status)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        " representation, record_id, representation_sha256, participants, identity_status,"
+        " direction) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (source, canonical, seq, now, decision, reason[:500], judged.representation,
          judged.record_id, judged.sha256, json.dumps(list(judged.participants)),
-         judged.identity_status))
+         judged.identity_status, judged.direction))
     return True
 
 

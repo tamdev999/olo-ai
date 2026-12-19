@@ -506,6 +506,8 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         adopt_decision_evidence(conn)
         from olo.discovery.thresholds import adopt as adopt_thresholds
         adopt_thresholds(conn)
+        from olo.promises.records import adopt as adopt_promises
+        adopt_promises(conn)
         from olo.models.usage import adopt as adopt_model_usage
         adopt_model_usage(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place

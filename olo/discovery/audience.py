@@ -35,6 +35,7 @@ __all__ = [
     "address_member",
     "contact_member",
     "equal_audiences",
+    "member_addresses",
     "reach",
     "signal_audience",
 ]
@@ -194,6 +195,17 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     if blind:
         return SignalAudience(Kind.HIDDEN, frozenset(), blind, author)
     return SignalAudience(Kind.NONE, frozenset(), frozenset(), author)
+
+
+def member_addresses(conn: sqlite3.Connection, source: str, canonical: str,
+                     audience: SignalAudience) -> dict[str, tuple[str, ...]]:
+    """Each audience member's addresses on the message (the commitment writer names its
+    promisees by them, C2)."""
+    found: dict[str, set[str]] = {m: set() for m in audience.members}
+    for _, email, member in _addresses(conn, source, _record_ids(conn, source, canonical)):
+        if member in found:
+            found[member].add(email)
+    return {m: tuple(sorted(emails)) for m, emails in found.items()}
 
 
 # ── What a signal may do to an item (M3, S3, K3–K5) ──────────────────────────

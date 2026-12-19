@@ -98,6 +98,16 @@ def _version_original(conn: sqlite3.Connection, rid: str, v: dict) -> str:
     return ""
 
 
+def _commitment_original(conn: sqlite3.Connection, contact_id: str, cid: str, v) -> str:
+    """The message a commitment version came from, while this counterparty is on it; a version
+    from a message they are no longer on (C9) is its own original."""
+    from olo.participants import is_participant
+    from olo.store import signal_by_handle
+    row = signal_by_handle(conn, v.source_handle)
+    on_it = row is not None and is_participant(conn, row[1], row[2], contact_id)
+    return v.source_handle if on_it else f"bc:{cid}:v{v.version}"
+
+
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
     from olo.canonical import canonical_id, provenance, representation
@@ -131,7 +141,8 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
         from olo.memory.business_commitments import commitment_history
         for v in commitment_history(conn, cid):
             entries.append(Entry(f"bc:{cid}:v{v.version}", "business_commitment", v.recorded_at,
-                                 DERIVED, f"{v.status}: {v.promise}", v.source_handle))
+                                 DERIVED, f"{v.status}: {v.promise}",
+                                 _commitment_original(conn, contact_id, cid, v)))
     from olo.memory.outcomes import outcomes_of
     for o in outcomes_of(conn, contact_id):
         entries.append(Entry(f"outcome:{o.id}", "outcome", o.decided_at, DERIVED,

@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS business_profile_versions (
     recorded_at    TEXT NOT NULL
 );
 
--- What the business promised a counterparty (derived; never provider state).
+-- What the business promised a counterparty (derived; never provider state).  ``outcome_id``:
+-- the writer outcome that wrote the version (olo.promises; NULL: written directly);
+-- ``restores``: the earlier version whose state this one brings back.
 CREATE TABLE IF NOT EXISTS business_commitments (
     id          TEXT NOT NULL PRIMARY KEY,
     contact_id  TEXT NOT NULL,
@@ -73,11 +75,13 @@ CREATE TABLE IF NOT EXISTS business_commitment_versions (
     version        INTEGER NOT NULL,
     promise        TEXT NOT NULL,
     due_at         TEXT,
-    status         TEXT NOT NULL CHECK (status IN ('open', 'fulfilled', 'withdrawn')),
+    status         TEXT NOT NULL CHECK (status IN ('open', 'fulfilled', 'withdrawn', 'retracted')),
     source_handle  TEXT NOT NULL,
     provenance     TEXT NOT NULL CHECK (provenance = 'derived'),
     derived_by     TEXT NOT NULL,
     recorded_at    TEXT NOT NULL,
+    outcome_id     INTEGER,
+    restores       INTEGER,
     UNIQUE (commitment_id, version)
 );
 
@@ -225,6 +229,7 @@ def migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(statement)
         _widen_bindings(conn)
         _business_refs(conn)
+        _retractable_commitments(conn)
         from olo.memory.signal_migration import migrate_signal_references
         migrate_signal_references(conn)
     except BaseException:
@@ -276,6 +281,29 @@ def _business_refs(conn: sqlite3.Connection) -> None:
         _rebuild_outcome_records(conn)
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_outcome_business_ref"
                  " ON outcome_records (business_ref)")
+
+
+def _retractable_commitments(conn: sqlite3.Connection) -> None:
+    """Rebuild ``business_commitment_versions`` once so its CHECK admits ``retracted`` and it has
+    the outcome and restored-version columns (the commitment writer, X2); every row is kept as
+    it is."""
+    (sql,) = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND"
+                          " name='business_commitment_versions'").fetchone()
+    if "'retracted'" in sql:
+        return
+    ddl = _DDL[_DDL.index("CREATE TABLE IF NOT EXISTS business_commitment_versions"):].split(
+        ";")[0]
+    names = ", ".join(r[1] for r in conn.execute(
+        "PRAGMA table_info(business_commitment_versions)"))
+    before = conn.execute("SELECT COUNT(*) FROM business_commitment_versions").fetchone()[0]
+    conn.execute("ALTER TABLE business_commitment_versions RENAME TO"
+                 " business_commitment_versions_pre_x2")
+    conn.execute(ddl)
+    conn.execute(f"INSERT INTO business_commitment_versions ({names}) SELECT {names}"
+                 " FROM business_commitment_versions_pre_x2")
+    if conn.execute("SELECT COUNT(*) FROM business_commitment_versions").fetchone()[0] != before:
+        raise sqlite3.IntegrityError("commitment versions were not all kept by the rebuild")
+    conn.execute("DROP TABLE business_commitment_versions_pre_x2")
 
 
 def _rebuild_outcome_records(conn: sqlite3.Connection) -> None:

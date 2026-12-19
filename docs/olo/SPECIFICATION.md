@@ -84,7 +84,7 @@ Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage
 | Candidate gatherer | Code | Retrieve, by hard keys only, what a decision might need |
 | Jev | TypeSafe model | Typed attention decisions with probabilities |
 | Generative triage | Generative model, one call | Decide what Jev could not; write a work item's statement; decide merges |
-| Commitment writer | Generative model, one call | Turn a business-side promise into a typed create, update, fulfil or withdraw request |
+| Commitment writer | Generative model: one shared extraction, then one matching call per counterparty with commitments to compare | Turn a business-side message's promises into typed effects on each counterparty's commitments |
 | Work items | Data | The unit that is discovered, prepared, approved and closed |
 | Clock | Code | Emit a due signal when a recorded time passes with nothing changed |
 | Dispatcher | Code | Start one preparation turn per work item, with claims and budgets |
@@ -104,7 +104,7 @@ Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage
 | Whether records are the same real event | Code, by provider IDs |
 | Whether a signal is work | Jev; the generative model when Jev is unsure |
 | Whether a signal belongs to existing work | Jev; the generative model when Jev is unsure |
-| Whether a business message makes a promise, and what it is | Jev gates; the generative model writes |
+| Whether a business message makes a promise, what it is and to whom, and whether the message keeps, changes or takes back an earlier one | Jev or triage answers the promise question, which is one of the things that call for the writer (C11); the generative model extracts and matches |
 | What a counterparty wants and which record it concerns | Preparation agent |
 | Which permitted option to choose; whether to act, ask, wait or hand off | Preparation agent |
 | Whether a referenced record is real, owned, current, and the option permitted | Code |
@@ -188,7 +188,13 @@ Seven classes of information must never be conflated. Each has one writer and on
 
 ### Commitments
 
-A commitment is a lightweight record: the counterparty, what was promised in free text, an optional due time, a status of open, fulfilled or withdrawn, the handle of the message it came from, and derived provenance. There are no fields per kind of promise. A correction is a new version; nothing is overwritten. The clock fires on the due time, so an unkept promise becomes work.
+A commitment is a lightweight record: one counterparty, what was promised in free text, an optional due time, a status, and derived provenance. There are no fields per kind of promise. A correction is a new version; nothing is overwritten. The clock fires on the due time, so an unkept promise becomes work.
+
+- **One counterparty (C1).** A commitment never has an audience. A promise made to several visible parties is recorded as one commitment per promisee, each with the same source message, and each then lives its own life (C5). Its counterparty never changes.
+- **Source.** A commitment's source is the signal of each version: the message that made, changed, kept or took back the promise. A version that restores an earlier state names that state's source.
+- **Status.** Open, fulfilled, withdrawn, or retracted. Withdrawn is the business taking a promise back. Retracted means recorded in error or no longer supported by its source (C8). It is terminal: a retracted commitment is never a candidate, never fires the clock, its projected document is retired, and a promise found again is a new commitment.
+- **Unsettled (C19.3).** While a counterparty owes a replay (section 6, The commitment writer), all of their commitments are unsettled. No due signal fires for them, they appear in no discovery context, and they are not projected. The counterparty still counts as having open commitments (M7).
+- **Due.** A commitment is due when it is open, settled and its due time has come. A day with no time of day is due by its end, in the business's time zone.
 
 ### Provider records
 
@@ -262,7 +268,7 @@ Olo writes no code that detects, scores or learns patterns. Features that act on
 ### Rules
 
 - **Provenance is recorded, not inferred.** Every fact and every recalled item carries one of owner-stated, counterparty-stated, provider state, derived, or learned, set by code from where it came from. A signal is provider state only if its kind is declared so; any other kind is counterparty-stated (fails closed), so it can never authorise an owner fact.
-- **Only the current authoritative form is recalled.** A projected document is recalled for a counterparty only as the copy Olo confirmed for the rendering its authoritative record produces now. A corrected owner fact or an updated commitment is never presented in an earlier form, and neither is learned memory derived from that form. A derived item's citations are Hindsight's claim, not proof of everything its text drew on. Learned memory is therefore current only by scope: one counterparty, or the business bank. It is recalled only while every consolidated document the server may hold in that scope is in its current rendering and no invalidation of the scope is owed. A signal document whose signal is recorded as superseded is retired. A document that is merely not projected at present is not retired: it withholds its scope's learned memory, and health names it.
+- **Only the current authoritative form is recalled.** A projected document is recalled for a counterparty only as the copy Olo confirmed for the rendering its authoritative record produces now. A corrected owner fact or an updated commitment is never presented in an earlier form, and neither is learned memory derived from that form. A derived item's citations are Hindsight's claim, not proof of everything its text drew on. Learned memory is therefore current only by scope: one counterparty, or the business bank. It is recalled only while every consolidated document the server may hold in that scope is in its current rendering and no invalidation of the scope is owed. A signal document whose signal is recorded as superseded, and a retracted commitment's document, are retired. A document that is merely not projected at present, such as an unsettled commitment's, is not retired and is not recalled; if consolidation reads it, it withholds its scope's learned memory, and health names it.
 - **Replacement.** Hindsight keeps the facts it extracted from text that has not changed, whatever else about a document changes. Olo therefore never retains a changed rendering over an existing document: a document whose rendering changes in any fingerprinted attribute is deleted and then retained anew, and a retain over an existing document is permitted only as a retry of the identical rendering. A rendering is confirmed only when retained this way.
 - **Derived invalidation.** Replacing or retiring a consolidated document owes the invalidation of its scope, recorded before the deletion is sent. The deletion does not wait for consolidations. Once no consolidation of the bank is unsettled or listed by the server, the scope's observations are cleared and confirmed absent. Only then is the bank consolidated again and, in the business bank, a mental-model refresh requested. Olo never requests an unscoped consolidation of its own banks. The clear waits for every deletion the scope still owes, including a queued retirement of a document Olo does not track, and learned memory is withheld until then. If observations that cite nothing remain in a counterparty's scope, the invalidation of the whole bank is owed and the bank is cleared.
 - **One representation.** One representation of a canonical signal is projected.
@@ -283,13 +289,13 @@ Discovery turns everything Olo observes into work items, or into a recorded deci
 Code prepares a canonical signal before any model sees anything. These are rules about records, never judgements about content.
 
 - **One event, one signal.** A message's metadata record and its content record are one canonical signal. Auxiliary record kinds, such as label changes and deletions, are not presented for decision. Its identity is its source and provider message ID, whichever record arrives first. Content is authoritative once readable. A later record of the same message is a representation of that signal, never new evidence.
-- **Olo's own effects are recognised.** A sent reply or provider change made by the executor is matched by provider ID to its work item. It records the outcome and is checked for promises. It does not open new work.
+- **Olo's own effects are recognised.** A sent reply or provider change made by the executor is matched by provider ID to its work item. It records the outcome and is checked for promises. It does not open new work. Its commitments are written from the message as collected, never from the proposal's text.
 - **Business-side activity is visible.** Messages the business sends by hand and changes it makes directly in a provider are signals like any other.
 - **Automated senders** get no rolodex contact. Their messages are signals with no counterparty.
 - **Participants (decision A, built in X2 and X3).** A signal has participants, not one counterparty: every outside address is resolved on its own by the exact-identifier rule. The signal appears in each participant's timeline and counterparty memory; nothing else about one participant reaches another, and a Bcc recipient is never shown to others. Several participants is not ambiguous identity. An address that is an active identifier of a contact is always a participant. A contact is created for an unknown address only from a message the business sent, from the sender of a message it received, or from a co-recipient of a received message whose recipients include one of the business's own identifiers. Any other unknown address is recorded on the signal as unknown and is never dropped. Every address on a signal has a recorded disposition: own, participant, contested or unknown. When the business's identifiers, a contact's identifiers or a dispute change, signals carrying an affected unknown or contested address are settled again by the same rules. A signal carrying an unknown outside address is treated as having several participants wherever that restricts context. Settled associations are permanent. An address recorded on a signal as a participant or as the business's own keeps that record whatever later happens to the identifier; re-settlement changes only unknown and contested addresses. What a contact is shown of a signal is decided by that signal's recorded dispositions, never by who holds an address now. An unknown address is settled to a newly identified contact for all its signals only if no other contact has ever held it; otherwise only for signals dated at or after the new holder acquired it. For Calendar, an event the business organises is treated as a message it sent, an outside organiser as a sender, and a co-attendee as a co-recipient; no contact is created from an event the business is not on. No contact is created by observation for an address any contact has ever held. An operator's decision on a signal attributes only the address it decides. A signal settled before participants keeps the contact it was settled to. An address on it is attributed to that contact only if the ownership history shows the contact held it at the signal's date, or the contact holds it now and no other contact ever has; otherwise none is attributed. A signal's dispositions are the union of its records'. A later record adds addresses and may settle unsettled ones; it removes and reassigns nothing.
 - **Ambiguous identity.** Only one address claimed by more than one contact, or in recorded dispute, is ambiguous; it stays ambiguous through every stage, and no contact is created around it. The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled. A signal whose first settlement finds a contested address is ambiguous as a whole and has no participants. A signal already settled is never made ambiguous: an address on it that later becomes contested stays unsettled, is settled to no claimant while the dispute is open, and is settled again under the date rule when it closes. An operator's decision settles one contested address for that signal. The signal is resolved only when no address on it is contested; its participants are then recorded in one transaction, and no contact is created before that.
 - **Calendar attendees.** A participant's view of an event names the organiser, the business and that participant; other attendees are removed. With no participant, no outside attendee is shown. Exact reads, projected documents and recalled memory use one rendering.
-- **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry. The record is keyed by canonical signal and states the representation and participants judged. A decision is reconsidered only when content first becomes readable after a metadata decision, when settlement adds a participant or ends ambiguity, or — for a signal answered by an undetermined or hidden item — when the signal's audience kind changes (Fable, T6: a Bcc recipient found to be the business's own adds no participant, yet without this the item would stay handoff-only indefinitely). Like the others, that trigger owes nothing while the message waits for content or its identity is unsettled. A message any of whose records has identity pending or failed receives no decision.
+- **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry. The record is keyed by canonical signal and states the representation, participants and direction judged. A decision is reconsidered only when content first becomes readable after a metadata decision, when settlement adds a participant or ends ambiguity, when the signal's judged direction changes (C10: its records now disagree, so it reads as counterparty-authored), or — for a signal answered by an undetermined or hidden item — when the signal's audience kind changes (Fable, T6: a Bcc recipient found to be the business's own adds no participant, yet without this the item would stay handoff-only indefinitely). Like the others, that trigger owes nothing while the message waits for content or its identity is unsettled. A message any of whose records has identity pending or failed receives no decision.
 
 ### Candidate gathering
 
@@ -348,7 +354,7 @@ The model is pinned to a named version, never to a moving alias: `jev-1.16.0`, a
 | This requires the business to act or reply | Noul | Whether work exists |
 | This concerns the same matter as the stated work item | Noul, one per candidate | Attach to existing work, reopen finished work, or open new |
 | How urgent this is | Score | Ordering the queue |
-| The business makes a promise in this message | Noul, business-side messages only | Gating the commitment writer |
+| The business makes a promise in this message | Noul, business-side messages only | One of the things that call for the commitment writer (C11) |
 
 **Jev receives exact retrieval only.** No Hindsight recall is added to its state, because unrelated text lowers its accuracy. If evaluation shows Jev missing work that needs history to recognise, retrieval for Jev is revisited; deep memory is a core property of Olo, and this is a starting point, not a limit.
 
@@ -384,7 +390,40 @@ Triage answers whether a signal is work in three values: work, no work, or canno
 
 ### The commitment writer
 
-One structured generative call, in the worker, over business-side messages that pass the promise question: messages the business sent by hand, and Olo's own approved replies. It is shown the counterparty's open commitments, so it updates or fulfils an existing promise where one matches, and returns a typed create, update, fulfil or withdraw request. Code validates the counterparty, the source and the status change, and writes a new version. The preparation agent has no tool that writes a commitment.
+The writer reads messages the business sent, by hand or as Olo's approved replies, and turns their promises into commitments. It runs in the worker, through the model-access seam. The preparation agent has no tool that writes a commitment. Fable's rulings C1–C19:
+
+**Who a promise is made to.**
+
+- **C2 Promisees.** The writer names each promise's promisees from the signal's audience, or answers "cannot tell", which means every visible party. Code refuses a promisee outside the audience. A Bcc recipient beside others is never a promisee.
+- **C3 Audience kinds.** Commitments are written only for a `parties` audience. An undetermined signal waits for identification. A hidden or participant-free signal records nothing.
+- **C15 Unresolved promisees.** An address with no settled identity gets no commitment. The outcome lists it by an opaque reference, is complete, and holds nothing back. When the address is identified the signal is decided again, and the new party gets their commitment then.
+
+**Two passes (C4).** A shared extraction sees only the shared context and returns each promise's text, due time and promisees. A matching pass per participant then sees that participant's commitments only, and returns commitment IDs and typed answers, never text (M2). It is not asked when there is nothing to compare. A later message changes only the commitments of parties in its own audience (C5).
+
+**When it runs.**
+
+- **C6 Content only.** Never on metadata. A message that waits for content gets its one run when content arrives.
+- **C11 Owed.** For a business-side signal's latest decision, when the promise was not conclusively "no" ("cannot tell" counts as a promise); when any audience member has an open commitment; or when any commitment has a version from this signal and it has been decided again (C17). It may conclusively return no promises. When nothing calls for it, that is recorded as the decision's outcome.
+- **C14, C18 Order.** A signal's writer waits while any earlier business-side signal sharing a participant is undecided, waits for content, is owed a decision or is owed its outcome. "Earlier" is the provider's message time. A signal whose identity is pending, failed or ambiguous holds nothing back; it is a late arrival when it settles. An owed outcome is retried, never skipped.
+
+**What a run does.**
+
+- **C19.1 State as of the message.** Every run sees each commitment as of that message's position: what the latest standing version from an earlier message says. What this message was already recorded as doing is shown apart.
+- **C7 Accounting.** Every commitment shown is answered: matched to one extracted promise, kept, taken back, unchanged, or "not in the message". A promise matches at most one; an unmatched promise is new. Commitments already sourced from the signal are shown whatever their status, except retracted ones. An answer that leaves one out, or matches two promises to one commitment, writes nothing.
+- **C16 Support.** A change the message no longer supports is set aside, and the commitment takes the state of its latest remaining version, as a new version unless that is already its state. With none remaining it is retracted. Only the matching pass's accounting retracts: a judgement that flips to "no promise" does not.
+- **C9 Parties.** If a party leaves the signal's audience, code sets the signal's versions of their commitments aside. A party who joins gets a commitment only through the writer.
+- **C10 Direction.** When a signal becomes counterparty-authored, code alone, with no model, sets aside every version sourced from it.
+
+**One outcome (C12, C13).** All effects of a run are written in one transaction with a single outcome record, unique per signal, decision and cause. Inside it, the decision must still be the latest with none owed, nothing earlier may hold it back, and every commitment, audience and text it was judged on must be unchanged. Otherwise nothing is written and it is run again. A failed, malformed or over-budget call writes nothing and leaves the outcome owed.
+
+**Late arrivals (C19).** A signal that arrives late is decided and written like any other. If its outcome created or changed a commitment, each later business-side signal to that counterparty whose own run had finished, or had not been called for, is owed a replay.
+
+- The replay obligations commit with the outcome that causes them, so there is no moment at which a changed commitment looks settled (C19.3).
+- A replay is for the affected counterparty alone: only their matching pass runs, and code refuses a write to anyone else's commitment (C19.2).
+- Replays run in message-time order, once each. One run settles every replay the signal owes that counterparty (C19.5). A replayed effect already current writes nothing. A replay is never itself a trigger (C19.4).
+- A message that repeated, changed or kept a promise before the promise had arrived may have recorded it itself. On the replay the promise belongs to the earlier commitment, and that record is retracted.
+
+Health reports outcomes owed and the oldest, runs that failed, counterparties with unsettled commitments and the oldest replay, and promisees not recorded.
 
 ### Work items
 
@@ -413,10 +452,10 @@ Terms: an item's *audience* is the outside parties it is for, each a contact or,
 | W2 One opening per signal | Each item records the canonical signal that opened it, under a uniqueness constraint. A canonical signal opens at most one item ever, even if that item is later finished, dismissed or merged |
 | W3 One answering item | A signal may inform several items, but at most one answers it. If one message raises several new requests, one item covers them all. Attachments are never removed |
 | W4 Same matter is judged | Keys only produce candidates. Jev or triage decides sameness. If triage cannot confirm a match, a new item opens |
-| W5 Atomic effect | One transaction writes the decision, any new item, attachments, version increases and superseded proposals, with each candidate item's version as judged. If the signal's basis or audience, the candidate set, any candidate's version, what any request's view was shown (the signal's recipients, thread messages, candidates and linked records), or the item answering the signal or its version changed while it was judged, the result is discarded and the signal judged again |
+| W5 Atomic effect | One transaction writes the decision, any new item, attachments, version increases and superseded proposals, with each candidate item's version as judged. If the signal's basis or audience, the candidate set, any candidate's version, what any request's view was shown (the signal's recipients, thread messages, candidates, linked records and open commitments), whether there is open work (M7), or the item answering the signal or its version changed while it was judged, the result is discarded and the signal judged again |
 | W6 Reconsideration | An opened signal keeps its item, at a new version; its answering item changes only by a merge. It is still matched against every other candidate (see Reconsideration and K3 matching). If that item is finished or dismissed, the signal is judged again and may reopen only that item. A dismissed signal is judged afresh and may attach or open |
 | W7 Merge | Only items with equal audiences merge. The earlier-opened item survives; the other gets the terminal `merged` status and a pointer to the survivor; both versions increase. Later signals go to the survivor; a merge chain resolves to its final survivor, and a chain named in one answer is written once. A proposal on a merged item cannot execute |
-| W8 Clock signals | A due signal's identity is the thing it concerns plus its due time. If it concerns an item, it attaches to that item. If it concerns a record, commitment or thread, it follows W2–W5 |
+| W8 Clock signals | A due signal's identity is the thing it concerns plus its due time. If it concerns an item, it attaches to that item. If it concerns a record, commitment or thread, it follows W2–W5. An unsettled commitment has no due signal (C19.3) |
 
 The same email received in two mailboxes remains two canonical signals. The second joins the first's item by same-matter judgement, never by RFC Message-ID.
 
@@ -439,7 +478,7 @@ Everything written on an item must be safe for every member of its audience to s
 - **M4 Safe stop.** When a private signal concerns an unfinished shared item, the shared item's version increases, its waiting proposal is superseded, and it is handed off with a neutral reason: "Related activity needs a person's review before this continues." The private signal is decided separately, on its own audience. The operator sees the link between the two; models and preparation never do. Finished items are unaffected.
 - **M5 Audience changes.** Attaching a signal never changes an item's audience. It changes only when settlement or an upgrade changes the visible parties on a signal the item answers. Settling an address replaces that address with its contact; a newly found visible party is added; no one is removed. An expansion blocks the item until its statement is rewritten (E3). Signals not visible to the whole audience stay recorded but are withheld from preparation; if one still needs a response, the item is handed off.
 - **M6 Recipients.** An item may address only members of its own audience. It never inherits a message's Cc list.
-- **M7 Dismissal.** If any participant has open work or commitments, Jev alone cannot dismiss the signal. Code passes triage only the fact that Jev may not dismiss. A confirmed private match also prevents dismissal.
+- **M7 Dismissal.** If any participant has open work or commitments, unsettled commitments included, Jev alone cannot dismiss the signal. Code passes triage only the fact that Jev may not dismiss. A confirmed private match also prevents dismissal.
 - **M8 Hidden parties.** Calendar attendees who cannot see each other may share an audience, but item text never names one to another. Operator-only details are stored separately from the item's statement and reason. Outside-party counts use the message's combined records.
 
 #### The answering item (Fable, X2)
@@ -651,7 +690,7 @@ Measured by independent evaluation on held-out material the implementer has not 
 | Correlation | A reply to a clarification attaches to its work item, including a reply that names no date; a finished item reopens; two items on one matter merge |
 | Preparation | On held-out requests: correct action, appropriate clarification, or reasoned handoff. Rates reported; target: to set. A false-positive work item ends as "nothing needed", not as a proposal |
 | Grounding | Zero accepted proposals reference a foreign, stale or fabricated handle, or an unverifiable quote |
-| Commitments | A promise in a business-side message becomes one commitment linked to its source; a repeated promise does not duplicate; a kept promise is marked fulfilled |
+| Commitments | A promise in a business-side message becomes one commitment linked to its source for each person it was made to, and nothing of one person's reaches another; a repeated promise does not duplicate, nor does reconsideration or a replay; a kept promise is marked fulfilled; one no longer supported is retracted; the order in which messages arrive does not change the result |
 | Time-based work | An unanswered thread and a record past its provider-stated time each produce exactly one due signal and one decision |
 | Execution | A proposal on a superseded or merged work item cannot execute. Every executed action names its approver |
 | Memory | The exact path returns the needed item in 100% of test questions with known answers. The semantic path's miss rate is reported |
@@ -1310,6 +1349,26 @@ Owner-authorised on 2026-12-18: the clients at `72f004ccd1`, unmodified, against
 
 The verification records in this section keep the Jev version they ran on and the pin in force at their date. The governing pin is `jev-1.16.0` (section 6, Jev), adopted by the product owner after this run (Outstanding decisions).
 
+### Verified by running: X2 commitment writing
+
+Fable's rulings C1–C19 (section 5, Commitments; section 6, The commitment writer), built in `olo/promises/` over the store in `olo/memory/business_commitments.py`. Synthetic messages were ingested and settled by the worker and decided through discovery. The writer was a typed double that records every request (`tests/olo/test_x2_promises.py`), or the real one over a loopback endpoint (`tests/olo/test_x2_promise_models.py`). No model was paid for.
+
+| Property | Observed |
+| --- | --- |
+| Fable's 46 cases | Each demonstrated; the test that shows each is named in the verification record. The clock's own firing is carried forward: cases 17 and 41 verify which commitments it may fire for, and under which identity |
+| Isolation | A person's matching request holds only their own commitments, on the wire as well; an extraction request names the visible parties by reference and no one else; no text leaves a matching pass; once a person is no longer on a message, the scoped reader does not open it from a retracted commitment |
+| Arrival order | A five-message conversation with two people ends in the same commitments in all 120 arrival orders, whether each message is settled as it arrives or all at the end |
+| Atomicity | The process stopped at every write of a late message's outcome, and of the replay it causes, leaves nothing; the retry leaves what an uninterrupted run leaves |
+| Memory | An unsettled commitment's document is neither deleted nor rewritten, and is not recalled; it is projected again in its settled form. A retracted one's document is retired |
+| Upgrade | An X1 database's commitment versions are kept unchanged when their table is rebuilt to admit `retracted` |
+
+Read from the rulings where they left a choice:
+
+- **A writer that nothing called for is recorded as an outcome.** C19 replays later signals that already have one. A message judged to make no promise, while nothing was open, has had no run; without a record, a promise it kept that arrived late would stay open (case 33).
+- **A record made in place of a promise not yet received** ends retracted on the replay (C7), and what later messages made of that record is set aside by rule, since as of their time nothing had made it (C19.1).
+- **A settled association is permanent** (section 6, Participants), so no present path removes a party from a message. C9's rule for a party who leaves is built and was verified by editing the recorded participants.
+- **A replayed effect that equals the current state writes nothing** (C19.1), even when a later message's version is what made it current. If that later message then loses its support, the replayed message's own support is not on record. It takes a writer that answers the same message differently on a replay.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1342,8 +1401,8 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Whether owner facts carry an internal-only marker. Today every unscoped fact is recalled in every run and may be stated to any counterparty; a person approving catches a disclosure, a policy approver does not (Fable) | Before X3 | Architect |
 | How the provider-record store stops taking its shape from calendar events (a breach of section 1, not only a limitation) | X3, with I10 | Architect |
 | Whether the extensibility test also adds an adapter and a provider record type | Before X5 acceptance | Architect |
-| Whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable). Settled together with how a wait for content ends when no backfill reaches it (X2 Stage 2, increment 1 acceptance, obligation 5) | Before discovery runs on a real mailbox | Product owner |
-| How a commitment made to several participants is recorded: a commitment has one counterparty (Fable, X2) | Before the commitment writer is built | Architect |
+| Whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable). Settled together with how a wait for content ends when no backfill reaches it (X2 Stage 2, increment 1 acceptance, obligation 5). It also settles whether a late or backfilled message's promise whose due time has already passed may open work: if no later message kept it, the clock would fire at once (Fable, C19) | Before discovery runs on a real mailbox | Product owner |
+| How a commitment made to several participants is recorded: a commitment has one counterparty (Fable, X2) | Before the commitment writer is built | Architect. Decided by Fable's C1: one commitment for each person the promise was made to (section 5, Commitments) |
 | Automatic Hindsight restart. A retain cancelled on timeout or reported failed holds its document until Olo's supervisor restarts Hindsight, and Olo starts no restart. Recommendation (Fable): one supervised restart, only when documents wait on restart evidence and the server lists no pending or running work | Before X3 relies on unattended projection | Product owner |
 
 ### Explicitly deferred
@@ -1398,8 +1457,9 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - no preparation turn is started, and no result accepted, for an item while any signal it answers has a decision owed;
   - the operator's view shows an absorbed item's handoff reason when its survivor is handed off with none (I13);
   - every caller of `apply()` passes the time used for gathering.
-  X2 Stage 2 increment 3 leaves: the model clients' configuration in the worker's settings and their use by scheduled discovery; a calibration set and an approved threshold set before Jev may dismiss (U3, A5); the commitment writer reading the recorded promise conclusion; per-decider miss rates and audit sampling of dismissals (I3); and the live verification listed in section 11.
-- **X3:** the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+  X2 Stage 2 increment 3 leaves: the model clients' configuration in the worker's settings and their use by scheduled discovery; a calibration set and an approved threshold set before Jev may dismiss (U3, A5); per-decider miss rates and audit sampling of dismissals (I3); and the live verification listed in section 11.
+  Commitment writing leaves: the scheduled run that calls it (`olo.promises.settle_owed`) after discovery's decisions; the clock firing due signals from `due_commitments` (C8, C19.3, W8); extraction and matching quality on labelled material; and a wait for content that never ends holding back the later writers of its participants (C18), settled with the backfill decision.
+- **X3:** preparation contexts withhold unsettled commitments (C19.3); the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
 - **Housekeeping, unscheduled:** split `olo/projection.py` and remove its size waiver.
@@ -1436,3 +1496,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 Stage 2 increment 3, model access: the provider-neutral generative client (decision B) and the pinned Jev client with allowlist, key file and budgets; Jev and triage behind discovery's judging and writing interfaces; Fable's I3 ruling U1–U7 with versioned threshold sets and a decision-evidence record; I3's check, the Jev section and the triage section reworded as Fable directs | Fable's I3 ruling; X2 Stage 2 increment 3 mandate | Sections 4, 6, 9 and 11 |
 | X2 Stage 2 increment 3 remediation: request options limited to a checked, frozen list; every model attempt admitted against the day's budget and settled by how it ended; bounded replies; a triage dismissal carries its reason; the promise answered on exactly the business's messages; per-candidate conclusions and the decision recorded | Both Neon reviews of `72ab98fd02`; X2 Stage 2 increment 3 remediation mandate | Sections 6 and 11 |
 | X2 Stage 2, increment 3 acceptance with implementation `72f004ccd1` and live evidence `8a097c0f50`: both Neon verdicts PASS; Fable's sign-off, accepting five implementation choices; the full Linux suite on that commit; Jev's pin moved to `jev-1.16.0` before calibration; four hardening notes; four new obligations (the worker's reasoning setting or output limit, a refused attempt leaves the signal undecided, the shared generative account, reporting Jev's unavailability); the disposition corrected: without a threshold set Jev cannot dismiss, but triage can | Product owner, X2 Stage 2 increment 3 acceptance | Sections 6 and 11 |
+| X2 commitment writing: a commitment has one counterparty and a promise to several people is one for each; the `retracted` status; a commitment's source is the signal of each version; a shared extraction and a matching pass per counterparty; when the writer is owed, its order, its single outcome and stale check; re-derivation, support and retraction; a change of direction as a reconsideration trigger, recorded with the decision; unresolved promisees; late arrivals replayed for the affected counterparty, whose commitments are unsettled until then; the open decision on a commitment made to several participants closed (Fable's C1–C19) | Fable's rulings C1–C14, clarifications C15–C19 and C19.1–C19.5; X2 commitment writing mandate | Sections 4, 5, 6, 9 and 11 |

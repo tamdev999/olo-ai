@@ -14,6 +14,8 @@ __all__ = [
     "Shape",
     "choice",
     "names",
+    "names_or",
+    "objects",
     "pairs",
     "text",
 ]
@@ -63,6 +65,35 @@ def pairs(max_items: int = 64) -> Check:
     return check
 
 
+def names_or(word: str, max_items: int = 64) -> Check:
+    """A list of names, or the one word *word*."""
+    listed = names(max_items)
+
+    def check(value: object) -> object:
+        return word if value == word else listed(value)
+    return check
+
+
+def objects(*fields: tuple[str, Check], max_items: int = 64) -> Check:
+    """A list of objects, each with *fields*; anything else in one is dropped."""
+    def check(value: object) -> tuple[dict[str, object], ...]:
+        if not isinstance(value, list) or len(value) > max_items:
+            raise Invalid("expected a list of objects")
+        return tuple(_checked(v, fields) for v in value)
+    return check
+
+
+def _checked(value: object, fields: tuple[tuple[str, Check], ...]) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise Invalid("expected an object")
+    out: dict[str, object] = {}
+    for name, check in fields:
+        if name not in value:
+            raise Invalid(f"missing field {name}")
+        out[name] = check(value[name])
+    return out
+
+
 @dataclass(frozen=True)
 class Shape:
     """Field name → check, in order, and an example answer shown to the model."""
@@ -70,11 +101,4 @@ class Shape:
     example: Mapping[str, object]
 
     def validate(self, value: object) -> dict[str, object]:
-        if not isinstance(value, dict):
-            raise Invalid("expected an object")
-        out: dict[str, object] = {}
-        for name, check in self.fields:
-            if name not in value:
-                raise Invalid(f"missing field {name}")
-            out[name] = check(value[name])
-        return out
+        return _checked(value, self.fields)

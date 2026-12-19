@@ -25,8 +25,8 @@ Modules:
 * ``triage``     — generative triage's requests and the typed answers it must give (U2, U5).
 * ``deciders``   — Jev and triage behind the ``Judge`` and ``Writer`` interfaces.
 
-The clients themselves are in ``olo.models``.  The commitment writer, the clock and preparation
-are not here.
+The clients themselves are in ``olo.models``, the commitment writer in ``olo.promises``.  The
+clock and preparation are not built.
 """
 from __future__ import annotations
 

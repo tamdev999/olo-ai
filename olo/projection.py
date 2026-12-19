@@ -1723,7 +1723,13 @@ def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: di
 
 
 def _retirable(conn, role: str, doc: str) -> bool:
-    """A tracked document ``_retire`` deletes once olo.db no longer wants it."""
+    """A tracked document ``_retire`` deletes once olo.db no longer wants it.  A commitment
+    merely unsettled (a replay is owed, C19.3) is not projected for now, not unwanted: its
+    document is kept, and recall excludes it until it is projected again."""
+    if role == "counterparty" and doc.startswith("bc:"):
+        from olo.memory.business_commitments import RETRACTED, current_commitment
+        found = current_commitment(conn, doc[len("bc:"):])
+        return found is None or found.status == RETRACTED
     return doc.startswith(RETIRED_PREFIXES[role]) or (
         role == "counterparty" and _obsolete_signal_document(conn, doc))
 

@@ -1,12 +1,24 @@
 """Business commitments: what the business promised a counterparty (specification §5).
 
-A commitment is the counterparty, the promise in free text, an optional due time, a status of
-open, fulfilled or withdrawn, the handle of the business-side message it came from, and derived
-provenance.  There are no fields per kind of promise.  A correction is a new version; nothing is
-overwritten.  A commitment is derived, never provider state, and authorises nothing.
+A commitment is one counterparty (C1: a promise to several people is one commitment for each),
+the promise in free text, an optional due time, a status, and derived provenance.  There are no
+fields per kind of promise.  A correction is a new version; nothing is overwritten.  A
+commitment is derived, never provider state, and authorises nothing.
 
-X1 builds the store and its validation only.  Its writer (the commitment writer, X2) does not
-exist yet, so production holds no commitments; tests write them through ``record_commitment``.
+* **Source.**  Each version names the signal it came from: the business-side message that made,
+  changed, kept or took back the promise.  A version that restores an earlier state names that
+  state's source (``restores``).
+* **Status.**  ``open``, ``fulfilled``, ``withdrawn`` (the business took the promise back) or
+  ``retracted`` (recorded in error, or no longer supported by its source; C8).  Retracted is
+  terminal: such a commitment is never a candidate, never due, and its projected document is
+  retired.  Its counterparty never changes.
+* **Unsettled (C19.3).**  While a counterparty owes a replay (olo.promises), all of their
+  commitments are unsettled: not due, not shown to discovery, not projected.
+* **Due.**  ``due_commitments`` is the clock's eligibility rule (W8: a due signal is identified by
+  the commitment and its due time).  The clock itself is not built.
+
+The commitment writer is olo.promises.  ``record_commitment`` writes one validated version
+directly; ``append_version`` is the writer's, inside its transaction.
 """
 from __future__ import annotations
 
@@ -18,15 +30,27 @@ from typing import Optional
 
 from olo.memory.provenance import COUNTERPARTY_STATED, DERIVED, signal_provenance
 
-__all__ = ["CommitmentRefused", "CommitmentVersion", "commitment_history", "commitments_of",
-           "current_commitment", "record_commitment"]
+__all__ = ["RETRACTED", "CommitmentRefused", "CommitmentState", "CommitmentVersion",
+           "DueCommitment", "append_version", "commitment_history", "commitments_of",
+           "current_commitment", "due_commitments", "record_commitment",
+           "unsettled_counterparties"]
 
+RETRACTED = "retracted"
+#: What a message can make of a commitment; ``retracted`` is written by rule only (C8).
 STATUSES = ("open", "fulfilled", "withdrawn")
 MAX_PROMISE = 2000
 
 
 class CommitmentRefused(ValueError):
     """A commitment version was refused; nothing was written."""
+
+
+@dataclass(frozen=True)
+class CommitmentState:
+    """What a version says: the promise, when it is due, and its status."""
+    promise: str
+    due_at: Optional[str]
+    status: str
 
 
 @dataclass(frozen=True)
@@ -41,6 +65,23 @@ class CommitmentVersion:
     provenance: str
     derived_by: str
     recorded_at: str
+    #: The writer outcome that wrote it (olo.promises), and the version whose state it restores.
+    outcome_id: Optional[int] = None
+    restores: Optional[int] = None
+
+    @property
+    def state(self) -> CommitmentState:
+        return CommitmentState(self.promise, self.due_at, self.status)
+
+
+@dataclass(frozen=True)
+class DueCommitment:
+    """A commitment whose due time has come: its due signal's identity is the commitment and
+    the due time (W8)."""
+    commitment_id: str
+    due_at: str
+    contact_id: str
+    version: int
 
 
 def _due(value: Optional[str]) -> Optional[str]:
@@ -103,6 +144,8 @@ def record_commitment(
         if current is not None:
             if current.contact_id != contact_id:
                 raise CommitmentRefused("a commitment's counterparty does not change")
+            if current.status == RETRACTED:
+                raise CommitmentRefused("a retracted commitment is never written again")
             if (current.promise, current.due_at, current.status, current.source_handle,
                     current.provenance, current.derived_by) == fields:
                 return current
@@ -117,8 +160,44 @@ def record_commitment(
     return current_commitment(conn, commitment_id)
 
 
+def append_version(conn: sqlite3.Connection, commitment_id: str, contact_id: str,
+                   state: CommitmentState, *, source_handle: str, derived_by: str,
+                   recorded_at: str, outcome_id: int,
+                   restores: Optional[int] = None) -> CommitmentVersion:
+    """The commitment writer's version (inside its transaction; *commitment_id* new or
+    existing).  A version a message makes is validated like ``record_commitment``'s.  One
+    written by rule — a retraction, or a restored state (*restores*) — names the source of
+    the state it removes or brings back, whose standing as evidence may be what changed."""
+    by_rule = state.status == RETRACTED or restores is not None
+    if not (state.promise or "").strip() or len(state.promise) > MAX_PROMISE:
+        raise CommitmentRefused(f"a promise is 1-{MAX_PROMISE} characters of free text")
+    if state.status not in (*STATUSES, RETRACTED):
+        raise CommitmentRefused(f"status is one of {', '.join((*STATUSES, RETRACTED))}")
+    due_at = _due(state.due_at)
+    if not by_rule:
+        _business_side_source(conn, source_handle, contact_id)
+    current = current_commitment(conn, commitment_id)
+    if current is None:
+        if by_rule:
+            raise CommitmentRefused("nothing to retract or restore")
+        conn.execute("INSERT INTO business_commitments (id, contact_id, created_at)"
+                     " VALUES (?,?,?)", (commitment_id, contact_id, recorded_at))
+    elif current.contact_id != contact_id:
+        raise CommitmentRefused("a commitment's counterparty does not change")
+    elif current.status == RETRACTED:
+        raise CommitmentRefused("a retracted commitment is never written again")
+    conn.execute(
+        "INSERT INTO business_commitment_versions (commitment_id, version, promise, due_at,"
+        " status, source_handle, provenance, derived_by, recorded_at, outcome_id, restores)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (commitment_id, (current.version if current else 0) + 1, state.promise, due_at,
+         state.status, source_handle, DERIVED, derived_by, recorded_at, outcome_id, restores))
+    return current_commitment(conn, commitment_id)
+
+
 _COLUMNS = ("v.commitment_id, c.contact_id, v.version, v.promise, v.due_at, v.status,"
-            " v.source_handle, v.provenance, v.derived_by, v.recorded_at")
+            " v.source_handle, v.provenance, v.derived_by, v.recorded_at, v.outcome_id,"
+            " v.restores")
 
 
 def commitment_history(conn: sqlite3.Connection, commitment_id: str) -> list[CommitmentVersion]:
@@ -139,3 +218,28 @@ def commitments_of(conn: sqlite3.Connection, contact_id: Optional[str] = None) -
         "SELECT id FROM business_commitments WHERE ? IS NULL OR contact_id=? ORDER BY id",
         (contact_id, contact_id))]
     return [current_commitment(conn, i) for i in ids]
+
+
+def unsettled_counterparties(conn: sqlite3.Connection) -> frozenset[str]:
+    """Counterparties owed a replay (C19.3): every commitment of theirs is unsettled until it is
+    done.  A database from before the commitment writer owes none."""
+    from olo.participants import _has_table
+    if not _has_table(conn, "commitment_replays"):
+        return frozenset()
+    return frozenset(r[0] for r in conn.execute(
+        "SELECT DISTINCT contact_id FROM commitment_replays r WHERE NOT EXISTS (SELECT 1 FROM"
+        " commitment_replays_settled s WHERE s.trigger_outcome=r.trigger_outcome AND"
+        " s.source=r.source AND s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id)"))
+
+
+def due_commitments(conn: sqlite3.Connection, now: str) -> list[DueCommitment]:
+    """The clock's eligibility rule: open commitments whose due time has come at *now*, of
+    counterparties owed no replay (C8, C19.3), earliest first.  An unsettled one is left out,
+    not lost: a later scan finds it as the replay settles it."""
+    moment = datetime.fromisoformat(now)
+    unsettled = unsettled_counterparties(conn)
+    found = [DueCommitment(c.commitment_id, c.due_at, c.contact_id, c.version)
+             for c in commitments_of(conn)
+             if c.status == "open" and c.due_at and c.contact_id not in unsettled
+             and datetime.fromisoformat(c.due_at) <= moment]
+    return sorted(found, key=lambda d: (datetime.fromisoformat(d.due_at), d.commitment_id))

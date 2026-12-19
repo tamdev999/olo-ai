@@ -1,0 +1,37 @@
+"""olo.promises — the commitment writer (X2; specification §5, Commitments, and §6, The commitment
+writer; Fable's rulings C1–C19).
+
+A business-side message's promises become commitments: one commitment for each person a promise
+was made to, each with a life of its own.  The store is olo.memory.business_commitments.
+
+* ``records``    — the durable record: one outcome per signal, decision and cause, the versions
+  set aside, the replays owed and settled, and failed runs (C12, C19).
+* ``chronology`` — message-time order, and a commitment's state as of a message (C19.1).
+* ``order``      — when a signal's writer is owed, what it waits for, and which later signals a
+  late change replays (C6, C9–C11, C14, C17–C19).
+* ``requests``   — the typed requests and answers, their prompts and shapes, and the writer over
+  the generative-model seam (C2, C4).
+* ``passes``     — the shared extraction and the matching pass per counterparty, checked and
+  turned into a plan (C2, C4, C7, C15, C16).
+* ``effects``    — the plan written in one transaction, refused when anything it was judged on
+  moved (C12, C13, C16, C19).
+* ``stage``      — one signal's writer, and every owed one in message-time order.
+* ``health``     — outcomes owed and failed, replays outstanding, promisees not recorded.
+
+Nothing schedules this yet: scheduled discovery is a later increment.
+"""
+from __future__ import annotations
+
+from olo.promises.order import Due, due
+from olo.promises.requests import ModelPromiseWriter, PromiseWriter
+from olo.promises.stage import Outcome, settle_owed, write_commitments
+
+__all__ = [
+    "Due",
+    "ModelPromiseWriter",
+    "Outcome",
+    "PromiseWriter",
+    "due",
+    "settle_owed",
+    "write_commitments",
+]

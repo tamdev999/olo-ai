@@ -38,12 +38,15 @@ places each piece only in a context every reader of it may see.  Nothing reads w
   either); never for an undetermined or hidden signal.  The line gives the record's type, an
   opaque reference, its status and current time, nothing else.  An omitted record is simply
   absent; a record still links signals and items (K2) without being shown.
+* **Commitments (C8, C19.3).**  A party's open commitments are stated in their own one-party
+  context only.  While that party owes a replay, every commitment of theirs is unsettled: none
+  is stated, and the signal still counts as having open work (M7), which is all triage learns.
 * **Merged items (W7).**  An item's signals are those of its whole merge tree.
 * **Scope (W5, M1).**  A gathering's ``scope`` is everything its requests are restricted to:
   the signal's audience, every candidate and its version, the blocked ones, and what each
   view — the shared one, each participant's, and selection's — is shown: recipients, thread
-  messages, candidates and records.  A judgement is written only while the scope gathered then
-  is still the scope.
+  messages, candidates, records and open commitments, and whether there is open work (M7).  A
+  judgement is written only while the scope gathered then is still the scope.
 """
 from __future__ import annotations
 
@@ -71,6 +74,7 @@ __all__ = [
     "GatherConfig",
     "Gathering",
     "SignalView",
+    "business_zone",
     "gather",
     "items_linked",
     "linked",
@@ -79,6 +83,7 @@ __all__ = [
     "shared_signals",
     "view_context",
     "words",
+    "writer_context",
 ]
 
 _CONTACT = "contact:"
@@ -159,12 +164,13 @@ class Gathering:
     @property
     def scope(self) -> tuple:
         """W5, M1: everything the judgement's requests are restricted to."""
-        return self.audience, self.snapshot, self.blocked, self.shown
+        return self.audience, self.snapshot, self.blocked, self.shown, self.open_work
 
 
 # ── Time in words ────────────────────────────────────────────────────────────
 
-def _zone(conn: sqlite3.Connection):
+def business_zone(conn: sqlite3.Connection):
+    """The time zone the owner stated (UTC until a profile states one)."""
     from zoneinfo import ZoneInfo
 
     from olo.memory.vault import current_profile
@@ -188,7 +194,7 @@ def words(conn: sqlite3.Connection, value: Optional[str], now: Optional[str] = N
     moment = _instant(value) if value else None
     if moment is None:
         return ""
-    zone = _zone(conn)
+    zone = business_zone(conn)
     local = moment.astimezone(zone)
     text = f"{local:%A} {local.day} {local:%B %Y} at {local:%H:%M} ({zone})"
     return text + _distance(local.date(), zone, now)
@@ -212,7 +218,7 @@ def _day_words(conn: sqlite3.Connection, value: Optional[str], now: str) -> str:
         day = date.fromisoformat(str(value))
     except ValueError:
         return ""
-    return f"{day:%A} {day.day} {day:%B %Y}" + _distance(day, _zone(conn), now)
+    return f"{day:%A} {day.day} {day:%B %Y}" + _distance(day, business_zone(conn), now)
 
 
 # ── The signal and its thread, as a view sees them ───────────────────────────
@@ -432,10 +438,17 @@ def _shown_records(conn: sqlite3.Connection, sig: SignalAudience, view: frozense
     return tuple(out)
 
 
+def _open_commitments(conn: sqlite3.Connection, contact_id: str) -> Optional[list]:
+    """The counterparty's open commitments; None while they are unsettled (C19.3)."""
+    from olo.memory.business_commitments import commitments_of, unsettled_counterparties
+    if contact_id in unsettled_counterparties(conn):
+        return None
+    return [c for c in commitments_of(conn, contact_id) if c.status == "open"]
+
+
 def _counterparty(conn: sqlite3.Connection, contact_id: str, records: frozenset[str],
                   now: str) -> Optional[CounterpartyFacts]:
     from olo.ledger import counterparty
-    from olo.memory.business_commitments import commitments_of
     from olo.memory.vault import current_facts
     row = conn.execute("SELECT c.display_name, COALESCE(o.name, '') FROM contacts c LEFT JOIN"
                        " organizations o ON o.id = c.organization_id WHERE c.id=?",
@@ -448,7 +461,7 @@ def _counterparty(conn: sqlite3.Connection, contact_id: str, records: frozenset[
                       if f.status == "stated" and f.scope_contact_id == contact_id)
         promises = tuple(
             f"{c.promise}" + (f" (due {words(conn, c.due_at, now)})" if c.due_at else "")
-            for c in commitments_of(conn, contact_id) if c.status == "open")
+            for c in _open_commitments(conn, contact_id) or ())
     except sqlite3.OperationalError:
         facts, promises = (), ()
     held = tuple(line for r in sorted(records) if counterparty(conn, r) == contact_id
@@ -458,13 +471,15 @@ def _counterparty(conn: sqlite3.Connection, contact_id: str, records: frozenset[
 
 
 def _open_work(conn: sqlite3.Connection, sig: SignalAudience, items: list[ItemVersion]) -> bool:
-    from olo.memory.business_commitments import commitments_of
+    """M7: some participant has unfinished work or an open commitment, or commitments that
+    are unsettled (C19.3)."""
     if any(not (i.finished or i.merged) for i in items):
         return True
     for member in sorted(sig.everyone):
         if member.startswith(_CONTACT):
             try:
-                if any(c.status == "open" for c in commitments_of(conn, member[len(_CONTACT):])):
+                found = _open_commitments(conn, member[len(_CONTACT):])
+                if found is None or found:
                     return True
             except sqlite3.OperationalError:
                 return False
@@ -622,8 +637,9 @@ def _context(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalA
 
 def _restriction(context: Context) -> tuple:
     """What one view is shown (W5): the signal's recipients, the thread messages, the
-    candidates and the records, held or not."""
-    held = context.counterparty.provider_records if context.counterparty else ()
+    candidates, the records, held or not, and the open commitments."""
+    held = ((context.counterparty.provider_records, context.counterparty.open_commitments)
+            if context.counterparty else ())
     return (context.signal.recipients, tuple(v.handle for v in context.thread),
             tuple(c.item_id for c in context.candidates), context.records, held)
 
@@ -680,6 +696,14 @@ def view_context(conn: sqlite3.Connection, source: str, canonical: str, view: fr
     return _context(conn, source, canonical, signal_audience(conn, source, canonical), view,
                     items, linked_records(conn, source, canonical), now,
                     row is not None and row[1] in CALENDAR_KINDS, facts=len(view) == 1)
+
+
+def writer_context(conn: sqlite3.Connection, source: str, canonical: str, view: frozenset[str],
+                   now: str) -> Context:
+    """The commitment writer's context of one view (C4): the message and its thread as that view
+    sees them and the business's facts; no counterparty facts, work items or records."""
+    return _context(conn, source, canonical, signal_audience(conn, source, canonical), view, [],
+                    frozenset(), now, False, facts=False)
 
 
 def shared_signals(conn: sqlite3.Connection, item_id: str, now: str) -> tuple[SignalView, ...]:

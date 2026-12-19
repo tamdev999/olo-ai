@@ -306,6 +306,8 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
                   "  AND a.disposition='own')"),
         # One entry per canonical signal (olo.canonical, R15).
         "canonical": _canonical_summary(conn),
+        # The commitment writer's outcomes, replays and unrecorded promisees (olo.promises).
+        "commitments": _promises_summary(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
@@ -318,6 +320,11 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def _canonical_summary(conn: sqlite3.Connection) -> dict[str, int]:
     from olo.canonical import summary
+    return summary(conn)
+
+
+def _promises_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    from olo.promises.health import summary
     return summary(conn)
 
 
@@ -435,6 +442,8 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     out.extend(Condition("attention", "hindsight", m) for m in derived_conditions(conn))
     from olo.canonical import conditions as canonical_conditions
     out.extend(Condition("attention", "signals", m) for m in canonical_conditions(conn))
+    from olo.promises.health import conditions as promise_conditions
+    out.extend(Condition(severity, "commitments", m) for severity, m in promise_conditions(conn))
     from olo.hindsight_service import supervisor_conditions
     for severity, message in supervisor_conditions(conn, now):
         out.append(Condition(severity, "hindsight", message))
