@@ -41,7 +41,9 @@ Hindsight fail closed:
   drew on, a derived item only while its scope's learned memory is current: no invalidation of
   that counterparty (or of the business bank) is owed, and every consolidated document the server
   may hold in it is in its current rendering (olo.hindsight_derived).  That state is read before
-  the recall request is sent.
+  the recall request is sent.  Nor is a counterparty's learned memory recalled while their
+  commitments are unsettled (C19.3, C20.2): what Hindsight learned may restate one it does not
+  cite.
 
 Provenance comes from where an item came from, never from its text: a fact extracted from a
 document takes that document's label (olo.memory.provenance), and anything Hindsight derived
@@ -279,6 +281,8 @@ def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, con
     learned = learned_current(conn, bank_id, tag, reg.current)     # read before the request
     resp = client.recall(query, tags=[tag], tags_match="all_strict", max_tokens=max_tokens,
                          trace=False, bank_id=bank_id, include_source_facts=True)
+    from olo.memory.business_commitments import unsettled_counterparties
+    learned = learned and not unsettled_counterparties(conn, contact_id)
     return _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id), learned)
 
 

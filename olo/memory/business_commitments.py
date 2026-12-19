@@ -12,8 +12,12 @@ commitment is derived, never provider state, and authorises nothing.
   ``retracted`` (recorded in error, or no longer supported by its source; C8).  Retracted is
   terminal: such a commitment is never a candidate, never due, and its projected document is
   retired.  Its counterparty never changes.
-* **Unsettled (C19.3).**  While a counterparty owes a replay (olo.promises), all of their
-  commitments are unsettled: not due, not shown to discovery, not projected.
+* **Support is a current fact (C20.1).**  What a message asserts of a commitment is supported
+  only while the message is, by the records as they now stand, the business's own and addressed
+  to that counterparty (``supports``).  It is read where it is used, and waits for no decision.
+* **Unsettled (C19.3, C20.2).**  While a counterparty is owed a replay (olo.promises), or
+  anything asserted of their commitments is no longer supported, all of their commitments are
+  unsettled: not due, not shown to discovery, not projected, not recalled.
 * **Due.**  ``due_commitments`` is the clock's eligibility rule (W8: a due signal is identified by
   the commitment and its due time).  The clock itself is not built.
 
@@ -35,7 +39,7 @@ from olo.memory.provenance import COUNTERPARTY_STATED, DERIVED, signal_provenanc
 __all__ = ["RETRACTED", "CommitmentRefused", "CommitmentState", "CommitmentVersion",
            "DueCommitment", "append_version", "check_support", "check_terms",
            "commitment_history", "commitments_of",
-           "current_commitment", "due_commitments", "record_commitment",
+           "current_commitment", "due_commitments", "record_commitment", "supports",
            "unsettled_counterparties"]
 
 RETRACTED = "retracted"
@@ -107,13 +111,32 @@ def check_terms(promise: Optional[str], due_at: Optional[str]) -> Optional[str]:
 
 def check_support(conn: sqlite3.Connection, commitment_id: str, contact_id: str,
                   source_handle: str) -> None:
-    """Whether this message may say anything of this commitment, or CommitmentRefused."""
+    """Whether this message may assert anything of this commitment, or CommitmentRefused."""
     current = current_commitment(conn, commitment_id)
     if current is None or current.contact_id != contact_id:
         raise CommitmentRefused("a commitment's counterparty does not change")
     if current.status == RETRACTED:
         raise CommitmentRefused("a retracted commitment is never written again")
-    _business_side_source(conn, source_handle, contact_id)
+    _supported_source(conn, source_handle, contact_id)
+
+
+def supports(conn: sqlite3.Connection, source: str, canonical: str, contact_id: str) -> bool:
+    """C20.1: whether the message is the business's own (R12) and addressed to this counterparty,
+    by the records as they now stand."""
+    from olo.canonical import direction
+    from olo.discovery.audience import addressees
+    return (direction(conn, source, canonical)[0] == "sent"
+            and contact_id in addressees(conn, source, canonical))
+
+
+def _supported_source(conn: sqlite3.Connection, handle: str, contact_id: str) -> None:
+    """C20.6: refuse a source whose message does not support what is recorded from it."""
+    from olo.canonical import canonical_id
+    from olo.store import signal_by_handle
+    _business_side_source(conn, handle, contact_id)
+    signal = signal_by_handle(conn, handle)
+    if not supports(conn, signal[1], canonical_id(signal[3], signal[2]), contact_id):
+        raise CommitmentRefused("the source message is not addressed to this counterparty")
 
 
 def _business_side_source(conn: sqlite3.Connection, handle: str, contact_id: str) -> str:
@@ -186,12 +209,13 @@ def append_version(conn: sqlite3.Connection, commitment_id: str, contact_id: str
                    state: CommitmentState, *, source_handle: str, derived_by: str,
                    recorded_at: str, outcome_id: int) -> CommitmentVersion:
     """The commitment writer's version (inside its transaction; *commitment_id* new or
-    existing).  Its state follows from recorded assertions, each checked as it was recorded
-    (``check_support``), so its source may be a message since found to be the counterparty's
-    whose own outcome is still owed."""
+    existing).  Its source must support it now (C20.6).  A retraction alone names a message
+    that no longer does: the one whose promise it takes back."""
     due_at = check_terms(state.promise, state.due_at)
     if state.status not in (*STATUSES, RETRACTED):
         raise CommitmentRefused(f"status is one of {', '.join((*STATUSES, RETRACTED))}")
+    if state.status != RETRACTED:
+        _supported_source(conn, source_handle, contact_id)
     current = current_commitment(conn, commitment_id)
     if current is None:
         if state.status == RETRACTED:
@@ -235,22 +259,27 @@ def commitments_of(conn: sqlite3.Connection, contact_id: Optional[str] = None) -
     return [current_commitment(conn, i) for i in ids]
 
 
-def unsettled_counterparties(conn: sqlite3.Connection) -> frozenset[str]:
-    """Counterparties owed a replay (C19.3): every commitment of theirs is unsettled until it is
-    done.  A database from before the commitment writer owes none."""
+def unsettled_counterparties(conn: sqlite3.Connection,
+                             contact_id: Optional[str] = None) -> frozenset[str]:
+    """Counterparties owed a replay (C19.3), and those of whose commitments a message still
+    asserts something it no longer supports (C20.2): every commitment of theirs is unsettled
+    until that is done.  *contact_id*: that one alone.  A database from before the commitment
+    writer has none."""
     from olo.participants import _has_table
-    if not _has_table(conn, "commitment_replays"):
+    if not _has_table(conn, "commitment_assertions"):
         return frozenset()
-    return frozenset(r[0] for r in conn.execute(
-        "SELECT DISTINCT contact_id FROM commitment_replays r WHERE NOT EXISTS (SELECT 1 FROM"
-        " commitment_replays_settled s WHERE s.trigger_outcome=r.trigger_outcome AND"
-        " s.source=r.source AND s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id)"))
+    from olo.promises.records import counterparties_owed_a_replay, standing_signals
+    unsettled = set(counterparties_owed_a_replay(conn, contact_id))
+    for contact, source, canonical in standing_signals(conn, contact_id):
+        if contact not in unsettled and not supports(conn, source, canonical, contact):
+            unsettled.add(contact)
+    return frozenset(unsettled)
 
 
 def due_commitments(conn: sqlite3.Connection, now: str) -> list[DueCommitment]:
     """The clock's eligibility rule: open commitments whose due time has come at *now*, of
-    counterparties owed no replay (C8, C19.3), earliest first.  An unsettled one is left out,
-    not lost: a later scan finds it as the replay settles it."""
+    counterparties with nothing unsettled (C8, C19.3, C20.2), earliest first.  An unsettled one
+    is left out, not lost: a later scan finds it as it was settled."""
     moment = datetime.fromisoformat(now)
     unsettled = unsettled_counterparties(conn)
     found = [DueCommitment(c.commitment_id, c.due_at, c.contact_id, c.version)

@@ -1,5 +1,5 @@
 """olo/promises/chronology.py — message-time order, and a commitment's state as its messages
-support it (Fable's C16, C18, C19.1, C19.6).
+support it (Fable's C16, C18, C19.1, C19.6, C20.6).
 
 A message's position is its provider's message time; messages of one instant are ordered by
 mailbox and canonical id, so the order is total and the same on every run.
@@ -10,10 +10,15 @@ assertions applied in message order, whatever order they were recorded in.  With
 standing that made it, there is no state: it is retracted.  As of a message (C19.1, C19.6e) the
 state is the same computation over the assertions of earlier messages alone.  Versions are
 written from this and never read for it.
+
+**Only what is supported counts (C20.6).**  An assertion whose message is no longer the
+business's, or no longer addressed to the counterparty, is left out of both from the moment the
+records say so, before any outcome takes it back.
 """
 from __future__ import annotations
 
 import dataclasses
+import functools
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -25,6 +30,7 @@ from olo.memory.business_commitments import (
     CommitmentState,
     CommitmentVersion,
     current_commitment,
+    supports,
 )
 from olo.promises.records import (
     CREATE,
@@ -142,11 +148,19 @@ def _ordered(standing: list[Standing]) -> tuple[Standing, ...]:
     return tuple(sorted(standing, key=lambda s: s.at))
 
 
-def chronicles(conn: sqlite3.Connection, contact_id: str) -> dict[str, Chronicle]:
-    """Every commitment to *contact_id*, by its id."""
+def chronicles(conn: sqlite3.Connection, contact_id: str,
+               of: Optional[tuple[str, str]] = None) -> dict[str, Chronicle]:
+    """Every commitment to *contact_id*, by its id, with the assertions on it that are supported
+    now.  *of*: the signal being run, whose own are kept either way, so that taking them back
+    shows what that changes."""
+    @functools.cache
+    def placed(source: str, canonical: str) -> Optional[Position]:
+        counts = (source, canonical) == of or supports(conn, source, canonical, contact_id)
+        return position(conn, source, canonical) if counts else None
+
     return {cid: Chronicle(current_commitment(conn, cid), _ordered(
-        [Standing(position(conn, source, canonical), a)
-         for source, canonical, a in standing_on(conn, cid)]))
+        [Standing(at, a) for source, canonical, a in standing_on(conn, cid)
+         if (at := placed(source, canonical)) is not None]))
         for (cid,) in conn.execute("SELECT id FROM business_commitments WHERE contact_id=?"
                                    " ORDER BY id", (contact_id,)).fetchall()}
 

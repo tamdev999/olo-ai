@@ -1,10 +1,12 @@
 """olo/promises/stage.py — run one signal's commitment writer, and every owed one in message-time
-order (Fable's C12, C14, C19, C19.5).
+order (Fable's C12, C14, C19, C19.5, C20.3, C20.4).
 
 ``write_commitments`` runs what one signal owes.  ``settle_owed`` takes every owed signal in
 message-time order, again and again until a pass settles nothing: one run of a signal settles
-every replay it owes, and whatever failed or must wait stays owed.  Nothing schedules either
-yet (scheduled discovery is a later increment).
+every replay it owes, and whatever failed or must wait stays owed.  ``settle_by_rule`` runs
+what code alone settles: it takes no writer, so neither discovery nor a model nor a budget can
+hold it back.  It opens every pass of ``settle_owed``.  Nothing schedules any of them yet
+(scheduled discovery is a later increment).
 """
 from __future__ import annotations
 
@@ -13,20 +15,28 @@ from dataclasses import dataclass
 
 from olo.canonical import CONTENT, direction
 from olo.memory.schema import write_transaction
+from olo.promises.chronology import position
 from olo.promises.effects import apply, participants, ready
 from olo.promises.order import (
     SENT,
     blocked,
     decided_signals,
     due,
+    due_by_rule,
     latest_decision,
     not_required,
 )
-from olo.promises.passes import NoAnswer, gather, judge
-from olo.promises.records import DECISION, NOT_REQUIRED, fail, write_outcome
+from olo.promises.passes import NoAnswer, Plan, Work, gather, judge, take_back
+from olo.promises.records import (
+    DECISION,
+    NOT_REQUIRED,
+    accountable_signals,
+    fail,
+    write_outcome,
+)
 from olo.promises.requests import PromiseWriter
 
-__all__ = ["Outcome", "owed_signals", "settle_owed", "write_commitments"]
+__all__ = ["Outcome", "owed_signals", "settle_by_rule", "settle_owed", "write_commitments"]
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,25 @@ def _note_not_required(conn: sqlite3.Connection, source: str, canonical: str, no
             write_outcome(conn, source, canonical, seq, DECISION, NOT_REQUIRED, now)
 
 
+def _apply(conn: sqlite3.Connection, work: Work, plan: Plan, now: str) -> Outcome:
+    if not apply(conn, work, plan, now):
+        return Outcome("stale")
+    return Outcome("written" if plan.writes else "nothing")
+
+
+def settle_by_rule(conn: sqlite3.Connection, now: str) -> list[tuple[str, str, Outcome]]:
+    """Every run code alone settles (C20.3, C20.4, C20.6), in message-time order: what a message
+    asserts and no longer supports is taken back, and a replay it owes for someone it no longer
+    supports is closed.  No discovery, model or budget is needed."""
+    done = []
+    for signal in sorted(accountable_signals(conn), key=lambda s: position(conn, *s)):
+        owed = due_by_rule(conn, *signal)
+        if owed is not None:
+            work = gather(conn, *signal, owed)
+            done.append((*signal, _apply(conn, work, take_back(work), now)))
+    return done
+
+
 def write_commitments(conn: sqlite3.Connection, source: str, canonical: str,
                       writer: PromiseWriter, now: str) -> Outcome:
     """Run what this signal's writer owes now and write its effect atomically."""
@@ -68,14 +97,14 @@ def write_commitments(conn: sqlite3.Connection, source: str, canonical: str,
     work = gather(conn, source, canonical, run)
     if work is None:
         return Outcome("stale")
+    if run.by_rule:
+        return _apply(conn, work, take_back(work), now)
     try:
         plan = judge(conn, work, writer)
     except NoAnswer as exc:
         fail(conn, source, canonical, str(exc), now)
         return Outcome("undecided", str(exc))
-    if not apply(conn, work, plan, now):
-        return Outcome("stale")
-    return Outcome("written" if plan.writes else "nothing")
+    return _apply(conn, work, plan, now)
 
 
 def owed_signals(conn: sqlite3.Connection) -> list[tuple[str, str]]:
@@ -85,13 +114,15 @@ def owed_signals(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 
 def settle_owed(conn: sqlite3.Connection, writer: PromiseWriter,
                 now: str) -> list[tuple[str, str, Outcome]]:
-    """Run every owed signal in message-time order until a pass settles nothing; returns what
-    was run."""
+    """Run every owed signal in message-time order until a pass settles nothing, what code alone
+    settles before any writer in each (C20.4); returns what was run."""
     done: list[tuple[str, str, Outcome]] = []
     failed: set[tuple[str, str]] = set()
     progress = True
     while progress:
-        progress = False
+        by_rule = settle_by_rule(conn, now)
+        done += by_rule
+        progress = any(outcome.settled for *_, outcome in by_rule)
         for signal in owed_signals(conn):
             if signal in failed:
                 continue                             # retried by the next call, not this one

@@ -19,7 +19,7 @@ from olo.discovery.evidence import (
     TriageEvidence,
 )
 from olo.discovery.passes import ParticipantAnswer, SharedAnswer
-from olo.memory.business_commitments import commitment_history
+from olo.memory.business_commitments import commitment_history, unsettled_counterparties
 from olo.promises import settle_owed, write_commitments
 from olo.promises.requests import (
     CANNOT_TELL,
@@ -224,8 +224,23 @@ class Business:
 
     def recomputed(self) -> set[tuple]:
         """Every commitment's (contact, promise, due, status), worked out here from the outcomes
-        and their assertions alone, checked against its current version (C19.6)."""
+        and their assertions alone, checked against its current version (C19.6).  One that a
+        message asserts something of and no longer supports, by the stored records read here
+        directly, awaits its invalidation: it must be withheld (C20.2), and is left out."""
+        def supported(c, source: str, msg: str, contact: str) -> bool:
+            ids = (source, msg, f"c:{msg}")
+            said = [kind == "email.sent" or (kind == "email.content" and json.loads(
+                payload)["direction"] == "sent") for kind, payload in c.execute(
+                "SELECT kind, payload FROM signals WHERE source=? AND external_id IN (?,?)", ids)]
+            named = [(r[0] == "bcc", r[1]) for r in c.execute(
+                "SELECT DISTINCT role, COALESCE(contact_id, email) FROM signal_addresses WHERE"
+                " source=? AND signal_id IN (?,?) AND disposition<>'own'", ids)]
+            visible = {who for blind, who in named if not blind} or (
+                {who for _, who in named} if len(named) == 1 else set())
+            return all(said) and contact in visible
+
         def read(c):
+            withheld = unsettled_counterparties(c)
             covers = [(r[0], (r[1], r[2]), set(json.loads(r[3]))) for r in c.execute(
                 "SELECT id, source, canonical_id, contacts FROM commitment_outcomes ORDER BY id")]
             sent = {(r[0], r[1][len("c:"):]): r[2] for r in c.execute(
@@ -239,6 +254,9 @@ class Business:
                     for signal, oid in last.items() if c.execute(
                         "SELECT 1 FROM commitment_assertions WHERE outcome_id=? AND"
                         " commitment_id=?", (oid, cid)).fetchone()]
+                if not all(supported(c, *a[1:3], contact) for a in stands):
+                    assert contact in withheld, cid
+                    continue
                 state = None
                 for *_, effect, promise, due in sorted(stands, key=lambda a: a[:3]):
                     if effect in ("create", "update"):
@@ -266,12 +284,17 @@ def redecided(b: Business, msg: str = "m1", day: int = 1, promise: str = "promis
     b.decide(msg, promise)
 
 
-def found_received(b: Business, msg: str, to, day: int) -> None:
-    """The message's metadata record arrives and says it was received: its records disagree, so
-    it reads as the counterparty's (R12), and it is decided again (C10)."""
+def disagreeing(msg: str, to, day: int):
+    """The message's metadata record, saying it was received: with it stored, the message's
+    records disagree and it reads as the counterparty's (R12)."""
     md, _ = message(msg, sent=True, to=to, day=day, metadata_labels=["INBOX"])
     assert md.kind == "email.received"
-    b.receive(md)
+    return md
+
+
+def found_received(b: Business, msg: str, to, day: int) -> None:
+    """The disagreeing record arrives, and the message is decided again (C10)."""
+    b.receive(disagreeing(msg, to, day))
     assert b.ask(owed, SOURCE, msg) == "direction changed"
     b.decide(msg)
 

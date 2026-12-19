@@ -1,23 +1,27 @@
 """olo/promises/order.py — when a signal's writer is owed, what it waits for, and what a late
-change replays (Fable's C3, C6, C9–C11, C14, C17–C19.6).
+change replays (Fable's C3, C6, C9–C11, C14, C17–C20.7).
 
-**Owed** (``due``), always for the signal's latest decision, and only while no new decision is
-owed:
+**Owed** (``due``), always under the signal's latest decision:
+
+* *An invalidation* (C20.3), before anything else the signal owes: it asserts something of a
+  counterparty's commitments and, by the records as they now stand, is not the business's (C10)
+  or not addressed to them (C9, C20.7).  It covers them alone and is settled by code, with no
+  model.  It waits for nothing: not for the decision the change may be owed, nor for an earlier
+  message (C20.4).  A replay owed for such a counterparty is settled the same way (C20.6).
+
+and then, only while no new decision is owed:
 
 * *The decision's own run.*  A business-side message whose full content was judged, with an
   identified audience, when its promise was not conclusively "no", when someone in its audience
   had an open commitment as of the message, or when it still asserts anything of a commitment
-  (C6, C11, C17).  A message now read as the counterparty's, or with no audience of its own,
-  that still does is settled by rule alone, with no model (C3, C10).
+  (C6, C11, C17).
 * *A replay* a late change caused, for the counterparties named (C19).
-* *A party who left* the message's audience: it asserts nothing of theirs any more, by rule (C9).
 
 **Waiting** (``blocked``): the writer waits while an earlier business-side message sharing a
 participant is undecided, waits for content, is owed a decision or is owed its own outcome
-(C14, C18).  A party who left an earlier message still shares it until it stops asserting
-anything of their commitments.  A message whose identity is pending, failed or ambiguous has
-no known participants and blocks nothing; it is a late arrival once it settles.  A rule-only
-run waits for nothing.
+(C14, C18).  An earlier message owed an invalidation holds back the later ones to whom it
+covers, though they may have left it.  A message whose identity is pending, failed or ambiguous
+has no known participants and blocks nothing else; it is a late arrival once it settles.
 
 **Replays** (``later_signals``): after an outcome changed what its message leaves of someone's
 commitment, even if its current state did not (C19.6), every later business-side message to them
@@ -33,24 +37,39 @@ from dataclasses import dataclass
 from typing import Optional
 
 from olo.canonical import CONTENT, Waiting, basis, decidable, direction
-from olo.discovery.audience import Kind, SignalAudience, signal_audience
+from olo.discovery.audience import (
+    Kind,
+    SignalAudience,
+    address_member,
+    addressees,
+    signal_audience,
+)
+from olo.memory.business_commitments import supports
 from olo.promises.chronology import Position, chronicles, position, sourced_contacts
-from olo.promises.records import DECISION, Replay, asserters, has_outcome, replays_owed
+from olo.promises.records import (
+    DECISION,
+    Replay,
+    asserted_by,
+    asserters,
+    has_outcome,
+    promisee_reference,
+    replays_owed,
+)
 
 __all__ = [
     "Decision",
     "Due",
     "Later",
-    "addressed",
     "blocked",
     "decided_signals",
     "due",
+    "due_by_rule",
     "later_signals",
     "latest_decision",
     "not_required",
 ]
 
-_CONTACT = "contact:"
+INVALIDATION, REPLAY = "invalidation", "replay"
 SENT = "sent"
 
 
@@ -65,18 +84,24 @@ class Decision:
 @dataclass(frozen=True)
 class Due:
     """One run the signal's writer owes."""
-    kind: str                         # "decision", "replay" or "audience"
+    kind: str                         # "decision", "replay" or "invalidation"
     seq: int
-    #: Settled by code alone: nothing is extracted or matched.
+    #: Settled by code alone: nothing is extracted or matched, and nothing is asserted.
     by_rule: bool
     #: The counterparties whose commitments this run may change.
     contacts: frozenset[str]
     replays: frozenset[Replay] = frozenset()
+    #: An invalidation's facts: the message's direction and audience as the records state them.
+    facts: str = ""
 
     @property
     def cause(self) -> str:
+        """The outcome's identity beside the signal and decision (C12).  An invalidation's is the
+        facts (C20.5): the same ones are one outcome, changed ones another."""
         if self.kind == DECISION:
             return DECISION
+        if self.kind == INVALIDATION:
+            return f"{INVALIDATION}:{self.facts}"
         triggers = "+".join(str(t) for t in sorted({r.trigger for r in self.replays}))
         return ":".join(p for p in (self.kind, triggers, ",".join(sorted(self.contacts))) if p)
 
@@ -85,14 +110,6 @@ class Due:
         return dataclasses.replace(
             self, contacts=contacts,
             replays=frozenset(r for r in self.replays if r.contact_id in contacts))
-
-
-def addressed(audience: Optional[SignalAudience]) -> frozenset[str]:
-    """The identified people a message was visibly addressed to: those a commitment can be
-    made to (C2, C3, C15)."""
-    if audience is None or audience.kind != Kind.PARTIES:
-        return frozenset()
-    return frozenset(m[len(_CONTACT):] for m in audience.members if m.startswith(_CONTACT))
 
 
 def latest_decision(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Decision]:
@@ -118,13 +135,14 @@ def _open_before(conn: sqlite3.Connection, contacts: frozenset[str], at: Positio
 
 def _called_for(conn: sqlite3.Connection, source: str, canonical: str, decision: Decision,
                 audience: Optional[SignalAudience]) -> bool:
-    """C6, C11, C17: whether the writer runs for this decision of a business-side message."""
-    if (decision.representation != CONTENT or audience is None
-            or audience.kind != Kind.PARTIES):
+    """C6, C11, C17: whether the writer runs for this decision."""
+    if (direction(conn, source, canonical)[0] != SENT or decision.representation != CONTENT
+            or audience is None or audience.kind != Kind.PARTIES):
         return False
     return (decision.promise is not False
             or bool(sourced_contacts(conn, source, canonical))
-            or _open_before(conn, addressed(audience), position(conn, source, canonical)))
+            or _open_before(conn, addressees(conn, source, canonical),
+                            position(conn, source, canonical)))
 
 
 def _settled_decision(conn: sqlite3.Connection, source: str,
@@ -144,45 +162,74 @@ def decided_signals(conn: sqlite3.Connection) -> list[Position]:
         "SELECT DISTINCT source, canonical_id FROM processed_signals").fetchall())
 
 
+def _facts(conn: sqlite3.Connection, source: str, canonical: str) -> str:
+    """The message's direction and audience as the records now state them, naming no address."""
+    people = sorted(addressees(conn, source, canonical))
+    audience = signal_audience(conn, source, canonical)
+    others = sorted(promisee_reference(source, canonical, m) for m in (
+        audience.members if audience else ()) if m.startswith(address_member("")))
+    kind = audience.kind.value if audience else "unsettled"
+    said = direction(conn, source, canonical)[0] or "unknown"
+    return f"{said}:{kind}:{','.join((*people, *others))}"
+
+
+def _unsupported(conn: sqlite3.Connection, source: str,
+                 canonical: str) -> tuple[frozenset[str], frozenset[Replay]]:
+    """C20.1, C20.6: the counterparties of whose commitments the signal asserts something it does
+    not support now, and the replays it owes for anyone it does not."""
+    def lost(contact: str) -> bool:
+        return not supports(conn, source, canonical, contact)
+    return (frozenset(c for c in {c for c, _ in asserted_by(conn, source, canonical)} if lost(c)),
+            frozenset(r for r in replays_owed(conn, source, canonical) if lost(r.contact_id)))
+
+
+def due_by_rule(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Due]:
+    """What this signal owes that code alone settles now, whatever else it or any other signal
+    waits for (C20.3, C20.4, C20.6); None: nothing."""
+    standing, replays = _unsupported(conn, source, canonical)
+    contacts = standing | {r.contact_id for r in replays}
+    if not contacts:
+        return None
+    seq = latest_decision(conn, source, canonical).seq
+    if standing:
+        return Due(INVALIDATION, seq, True, contacts, replays, _facts(conn, source, canonical))
+    return Due(REPLAY, seq, True, contacts, replays)
+
+
 def due(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Due]:
     """The run this signal's writer owes now, or None."""
+    by_rule = due_by_rule(conn, source, canonical)
+    if by_rule is not None:
+        return by_rule
     decision = _settled_decision(conn, source, canonical)
     if decision is None:
         return None
-    audience = signal_audience(conn, source, canonical)
-    business = direction(conn, source, canonical)[0] == SENT
-    standing = sourced_contacts(conn, source, canonical)
     owed = replays_owed(conn, source, canonical)
-    people = addressed(audience) if business else frozenset()
-    left = frozenset() if audience is None or audience.kind == Kind.UNDETERMINED \
-        else standing - people
-    if not has_outcome(conn, source, canonical, decision.seq):
-        if business and _called_for(conn, source, canonical, decision, audience):
-            return Due(DECISION, decision.seq, False, people | left, owed)
-        if left and not people:
-            return Due(DECISION, decision.seq, True, left, owed)
+    if not has_outcome(conn, source, canonical, decision.seq) and _called_for(
+            conn, source, canonical, decision, signal_audience(conn, source, canonical)):
+        return Due(DECISION, decision.seq, False, addressees(conn, source, canonical), owed)
     if owed:
-        contacts = frozenset(r.contact_id for r in owed)
-        return Due("replay", decision.seq, not contacts & people, contacts, owed)
-    if left:
-        return Due("audience", decision.seq, True, left)
+        return Due(REPLAY, decision.seq, False, frozenset(r.contact_id for r in owed), owed)
     return None
 
 
 def not_required(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[int]:
-    """The decision whose own run nothing calls for and no outcome records yet, else None."""
+    """The decision whose own run nothing calls for and no outcome records yet, else None: not
+    while a record's identity is pending, when whom the message is to is not known."""
     decision = _settled_decision(conn, source, canonical)
-    if decision is None or has_outcome(conn, source, canonical, decision.seq):
+    audience = signal_audience(conn, source, canonical)
+    if (decision is None or audience is None
+            or has_outcome(conn, source, canonical, decision.seq)
+            or _called_for(conn, source, canonical, decision, audience)):
         return None
-    found = due(conn, source, canonical)
-    return None if found is not None and found.kind == DECISION else decision.seq
+    return decision.seq
 
 
 # ── Order ────────────────────────────────────────────────────────────────────
 
 def _signals_with(conn: sqlite3.Connection, contacts: frozenset[str]) -> list[Position]:
     """Every canonical signal with one of *contacts* among its participants, or still asserting
-    something of a commitment to them (they may have left it, C9), by position."""
+    something of a commitment to them (they may have left it, C20.7), by position."""
     from olo.canonical import canonical_of
     if not contacts:
         return []
@@ -205,14 +252,16 @@ def _why_unsettled(conn: sqlite3.Connection, at: Position,
     from olo.discovery.passes import decision_owed
     from olo.participants import participants_of
     source, canonical = at.signal
+    by_rule = due_by_rule(conn, source, canonical)
+    if by_rule is not None and by_rule.contacts & contacts:
+        return "is owed its commitment outcome"
     if signal_audience(conn, source, canonical) is None:
         return None                                  # identity pending or failed
-    standing = sourced_contacts(conn, source, canonical)
-    if direction(conn, source, canonical)[0] != SENT and not standing:
+    if direction(conn, source, canonical)[0] != SENT:
         return None                                  # not a business-side message
     from olo.canonical import records
     record = next(iter(records(conn, source, canonical).values()))[0]
-    shared = (frozenset(participants_of(conn, source, record)) | standing) & contacts
+    shared = frozenset(participants_of(conn, source, record)) & contacts
     if not shared:
         return None
     if isinstance(basis(conn, source, canonical), Waiting):
@@ -257,7 +306,7 @@ def later_signals(conn: sqlite3.Connection, source: str, canonical: str,
     for at in _signals_with(conn, contacts):
         if at <= mine or direction(conn, *at.signal)[0] != SENT:
             continue
-        shared = addressed(signal_audience(conn, *at.signal)) & contacts
+        shared = addressees(conn, *at.signal) & contacts
         decision = latest_decision(conn, *at.signal)
         if not shared or decision is None or decision.representation != CONTENT:
             continue

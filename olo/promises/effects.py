@@ -1,5 +1,5 @@
 """olo/promises/effects.py — a writer run's whole effect, in one transaction (Fable's C9, C12, C13,
-C16, C19, C19.3, C19.4, C19.6).
+C16, C19, C19.3, C19.4, C19.6, C20.3).
 
 Inside the transaction the run is gathered again.  If its decision is no longer the latest or a
 new one is owed, if an earlier message now holds it back, or if any commitment, audience or
@@ -14,7 +14,9 @@ text it was judged on moved, nothing is written and the run is tried again.  The
   A later message whose own run was never called for is recorded so, and is replayed like the
   others.
 
-A replay causes none: every later message to that counterparty is already owed (C19.4).
+A replay causes none: every later message to that counterparty is already owed (C19.4).  An
+invalidation causes them like any other outcome (C20.3), so the counterparty is unsettled from
+the record that took the support away until the last of them is done.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ import sqlite3
 
 from olo.memory.business_commitments import append_version
 from olo.memory.schema import write_transaction
-from olo.promises.order import Due, blocked, due, later_signals
+from olo.promises.order import REPLAY, Due, blocked, due, later_signals
 from olo.promises.passes import Plan, Work, gather
 from olo.promises.records import (
     DECISION,
@@ -87,7 +89,7 @@ def apply(conn: sqlite3.Connection, work: Work, plan: Plan, now: str) -> bool:
             return False
         # Read before anything is written: the change itself would call for their writers.
         later = (later_signals(conn, work.source, work.canonical, plan.changed)
-                 if plan.changed and work.due.kind != "replay" else [])
+                 if plan.changed and work.due.kind != REPLAY else [])
         outcome = write_outcome(
             conn, work.source, work.canonical, work.due.seq, work.due.cause,
             WRITTEN if plan.writes else NOTHING, now, contacts=tuple(work.due.contacts),

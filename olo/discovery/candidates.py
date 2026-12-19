@@ -439,9 +439,9 @@ def _shown_records(conn: sqlite3.Connection, sig: SignalAudience, view: frozense
 
 
 def _open_commitments(conn: sqlite3.Connection, contact_id: str) -> Optional[list]:
-    """The counterparty's open commitments; None while they are unsettled (C19.3)."""
+    """The counterparty's open commitments; None while they are unsettled (C19.3, C20.2)."""
     from olo.memory.business_commitments import commitments_of, unsettled_counterparties
-    if contact_id in unsettled_counterparties(conn):
+    if contact_id in unsettled_counterparties(conn, contact_id):
         return None
     return [c for c in commitments_of(conn, contact_id) if c.status == "open"]
 

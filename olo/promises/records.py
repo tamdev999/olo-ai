@@ -3,8 +3,9 @@ C19.6).
 
 * ``commitment_outcomes`` — one row for each run of a signal's writer that finished, unique per
   signal, decision and cause: ``decision`` (the decision's own run), ``replay:…`` (a late change
-  replayed, named by the outcomes that caused it) or ``audience:…`` (a party who left the
-  signal, C9).  ``result`` is ``written``, ``nothing`` (no version needed writing) or
+  replayed, named by the outcomes that caused it) or ``invalidation:…`` (what the signal asserts
+  is no longer supported, named by the facts that say so: its direction and audience; C20.5).
+  ``result`` is ``written``, ``nothing`` (no version needed writing) or
   ``not_required`` (nothing called for the writer, C11).  ``contacts`` are the counterparties it
   covered (C19.6b).  It lists the promisees not recorded because their address is unsettled
   (C15), each by an opaque reference.
@@ -13,7 +14,8 @@ C19.6).
   anything.  A signal's *standing* assertions for a counterparty are those of its latest outcome
   that covered them, so one that covered them and asserts nothing removes the earlier ones, and
   one that did not cover them leaves theirs alone (C19.6b).  A commitment's state follows from
-  the standing assertions on it alone (olo.promises.chronology).
+  the standing assertions on it that its signals still support (C20.1, C20.6;
+  olo.promises.chronology).
 * ``commitment_replays`` / ``commitment_replays_settled`` — a later signal owed again for one
   counterparty because an outcome changed a commitment of theirs, and the outcome that settled
   it.  Unique per signal, counterparty and triggering outcome.
@@ -43,9 +45,11 @@ __all__ = [
     "WRITTEN",
     "Assertion",
     "Replay",
+    "accountable_signals",
     "adopt",
     "asserted_by",
     "asserters",
+    "counterparties_owed_a_replay",
     "fail",
     "has_outcome",
     "owe_replay",
@@ -53,6 +57,7 @@ __all__ = [
     "replays_owed",
     "settle_replays",
     "standing_on",
+    "standing_signals",
     "write_assertion",
     "write_outcome",
 ]
@@ -167,6 +172,16 @@ def replays_owed(conn: sqlite3.Connection, source: str, canonical: str) -> froze
         " s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id)", (source, canonical)))
 
 
+def counterparties_owed_a_replay(conn: sqlite3.Connection,
+                                 contact_id: Optional[str] = None) -> frozenset[str]:
+    """C19.3: everyone a replay is owed for (*contact_id*: that one alone)."""
+    return frozenset(r[0] for r in conn.execute(
+        "SELECT DISTINCT r.contact_id FROM commitment_replays r WHERE ? IN ('', r.contact_id) AND"
+        " NOT EXISTS (SELECT 1 FROM commitment_replays_settled s WHERE"
+        " s.trigger_outcome=r.trigger_outcome AND s.source=r.source AND"
+        " s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id)", (contact_id or "",)))
+
+
 def promisee_reference(source: str, canonical: str, address: str) -> str:
     """An unsettled promisee's reference in an outcome (C15): it names no address."""
     digest = hashlib.sha256(json.dumps([source, canonical, address]).encode()).hexdigest()
@@ -187,8 +202,8 @@ def write_outcome(conn: sqlite3.Connection, source: str, canonical: str, seq: in
 
 def write_assertion(conn: sqlite3.Connection, outcome_id: int, commitment_id: str,
                     contact_id: str, a: Assertion, source_handle: str) -> None:
-    """Inside the caller's transaction.  Refused unless the message is the business's own, to
-    this counterparty, and the commitment is theirs and not retracted (C16)."""
+    """Inside the caller's transaction.  Refused unless the message supports it now (C20.1) and
+    the commitment is this counterparty's and not retracted (C16)."""
     check_support(conn, commitment_id, contact_id, source_handle)
     if a.promise is not None:
         check_terms(a.promise, a.due_at)
@@ -219,11 +234,29 @@ def asserted_by(conn: sqlite3.Connection, source: str, canonical: str) -> list[t
         (source, canonical)).fetchall()]
 
 
+def standing_signals(conn: sqlite3.Connection,
+                     contact_id: Optional[str] = None) -> list[tuple[str, str, str]]:
+    """``(contact id, source, canonical id)`` of every counterparty (or *contact_id* alone) and
+    signal with a standing assertion on a commitment of theirs, supported or not."""
+    return [tuple(r) for r in conn.execute(
+        f"SELECT DISTINCT c.contact_id, o.source, o.canonical_id{_STANDING} AND"
+        " ? IN ('', c.contact_id)", (contact_id or "",)).fetchall()]
+
+
+def accountable_signals(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """Every signal with a standing assertion or a replay owed: all a change of its records can
+    leave unsupported."""
+    return {(source, canonical) for _, source, canonical in standing_signals(conn)} | {
+        (r[0], r[1]) for r in conn.execute(
+            "SELECT DISTINCT r.source, r.canonical_id FROM commitment_replays r WHERE NOT EXISTS"
+            " (SELECT 1 FROM commitment_replays_settled s WHERE"
+            " s.trigger_outcome=r.trigger_outcome AND s.source=r.source AND"
+            " s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id)").fetchall()}
+
+
 def asserters(conn: sqlite3.Connection, contact_id: str) -> list[tuple[str, str]]:
     """Every signal with a standing assertion on a commitment to *contact_id*."""
-    return [(r[0], r[1]) for r in conn.execute(
-        f"SELECT DISTINCT o.source, o.canonical_id{_STANDING} AND c.contact_id=?",
-        (contact_id,)).fetchall()]
+    return [(source, canonical) for _, source, canonical in standing_signals(conn, contact_id)]
 
 
 def owe_replay(conn: sqlite3.Connection, trigger: int, source: str, canonical: str,

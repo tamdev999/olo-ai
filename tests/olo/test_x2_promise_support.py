@@ -124,12 +124,14 @@ def test_b2_a_party_who_left_holds_back_the_later_messages_to_them(b) -> None:
     """B2: while m1's retraction for Alice is owed, m2 waits; then it has nothing to keep."""
     b.sends("m1", (ALICE, BOB), 1, says=[Says(LIST)])
     b.write("m1")
-    b.sends("m2", (ALICE,), 2, does=FULFILLED)
+    b.sends("m2", (ALICE,), 2, says=[Says(QUOTE)], does=lambda c: (
+        FULFILLED if c.promise == LIST else None))
     leaves(b, "m1", ALICE, A_ID)
     out = b.write("m2", NoWriter())
     assert out.status == "waiting" and "owed its commitment outcome" in out.why
     b.settle()
-    assert b.states(A_ID) == [(LIST, "retracted")] and b.states(B_ID) == [(LIST, "open")]
+    assert b.states(A_ID) == [(LIST, "retracted"), (QUOTE, "open")]
+    assert b.states(B_ID) == [(LIST, "open")]
 
 
 def test_b3_a_visible_persons_hidden_address_is_not_named_to_the_others(b) -> None:
@@ -424,8 +426,8 @@ def test_only_the_businesss_own_message_to_them_may_assert_anything(b) -> None:
 
 def test_a_message_that_turns_out_to_be_the_counterpartys_does_not_stop_an_earlier_one(
         b) -> None:
-    """C19.6b, C10: until its own outcome is written m3 still stands, so m2's change is applied
-    under it, and the version names m3."""
+    """C20.6, case 61 (the audit's window C): m2 is settled before m3's invalidation, sees
+    nothing of m3's keeping, and writes no version that rests on it."""
     b.sends("m1", (ALICE,), 1, says=[Says(LIST, due=FRIDAY)])
     b.sends("m3", (ALICE,), 3, does=FULFILLED)
     b.settle()
@@ -433,10 +435,9 @@ def test_a_message_that_turns_out_to_be_the_counterpartys_does_not_stop_an_earli
     found_received(b, "m3", (ALICE,), 3)
     assert b.write("m2").status == "written"
     [versions] = b.history(A_ID).values()
-    assert versions[-1] == (LIST, DUE_MONDAY, "fulfilled", "m3")
-    b.settle()
-    [versions] = b.history(A_ID).values()
     assert versions[-1] == (LIST, DUE_MONDAY, "open", "m2")
+    b.settle()
+    assert list(b.history(A_ID).values()) == [versions]
 
 
 def test_a_commitment_recorded_directly_is_not_the_writers_nor_the_reverse(b) -> None:
@@ -457,3 +458,18 @@ def test_a_commitment_recorded_directly_is_not_the_writers_nor_the_reverse(b) ->
     b.settle()
     assert [c.commitment_id for r in b.writer.matchings for c in r.commitments] == [written]
     assert b.states(A_ID) == [(LIST, "fulfilled"), (QUOTE, "open")]
+
+
+def test_a_replay_that_changes_a_commitment_causes_no_other(b) -> None:
+    """C19.4: m3 no longer keeps the promise on its replay; m4 was owed one already, by m2."""
+    b.sends("m1", (ALICE,), 1, says=[Says(LIST)])
+    b.sends("m3", (ALICE,), 3, does=FULFILLED)
+    b.sends("m4", (ALICE,), 4)
+    b.settle()
+    b.sends("m2", (ALICE,), 2, says=[Says(LIST, due=MONDAY)], does=moves)
+    b.write("m2")
+    owed = b.sql("SELECT * FROM commitment_replays")
+    b.writer.does["m3"] = None
+    assert b.settle() == [("m3", "written"), ("m4", "nothing")]
+    assert b.sql("SELECT * FROM commitment_replays") == owed
+    assert b.states(A_ID) == [(LIST, "open")]

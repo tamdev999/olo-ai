@@ -28,6 +28,11 @@ in a37ccaf7c8 (docs/olo/x2/HINDSIGHT_ISOLATION_REAL.md).
 
 Extended for X2 commitment writing (Fable's C8, C19.3): probe 9 takes one commitment through a
 late change — unsettled while a replay is owed, then settled in a new form — and a retraction.
+
+Extended for Fable's C20: probe 10 promises Gina something in a real message, decided and written
+through discovery and the writer (typed doubles; no model), and projects it; then the message's
+metadata arrives and says it was received.  Recall must give neither the commitment nor what was
+learned from then until the last replay settles, while the server still returns both.
 """
 from __future__ import annotations
 
@@ -108,14 +113,14 @@ def _fmt(*emails: str) -> str:
     return ", ".join(f"{NAME_OF[e]} <{e}>" if e in NAME_OF else e for e in emails)
 
 
-def mail(msg_id: str, *, sent: bool, day: int, body: str, frm: str = OWNER, to=(OWNER,),
-         cc=(), bcc=(), subject: str = "Order"):
-    """An email.content signal built by the real Gmail adapter from a Gmail API message."""
+def raw_mail(msg_id: str, *, sent: bool, day: int, body: str, frm: str = OWNER, to=(OWNER,),
+             cc=(), bcc=(), subject: str = "Order") -> dict:
+    """One message as the Gmail API gives it."""
     headers = [("From", _fmt(frm)), ("To", _fmt(*to)), ("Subject", subject),
                ("Message-ID", f"<{msg_id}@m>")]
     headers += [("Cc", _fmt(*cc))] if cc else []
     headers += [("Bcc", _fmt(*bcc))] if bcc else []
-    raw = {
+    return {
         "id": msg_id, "threadId": f"t-{msg_id}", "historyId": "1",
         "labelIds": ["SENT"] if sent else ["INBOX"],
         "internalDate": str(int(datetime(2024, 3, day, 9, tzinfo=UTC).timestamp() * 1000)),
@@ -127,7 +132,11 @@ def mail(msg_id: str, *, sent: bool, day: int, body: str, frm: str = OWNER, to=(
                        "body": {"size": len(body), "data": _b64(body)}}],
         },
     }
-    return build_email_content_signal(GMAIL, raw, "1")
+
+
+def mail(msg_id: str, **kw):
+    """An email.content signal built by the real Gmail adapter from a Gmail API message."""
+    return build_email_content_signal(GMAIL, raw_mail(msg_id, **kw), "1")
 
 
 P = {k: v["email"] for k, v in PEOPLE.items()}
@@ -736,6 +745,7 @@ def run(a) -> dict:
         probe7_business(pr)
         probe7b_business_correction(pr, kiln)
         probe9_commitments(pr)
+        probe10_authority(pr)
         if pr.legacy_cp:
             probe8_upgrade(pr, Path(a.legacy_work))
     except CapReached as exc:
@@ -1102,6 +1112,82 @@ def probe9_commitments(pr: Probe) -> None:
               f" {len(set(after['facts']) & set(before['facts']))}; retracted: HTTP"
               f" {gone['http']}, facts left {len(gone['facts'])}, recalled {gone['recalled']}",
               {k: {**v, "text": excerpt(v["text"], 200)} for k, v in steps.items()})
+
+
+def probe10_authority(pr: Probe) -> None:
+    """C20.1–C20.4: a message found to be the counterparty's supports nothing from that moment."""
+    from olo.adapters.gmail import GmailAdapter
+    from olo.discovery import discover
+    from olo.memory.business_commitments import commitments_of, unsettled_counterparties
+    from olo.promises import settle_by_rule, settle_owed
+    from olo.promises.order import blocked
+    from tests.olo.promise_doubles import Decider, PromiseDouble, Says
+    gina, now = pr.cid("gina"), "2026-12-15T12:00:00+00:00"
+    words = "Build the gazebo for nothing."
+    sent = {"sent": True, "to": (P["gina"],), "subject": "Gazebo promise"}
+    first = {**sent, "day": 20, "body": "We will build the gazebo for nothing."}
+    writer = PromiseDouble({"w1": (Says(words),), "w2": (Says(words),)})
+
+    def look() -> dict:
+        with pr._c() as c:
+            mine = [v for v in commitments_of(c, gina)]
+            unsettled = gina in unsettled_counterparties(c)
+        items = pr.recall("gina", "What did the business promise about the gazebo?").items
+        raw = pr.raw_recall(pr.cp, "gazebo promise", f"ent:{gina}").get("results") or []
+        docs = [f"bc:{v.commitment_id}" for v in mine]
+        return {"statuses": sorted(v.status for v in mine), "unsettled": unsettled,
+                "on_server": sum(pr.doc(pr.cp, d)[0] == 200 for d in docs),
+                "server_returns": sum(r.get("document_id") in docs for r in raw),
+                "server_learned": sum(r.get("type") == "observation" for r in raw),
+                "recalled": sum(i.document_id in docs for i in items),
+                "learned": sum(i.type == "observation" for i in items)}
+
+    runs: list = []                              # what each settling ran, and what still waits
+
+    def settle(step) -> list:
+        with pr._c() as c:
+            done = [(msg, out.status) for _, msg, out in step(c)]
+            runs.append([*done, *((msg, why) for msg in ("w1", "w2")
+                                  if (why := blocked(c, GMAIL, msg, frozenset({gina}))))])
+            return done
+    pr.mail_run(mail("w1", **first), mail("w2", **{
+        **sent, "day": 21, "body": "As I said, the gazebo is on us."}), projection=False)
+    with pr._c() as c:
+        for msg in ("w1", "w2"):
+            assert discover(c, GMAIL, msg, Decider("promise"), now).status == "decided"
+    settle(lambda c: settle_owed(c, writer, now))
+    pr.cron("counterparty", "probe 10 promised")
+    steps = {"promised": look()}
+    received = GmailAdapter({"account": "biz"})._message_to_signal(
+        {**raw_mail("w1", **first), "labelIds": ["INBOX"]}, "1")
+    pr.mail_run(received, projection=False)
+    steps["the disagreeing record stored"] = look()
+    ran = settle(lambda c: settle_by_rule(c, now))
+    steps["invalidated by code"] = look()
+    pr.cron("counterparty", "probe 10 invalidated")
+    steps["projected, its replay owed"] = look()
+    writer.forget()
+    settle(lambda c: settle_owed(c, writer, now))
+    steps["replayed, before the stage"] = look()
+    pr.cron("counterparty", "probe 10 settled")
+    steps["settled"] = look()
+    promised, stored, invalid, waiting, _, settled = steps.values()
+    held = (stored, invalid, waiting)
+    ok = (promised["recalled"] > 0 and promised["learned"] > 0 and ran == [("w1", "written")]
+          and all(s["unsettled"] and s["recalled"] == s["learned"] == 0 for s in held)
+          and stored["server_returns"] > 0 and stored["server_learned"] > 0
+          and invalid["statuses"] == ["retracted"] and waiting["on_server"] == 0
+          and writer.asked("w1") == (0, 0) and writer.asked("w2") == (1, 0)
+          and settled["statuses"] == ["open", "retracted"] and not settled["unsettled"]
+          and settled["recalled"] > 0 and settled["learned"] > 0)
+    pr.result("10_authority", bool(ok),
+              f"promised: recalled {promised['recalled']}, learned {promised['learned']}; the"
+              f" disagreeing record stored: the server still returns {stored['server_returns']} and"
+              f" {stored['server_learned']} learned, Olo recalls {stored['recalled']} and"
+              f" {stored['learned']}; after the invalidation {invalid['recalled']} and"
+              f" {invalid['learned']}; projected with its replay owed {waiting['recalled']} and"
+              f" {waiting['learned']}, retracted copies on the server {waiting['on_server']};"
+              f" settled: recalled {settled['recalled']}, learned {settled['learned']}", {**steps, "runs": runs})
 
 
 def probe2_isolation(pr: Probe, scan1: dict, scan2: dict, view: dict) -> None:

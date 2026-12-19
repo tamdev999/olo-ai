@@ -33,6 +33,7 @@ __all__ = [
     "Reach",
     "SignalAudience",
     "address_member",
+    "addressees",
     "contact_member",
     "equal_audiences",
     "member_addresses",
@@ -46,6 +47,7 @@ BUSINESS = "business"
 #: message whose records disagree on direction and whose sender is the business (R12).
 UNKNOWN_AUTHOR = "unknown"
 
+_CONTACT = "contact:"
 _BCC = "bcc"
 _FROM_ROLES = ("from", "organizer")
 _SETTLED = ("resolved", "unresolved", "skipped")
@@ -65,7 +67,7 @@ class Reach(str, Enum):
 
 
 def contact_member(contact_id: str) -> str:
-    return f"contact:{contact_id}"
+    return f"{_CONTACT}{contact_id}"
 
 
 def address_member(email: str) -> str:
@@ -195,6 +197,19 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     if blind:
         return SignalAudience(Kind.HIDDEN, frozenset(), blind, author)
     return SignalAudience(Kind.NONE, frozenset(), frozenset(), author)
+
+
+def addressees(conn: sqlite3.Connection, source: str, canonical: str) -> frozenset[str]:
+    """The contacts the message is visibly addressed to, or its sole Bcc recipient, by the
+    addresses recorded so far: those a commitment can be made to (C2, C3, C15).  For a settled
+    ``parties`` audience, its identified members.  A further record whose identity is still
+    pending takes no one off the message, though there is no audience to judge it on yet."""
+    found = _addresses(conn, source, _record_ids(conn, source, canonical))
+    named = frozenset(m for role, _, m in found if role != _BCC)
+    if not named:
+        blind = frozenset(m for _, _, m in found)
+        named = blind if len(blind) == 1 else frozenset()
+    return frozenset(m[len(_CONTACT):] for m in named if m.startswith(_CONTACT))
 
 
 def member_addresses(conn: sqlite3.Connection, source: str, canonical: str,

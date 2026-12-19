@@ -1,8 +1,8 @@
 """olo/promises/passes.py — one signal's promises, extracted once and matched per counterparty,
-turned into a plan (Fable's C2, C4, C5, C7, C9, C10, C15–C17, C19.1, C19.2, C19.6).
+turned into a plan (Fable's C2, C4, C5, C7, C9, C10, C15–C17, C19.1, C19.2, C19.6, C20.3).
 
-``gather`` reads everything a run is judged on; ``judge`` asks and plans; nothing is written
-here.
+``gather`` reads everything a run is judged on; ``judge`` asks and plans; ``take_back`` plans a
+run settled by code alone; nothing is written here.
 
 * **Extraction** sees the message as everyone it was visibly addressed to may see it.  Its
   promises go to the people it names, or to all of them when it cannot tell.  A promisee
@@ -13,8 +13,8 @@ here.
   shown must be answered, with an answer it allows; each promise belongs to at most one.  A
   promise no commitment claims is a new one.  With nothing to show, no request is made.
 * **A replay** matches and writes for its own counterparties alone (C19.2).
-* **By rule**, with no request: a message that is no longer the business's, or no longer
-  addressed to someone, asserts nothing of their commitments (C9, C10).
+* **By rule**, with no request and no writer: a message that is no longer the business's, or no
+  longer addressed to someone, asserts nothing of their commitments (C9, C10, C20.3).
 
 **What an answer records (C19.6).**  An answer becomes what the message asserts of the
 commitment: it made it, changed it to these terms, kept it or took it back.  It is recorded
@@ -42,7 +42,13 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from olo.canonical import Basis, basis
-from olo.discovery.audience import SignalAudience, member_addresses, signal_audience
+from olo.discovery.audience import (
+    SignalAudience,
+    addressees,
+    contact_member,
+    member_addresses,
+    signal_audience,
+)
 from olo.discovery.candidates import Context, business_zone, words, writer_context
 from olo.memory.business_commitments import MAX_PROMISE, RETRACTED, CommitmentState
 from olo.promises.chronology import (
@@ -52,7 +58,7 @@ from olo.promises.chronology import (
     content_handle,
     position,
 )
-from olo.promises.order import Due, addressed
+from olo.promises.order import REPLAY, Due
 from olo.promises.records import (
     CREATE,
     FULFIL,
@@ -89,6 +95,7 @@ __all__ = [
     "Write",
     "gather",
     "judge",
+    "take_back",
 ]
 
 _BY_RULE = "olo rule: what its messages support, in order"
@@ -107,15 +114,15 @@ class Work:
     canonical: str
     due: Due
     at: Position
-    basis: Basis
-    audience: SignalAudience
-    #: The identified people the run judges, and everyone the message was addressed to.
-    judged: tuple[str, ...]
-    addresses: tuple[tuple[str, tuple[str, ...]], ...]
     commitments: tuple[tuple[str, tuple[tuple[str, Chronicle], ...]], ...]
-    shared: Optional[Context]
-    contexts: tuple[tuple[str, Context], ...]
     zone: str
+    #: What a judged run reads besides; a run by rule reads none of it.
+    basis: Optional[Basis] = None
+    audience: Optional[SignalAudience] = None
+    #: Everyone the message was addressed to.
+    addresses: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    shared: Optional[Context] = None
+    contexts: tuple[tuple[str, Context], ...] = ()
 
     @property
     def handle(self) -> str:
@@ -152,21 +159,26 @@ class Plan:
 
 
 def gather(conn: sqlite3.Connection, source: str, canonical: str, due: Due) -> Optional[Work]:
+    """What the run is judged on; None: the message cannot be judged now.  A run by rule needs
+    neither its content nor its audience."""
+    at = position(conn, source, canonical)
+    work = Work(
+        source, canonical, due, at,
+        tuple((c, tuple(sorted(chronicles(conn, c, (source, canonical)).items())))
+              for c in sorted(due.contacts)), str(business_zone(conn)))
+    if due.by_rule:
+        return work
     judged_on = basis(conn, source, canonical)
     audience = signal_audience(conn, source, canonical)
-    if not isinstance(judged_on, Basis) or audience is None:
+    if (not isinstance(judged_on, Basis) or audience is None
+            or not due.contacts <= addressees(conn, source, canonical)):
         return None
-    at = position(conn, source, canonical)
-    people = () if due.by_rule else tuple(sorted(due.contacts & addressed(audience)))
-    asks = not due.by_rule
-    return Work(
-        source, canonical, due, at, judged_on, audience, people,
-        tuple(sorted(member_addresses(conn, source, canonical, audience).items())),
-        tuple((c, tuple(sorted(chronicles(conn, c).items()))) for c in sorted(due.contacts)),
-        writer_context(conn, source, canonical, audience.members, at.at) if asks else None,
-        tuple((c, writer_context(conn, source, canonical, frozenset({f"contact:{c}"}), at.at))
-              for c in people),
-        str(business_zone(conn)))
+    return replace(
+        work, basis=judged_on, audience=audience,
+        addresses=tuple(sorted(member_addresses(conn, source, canonical, audience).items())),
+        shared=writer_context(conn, source, canonical, audience.members, at.at),
+        contexts=tuple((c, writer_context(conn, source, canonical, frozenset(
+            {contact_member(c)}), at.at)) for c in sorted(due.contacts)))
 
 
 # ── Asking ───────────────────────────────────────────────────────────────────
@@ -379,28 +391,34 @@ def _follow(work: Work, asserted: list[Asserted]) -> tuple[list[Write], frozense
     return writes, frozenset(changed)
 
 
-def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
-    """The run's plan, or ``NoAnswer``.  Someone it covers and does not judge is no longer
-    addressed by the message, which asserts nothing of their commitments (C9, C10)."""
-    asserted: list[Asserted] = []
-    evidence: dict = {"by_rule": work.due.by_rule}
-    unresolved: tuple[str, ...] = ()
-    if not work.due.by_rule:
-        promises, said = _extract(work, writer)
-        evidence["extraction"] = {
-            "promises": [[p.ref, p.promise, p.due_at, sorted(
-                m if m.startswith("contact:")
-                else promisee_reference(work.source, work.canonical, m) for m in p.members)]
-                for p in promises], "model": said.model, "prompt": said.prompt}
-        if work.due.kind != "replay":                # a replay reaches its parties alone
-            unresolved = tuple(sorted({
-                promisee_reference(work.source, work.canonical, m)
-                for p in promises for m in p.members if m.startswith("address:")}))
-        evidence["matching"] = {}
-        for contact in work.judged:
-            found, evidence["matching"][contact] = _for_contact(conn, work, contact, promises,
-                                                                writer)
-            asserted += found
+def _plan(work: Work, asserted: list[Asserted], unresolved: tuple[str, ...],
+          evidence: dict) -> Plan:
     writes, changed = _follow(work, asserted)
-    return Plan(tuple(writes), tuple(asserted), changed, unresolved,
-                json.dumps(evidence, sort_keys=True, ensure_ascii=False))
+    return Plan(tuple(writes), tuple(asserted), changed, unresolved, json.dumps(
+        {"by_rule": work.due.by_rule, **evidence}, sort_keys=True, ensure_ascii=False))
+
+
+def take_back(work: Work) -> Plan:
+    """The plan of a run by rule: the message asserts nothing of the commitments of those it
+    covers any more (C9, C10, C20.3, C20.6)."""
+    return _plan(work, [], (), {"facts": work.due.facts} if work.due.facts else {})
+
+
+def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
+    """A judged run's plan, or ``NoAnswer``."""
+    promises, said = _extract(work, writer)
+    unresolved: tuple[str, ...] = ()
+    if work.due.kind != REPLAY:                      # a replay reaches its parties alone
+        unresolved = tuple(sorted({
+            promisee_reference(work.source, work.canonical, m)
+            for p in promises for m in p.members if m.startswith("address:")}))
+    asserted: list[Asserted] = []
+    matching: dict = {}
+    for contact in sorted(work.due.contacts):
+        found, matching[contact] = _for_contact(conn, work, contact, promises, writer)
+        asserted += found
+    return _plan(work, asserted, unresolved, {"matching": matching, "extraction": {
+        "promises": [[p.ref, p.promise, p.due_at, sorted(
+            m if m.startswith("contact:")
+            else promisee_reference(work.source, work.canonical, m) for m in p.members)]
+            for p in promises], "model": said.model, "prompt": said.prompt}})
