@@ -1,16 +1,21 @@
-"""olo/promises/chronology.py — message-time order, and a commitment as of a message (Fable's C16,
-C18, C19.1).
+"""olo/promises/chronology.py — message-time order, and a commitment's state as its messages
+support it (Fable's C16, C18, C19.1, C19.6).
 
 A message's position is its provider's message time; messages of one instant are ordered by
-mailbox and canonical id, so the order is total and the same on every run.  Versions are written
-in the order the writer runs, which is not message order when a message arrives late.  So a
-commitment's state is read by position: as of a message, it is what the latest *standing*
-version from an earlier message says.  A version its source no longer supports is set aside and
-stands for nothing (olo.promises.records).
+mailbox and canonical id, so the order is total and the same on every run.
+
+**State is derived (C19.6c).**  Each message's outcome records what it asserts of a commitment:
+that it made it, changed it, kept it or took it back.  A commitment's state is its standing
+assertions applied in message order, whatever order they were recorded in.  With nothing
+standing that made it, there is no state: it is retracted.  As of a message (C19.1, C19.6e) the
+state is the same computation over the assertions of earlier messages alone.  Versions are
+written from this and never read for it.
 """
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Optional
@@ -19,15 +24,25 @@ from olo.memory.business_commitments import (
     RETRACTED,
     CommitmentState,
     CommitmentVersion,
-    commitment_history,
+    current_commitment,
+)
+from olo.promises.records import (
+    CREATE,
+    FULFIL,
+    UPDATE,
+    WITHDRAW,
+    Assertion,
+    asserted_by,
+    standing_on,
 )
 
 __all__ = [
     "Chronicle",
     "Position",
+    "Standing",
     "chronicles",
+    "content_handle",
     "position",
-    "source_signal",
     "sourced_contacts",
 ]
 
@@ -43,7 +58,7 @@ class Position:
         return self.source, self.canonical
 
 
-#: A source that names no stored signal (a legacy reference): before every message.
+#: A signal with no stored record: before every message.
 _UNPLACED = Position("", "", "")
 
 
@@ -59,93 +74,85 @@ def position(conn: sqlite3.Connection, source: str, canonical: str) -> Position:
     return Position(moment.astimezone(UTC).isoformat(timespec="microseconds"), source, canonical)
 
 
-def source_signal(conn: sqlite3.Connection, handle: str) -> Optional[tuple[str, str]]:
-    """The canonical signal a version's source handle names."""
-    from olo.canonical import canonical_id
-    from olo.store import signal_by_handle
-    row = signal_by_handle(conn, handle)
-    return (row[1], canonical_id(row[3], row[2])) if row else None
+def content_handle(at: Position) -> str:
+    """The handle of the message's content: the only representation the writer runs on (C6)."""
+    from olo.canonical import CONTENT_PREFIX
+    from olo.signals import signal_handle
+    return signal_handle(at.source, CONTENT_PREFIX + at.canonical)
 
 
 @dataclass(frozen=True)
-class _Standing:
-    """A version that counts, placed by its source message."""
+class Standing:
+    """A standing assertion, placed by its message."""
     at: Position
-    version: int
-    state: CommitmentState
-    source_handle: str
+    assertion: Assertion
+
+
+_STATUS = {FULFIL: "fulfilled", WITHDRAW: "withdrawn"}
+
+
+def _state(assertions: Iterable[Standing]) -> Optional[CommitmentState]:
+    """The assertions applied in order; None while none of them made the commitment."""
+    state: Optional[CommitmentState] = None
+    for s in assertions:
+        a = s.assertion
+        if a.effect == CREATE or (a.effect == UPDATE and state is not None):
+            state = CommitmentState(a.promise, a.due_at, "open")
+        elif state is not None:
+            state = dataclasses.replace(state, status=_STATUS[a.effect])
+    return state
 
 
 @dataclass(frozen=True)
 class Chronicle:
-    """One commitment's versions by message time."""
+    """One commitment: its current version, and what stands for it, in message order."""
     current: CommitmentVersion
-    #: Where the current version's source stands.
-    current_at: Position
-    standing: tuple[_Standing, ...]
+    standing: tuple[Standing, ...]
 
     @property
     def retracted(self) -> bool:
         return self.current.status == RETRACTED
 
+    @property
+    def state(self) -> Optional[CommitmentState]:
+        """What the standing assertions make of it; None: nothing made it (retracted)."""
+        return _state(self.standing)
+
     def before(self, at: Position) -> Optional[CommitmentState]:
-        """The state as of *at*: the latest standing version from an earlier message."""
-        earlier = [s for s in self.standing if s.at < at]
-        return earlier[-1].state if earlier else None
+        """The state as of *at*: from earlier messages only."""
+        return _state(s for s in self.standing if s.at < at)
 
-    def own(self, at: Position) -> Optional[CommitmentState]:
-        """What the message at *at* last made of it, while that stands."""
-        mine = [s for s in self.standing if s.at == at]
-        return mine[-1].state if mine else None
+    def through(self, at: Position) -> Optional[CommitmentState]:
+        """The state the message at *at* leaves: what the next message finds."""
+        return _state(s for s in self.standing if s.at <= at)
 
-    def versions_of(self, at: Position) -> tuple[int, ...]:
-        return tuple(s.version for s in self.standing if s.at == at)
+    def own(self, at: Position) -> Optional[Assertion]:
+        """What the message at *at* asserts of it."""
+        return next((s.assertion for s in self.standing if s.at == at), None)
 
-    def remaining(self, at: Position) -> Optional[_Standing]:
-        """The latest standing version once the message at *at* counts for nothing (C16)."""
+    def asserting(self, at: Position, assertion: Optional[Assertion]) -> Chronicle:
+        """The same commitment once the message at *at* asserts *assertion* (None: nothing)
+        instead of what it asserted before."""
         others = [s for s in self.standing if s.at != at]
-        return others[-1] if others else None
+        mine = [] if assertion is None else [Standing(at, assertion)]
+        return dataclasses.replace(self, standing=_ordered(others + mine))
 
 
-def _chronicle(conn: sqlite3.Connection, commitment_id: str) -> Chronicle:
-    aside = {r[0] for r in conn.execute(
-        "SELECT version FROM commitment_set_aside WHERE commitment_id=?", (commitment_id,))}
-    places: dict[str, Position] = {}
-    history = commitment_history(conn, commitment_id)
-    for v in history:
-        if v.source_handle not in places:
-            found = source_signal(conn, v.source_handle)
-            places[v.source_handle] = position(conn, *found) if found else _UNPLACED
-    standing = sorted((_Standing(places[v.source_handle], v.version, v.state, v.source_handle)
-                       for v in history if v.version not in aside and v.status != RETRACTED),
-                      key=lambda s: (s.at, s.version))
-    return Chronicle(history[-1], places[history[-1].source_handle], tuple(standing))
+def _ordered(standing: list[Standing]) -> tuple[Standing, ...]:
+    return tuple(sorted(standing, key=lambda s: s.at))
 
 
 def chronicles(conn: sqlite3.Connection, contact_id: str) -> dict[str, Chronicle]:
     """Every commitment to *contact_id*, by its id."""
-    return {cid: _chronicle(conn, cid) for (cid,) in conn.execute(
-        "SELECT id FROM business_commitments WHERE contact_id=? ORDER BY id",
-        (contact_id,)).fetchall()}
+    return {cid: Chronicle(current_commitment(conn, cid), _ordered(
+        [Standing(position(conn, source, canonical), a)
+         for source, canonical, a in standing_on(conn, cid)]))
+        for (cid,) in conn.execute("SELECT id FROM business_commitments WHERE contact_id=?"
+                                   " ORDER BY id", (contact_id,)).fetchall()}
 
 
-def _handles(source: str, canonical: str) -> tuple[str, str]:
-    from olo.canonical import CONTENT_PREFIX
-    from olo.signals import signal_handle
-    return signal_handle(source, canonical), signal_handle(source, CONTENT_PREFIX + canonical)
-
-
-def sourced_contacts(conn: sqlite3.Connection, source: str, canonical: str, *,
-                     standing: bool = True) -> frozenset[str]:
-    """Counterparties with a commitment version from this signal (*standing*: one not set
-    aside, of a commitment not retracted)."""
-    handles = _handles(source, canonical)
-    rows = conn.execute(
-        "SELECT DISTINCT c.contact_id, c.id FROM business_commitment_versions v JOIN"
-        " business_commitments c ON c.id=v.commitment_id WHERE v.source_handle IN (?,?)",
-        handles).fetchall()
-    if not standing:
-        return frozenset(r[0] for r in rows)
-    at = position(conn, source, canonical)
-    return frozenset(contact for contact, cid in rows
-                     if not (found := _chronicle(conn, cid)).retracted and found.versions_of(at))
+def sourced_contacts(conn: sqlite3.Connection, source: str, canonical: str) -> frozenset[str]:
+    """The counterparties with a commitment, not retracted, among this signal's standing
+    assertions (C7, C17)."""
+    return frozenset(contact for contact, cid in asserted_by(conn, source, canonical)
+                     if current_commitment(conn, cid).status != RETRACTED)

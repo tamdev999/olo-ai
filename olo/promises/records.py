@@ -1,13 +1,19 @@
-"""olo/promises/records.py — the commitment writer's durable record (Fable's C12, C15, C19).
+"""olo/promises/records.py — the commitment writer's durable record (Fable's C12, C15, C19,
+C19.6).
 
 * ``commitment_outcomes`` — one row for each run of a signal's writer that finished, unique per
   signal, decision and cause: ``decision`` (the decision's own run), ``replay:…`` (a late change
   replayed, named by the outcomes that caused it) or ``audience:…`` (a party who left the
   signal, C9).  ``result`` is ``written``, ``nothing`` (no version needed writing) or
-  ``not_required`` (nothing called for the writer, C11).  It lists the promisees not recorded
-  because their address is unsettled (C15), each by an opaque reference.
-* ``commitment_set_aside`` — a version its source no longer supports.  It stays in history and
-  counts in no state.
+  ``not_required`` (nothing called for the writer, C11).  ``contacts`` are the counterparties it
+  covered (C19.6b).  It lists the promisees not recorded because their address is unsettled
+  (C15), each by an opaque reference.
+* ``commitment_assertions`` — what the outcome's signal says of each commitment it touches:
+  made it, changed it, kept it or took it back (C19.6a), recorded whether or not that changed
+  anything.  A signal's *standing* assertions for a counterparty are those of its latest outcome
+  that covered them, so one that covered them and asserts nothing removes the earlier ones, and
+  one that did not cover them leaves theirs alone (C19.6b).  A commitment's state follows from
+  the standing assertions on it alone (olo.promises.chronology).
 * ``commitment_replays`` / ``commitment_replays_settled`` — a later signal owed again for one
   counterparty because an outcome changed a commitment of theirs, and the outcome that settled
   it.  Unique per signal, counterparty and triggering outcome.
@@ -24,25 +30,37 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Optional
 
+from olo.memory.business_commitments import check_support, check_terms
+
 __all__ = [
+    "CREATE",
     "DECISION",
+    "FULFIL",
     "NOTHING",
     "NOT_REQUIRED",
+    "UPDATE",
+    "WITHDRAW",
     "WRITTEN",
+    "Assertion",
     "Replay",
     "adopt",
+    "asserted_by",
+    "asserters",
     "fail",
     "has_outcome",
     "owe_replay",
     "promisee_reference",
     "replays_owed",
-    "set_aside",
     "settle_replays",
+    "standing_on",
+    "write_assertion",
     "write_outcome",
 ]
 
 DECISION = "decision"
 WRITTEN, NOTHING, NOT_REQUIRED = "written", "nothing", "not_required"
+#: What a message asserts of a commitment (C19.6a).
+CREATE, UPDATE, FULFIL, WITHDRAW = "create", "update", "fulfil", "withdraw"
 
 _DDL = (
     """CREATE TABLE IF NOT EXISTS commitment_outcomes (
@@ -58,12 +76,19 @@ _DDL = (
     written_at    TEXT NOT NULL,
     UNIQUE (source, canonical_id, seq, cause)
 )""",
-    """CREATE TABLE IF NOT EXISTS commitment_set_aside (
-    commitment_id  TEXT NOT NULL,
-    version        INTEGER NOT NULL,
+    """CREATE TABLE IF NOT EXISTS commitment_assertions (
     outcome_id     INTEGER NOT NULL REFERENCES commitment_outcomes (id),
-    PRIMARY KEY (commitment_id, version)
+    commitment_id  TEXT NOT NULL REFERENCES business_commitments (id),
+    effect         TEXT NOT NULL CHECK (effect IN ('create','update','fulfil','withdraw')),
+    promise        TEXT,
+    due_at         TEXT,
+    derived_by     TEXT NOT NULL,
+    PRIMARY KEY (outcome_id, commitment_id),
+    CHECK ((effect IN ('create','update')) = (promise IS NOT NULL)),
+    CHECK (promise IS NOT NULL OR due_at IS NULL)
 )""",
+    "CREATE INDEX IF NOT EXISTS idx_commitment_assertions_commitment ON commitment_assertions"
+    " (commitment_id)",
     """CREATE TABLE IF NOT EXISTS commitment_replays (
     trigger_outcome  INTEGER NOT NULL REFERENCES commitment_outcomes (id),
     source           TEXT NOT NULL,
@@ -93,7 +118,7 @@ _DDL = (
     PRIMARY KEY (source, canonical_id)
 )""",
 )
-_APPEND_ONLY = ("commitment_outcomes", "commitment_set_aside", "commitment_replays",
+_APPEND_ONLY = ("commitment_outcomes", "commitment_assertions", "commitment_replays",
                 "commitment_replays_settled")
 
 
@@ -106,6 +131,16 @@ def adopt(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table}"
                 f" BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END")
+
+
+@dataclass(frozen=True)
+class Assertion:
+    """What one message says of one commitment.  ``promise`` and ``due_at`` are the terms a
+    ``create`` or ``update`` gives it; None for the others."""
+    effect: str
+    promise: Optional[str]
+    due_at: Optional[str]
+    derived_by: str
 
 
 @dataclass(frozen=True, order=True)
@@ -150,11 +185,45 @@ def write_outcome(conn: sqlite3.Connection, source: str, canonical: str, seq: in
          json.dumps(sorted(unresolved)), evidence, now)).lastrowid
 
 
-def set_aside(conn: sqlite3.Connection, commitment_id: str, versions: tuple[int, ...],
-              outcome_id: int) -> None:
-    for version in versions:
-        conn.execute("INSERT INTO commitment_set_aside (commitment_id, version, outcome_id)"
-                     " VALUES (?,?,?)", (commitment_id, version, outcome_id))
+def write_assertion(conn: sqlite3.Connection, outcome_id: int, commitment_id: str,
+                    contact_id: str, a: Assertion, source_handle: str) -> None:
+    """Inside the caller's transaction.  Refused unless the message is the business's own, to
+    this counterparty, and the commitment is theirs and not retracted (C16)."""
+    check_support(conn, commitment_id, contact_id, source_handle)
+    if a.promise is not None:
+        check_terms(a.promise, a.due_at)
+    conn.execute("INSERT INTO commitment_assertions (outcome_id, commitment_id, effect, promise,"
+                 " due_at, derived_by) VALUES (?,?,?,?,?,?)",
+                 (outcome_id, commitment_id, a.effect, a.promise, a.due_at, a.derived_by))
+
+
+#: C19.6b: the latest outcome of the signal that covered the commitment's counterparty.
+_STANDING = (" FROM commitment_assertions a JOIN commitment_outcomes o ON o.id=a.outcome_id JOIN"
+             " business_commitments c ON c.id=a.commitment_id WHERE NOT EXISTS (SELECT 1 FROM"
+             " commitment_outcomes l, json_each(l.contacts) k WHERE l.source=o.source AND"
+             " l.canonical_id=o.canonical_id AND l.id>o.id AND k.value=c.contact_id)")
+
+
+def standing_on(conn: sqlite3.Connection,
+                commitment_id: str) -> list[tuple[str, str, Assertion]]:
+    """The standing assertions on a commitment: ``(source, canonical id, assertion)``."""
+    return [(r[0], r[1], Assertion(*r[2:])) for r in conn.execute(
+        f"SELECT o.source, o.canonical_id, a.effect, a.promise, a.due_at, a.derived_by{_STANDING}"
+        " AND a.commitment_id=?", (commitment_id,)).fetchall()]
+
+
+def asserted_by(conn: sqlite3.Connection, source: str, canonical: str) -> list[tuple[str, str]]:
+    """``(contact id, commitment id)`` of each standing assertion of a signal."""
+    return [(r[0], r[1]) for r in conn.execute(
+        f"SELECT c.contact_id, c.id{_STANDING} AND o.source=? AND o.canonical_id=?",
+        (source, canonical)).fetchall()]
+
+
+def asserters(conn: sqlite3.Connection, contact_id: str) -> list[tuple[str, str]]:
+    """Every signal with a standing assertion on a commitment to *contact_id*."""
+    return [(r[0], r[1]) for r in conn.execute(
+        f"SELECT DISTINCT o.source, o.canonical_id{_STANDING} AND c.contact_id=?",
+        (contact_id,)).fetchall()]
 
 
 def owe_replay(conn: sqlite3.Connection, trigger: int, source: str, canonical: str,

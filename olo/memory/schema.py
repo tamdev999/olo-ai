@@ -62,8 +62,7 @@ CREATE TABLE IF NOT EXISTS business_profile_versions (
 );
 
 -- What the business promised a counterparty (derived; never provider state).  ``outcome_id``:
--- the writer outcome that wrote the version (olo.promises; NULL: written directly);
--- ``restores``: the earlier version whose state this one brings back.
+-- the writer outcome that wrote the version (olo.promises; NULL: written directly).
 CREATE TABLE IF NOT EXISTS business_commitments (
     id          TEXT NOT NULL PRIMARY KEY,
     contact_id  TEXT NOT NULL,
@@ -81,7 +80,6 @@ CREATE TABLE IF NOT EXISTS business_commitment_versions (
     derived_by     TEXT NOT NULL,
     recorded_at    TEXT NOT NULL,
     outcome_id     INTEGER,
-    restores       INTEGER,
     UNIQUE (commitment_id, version)
 );
 
@@ -285,8 +283,7 @@ def _business_refs(conn: sqlite3.Connection) -> None:
 
 def _retractable_commitments(conn: sqlite3.Connection) -> None:
     """Rebuild ``business_commitment_versions`` once so its CHECK admits ``retracted`` and it has
-    the outcome and restored-version columns (the commitment writer, X2); every row is kept as
-    it is."""
+    the outcome column (the commitment writer, X2); every row is kept as it is."""
     (sql,) = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND"
                           " name='business_commitment_versions'").fetchone()
     if "'retracted'" in sql:

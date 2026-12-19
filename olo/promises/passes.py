@@ -1,5 +1,5 @@
 """olo/promises/passes.py — one signal's promises, extracted once and matched per counterparty,
-turned into a plan (Fable's C2, C4, C5, C7, C9, C10, C15–C17, C19.1, C19.2).
+turned into a plan (Fable's C2, C4, C5, C7, C9, C10, C15–C17, C19.1, C19.2, C19.6).
 
 ``gather`` reads everything a run is judged on; ``judge`` asks and plans; nothing is written
 here.
@@ -14,23 +14,26 @@ here.
   promise no commitment claims is a new one.  With nothing to show, no request is made.
 * **A replay** matches and writes for its own counterparties alone (C19.2).
 * **By rule**, with no request: a message that is no longer the business's, or no longer
-  addressed to someone, loses its versions (C9, C10).
+  addressed to someone, asserts nothing of their commitments (C9, C10).
 
-**What an answer makes of a commitment.**  A message's effect is a state, applied to the
-commitment as it stood before the message, so a kept promise keeps whatever terms an earlier
-message gave it.  Nothing is written when the message already made it so, or when a replayed
-effect is already the current state.  An effect the message no longer supports is set aside:
-the commitment returns to its latest remaining version, or is retracted when none remains (C16).
+**What an answer records (C19.6).**  An answer becomes what the message asserts of the
+commitment: it made it, changed it to these terms, kept it or took it back.  It is recorded
+whether or not it changes anything, so each message's support is its own.  A repeat of an
+earlier message's promise asserts nothing; an answer that the message does nothing to the
+commitment leaves none.  The outcome's assertions for a counterparty replace the message's
+earlier ones; the state of each commitment either touched is derived again, and a version is
+written only when it differs from the current one.
 
 **One promise, recorded twice.**  A message that repeats, changes or keeps a promise may be
 processed before the message that made it arrives, and then records the promise itself.  On the
 replay the promise belongs to the earlier commitment, and the message's own record is "not in
-the message" (C7).  What later messages made of that record — kept it, took it back — then
-has nothing to act on as of their time, and is set aside by rule.
+the message" (C7).  Nothing has then made that record, so it is retracted, whatever later
+messages assert of it.
 """
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -42,9 +45,22 @@ from olo.canonical import Basis, basis
 from olo.discovery.audience import SignalAudience, member_addresses, signal_audience
 from olo.discovery.candidates import Context, business_zone, words, writer_context
 from olo.memory.business_commitments import MAX_PROMISE, RETRACTED, CommitmentState
-from olo.promises.chronology import Chronicle, Position, chronicles, position
+from olo.promises.chronology import (
+    Chronicle,
+    Position,
+    chronicles,
+    content_handle,
+    position,
+)
 from olo.promises.order import Due, addressed
-from olo.promises.records import promisee_reference
+from olo.promises.records import (
+    CREATE,
+    FULFIL,
+    UPDATE,
+    WITHDRAW,
+    Assertion,
+    promisee_reference,
+)
 from olo.promises.requests import (
     CANNOT_TELL,
     CHANGES,
@@ -66,16 +82,16 @@ from olo.promises.requests import (
 )
 
 __all__ = [
+    "Asserted",
     "NoAnswer",
     "Plan",
-    "SetAside",
     "Work",
     "Write",
     "gather",
     "judge",
 ]
 
-_BY_RULE = "olo rule: its source no longer supports it"
+_BY_RULE = "olo rule: what its messages support, in order"
 
 
 class NoAnswer(Exception):
@@ -103,34 +119,34 @@ class Work:
 
     @property
     def handle(self) -> str:
-        from olo.signals import signal_handle
-        return signal_handle(self.source, self.basis.record_id)
+        return content_handle(self.at)
 
 
 @dataclass(frozen=True)
 class Write:
-    """One version to write.  ``commitment_id`` None: a new commitment."""
+    """One version to write."""
     contact_id: str
-    commitment_id: Optional[str]
+    commitment_id: str
     state: CommitmentState
     source_handle: str
     derived_by: str
-    restores: Optional[int] = None
-    #: What the commitment says now differs: a replay of later messages is owed (C19).
-    changed: bool = True
 
 
 @dataclass(frozen=True)
-class SetAside:
+class Asserted:
+    """What the message asserts of one commitment."""
     contact_id: str
     commitment_id: str
-    versions: tuple[int, ...]
+    assertion: Assertion
 
 
 @dataclass(frozen=True)
 class Plan:
     writes: tuple[Write, ...] = ()
-    aside: tuple[SetAside, ...] = ()
+    asserted: tuple[Asserted, ...] = ()
+    #: The counterparties for whom the message leaves a commitment in another state than
+    #: before: their later messages are replayed (C19).
+    changed: frozenset[str] = frozenset()
     unresolved: tuple[str, ...] = ()
     evidence: str = "{}"
 
@@ -184,12 +200,12 @@ def _due_at(value: str, zone: str) -> Optional[str]:
     if not value.strip():
         return None
     try:
-        if len(value) == len("2024-03-22"):
-            moment = datetime.combine(date.fromisoformat(value), time(23, 59, 59))
-        else:
+        moment = datetime.combine(date.fromisoformat(value), time(23, 59, 59))
+    except ValueError:                               # no day alone: a day with a time, or neither
+        try:
             moment = datetime.fromisoformat(value)
-    except ValueError:
-        raise NoAnswer("a due time that is no date") from None
+        except ValueError:
+            raise NoAnswer("a due time that is no date") from None
     return (moment if moment.utcoffset() is not None
             else moment.replace(tzinfo=ZoneInfo(zone))).isoformat()
 
@@ -235,37 +251,24 @@ def _answers(c: Chronicle, at: Position) -> tuple[str, ...]:
     before, own = c.before(at), c.own(at)
     if c.retracted:
         return ()
-    if _baseless(c, at):
-        return ()                                    # settled by rule
-    if own is not None:                              # sourced from this message, any status
-        return _MADE if before is None else _CHANGED
+    if own is not None:                              # this message asserts it: any status
+        return _MADE if own.effect == CREATE else _CHANGED
     return _OPEN if before is not None and before.status == "open" else ()
 
 
-def _baseless(c: Chronicle, at: Position) -> bool:
-    """The message is recorded as keeping or taking back a commitment that, as of the message,
-    nothing standing had made."""
-    own = c.own(at)
-    return (not c.retracted and own is not None and own.status != "open"
-            and c.before(at) is None)
-
-
-def _recorded(conn: sqlite3.Connection, own: Optional[CommitmentState],
-              before: Optional[CommitmentState], now: str) -> str:
+def _recorded(conn: sqlite3.Connection, own: Optional[Assertion], now: str) -> str:
     if own is None:
         return ""
-    if own.status == "open":
-        due = f", due {words(conn, own.due_at, now)}" if own.due_at else ""
-        return (f"made this promise{due}" if before is None
-                else f"changed it to: {own.promise}{due}")
-    return "kept it" if own.status == FULFILLED else "took it back"
+    due = f", due {words(conn, own.due_at, now)}" if own.due_at else ""
+    return {CREATE: f"made this promise{due}", UPDATE: f"changed it to: {own.promise}{due}",
+            FULFIL: "kept it", WITHDRAW: "took it back"}[own.effect]
 
 
 def _view(conn: sqlite3.Connection, cid: str, c: Chronicle, at: Position) -> CommitmentView:
     before, own = c.before(at), c.own(at)
-    terms = before or own
+    terms = before or c.through(at)
     return CommitmentView(cid, terms.promise, words(conn, terms.due_at, at.at),
-                          before.status if before else "", _recorded(conn, own, before, at.at),
+                          before.status if before else "", _recorded(conn, own, at.at),
                           _answers(c, at))
 
 
@@ -292,89 +295,94 @@ def _match(conn: sqlite3.Connection, work: Work, contact: str, context: Context,
     return answer
 
 
-# ── What an answer makes of a commitment ─────────────────────────────────────
+# ── What an answer records, and what follows from it ─────────────────────────
 
-def _set_aside(contact: str, cid: str, c: Chronicle, work: Work
-               ) -> tuple[list[Write], list[SetAside]]:
-    """C9, C10, C16: the message's versions stand for nothing; the commitment takes its latest
-    remaining version's state, or is retracted."""
-    aside = [SetAside(contact, cid, c.versions_of(work.at))]
-    left, now = c.remaining(work.at), c.current.state
-    if left is None:
-        return [Write(contact, cid, replace(now, status=RETRACTED), work.handle,
-                      _BY_RULE)], aside
-    if left.state == now:
-        return [], aside
-    return [Write(contact, cid, left.state, left.source_handle, _BY_RULE, left.version)], aside
+_KEPT_OR_TAKEN_BACK = {FULFILLED: FULFIL, WITHDRAWN: WITHDRAW}
 
 
-def _effect(m: Match, c: Chronicle, at: Position, promises: dict[str, _Promise]
-            ) -> Optional[CommitmentState]:
-    """The state the message gives the commitment; None when it gives none."""
-    before, own = c.before(at), c.own(at)
-    if m.answer in (UNCHANGED, NOT_IN_MESSAGE):
-        return None
+def _assertion(m: Match, own: Optional[Assertion], promises: dict[str, _Promise],
+               derived_by: str) -> Optional[Assertion]:
+    """What the message asserts of the commitment by this answer; None when nothing (C19.6a)."""
     if m.answer == CHANGES:
         p = promises[m.promise]
-        return CommitmentState(p.promise, p.due_at, "open")
-    if m.answer == REPEATS:
-        return replace(own if own is not None and own.status == "open" else before or own,
-                       status="open")
-    return replace(before or own, status=m.answer)
-
-
-def _apply_match(m: Match, contact: str, c: Chronicle, work: Work,
-                 promises: dict[str, _Promise], derived_by: str
-                 ) -> tuple[list[Write], list[SetAside]]:
-    before, own, now = c.before(work.at), c.own(work.at), c.current.state
-    made = _effect(m, c, work.at, promises)
-    #: A later message's version, not this one's chain, is the current one.
-    later = c.current_at > work.at
-    if made is not None and own == made and (later or now == made):
-        return [], []                                # already recorded, and in order
-    if made is None or made == before:
-        return _set_aside(contact, m.commitment_id, c, work) if own is not None else ([], [])
-    if work.due.kind == "replay" and now == made:
-        return [], []                                # C19.1: already the current state
-    by = promises[m.promise].derived_by if m.answer == CHANGES else derived_by
-    return [Write(contact, m.commitment_id, made, work.handle, by, changed=now != made)], []
+        return Assertion(CREATE if own is not None and own.effect == CREATE else UPDATE,
+                         p.promise, p.due_at, p.derived_by)
+    if m.answer == REPEATS:                          # what it made or changed stands as it was
+        return own if own is not None and own.effect in (CREATE, UPDATE) else None
+    if m.answer in _KEPT_OR_TAKEN_BACK:
+        return Assertion(_KEPT_OR_TAKEN_BACK[m.answer], None, None, derived_by)
+    return None
 
 
 def _for_contact(conn: sqlite3.Connection, work: Work, contact: str, promises: list[_Promise],
-                 writer: PromiseWriter) -> tuple[list[Write], list[SetAside], dict]:
-    mine = [p for p in promises if f"contact:{contact}" in p.members]
+                 writer: PromiseWriter) -> tuple[list[Asserted], dict]:
+    mine = {p.ref: p for p in promises if f"contact:{contact}" in p.members}
     found = dict(dict(work.commitments)[contact])
     shown = {cid: c for cid, c in found.items() if _answers(c, work.at)}
-    writes: list[Write] = []
-    aside: list[SetAside] = []
-    matches: tuple[Match, ...] = ()
+    out: list[Asserted] = []
+    claimed: set[str] = set()
     said: dict = {}
     if shown:
-        answer = _match(conn, work, contact, dict(work.contexts)[contact], shown, mine, writer)
-        matches = answer.matches
+        answer = _match(conn, work, contact, dict(work.contexts)[contact], shown,
+                        list(mine.values()), writer)
         by = f"{answer.prompt} {answer.model}".strip() or "commitment writer"
-        for m in matches:
-            more, gone = _apply_match(m, contact, shown[m.commitment_id], work,
-                                      {p.ref: p for p in mine}, by)
-            writes += more
-            aside += gone
-        said = {"matches": [[m.commitment_id, m.answer, m.promise] for m in matches],
+        for m in answer.matches:
+            a = _assertion(m, shown[m.commitment_id].own(work.at), mine, by)
+            if a is not None:
+                out.append(Asserted(contact, m.commitment_id, a))
+        claimed = {m.promise for m in answer.matches if m.promise}
+        said = {"matches": [[m.commitment_id, m.answer, m.promise] for m in answer.matches],
                 "model": answer.model, "prompt": answer.prompt}
-    for cid, c in found.items():
-        if _baseless(c, work.at):
-            more, gone = _set_aside(contact, cid, c, work)
-            writes += more
-            aside += gone
-    claimed = {m.promise for m in matches if m.promise}
-    writes += [Write(contact, None, CommitmentState(p.promise, p.due_at, "open"), work.handle,
-                     p.derived_by) for p in mine if p.ref not in claimed]
-    return writes, aside, said
+    out += [Asserted(contact, f"bc_{secrets.token_hex(10)}",
+                     Assertion(CREATE, p.promise, p.due_at, p.derived_by))
+            for p in mine.values() if p.ref not in claimed]
+    return out, said
+
+
+def _version(contact: str, cid: str, c: Chronicle, work: Work) -> Optional[Write]:
+    """C19.6d: the version that brings the commitment to the state its messages now support;
+    None when it is there.  It names the latest of them; a retraction, which no message
+    supports, names the one that no longer makes the promise."""
+    state, now = c.state, c.current.state
+    if state is None:
+        return Write(contact, cid, replace(now, status=RETRACTED), work.handle, _BY_RULE)
+    if state == now:
+        return None
+    latest = c.standing[-1]
+    return Write(contact, cid, state, content_handle(latest.at),
+                 latest.assertion.derived_by if latest.at == work.at else _BY_RULE)
+
+
+def _follow(work: Work, asserted: list[Asserted]) -> tuple[list[Write], frozenset[str]]:
+    """The versions that follow from what the message now asserts in place of what it asserted
+    before, for everyone the run covers, and the counterparties whose later messages find a
+    commitment in another state than they did."""
+    said = {a.commitment_id: a for a in asserted}
+    writes: list[Write] = []
+    changed: set[str] = set()
+    for contact, found in work.commitments:
+        for cid, c in found:
+            mine = said.pop(cid, None)
+            if c.retracted or (mine is None and c.own(work.at) is None):
+                continue                             # not touched, or past changing (C16)
+            after = c.asserting(work.at, mine.assertion if mine else None)
+            if after.through(work.at) != c.through(work.at):
+                changed.add(contact)
+            version = _version(contact, cid, after, work)
+            if version is not None:
+                writes.append(version)
+    for a in said.values():                          # a promise no commitment claimed
+        changed.add(a.contact_id)
+        writes.append(Write(a.contact_id, a.commitment_id, CommitmentState(
+            a.assertion.promise, a.assertion.due_at, "open"), work.handle,
+            a.assertion.derived_by))
+    return writes, frozenset(changed)
 
 
 def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
-    """The run's plan, or ``NoAnswer``."""
-    writes: list[Write] = []
-    aside: list[SetAside] = []
+    """The run's plan, or ``NoAnswer``.  Someone it covers and does not judge is no longer
+    addressed by the message, which asserts nothing of their commitments (C9, C10)."""
+    asserted: list[Asserted] = []
     evidence: dict = {"by_rule": work.due.by_rule}
     unresolved: tuple[str, ...] = ()
     if not work.due.by_rule:
@@ -390,17 +398,9 @@ def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
                 for p in promises for m in p.members if m.startswith("address:")}))
         evidence["matching"] = {}
         for contact in work.judged:
-            more, gone, evidence["matching"][contact] = _for_contact(conn, work, contact,
-                                                                     promises, writer)
-            writes += more
-            aside += gone
-    for contact, found in work.commitments:
-        if contact in work.judged:
-            continue                                 # C9, C10: no longer addressed to them
-        for cid, c in found:
-            if not c.retracted and c.versions_of(work.at):
-                more, gone = _set_aside(contact, cid, c, work)
-                writes += more
-                aside += gone
-    return Plan(tuple(writes), tuple(aside), unresolved,
+            found, evidence["matching"][contact] = _for_contact(conn, work, contact, promises,
+                                                                writer)
+            asserted += found
+    writes, changed = _follow(work, asserted)
+    return Plan(tuple(writes), tuple(asserted), changed, unresolved,
                 json.dumps(evidence, sort_keys=True, ensure_ascii=False))

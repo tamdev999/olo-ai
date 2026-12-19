@@ -1,36 +1,37 @@
 """olo/promises/effects.py — a writer run's whole effect, in one transaction (Fable's C9, C12, C13,
-C16, C19, C19.3, C19.4).
+C16, C19, C19.3, C19.4, C19.6).
 
 Inside the transaction the run is gathered again.  If its decision is no longer the latest or a
 new one is owed, if an earlier message now holds it back, or if any commitment, audience or
 text it was judged on moved, nothing is written and the run is tried again.  Then, together:
 
 * the outcome — a second one for the same signal, decision and cause is refused by the database;
-* every version, and the versions set aside;
+* what the message asserts of each commitment, and a version of each commitment whose state
+  that changed;
 * the replays this run settles, and the ones it causes: one for each later message to each
-  counterparty whose commitment now says something else.  They commit with the change, so
-  there is no moment at which a changed commitment looks settled (C19.3).  A later message
-  whose own run was never called for is recorded so, and is replayed like the others.
+  counterparty for whom this message now leaves a commitment in another state.  They commit
+  with the change, so there is no moment at which a changed commitment looks settled (C19.3).
+  A later message whose own run was never called for is recorded so, and is replayed like the
+  others.
 
 A replay causes none: every later message to that counterparty is already owed (C19.4).
 """
 from __future__ import annotations
 
-import secrets
 import sqlite3
 
 from olo.memory.business_commitments import append_version
 from olo.memory.schema import write_transaction
 from olo.promises.order import Due, blocked, due, later_signals
-from olo.promises.passes import Plan, Work, Write, gather
+from olo.promises.passes import Plan, Work, gather
 from olo.promises.records import (
     DECISION,
     NOT_REQUIRED,
     NOTHING,
     WRITTEN,
     owe_replay,
-    set_aside,
     settle_replays,
+    write_assertion,
     write_outcome,
 )
 
@@ -65,34 +66,33 @@ def _still(conn: sqlite3.Connection, work: Work) -> bool:
     return gather(conn, work.source, work.canonical, work.due) == work
 
 
-def _version(conn: sqlite3.Connection, w: Write, work: Work, outcome: int, now: str) -> None:
-    if w.contact_id not in work.due.contacts:
+def _support(conn: sqlite3.Connection, plan: Plan, work: Work, outcome: int, now: str) -> None:
+    """The versions, then the assertions they follow from (a new commitment's first version
+    creates it)."""
+    if not {e.contact_id for e in (*plan.writes, *plan.asserted)} <= work.due.contacts:
         raise ValueError("a write to a counterparty outside the run")           # C19.2
-    append_version(conn, w.commitment_id or f"bc_{secrets.token_hex(10)}", w.contact_id, w.state,
-                   source_handle=w.source_handle, derived_by=w.derived_by, recorded_at=now,
-                   outcome_id=outcome, restores=w.restores)
+    for w in plan.writes:
+        append_version(conn, w.commitment_id, w.contact_id, w.state,
+                       source_handle=w.source_handle, derived_by=w.derived_by, recorded_at=now,
+                       outcome_id=outcome)
+    for a in plan.asserted:
+        write_assertion(conn, outcome, a.commitment_id, a.contact_id, a.assertion, work.handle)
 
 
 def apply(conn: sqlite3.Connection, work: Work, plan: Plan, now: str) -> bool:
     """Write *plan*.  False: nothing written — what it was judged on moved.  Any failure rolls
     everything back and is raised."""
-    changed = frozenset(w.contact_id for w in plan.writes if w.changed)
     with write_transaction(conn, "commitment_outcome"):
         if not _still(conn, work):
             return False
         # Read before anything is written: the change itself would call for their writers.
-        later = (later_signals(conn, work.source, work.canonical, changed)
-                 if changed and work.due.kind != "replay" else [])
+        later = (later_signals(conn, work.source, work.canonical, plan.changed)
+                 if plan.changed and work.due.kind != "replay" else [])
         outcome = write_outcome(
             conn, work.source, work.canonical, work.due.seq, work.due.cause,
             WRITTEN if plan.writes else NOTHING, now, contacts=tuple(work.due.contacts),
             unresolved=plan.unresolved, evidence=plan.evidence)
-        for s in plan.aside:
-            if s.contact_id not in work.due.contacts:
-                raise ValueError("a write to a counterparty outside the run")   # C19.2
-            set_aside(conn, s.commitment_id, s.versions, outcome)
-        for w in plan.writes:
-            _version(conn, w, work, outcome, now)
+        _support(conn, plan, work, outcome, now)
         for signal in later:
             if signal.unrecorded is not None:
                 write_outcome(conn, signal.source, signal.canonical, signal.unrecorded,

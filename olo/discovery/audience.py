@@ -199,13 +199,15 @@ def signal_audience(conn: sqlite3.Connection, source: str,
 
 def member_addresses(conn: sqlite3.Connection, source: str, canonical: str,
                      audience: SignalAudience) -> dict[str, tuple[str, ...]]:
-    """Each audience member's addresses on the message (the commitment writer names its
-    promisees by them, C2)."""
-    found: dict[str, set[str]] = {m: set() for m in audience.members}
-    for _, email, member in _addresses(conn, source, _record_ids(conn, source, canonical)):
-        if member in found:
-            found[member].add(email)
-    return {m: tuple(sorted(emails)) for m, emails in found.items()}
+    """Each audience member's addresses as everyone in the audience may see them (the
+    commitment writer names its promisees by them, C2): those visible on the message, or — for
+    the sole Bcc recipient — the ones blind-copied."""
+    visible: dict[str, set[str]] = {m: set() for m in audience.members}
+    blind: dict[str, set[str]] = {m: set() for m in audience.members}
+    for role, email, member in _addresses(conn, source, _record_ids(conn, source, canonical)):
+        if member in audience.members:
+            (blind if role == _BCC else visible)[member].add(email)
+    return {m: tuple(sorted(visible[m] or blind[m])) for m in visible}
 
 
 # ── What a signal may do to an item (M3, S3, K3–K5) ──────────────────────────

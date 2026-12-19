@@ -191,7 +191,7 @@ Seven classes of information must never be conflated. Each has one writer and on
 A commitment is a lightweight record: one counterparty, what was promised in free text, an optional due time, a status, and derived provenance. There are no fields per kind of promise. A correction is a new version; nothing is overwritten. The clock fires on the due time, so an unkept promise becomes work.
 
 - **One counterparty (C1).** A commitment never has an audience. A promise made to several visible parties is recorded as one commitment per promisee, each with the same source message, and each then lives its own life (C5). Its counterparty never changes.
-- **Source.** A commitment's source is the signal of each version: the message that made, changed, kept or took back the promise. A version that restores an earlier state names that state's source.
+- **Source.** A commitment's source is the signal of each version: the latest message that made, changed, kept or took back the promise and still stands. Its state follows from what its messages support (C19.6, section 6, The commitment writer).
 - **Status.** Open, fulfilled, withdrawn, or retracted. Withdrawn is the business taking a promise back. Retracted means recorded in error or no longer supported by its source (C8). It is terminal: a retracted commitment is never a candidate, never fires the clock, its projected document is retired, and a promise found again is a new commitment.
 - **Unsettled (C19.3).** While a counterparty owes a replay (section 6, The commitment writer), all of their commitments are unsettled. No due signal fires for them, they appear in no discovery context, and they are not projected. The counterparty still counts as having open commitments (M7).
 - **Due.** A commitment is due when it is open, settled and its due time has come. A day with no time of day is due by its end, in the business's time zone.
@@ -390,11 +390,11 @@ Triage answers whether a signal is work in three values: work, no work, or canno
 
 ### The commitment writer
 
-The writer reads messages the business sent, by hand or as Olo's approved replies, and turns their promises into commitments. It runs in the worker, through the model-access seam. The preparation agent has no tool that writes a commitment. Fable's rulings C1–C19:
+The writer reads messages the business sent, by hand or as Olo's approved replies, and turns their promises into commitments. It runs in the worker, through the model-access seam. The preparation agent has no tool that writes a commitment. Fable's rulings C1–C19.6:
 
 **Who a promise is made to.**
 
-- **C2 Promisees.** The writer names each promise's promisees from the signal's audience, or answers "cannot tell", which means every visible party. Code refuses a promisee outside the audience. A Bcc recipient beside others is never a promisee.
+- **C2 Promisees.** The writer names each promise's promisees from the signal's audience, or answers "cannot tell", which means every visible party. Code refuses a promisee outside the audience. A Bcc recipient beside others is never a promisee, and a visible party's blind-copied address is not shown to the writer.
 - **C3 Audience kinds.** Commitments are written only for a `parties` audience. An undetermined signal waits for identification. A hidden or participant-free signal records nothing.
 - **C15 Unresolved promisees.** An address with no settled identity gets no commitment. The outcome lists it by an opaque reference, is complete, and holds nothing back. When the address is identified the signal is decided again, and the new party gets their commitment then.
 
@@ -403,27 +403,35 @@ The writer reads messages the business sent, by hand or as Olo's approved replie
 **When it runs.**
 
 - **C6 Content only.** Never on metadata. A message that waits for content gets its one run when content arrives.
-- **C11 Owed.** For a business-side signal's latest decision, when the promise was not conclusively "no" ("cannot tell" counts as a promise); when any audience member has an open commitment; or when any commitment has a version from this signal and it has been decided again (C17). It may conclusively return no promises. When nothing calls for it, that is recorded as the decision's outcome.
-- **C14, C18 Order.** A signal's writer waits while any earlier business-side signal sharing a participant is undecided, waits for content, is owed a decision or is owed its outcome. "Earlier" is the provider's message time. A signal whose identity is pending, failed or ambiguous holds nothing back; it is a late arrival when it settles. An owed outcome is retried, never skipped.
+- **C11 Owed.** For a business-side signal's latest decision, when the promise was not conclusively "no" ("cannot tell" counts as a promise); when any audience member has an open commitment; or when the signal has a standing assertion on any commitment and has been decided again (C17). It may conclusively return no promises. When nothing calls for it, that is recorded as the decision's outcome.
+- **C14, C18 Order.** A signal's writer waits while any earlier business-side signal sharing a participant is undecided, waits for content, is owed a decision or is owed its outcome. "Earlier" is the provider's message time. A signal that a party has left shares that party until its assertions on their commitments are gone (C9). A signal whose identity is pending, failed or ambiguous holds nothing back; it is a late arrival when it settles. An owed outcome is retried, never skipped.
 
 **What a run does.**
 
-- **C19.1 State as of the message.** Every run sees each commitment as of that message's position: what the latest standing version from an earlier message says. What this message was already recorded as doing is shown apart.
-- **C7 Accounting.** Every commitment shown is answered: matched to one extracted promise, kept, taken back, unchanged, or "not in the message". A promise matches at most one; an unmatched promise is new. Commitments already sourced from the signal are shown whatever their status, except retracted ones. An answer that leaves one out, or matches two promises to one commitment, writes nothing.
-- **C16 Support.** A change the message no longer supports is set aside, and the commitment takes the state of its latest remaining version, as a new version unless that is already its state. With none remaining it is retracted. Only the matching pass's accounting retracts: a judgement that flips to "no promise" does not.
-- **C9 Parties.** If a party leaves the signal's audience, code sets the signal's versions of their commitments aside. A party who joins gets a commitment only through the writer.
-- **C10 Direction.** When a signal becomes counterparty-authored, code alone, with no model, sets aside every version sourced from it.
+- **C19.1 State as of the message.** Every run sees each commitment as of that message's position: the state its earlier messages support (C19.6e). What this message was already recorded as doing is shown apart.
+- **C7 Accounting.** Every commitment shown is answered: matched to one extracted promise, kept, taken back, unchanged, or "not in the message". A promise matches at most one; an unmatched promise is new. Commitments among the signal's standing assertions are shown whatever their status, except retracted ones. An answer that leaves one out, or matches two promises to one commitment, writes nothing.
+- **C16 Support.** When the message no longer supports a change, the commitment takes the state derived from the remaining standing assertions. When nothing that stands made it, it is retracted, and no later outcome may assert anything of it. Only the matching pass's accounting retracts: a judgement that flips to "no promise" does not.
+- **C9 Parties.** A party who leaves the signal's audience is covered by an outcome, written by code alone, in which the signal asserts nothing of their commitments. A party who joins gets a commitment only through the writer.
+- **C10 Direction.** When a signal becomes counterparty-authored, code alone, with no model, writes an outcome after which it asserts nothing for anyone.
+
+**What a message supports (C19.6).** Support is recorded in the outcome, state in the version.
+
+- **C19.6a Assertions.** An outcome records, for each commitment its signal touches, what the signal asserts: that it made it or changed it (with the text and due time), kept it, or took it back. It is recorded even when the commitment already has that state, so one message's support never depends on another's.
+- **C19.6b Standing.** An outcome records which counterparties it covered. A signal's standing assertions for a counterparty are those of its latest outcome that covered them. An outcome that covered them and asserts nothing removes the earlier ones; one that did not cover them leaves theirs alone. A full run covers the signal's whole audience; a replay covers its own counterparties only (C19.2).
+- **C19.6c State.** A commitment's state is its standing assertions applied in message-time order. Code computes it, with no model. With nothing standing that made it, it is retracted.
+- **C19.6d Versions.** After an outcome, code derives the state of each commitment it touched again, and writes a version only when that differs from the current one. The version names the signal of the latest standing assertion.
+- **C19.6e Position.** The state as of a message is the same computation over earlier messages' assertions only.
 
 **One outcome (C12, C13).** All effects of a run are written in one transaction with a single outcome record, unique per signal, decision and cause. Inside it, the decision must still be the latest with none owed, nothing earlier may hold it back, and every commitment, audience and text it was judged on must be unchanged. Otherwise nothing is written and it is run again. A failed, malformed or over-budget call writes nothing and leaves the outcome owed.
 
-**Late arrivals (C19).** A signal that arrives late is decided and written like any other. If its outcome created or changed a commitment, each later business-side signal to that counterparty whose own run had finished, or had not been called for, is owed a replay.
+**Late arrivals (C19).** A signal that arrives late is decided and written like any other. If its outcome created a commitment, or changed the state its message leaves one in, each later business-side signal to that counterparty whose own run had finished, or had not been called for, is owed a replay. This holds for any outcome that changes a message's support, and also when a later message makes the current state the same as before.
 
 - The replay obligations commit with the outcome that causes them, so there is no moment at which a changed commitment looks settled (C19.3).
 - A replay is for the affected counterparty alone: only their matching pass runs, and code refuses a write to anyone else's commitment (C19.2).
-- Replays run in message-time order, once each. One run settles every replay the signal owes that counterparty (C19.5). A replayed effect already current writes nothing. A replay is never itself a trigger (C19.4).
-- A message that repeated, changed or kept a promise before the promise had arrived may have recorded it itself. On the replay the promise belongs to the earlier commitment, and that record is retracted.
+- Replays run in message-time order, once each. One run settles every replay the signal owes that counterparty (C19.5). A replayed effect already current is recorded and writes no version. A replay is never itself a trigger (C19.4).
+- A message that repeated, changed or kept a promise before the promise had arrived may have recorded it itself. On the replay the promise belongs to the earlier commitment, and that record is retracted, whatever later messages assert of it.
 
-Health reports outcomes owed and the oldest, runs that failed, counterparties with unsettled commitments and the oldest replay, and promisees not recorded.
+Health reports outcomes owed and the oldest, runs that failed, counterparties with unsettled commitments and the oldest replay, and promisees not recorded. A promisee is counted only while the message is still the business's and its latest judgement still calls for the writer.
 
 ### Work items
 
@@ -1351,11 +1359,13 @@ The verification records in this section keep the Jev version they ran on and th
 
 ### Verified by running: X2 commitment writing
 
-Fable's rulings C1–C19 (section 5, Commitments; section 6, The commitment writer), built in `olo/promises/` over the store in `olo/memory/business_commitments.py`. Synthetic messages were ingested and settled by the worker and decided through discovery. The writer was a typed double that records every request (`tests/olo/test_x2_promises.py`), or the real one over a loopback endpoint (`tests/olo/test_x2_promise_models.py`). No model was paid for.
+Fable's rulings C1–C19.6 (section 5, Commitments; section 6, The commitment writer), built in `olo/promises/` over the store in `olo/memory/business_commitments.py`. Synthetic messages were ingested and settled by the worker and decided through discovery. The writer was a typed double that records every request (`tests/olo/test_x2_promises.py`, `tests/olo/test_x2_promise_support.py`), or the real one over a loopback endpoint (`tests/olo/test_x2_promise_models.py`). No model was paid for.
 
 | Property | Observed |
 | --- | --- |
 | Fable's 46 cases | Each demonstrated; the test that shows each is named in the verification record. The clock's own firing is carried forward: cases 17 and 41 verify which commitments it may fire for, and under which identity |
+| C19.6's nine cases | Each demonstrated. After every writer test, the state of every commitment worked out again from the outcomes and their assertions alone equals its current version |
+| Neon's findings on `5155abecda` | B1 (four scenarios), B2, B3, N1 and N2 each reproduced on that commit and corrected: a change to what a message supports replays the later messages though the current state is unchanged; a party who left holds the later messages back until that is settled; a visible party's blind-copied address is in no shared request; a promisee of a message no longer the business's is not counted; every ISO form of a day is due by its end |
 | Isolation | A person's matching request holds only their own commitments, on the wire as well; an extraction request names the visible parties by reference and no one else; no text leaves a matching pass; once a person is no longer on a message, the scoped reader does not open it from a retracted commitment |
 | Arrival order | A five-message conversation with two people ends in the same commitments in all 120 arrival orders, whether each message is settled as it arrives or all at the end |
 | Atomicity | The process stopped at every write of a late message's outcome, and of the replay it causes, leaves nothing; the retry leaves what an uninterrupted run leaves |
@@ -1365,9 +1375,11 @@ Fable's rulings C1–C19 (section 5, Commitments; section 6, The commitment writ
 Read from the rulings where they left a choice:
 
 - **A writer that nothing called for is recorded as an outcome.** C19 replays later signals that already have one. A message judged to make no promise, while nothing was open, has had no run; without a record, a promise it kept that arrived late would stay open (case 33).
-- **A record made in place of a promise not yet received** ends retracted on the replay (C7), and what later messages made of that record is set aside by rule, since as of their time nothing had made it (C19.1).
+- **A record made in place of a promise not yet received** ends retracted on the replay (C7), though later messages may still assert something of it, since nothing that stands made it (C19.6c).
+- **A repeat asserts nothing.** It makes, changes, keeps and takes back nothing, and C19.6a names no effect for it. If the promise it repeated is retracted, its replay finds the promise unclaimed and records it anew.
+- **A retraction names the message that no longer makes the promise** as its source: no standing assertion supports it (C19.6d).
+- **A commitment recorded directly, without the writer,** has no assertions. The writer neither shows nor changes it, and a direct record never changes one of the writer's. No production path records one directly.
 - **A settled association is permanent** (section 6, Participants), so no present path removes a party from a message. C9's rule for a party who leaves is built and was verified by editing the recorded participants.
-- **A replayed effect that equals the current state writes nothing** (C19.1), even when a later message's version is what made it current. If that later message then loses its support, the replayed message's own support is not on record. It takes a writer that answers the same message differently on a replay.
 
 ### Assumptions requiring functional verification
 
@@ -1497,3 +1509,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 Stage 2 increment 3 remediation: request options limited to a checked, frozen list; every model attempt admitted against the day's budget and settled by how it ended; bounded replies; a triage dismissal carries its reason; the promise answered on exactly the business's messages; per-candidate conclusions and the decision recorded | Both Neon reviews of `72ab98fd02`; X2 Stage 2 increment 3 remediation mandate | Sections 6 and 11 |
 | X2 Stage 2, increment 3 acceptance with implementation `72f004ccd1` and live evidence `8a097c0f50`: both Neon verdicts PASS; Fable's sign-off, accepting five implementation choices; the full Linux suite on that commit; Jev's pin moved to `jev-1.16.0` before calibration; four hardening notes; four new obligations (the worker's reasoning setting or output limit, a refused attempt leaves the signal undecided, the shared generative account, reporting Jev's unavailability); the disposition corrected: without a threshold set Jev cannot dismiss, but triage can | Product owner, X2 Stage 2 increment 3 acceptance | Sections 6 and 11 |
 | X2 commitment writing: a commitment has one counterparty and a promise to several people is one for each; the `retracted` status; a commitment's source is the signal of each version; a shared extraction and a matching pass per counterparty; when the writer is owed, its order, its single outcome and stale check; re-derivation, support and retraction; a change of direction as a reconsideration trigger, recorded with the decision; unresolved promisees; late arrivals replayed for the affected counterparty, whose commitments are unsettled until then; the open decision on a commitment made to several participants closed (Fable's C1–C19) | Fable's rulings C1–C14, clarifications C15–C19 and C19.1–C19.5; X2 commitment writing mandate | Sections 4, 5, 6, 9 and 11 |
+| X2 commitment writing, support: an outcome records what its message asserts of each commitment and whom it covered; a commitment's state, now or as of a message, is derived from the standing assertions, and a version is written only when it changes; a change to a message's support replays the later messages even when the current state is unchanged; a party who left a message holds the later ones back until that is settled; a visible party's blind-copied address is not shown to the writer. C19.1's third point, and the wording of C7, C10, C16 and C17, replaced | Fable's C19.6 and its clarification; Neon's audit of `5155abecda` | Sections 5, 6 and 11 |

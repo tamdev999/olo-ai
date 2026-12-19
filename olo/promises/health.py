@@ -10,9 +10,10 @@ import json
 import sqlite3
 from typing import Optional
 
+from olo.canonical import direction
 from olo.memory.business_commitments import unsettled_counterparties
 from olo.promises.effects import ready
-from olo.promises.order import decided_signals, due
+from olo.promises.order import SENT, decided_signals, due, not_required
 from olo.promises.records import DECISION, replays_owed
 
 __all__ = ["conditions", "summary"]
@@ -24,11 +25,16 @@ _EMPTY = {"outcomes_owed": 0, "outcomes_owed_oldest": None, "outcomes_waiting": 
 
 def _promisees_not_recorded(conn: sqlite3.Connection) -> int:
     """C15: unsettled promisees of each signal's latest decision run (one since identified is
-    decided again, and leaves the count when that run records them)."""
-    return sum(len(json.loads(r[0])) for r in conn.execute(
-        "SELECT o.unresolved FROM commitment_outcomes o WHERE o.cause=? AND o.seq=(SELECT"
-        " MAX(seq) FROM commitment_outcomes WHERE source=o.source AND"
-        " canonical_id=o.canonical_id AND cause=o.cause)", (DECISION,)))
+    decided again, and leaves the count when that run records them).  A message since found to
+    be the counterparty's, or judged again with nothing to call for the writer, has none."""
+    return sum(
+        len(json.loads(unresolved)) for source, canonical, unresolved in conn.execute(
+            "SELECT o.source, o.canonical_id, o.unresolved FROM commitment_outcomes o WHERE"
+            " o.cause=? AND o.unresolved<>'[]' AND o.seq=(SELECT MAX(seq) FROM"
+            " commitment_outcomes WHERE source=o.source AND canonical_id=o.canonical_id AND"
+            " cause=o.cause)", (DECISION,)).fetchall()
+        if direction(conn, source, canonical)[0] == SENT
+        and not_required(conn, source, canonical) is None)
 
 
 def summary(conn: sqlite3.Connection) -> dict[str, Optional[int | str]]:

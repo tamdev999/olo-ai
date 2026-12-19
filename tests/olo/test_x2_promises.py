@@ -23,7 +23,6 @@ from olo.canonical import owed
 from olo.discovery import discover, gather
 from olo.memory.business_commitments import (
     CommitmentState,
-    append_version,
     commitments_of,
     due_commitments,
     unsettled_counterparties,
@@ -43,8 +42,18 @@ from olo.promises.requests import (
     Matching,
 )
 from olo.store import connect
-from tests.olo.promise_doubles import Business, Decider, NoWriter, PromiseDouble, Says, dumped
-from tests.olo.test_x2_canonical import A_ID, B_ID, C_ID, message
+from tests.olo.promise_doubles import (
+    Business,
+    Decider,
+    NoWriter,
+    PromiseDouble,
+    Says,
+    dumped,
+    found_received,
+    leaves,
+    redecided,
+)
+from tests.olo.test_x2_canonical import A_ID, B_ID, C_ID
 from tests.olo.test_x2_discovery import D_ID, Crashing, at, content, email
 from tests.olo.test_x2_participants import (
     ALICE,
@@ -68,8 +77,10 @@ DUE_FRIDAY, DUE_MONDAY = "2024-03-22T23:59:59+00:00", "2024-03-25T23:59:59+00:00
 
 
 @pytest.fixture
-def b(tmp_path) -> Business:
-    return Business(tmp_path)
+def b(tmp_path):
+    business = Business(tmp_path)
+    yield business
+    business.recomputed()                            # C19.6, after whatever the test did
 
 
 def concerns(words: str, answer):
@@ -85,24 +96,6 @@ def joins(b: Business, msg: str, contact: str) -> None:
     """*contact* is found to be a participant of *msg*, so it is owed a decision again."""
     b.ask(lambda c: c.execute("INSERT INTO signal_participants (source, signal_id, contact_id,"
                               " role) VALUES (?, ?, ?, 'cc')", (SOURCE, f"c:{msg}", contact)))
-
-
-def redecided(b: Business, msg: str = "m1", day: int = 1, promise: str = "promise") -> None:
-    """*msg* judged again on the same content: its metadata record arrived and names Carol too,
-    so a participant was added."""
-    md, _ = email(msg, sent=True, to=(ALICE,), day=day, metadata_cc=(CAROL,))
-    b.receive(md)
-    b.decide(msg, promise)
-
-
-def found_received(b: Business, msg: str, to, day: int) -> None:
-    """The message's metadata record arrives and says it was received: its records disagree, so
-    it reads as the counterparty's (R12), and it is decided again (C10)."""
-    md, _ = message(msg, sent=True, to=to, day=day, metadata_labels=["INBOX"])
-    assert md.kind == "email.received"
-    b.receive(md)
-    assert b.ask(owed, SOURCE, msg) == "direction changed"
-    b.decide(msg)
 
 
 # ══ 1–9, 18: several people, isolation, when the writer runs ═════════════════
@@ -304,11 +297,7 @@ def test_a_party_who_leaves_loses_the_commitment_and_one_who_joins_gains_by_the_
     b.sends("m1", (ALICE, BOB), 1, says=[Says(LIST, (ALICE, BOB))])
     b.write("m1")
 
-    def leave(c):
-        c.execute("DELETE FROM signal_addresses WHERE signal_id='c:m1' AND email=?", (BOB,))
-        c.execute("DELETE FROM signal_participants WHERE signal_id='c:m1' AND contact_id=?",
-                  (B_ID,))
-    b.ask(leave)
+    leaves(b, "m1", BOB, B_ID)
     assert b.write("m1", NoWriter()).status == "written"
     assert b.states(B_ID) == [(LIST, "retracted")] and b.states(A_ID) == [(LIST, "open")]
     assert b.write("m1", NoWriter()).status == "not_owed"
@@ -375,7 +364,7 @@ def test_a_retracted_commitment_is_no_candidate_never_due_and_its_document_is_re
 # ══ 19–23: atomicity, staleness, order, the executor's replies ═══════════════
 
 TABLES = ("business_commitments", "business_commitment_versions", "commitment_outcomes",
-          "commitment_replays", "commitment_replays_settled", "commitment_set_aside",
+          "commitment_replays", "commitment_replays_settled", "commitment_assertions",
           "commitment_failures")
 
 
@@ -451,18 +440,16 @@ def test_a_failure_for_one_person_writes_nothing_for_anyone(b) -> None:
 
 def test_a_change_while_the_writer_works_makes_its_effect_stale(b) -> None:
     """Case 21: a commitment it was shown, or a new earlier message."""
+    new = "Send the new list."
     b.sends("m1", (ALICE,), 1, says=[Says(LIST)])
     b.write("m1")
     b.sends("m4", (ALICE,), 4, does=FULFILLED)
-    [cid] = b.history(A_ID)
 
-    def moved(c):
-        c.execute("BEGIN IMMEDIATE")
-        append_version(c, cid, A_ID, CommitmentState("Send the new list.", None, "open"),
-                       source_handle=f"sig:{SOURCE}:c:m1", derived_by="t", recorded_at=at(9),
-                       outcome_id=1)
-        c.execute("COMMIT")
-    b.writer.during = lambda: b.ask(moved)
+    def moved():
+        redecided(b)
+        assert b.write("m1", PromiseDouble({"m1": (Says(new, (ALICE,)),)}, {
+            "m1": lambda c: (CHANGES, new)})).status == "written"
+    b.writer.during = moved
     assert b.write("m4").status == "stale" and b.outcomes("m4") == []
     b.writer.during = lambda: b.receive(content("m2", sent=True, to=(ALICE,), day=2))
     assert b.write("m4").status == "stale"                         # an earlier one now waits
@@ -560,17 +547,19 @@ def test_a_change_no_longer_supported_is_undone(b) -> None:
 
 
 def test_an_unsupported_change_a_later_message_overtook_writes_nothing(b) -> None:
-    """Case 27; and so nothing is replayed."""
+    """Case 27: m3's own terms are the current ones.  But m3 found m2's, so it is replayed
+    (C19.6, audit B1)."""
     b.sends("m1", (ALICE,), 1, says=[Says(LIST)])
     b.sends("m2", (ALICE,), 2, says=[Says(LIST, due=MONDAY)], does=lambda c: (CHANGES, LIST))
-    b.sends("m3", (ALICE,), 3, does=FULFILLED)
+    b.sends("m3", (ALICE,), 3, says=[Says(QUOTE)], does=lambda c: (CHANGES, QUOTE))
     b.settle()
     b.writer.says["m2"], b.writer.does["m2"] = (), NOT_IN_MESSAGE
     redecided(b, "m2", 2, "no_promise")
     before = b.versions()
     assert b.write("m2").status == "nothing"
-    assert b.versions() == before and b.states(A_ID) == [(LIST, "fulfilled")]
-    assert unsettled(b) == frozenset()
+    assert b.versions() == before and b.states(A_ID) == [(QUOTE, "open")]
+    assert unsettled(b) == {A_ID} and b.settle() == [("m3", "nothing")]
+    assert b.versions() == before
 
 
 def test_a_flipped_judgement_retracts_nothing_unless_the_matching_pass_says_so(b) -> None:
@@ -673,8 +662,8 @@ def test_a_replay_runs_each_later_message_once_in_order_and_resumes_after_a_stop
 
 
 def test_a_late_update_is_judged_as_of_its_own_time(b) -> None:
-    """Case 36: it sees the commitment open, and after the replay it is kept, with the new
-    date."""
+    """Case 36: it sees the commitment open; kept by m3, whose keeping still stands, it has the
+    new date at once (C19.6c) and after the replay."""
     b.sends("m1", (ALICE,), 1, says=[Says(LIST, due=FRIDAY)])
     b.sends("m3", (ALICE,), 3, does=FULFILLED)
     b.settle()
@@ -682,25 +671,24 @@ def test_a_late_update_is_judged_as_of_its_own_time(b) -> None:
     b.writer.forget()
     b.write("m2")
     assert b.writer.matchings[0].commitments[0].status == "open"
-    assert b.states(A_ID) == [(LIST, "open")] and unsettled(b) == {A_ID}
-    b.settle()
-    [versions] = b.history(A_ID).values()
-    assert versions[-1] == (LIST, DUE_MONDAY, "fulfilled", "m3")
+    assert unsettled(b) == {A_ID}
+    for _ in range(2):
+        [versions] = b.history(A_ID).values()
+        assert versions[-1] == (LIST, DUE_MONDAY, "fulfilled", "m3") and len(versions) == 3
+        b.settle()
     assert unsettled(b) == frozenset()
 
 
 def test_a_late_update_a_later_one_overtook_does_not_stand(b) -> None:
-    """C19.1: the later message's own terms are unchanged, yet the late one is now the latest
-    version written, so the replay writes them again."""
+    """C19.6c, C19.6d: the later message's terms follow the late one's, so nothing changes and
+    no version is written, though the late change is on record and the later one replayed."""
     b.sends("m1", (ALICE,), 1, says=[Says(LIST)])
     b.sends("m3", (ALICE,), 3, says=[Says(LIST, due=MONDAY)], does=lambda c: (CHANGES, LIST))
     b.settle()
     b.sends("m2", (ALICE,), 2, says=[Says(LIST, due=FRIDAY)], does=lambda c: (CHANGES, LIST))
-    b.settle()
+    assert b.settle() == [("m2", "nothing"), ("m3", "nothing")]
     [versions] = b.history(A_ID).values()
-    assert [v[1:] for v in versions] == [
-        (None, "open", "m1"), (DUE_MONDAY, "open", "m3"), (DUE_FRIDAY, "open", "m2"),
-        (DUE_MONDAY, "open", "m3")]
+    assert [v[1:] for v in versions] == [(None, "open", "m1"), (DUE_MONDAY, "open", "m3")]
 
 
 def test_a_replayed_effect_already_current_writes_nothing(b) -> None:
@@ -941,8 +929,7 @@ def test_an_upgraded_database_keeps_its_commitments_and_admits_retraction(tmp_pa
     for _ in range(2):
         schema.migrate(c)
     [v] = commitments_of(c)
-    assert (v.promise, v.status, v.version, v.outcome_id, v.restores) == ("P", "open", 1, None,
-                                                                          None)
+    assert (v.promise, v.status, v.version, v.outcome_id) == ("P", "open", 1, None)
     c.execute("INSERT INTO business_commitment_versions (commitment_id, version, promise, status,"
               " source_handle, provenance, derived_by, recorded_at) VALUES ('bc1', 2, 'P',"
               " 'retracted', 's', 'derived', 'x', 't')")

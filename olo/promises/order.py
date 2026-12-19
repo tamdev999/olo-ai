@@ -1,25 +1,28 @@
 """olo/promises/order.py — when a signal's writer is owed, what it waits for, and what a late
-change replays (Fable's C3, C6, C9–C11, C14, C17–C19).
+change replays (Fable's C3, C6, C9–C11, C14, C17–C19.6).
 
 **Owed** (``due``), always for the signal's latest decision, and only while no new decision is
 owed:
 
 * *The decision's own run.*  A business-side message whose full content was judged, with an
   identified audience, when its promise was not conclusively "no", when someone in its audience
-  had an open commitment as of the message, or when any commitment has a version from it (C6,
-  C11, C17).  A message now read as the counterparty's, or with no audience of its own, that
-  still has standing versions is settled by rule alone, with no model (C3, C10).
+  had an open commitment as of the message, or when it still asserts anything of a commitment
+  (C6, C11, C17).  A message now read as the counterparty's, or with no audience of its own,
+  that still does is settled by rule alone, with no model (C3, C10).
 * *A replay* a late change caused, for the counterparties named (C19).
-* *A party who left* the message's audience: their commitments lose its versions, by rule (C9).
+* *A party who left* the message's audience: it asserts nothing of theirs any more, by rule (C9).
 
 **Waiting** (``blocked``): the writer waits while an earlier business-side message sharing a
 participant is undecided, waits for content, is owed a decision or is owed its own outcome
-(C14, C18).  A message whose identity is pending, failed or ambiguous has no known participants
-and blocks nothing; it is a late arrival once it settles.  A rule-only run waits for nothing.
+(C14, C18).  A party who left an earlier message still shares it until it stops asserting
+anything of their commitments.  A message whose identity is pending, failed or ambiguous has
+no known participants and blocks nothing; it is a late arrival once it settles.  A rule-only
+run waits for nothing.
 
-**Replays** (``later_signals``): after an outcome changed someone's commitment, every later
-business-side message to them whose own writer had already finished — or was not called for —
-is owed again for them alone (C19, C19.2).
+**Replays** (``later_signals``): after an outcome changed what its message leaves of someone's
+commitment, even if its current state did not (C19.6), every later business-side message to them
+whose own writer had already finished, or was not called for, is owed again for them alone
+(C19, C19.2).
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ from typing import Optional
 from olo.canonical import CONTENT, Waiting, basis, decidable, direction
 from olo.discovery.audience import Kind, SignalAudience, signal_audience
 from olo.promises.chronology import Position, chronicles, position, sourced_contacts
-from olo.promises.records import DECISION, Replay, has_outcome, replays_owed
+from olo.promises.records import DECISION, Replay, asserters, has_outcome, replays_owed
 
 __all__ = [
     "Decision",
@@ -120,7 +123,7 @@ def _called_for(conn: sqlite3.Connection, source: str, canonical: str, decision:
             or audience.kind != Kind.PARTIES):
         return False
     return (decision.promise is not False
-            or bool(sourced_contacts(conn, source, canonical, standing=False))
+            or bool(sourced_contacts(conn, source, canonical))
             or _open_before(conn, addressed(audience), position(conn, source, canonical)))
 
 
@@ -178,13 +181,14 @@ def not_required(conn: sqlite3.Connection, source: str, canonical: str) -> Optio
 # ── Order ────────────────────────────────────────────────────────────────────
 
 def _signals_with(conn: sqlite3.Connection, contacts: frozenset[str]) -> list[Position]:
-    """Every canonical signal with one of *contacts* among its participants, by position."""
+    """Every canonical signal with one of *contacts* among its participants, or still asserting
+    something of a commitment to them (they may have left it, C9), by position."""
     from olo.canonical import canonical_of
     if not contacts:
         return []
     marks = ",".join("?" * len(contacts))
     names = sorted(contacts)
-    found: set[tuple[str, str]] = set()
+    found = {signal for contact in names for signal in asserters(conn, contact)}
     for source, sid in conn.execute(
             f"SELECT source, signal_id FROM signal_participants WHERE contact_id IN ({marks})"
             f" UNION SELECT source, signal_id FROM signal_resolution WHERE contact_id IN"

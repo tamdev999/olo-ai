@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
+from olo.canonical import owed
 from olo.discovery import discover
 from olo.discovery.evidence import (
     NOT_ASKED,
@@ -34,8 +35,9 @@ from olo.promises.requests import (
     MatchRequest,
     PromiseView,
 )
-from tests.olo.test_x2_discovery import SOURCE, at, content, people, run
-from tests.olo.test_x2_participants import pipeline, with_conn
+from tests.olo.test_x2_canonical import message
+from tests.olo.test_x2_discovery import SOURCE, at, content, email, people, run
+from tests.olo.test_x2_participants import ALICE, CAROL, pipeline, with_conn
 
 
 def dumped(obj: object) -> str:
@@ -219,3 +221,67 @@ class Business:
     def outcomes(self, msg: str) -> list[tuple[str, str]]:
         return self.sql("SELECT cause, result FROM commitment_outcomes WHERE canonical_id=?"
                         " ORDER BY id", (msg,))
+
+    def recomputed(self) -> set[tuple]:
+        """Every commitment's (contact, promise, due, status), worked out here from the outcomes
+        and their assertions alone, checked against its current version (C19.6)."""
+        def read(c):
+            covers = [(r[0], (r[1], r[2]), set(json.loads(r[3]))) for r in c.execute(
+                "SELECT id, source, canonical_id, contacts FROM commitment_outcomes ORDER BY id")]
+            sent = {(r[0], r[1][len("c:"):]): r[2] for r in c.execute(
+                "SELECT source, external_id, occurred_at FROM signals")}
+            out = set()
+            for cid, contact in c.execute("SELECT id, contact_id FROM business_commitments"):
+                last = {signal: oid for oid, signal, people in covers if contact in people}
+                stands = [(sent[signal], *signal, *c.execute(
+                    "SELECT effect, promise, due_at FROM commitment_assertions WHERE"
+                    " outcome_id=? AND commitment_id=?", (oid, cid)).fetchone())
+                    for signal, oid in last.items() if c.execute(
+                        "SELECT 1 FROM commitment_assertions WHERE outcome_id=? AND"
+                        " commitment_id=?", (oid, cid)).fetchone()]
+                state = None
+                for *_, effect, promise, due in sorted(stands, key=lambda a: a[:3]):
+                    if effect in ("create", "update"):
+                        state = (promise, due, "open") if state or effect == "create" else None
+                    elif state:
+                        state = (*state[:2], {"fulfil": "fulfilled", "withdraw": "withdrawn"}[effect])
+                now = commitment_history(c, cid)[-1]
+                if now.outcome_id is None:
+                    continue                         # recorded directly, not by the writer
+                assert (state or (now.promise, now.due_at, "retracted")) == (
+                    now.promise, now.due_at, now.status), cid
+                out.add((contact, now.promise, now.due_at, now.status))
+            return out
+        return self.ask(read)
+
+
+# ── What may happen to a message after it was judged ─────────────────────────
+
+def redecided(b: Business, msg: str = "m1", day: int = 1, promise: str = "promise",
+              to=(ALICE,)) -> None:
+    """*msg* judged again on the same content: its metadata record arrived and names Carol too,
+    so a participant was added."""
+    md, _ = email(msg, sent=True, to=to, day=day, metadata_cc=(CAROL,))
+    b.receive(md)
+    b.decide(msg, promise)
+
+
+def found_received(b: Business, msg: str, to, day: int) -> None:
+    """The message's metadata record arrives and says it was received: its records disagree, so
+    it reads as the counterparty's (R12), and it is decided again (C10)."""
+    md, _ = message(msg, sent=True, to=to, day=day, metadata_labels=["INBOX"])
+    assert md.kind == "email.received"
+    b.receive(md)
+    assert b.ask(owed, SOURCE, msg) == "direction changed"
+    b.decide(msg)
+
+
+def leaves(b: Business, msg: str, email_: str, contact: str) -> None:
+    """*contact* is no longer among *msg*'s recorded participants.  Edited: a settled
+    association is permanent, so no present path does this."""
+    def leave(c):
+        c.execute("DELETE FROM signal_addresses WHERE signal_id=? AND email=?",
+                  (f"c:{msg}", email_))
+        c.execute("DELETE FROM signal_participants WHERE signal_id=? AND contact_id=?",
+                  (f"c:{msg}", contact))
+    b.ask(leave)
