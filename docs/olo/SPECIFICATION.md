@@ -442,6 +442,8 @@ The writer reads messages the business sent, by hand or as Olo's approved replie
 - Replays run in message-time order, once each. One run settles every replay the signal owes that counterparty (C19.5). A replayed effect already current is recorded and writes no version. A replay is never itself a trigger (C19.4).
 - A message that repeated, changed or kept a promise before the promise had arrived may have recorded it itself. On the replay the promise belongs to the earlier commitment, and that record is retracted, whatever later messages assert of it.
 
+**Which model answered.** Each outcome records the prompt version and the model that answered. It must also record the model's build, when the provider reports one, since a provider can change what it serves under one name (Fable, increment 4 acceptance). Required before the labelled evaluation, so that a result is tied to the build it measured. Not yet built: the accepted code keeps the model's name only.
+
 Health reports outcomes owed and the oldest, runs that failed, counterparties with unsettled commitments, the messages that no longer support what they asserted, the oldest replay, and promisees not recorded. A promisee is counted only while the message is still the business's and its latest judgement still calls for the writer.
 
 ### Work items
@@ -1396,6 +1398,22 @@ Read from the rulings where they left a choice:
 - **A commitment recorded directly, without the writer,** has no assertions. The writer neither shows nor changes it, C20's withholding does not reach it, and a direct record never changes one of the writer's. No production path records one directly.
 - **A settled association is permanent** (section 6, Participants), so no present path removes a party from a message. C9's rule for a party who leaves is built and was verified by editing the recorded participants. One path reaches it today: a message whose content names only one blind-copied recipient, when its metadata then names a visible one.
 
+### X2 Stage 2, increment 4 acceptance
+
+X2 Stage 2, increment 4 (commitment writing) accepted with implementation `89ef80efcb` and evidence `eddcb422c0`. Both Neon reviews, the architectural and the technical, passed `62ad1981aa`; the technical review also passed `89ef80efcb`, whose only further code corrects L1. Fable found it aligned with C1–C20 and accepted it with no code change, and accepted nine implementation choices. The full Linux suite on `89ef80efcb` passed 3,156 tests with 0 failed and 2 skipped.
+
+Both requests were run against the real generative provider on synthetic messages, with the owner's authorisation (`docs/olo/x2/LIVE_COMMITMENTS_62ad1981aa.md`, `docs/olo/x2/VERIFICATION_L1_89ef80efcb.md`). That run found L1: the model answered `["cannot_tell"]`, a list, for a promise whose recipient the message does not show, and Olo accepted only the word. A list holding only that word is now read as the word (C2); a mixed list is still refused.
+
+**Live integration is verified; the quality of extraction and matching is not measured.** The live counts are not an accuracy rate. Quality is established only by the labelled evaluation.
+
+Three new obligations. None is a defect in this increment (Fable):
+
+1. **Model build.** Each outcome records the build the provider reports for the model that answered (section 6, The commitment writer).
+2. **Current commitments only.** A retracted promise found again has a new commitment ID. The clock takes due signals from current commitments only, so nothing follows a retracted one.
+3. **No commitment without the writer.** No production path records one directly: it would have no assertions, so C20 could not protect it.
+
+Verdicts, Fable's disposition, evidence, every outstanding obligation and the open decisions: `docs/olo/x2/ACCEPTANCE_X2_STAGE2_INC4.md`.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1486,6 +1504,7 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - every caller of `apply()` passes the time used for gathering.
   X2 Stage 2 increment 3 leaves: the model clients' configuration in the worker's settings and their use by scheduled discovery; a calibration set and an approved threshold set before Jev may dismiss (U3, A5); per-decider miss rates and audit sampling of dismissals (I3); and the live verification listed in section 11.
   Commitment writing leaves: the scheduled run that calls it (`olo.promises.settle_owed`) after discovery's decisions, and that calls `olo.promises.settle_by_rule` whether or not discovery, a model or a budget is available (C20.4); the clock firing due signals from `due_commitments` (C8, C19.3, C20.2, W8); extraction and matching quality on labelled material; and a wait for content that never ends holding back the later writers of its participants (C18), settled with the backfill decision.
+  Added at increment 4's acceptance (section 11): the model build in each outcome, before the labelled evaluation; due signals from current commitments only; and no production path that records a commitment without the writer.
 - **X3:** preparation contexts withhold unsettled commitments (C19.3, C20.2), including from the counterparty timeline, whose exact reads state every version recorded; the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
 - **X4:** the registry-driven executor, planned as the security-critical rework it is.
 - **Before X5 acceptance:** the extensibility test's scope.
@@ -1526,3 +1545,4 @@ Approved changes to this document since it was first committed, and where each i
 | X2 commitment writing: a commitment has one counterparty and a promise to several people is one for each; the `retracted` status; a commitment's source is the signal of each version; a shared extraction and a matching pass per counterparty; when the writer is owed, its order, its single outcome and stale check; re-derivation, support and retraction; a change of direction as a reconsideration trigger, recorded with the decision; unresolved promisees; late arrivals replayed for the affected counterparty, whose commitments are unsettled until then; the open decision on a commitment made to several participants closed (Fable's C1–C19) | Fable's rulings C1–C14, clarifications C15–C19 and C19.1–C19.5; X2 commitment writing mandate | Sections 4, 5, 6, 9 and 11 |
 | X2 commitment writing, support: an outcome records what its message asserts of each commitment and whom it covered; a commitment's state, now or as of a message, is derived from the standing assertions, and a version is written only when it changes; a change to a message's support replays the later messages even when the current state is unchanged; a party who left a message holds the later ones back until that is settled; a visible party's blind-copied address is not shown to the writer. C19.1's third point, and the wording of C7, C10, C16 and C17, replaced | Fable's C19.6 and its clarification; Neon's audit of `5155abecda` | Sections 5, 6 and 11 |
 | X2 commitment writing, current authority: what a message asserts counts only while its records say it is the business's and addressed to that counterparty; their commitments, and what was learned about them, are withheld from the moment they do not; an invalidation written by code alone, independent of discovery, models, budgets and order, takes the assertions back and owes the replays; nothing derived or stored rests on an unsupported assertion. C9, C10 and C14's wording on departures and direction replaced; a repeat asserting nothing confirmed | Fable's C20.1–C20.7; Neon's audit of `9980fd3485` | Sections 5, 6 and 11 |
+| X2 Stage 2, increment 4 acceptance with implementation `89ef80efcb` and evidence `eddcb422c0`: three final Neon verdicts PASS; Fable's disposition, accepting nine implementation choices; the full Linux suite on that commit; live integration verified and kept apart from unmeasured quality; each outcome required to record the generative model's build when the provider reports it; two further obligations (due signals from current commitments only, no commitment without the writer); the disposition corrected: the Jev pin is already decided as `jev-1.16.0` | Product owner, X2 Stage 2 increment 4 acceptance | Sections 6 and 11 |
