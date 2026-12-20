@@ -66,11 +66,11 @@ def pairs(max_items: int = 64) -> Check:
 
 
 def names_or(word: str, max_items: int = 64) -> Check:
-    """A list of names, or the one word *word*."""
+    """A list of names, or the one word *word*; a list of that word alone is the word."""
     listed = names(max_items)
 
     def check(value: object) -> object:
-        return word if value == word else listed(value)
+        return word if value in (word, [word]) else listed(value)
     return check
 
 

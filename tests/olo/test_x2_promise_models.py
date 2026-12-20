@@ -10,7 +10,7 @@ import pytest
 
 from olo.models.generative import GenerativeClient, GenerativeConfig
 from olo.models.usage import Ledger
-from olo.promises import ModelPromiseWriter, write_commitments
+from olo.promises import ModelPromiseWriter, settle_owed, write_commitments
 from olo.promises.health import summary
 from tests.olo.loopback_models import GENERATIVE_MODEL, Loopback, Reply, key_file, payload
 from tests.olo.promise_doubles import Business
@@ -55,8 +55,9 @@ def b(tmp_path) -> Business:
     return Business(tmp_path)
 
 
-def write(b: Business, tmp_path, msg: str, script, **cfg):
-    """One writer run through the real client; ``(outcome, requests seen)``."""
+def through(b: Business, tmp_path, script, run, **cfg):
+    """*run*, given the connection and the writer over the real client; ``(its result, requests
+    seen)``."""
     with Loopback(script) as server:
         def go(c):
             client = GenerativeClient(GenerativeConfig(**{
@@ -65,8 +66,14 @@ def write(b: Business, tmp_path, msg: str, script, **cfg):
                 "input_usd_per_mtok": 0.3, "output_usd_per_mtok": 1.2,
                 "budget_usd_per_day": 1.0, "timeout_s": 2.0, "attempts": 1, **cfg}),
                 Ledger(c, lambda: at(0)), sleep=lambda s: None)
-            return write_commitments(c, SOURCE, msg, ModelPromiseWriter(client), at(30))
+            return run(c, ModelPromiseWriter(client))
         return b.ask(go), list(server.seen)
+
+
+def write(b: Business, tmp_path, msg: str, script, **cfg):
+    """One writer run through the real client; ``(outcome, requests seen)``."""
+    return through(b, tmp_path, script,
+                   lambda c, w: write_commitments(c, SOURCE, msg, w, at(30)), **cfg)
 
 
 def test_the_real_writer_extracts_once_and_matches_each_person_alone(b, tmp_path) -> None:
@@ -95,7 +102,7 @@ def test_the_real_writer_extracts_once_and_matches_each_person_alone(b, tmp_path
                  " purpose ORDER BY purpose") == [("promise extraction", 2),
                                                   ("promise matching", 2)]
     assert b.sql("SELECT DISTINCT derived_by FROM business_commitment_versions ORDER BY 1") == [
-        (f"olo-promise-extract/1 {GENERATIVE_MODEL}",),
+        (f"olo-promise-extract/2 {GENERATIVE_MODEL}",),
         (f"olo-promise-match/1 {GENERATIVE_MODEL}",)]
 
 
@@ -114,6 +121,14 @@ BAD = {
     "cut off": reply({"promises": []}, finish="length"),
     "no promisee": promises((LIST, "", [])),
     "someone else": promises((LIST, "", ["p9"])),
+    "cannot tell beside a person": promises((LIST, "", ["cannot_tell", "p1"])),
+    "a person beside cannot tell": promises((LIST, "", ["p1", "cannot_tell"])),
+    "cannot tell twice": promises((LIST, "", ["cannot_tell", "cannot_tell"])),
+    "cannot tell in a list of lists": promises((LIST, "", [["cannot_tell"]])),
+    "cannot tell misspelled": promises((LIST, "", ["cannot tell"])),
+    "a person outside a list": promises((LIST, "", "p1")),
+    "cannot tell for one of two promises": promises(
+        (LIST, "", ["cannot_tell"]), ("Send the plan.", "", ["p1", "cannot_tell"])),
     "no date": promises((LIST, "soon", ["p1"])),
     "blank promise": promises((" ", "", ["p1"])),
     "an error": Reply(500, {"error": "down"}),
@@ -133,6 +148,36 @@ def test_a_failed_or_malformed_call_writes_nothing_and_stays_owed(b, tmp_path, f
     assert LIST not in reason
     out, _ = write(b, tmp_path, "m1", Scripted(promises((LIST, "", "cannot_tell"))))
     assert out.status == "written" and b.states(A_ID) == [(LIST, "open")]
+
+
+@pytest.mark.parametrize("said", ["cannot_tell", ["cannot_tell"]], ids=["word", "listed"])
+def test_cannot_tell_alone_in_a_list_is_the_word_and_holds_nothing_back(
+        b, tmp_path, said) -> None:
+    """C2, C14: the model was seen to answer ["cannot_tell"].  Either form records the promise
+    for everyone visible, and the later message that waited behind it is then written."""
+    b.sends("m1", (ALICE, BOB), 1, promise="promise")
+    b.sends("m2", (ALICE,), 2, promise="promise")
+    extractions = {"m1": promises((LIST, "2024-03-08", ["p1", "cannot_tell"])),
+                   "m2": promises(("Send the plan.", "", ["p1"]))}
+
+    def script(seen) -> Reply:
+        msg = payload(seen)["context"]["signal"]["handle"].rsplit(":", 1)[1]
+        return Scripted(extractions[msg])(seen)
+
+    def settle():
+        done, _ = through(b, tmp_path, script, lambda c, w: settle_owed(c, w, at(30)))
+        return [(msg, outcome.status) for _, msg, outcome in done]
+
+    assert ("m2", "written") not in settle()                          # mixed: refused, so it waits
+    assert b.versions() == 0 and b.ask(summary)["outcomes_owed"] == 2
+
+    extractions["m1"] = promises((LIST, "2024-03-08", said))
+    assert settle() == [("m1", "written"), ("m2", "written")]
+    assert b.states(A_ID) == [("Send the plan.", "open"), (LIST, "open")]
+    assert list(b.history(B_ID).values()) == [[(LIST, "2024-03-08T23:59:59+00:00", "open", "m1")]]
+    s = b.ask(summary)
+    assert not any(s[k] for k in (
+        "outcomes_owed", "outcomes_failed", "counterparties_unsettled"))
 
 
 def test_an_unaffordable_call_is_not_sent_and_the_outcome_stays_owed(b, tmp_path) -> None:

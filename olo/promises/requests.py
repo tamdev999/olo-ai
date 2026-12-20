@@ -49,7 +49,7 @@ __all__ = [
     "PromiseWriter",
 ]
 
-EXTRACT = "olo-promise-extract/1"
+EXTRACT = "olo-promise-extract/2"
 MATCH = "olo-promise-match/1"
 CANNOT_TELL = "cannot_tell"
 
@@ -159,8 +159,9 @@ _EXTRACT_QUESTIONS = (
     "promises[].due: when it is due, worked out from the message's own time (sent_at) in "
     "time_zone: YYYY-MM-DD for a day, YYYY-MM-DDTHH:MM for a time of day, or \"\" if the "
     "message states none.",
-    f"promises[].promisees: the ref of each person in parties the promise is made to, or "
-    f"\"{CANNOT_TELL}\" if the message does not show which of them.",
+    "promises[].promisees: a list of the ref of each person in parties the promise is made to. "
+    f"If the message does not show which of them, the word \"{CANNOT_TELL}\" on its own, not in "
+    "a list and not beside a ref.",
 )
 _MATCH_QUESTIONS = (
     "commitments: one entry for every commitment in the request, by its commitment_id.",
