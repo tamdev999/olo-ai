@@ -109,6 +109,8 @@ Untrusted text, meaning anything a counterparty wrote, is read by Jev, by triage
 | Which permitted option to choose; whether to act, ask, wait or hand off | Preparation agent |
 | Whether a referenced record is real, owned, current, and the option permitted | Code |
 | Whether elapsed time or a due date has passed | Code |
+| From when a source's signals may become work | The owner, by an approved boundary for each source (A1, section 6) |
+| Whether missing information has stopped being waited for | Code, on the approved retry policy; or the owner, by declaring its source lost (A7, A15) |
 | Whether an action may happen | Approver |
 | Whether it happened | Executor, against the provider |
 
@@ -195,7 +197,8 @@ A commitment is a lightweight record: one counterparty, what was promised in fre
 - **Status.** Open, fulfilled, withdrawn, or retracted. Withdrawn is the business taking a promise back. Retracted means recorded in error or no longer supported by its source (C8). It is terminal: a retracted commitment is never a candidate, never fires the clock, its projected document is retired, and a promise found again is a new commitment.
 - **Support is a current fact (C20.1).** What a message asserts of a commitment is supported only while the message is, by the records as they now stand, business-side (R12) and addressed to that commitment's counterparty. Code reads this from the canonical records wherever it matters. It needs no outcome and no decision.
 - **Unsettled (C19.3, C20.2).** While a counterparty is owed a replay (section 6, The commitment writer), or a message asserts something of their commitments that it does not support, all of their commitments are unsettled. No due signal fires for them, they appear in no discovery context, they are not projected, and neither a copy already projected nor anything learned about the counterparty is recalled. This holds from the moment the disagreeing record is stored. The counterparty still counts as having open commitments (M7), and health counts them.
-- **Due.** A commitment is due when it is open, settled and its due time has come. A day with no time of day is due by its end, in the business's time zone.
+- **Due.** A commitment is due when it is open, settled, its due time has come, and that time is stated by a standing assertion and falls at or after the activation boundary of the source whose message states it (A6, section 6, The clock). A day with no time of day is due by its end, in the business's time zone. One whose due time precedes that boundary is shown as context, marked "due before activation", and is never due.
+- **A gap hides nothing (A11).** While a message involving a counterparty could not be read in full, their record has a gap (section 6, Missing information). Their commitments are not unsettled by it: they stay visible, replays run, and a due one stays due.
 
 ### Provider records
 
@@ -263,8 +266,10 @@ Olo writes no code that detects, scores or learns patterns. Features that act on
 
 | Path | How | Property | Use |
 | --- | --- | --- | --- |
-| Exact | Counterparty ID, then the timeline, then any original by handle | Complete and deterministic | Anything the agent states as fact or acts on must be reachable this way |
+| Exact | Counterparty ID, then the timeline, then any original by handle | Complete and deterministic, over what Olo could read | Anything the agent states as fact or acts on must be reachable this way |
 | Semantic | Hindsight recall, scoped by code to the run's counterparty or to the business bank | Probabilistic; can miss | Finding what the agent did not know to ask for |
+
+Both mark each gap in the counterparty's record at its message's position (A12): when the message was sent, what kind of information is missing, and nothing of the message. Neither the absence of an entry there, nor of anything recalled, shows that something did not happen.
 
 ### Rules
 
@@ -296,7 +301,19 @@ Code prepares a canonical signal before any model sees anything. These are rules
 - **Participants (decision A, built in X2 and X3).** A signal has participants, not one counterparty: every outside address is resolved on its own by the exact-identifier rule. The signal appears in each participant's timeline and counterparty memory; nothing else about one participant reaches another, and a Bcc recipient is never shown to others. Several participants is not ambiguous identity. An address that is an active identifier of a contact is always a participant. A contact is created for an unknown address only from a message the business sent, from the sender of a message it received, or from a co-recipient of a received message whose recipients include one of the business's own identifiers. Any other unknown address is recorded on the signal as unknown and is never dropped. Every address on a signal has a recorded disposition: own, participant, contested or unknown. When the business's identifiers, a contact's identifiers or a dispute change, signals carrying an affected unknown or contested address are settled again by the same rules. A signal carrying an unknown outside address is treated as having several participants wherever that restricts context. Settled associations are permanent. An address recorded on a signal as a participant or as the business's own keeps that record whatever later happens to the identifier; re-settlement changes only unknown and contested addresses. What a contact is shown of a signal is decided by that signal's recorded dispositions, never by who holds an address now. An unknown address is settled to a newly identified contact for all its signals only if no other contact has ever held it; otherwise only for signals dated at or after the new holder acquired it. For Calendar, an event the business organises is treated as a message it sent, an outside organiser as a sender, and a co-attendee as a co-recipient; no contact is created from an event the business is not on. No contact is created by observation for an address any contact has ever held. An operator's decision on a signal attributes only the address it decides. A signal settled before participants keeps the contact it was settled to. An address on it is attributed to that contact only if the ownership history shows the contact held it at the signal's date, or the contact holds it now and no other contact ever has; otherwise none is attributed. A signal's dispositions are the union of its records'. A later record adds addresses and may settle unsettled ones; it removes and reassigns nothing.
 - **Ambiguous identity.** Only one address claimed by more than one contact, or in recorded dispute, is ambiguous; it stays ambiguous through every stage, and no contact is created around it. The signal is presented without counterparty-scoped context. It can open work; preparation on it can only hand off until identity is settled. A signal whose first settlement finds a contested address is ambiguous as a whole and has no participants. A signal already settled is never made ambiguous: an address on it that later becomes contested stays unsettled, is settled to no claimant while the dispute is open, and is settled again under the date rule when it closes. An operator's decision settles one contested address for that signal. The signal is resolved only when no address on it is contested; its participants are then recorded in one transaction, and no contact is created before that.
 - **Calendar attendees.** A participant's view of an event names the organiser, the business and that participant; other attendees are removed. With no participant, no outside attendee is shown. Exact reads, projected documents and recalled memory use one rendering.
+- **A missing part.** Content that has not arrived, or cannot be read, is waited for and asked for again (Missing information, below). Recorded evidence that the source no longer has it (the message deleted, not found when fetched, or the source declared lost by the owner) lets the message be decided on its metadata meanwhile. Its content is missing all the same.
 - **Processed once.** A processed-signal record keyed by source and signal ID prevents duplicate work after a retry. The record is keyed by canonical signal and states the representation, participants and direction judged. A decision is reconsidered only when content first becomes readable after a metadata decision, when settlement adds a participant or ends ambiguity, when the signal's judged direction changes (C10: its records now disagree, so it reads as counterparty-authored), or — for a signal answered by an undetermined or hidden item — when the signal's audience kind changes (Fable, T6: a Bcc recipient found to be the business's own adds no participant, yet without this the item would stay handoff-only indefinitely). Like the others, that trigger owes nothing while the message waits for content or its identity is unsettled. A message any of whose records has identity pending or failed receives no decision.
+
+### The activation boundary
+
+Olo is connected to sources that already hold years of history. History is ingested in full, within the configured backfill scope, and serves as context and for reconstructing commitments. It never becomes work by itself. Events since activation may open work, historical matters included (product owner, 2026-12-20; Fable's rulings A1–A6).
+
+- **A1 The boundary is a record.** Each source (a mailbox or other connection) has one activation instant, versioned and append-only, with the owner who approved it. Only the bound owner identity approves one; anything else is refused. A source connected later gets its own, never earlier than that of the source the business activated first. Moving a boundary earlier is a new approved version: signals that now fall after it owe the work question in the ordinary way. Moving it later closes no work already opened. Until a source has an approved boundary it is not activated: nothing on its signals is decided. Once any source has been activated, health names each one that has not.
+- **A2 Historical.** A signal is historical if its message time precedes its source's boundary. That is the time C14 orders by, never the time of arrival, so backfill that arrives after activation is still historical. A signal whose provider states no message time is not historical (I3). This is computed whenever it is read and stored nowhere.
+- **A3 Never asked the work question.** Code records a historical signal's decision with its own typed kind, "not asked: precedes the boundary". It uses no model and no budget, and holds no probability. It is not a "no work" conclusion: U1's two deciders are untouched and nothing is dismissed. Canonicalization, linked records, memory and timelines treat the signal exactly as any other. A reconsideration trigger (content upgrade, audience change, direction change) re-runs commitment writing only.
+- **A4 Commitments are written from history.** C1–C20 apply unchanged. A historical decision asks no one, so its promise question is not conclusively "no" and the writer is owed (C11): its extraction answers whether the message makes a promise. Because order is by message time (C14), history is written before later mail to the same counterparty.
+- **A5 Work about historical matters.** Discovery for a signal since activation reads historical signals, commitments and memory as context under E and M. A historical signal belongs to no work item itself. An open historical commitment counts under M7, so Jev alone may not dismiss a message from that participant.
+- **A6** is under The clock.
 
 ### Candidate gathering
 
@@ -364,6 +381,7 @@ The model is pinned to a named version, never to a moving alias: `jev-1.16.0`, a
 - A high probability opens or attaches work. A low one dismisses. Everything between goes to generative triage.
 - Dismissal needs much stronger evidence than opening.
 - Jev alone never dismisses a signal from a counterparty with open work or commitments, or one in an active thread. Those go to triage.
+- Nor one from a participant whose record has a gap (A13). Code enforces that when it combines the passes' answers, and tells the shared pass nothing (A17, Missing information).
 - The promise question uses the same three bands.
 - Every dismissal records its decider and evidence (U1–U6 below), is recoverable (W6) and is sampled in audits. Miss rates are reported separately for each decider.
 - Jev's dismissal stays disabled until thresholds are calibrated. If Jev is unavailable, triage decides.
@@ -381,7 +399,7 @@ The model is pinned to a named version, never to a moving alias: `jev-1.16.0`, a
 | U6 Jev's probability is always kept | Whenever Jev was asked, its probabilities are recorded, including when triage decided. If Jev was unavailable, the record says so. Code never compares probabilities to select (S2), and a participant pass's probabilities never enter another request (M2) |
 | U7 The promise question | The same rule: Jev alone cannot conclude "no promise" before calibration; triage decides it |
 
-A probability exactly at a threshold is not beyond it and goes to triage. Each decision on a signal records its outcome and who decided it; Jev's probability for each question asked, or that Jev was not asked or was unavailable; the threshold set in force, "none" included; for a Jev decision, the threshold it passed; for a triage decision, the typed answer, the reason, and the model and prompt versions; and the model version of each decider. The outcome recorded is the decision itself, so a dismissal (no work, and no item informed) is told apart from a signal that only informed existing items. Each candidate's same-matter conclusion is recorded on its own, with its decider and, for Jev, the threshold it passed, and is checked like the work question. A triage dismissal without its reason is no answer, and a message the business wrote is not decided without its promise answer. A triage decision must also record the generative model's build, when the provider reports one: required before the labelled evaluation, and not yet built (The commitment writer, Which model answered).
+A probability exactly at a threshold is not beyond it and goes to triage. Each decision on a signal records its outcome and who decided it; Jev's probability for each question asked, or that Jev was not asked or was unavailable; the threshold set in force, "none" included; for a Jev decision, the threshold it passed; for a triage decision, the typed answer, the reason, and the model and prompt versions; and the model version of each decider. The outcome recorded is the decision itself, so a dismissal (no work, and no item informed) is told apart from a signal that only informed existing items. Each candidate's same-matter conclusion is recorded on its own, with its decider and, for Jev, the threshold it passed, and is checked like the work question. A triage dismissal without its reason is no answer, and a message the business wrote is not decided without its promise answer. A triage decision also records the generative model's build, when the provider reports one (The commitment writer, Which model answered).
 
 ### Generative triage
 
@@ -397,21 +415,22 @@ The writer reads messages the business sent, by hand or as Olo's approved replie
 
 - **C2 Promisees.** The writer names each promise's promisees from the signal's audience, or answers "cannot tell", which means every visible party. Code refuses a promisee outside the audience. A Bcc recipient beside others is never a promisee, and a visible party's blind-copied address is not shown to the writer.
 - **C3 Audience kinds.** Commitments are written only for a `parties` audience. An undetermined signal waits for identification. A hidden or participant-free signal records nothing.
-- **C15 Unresolved promisees.** An address with no settled identity gets no commitment. The outcome lists it by an opaque reference, is complete, and holds nothing back. When the address is identified the signal is decided again, and the new party gets their commitment then.
+- **C15 Unresolved promisees.** An address with no settled identity gets no commitment. The outcome lists it by an opaque reference, is complete, and holds nothing back. When the address is identified the signal is decided again, and the new party gets their commitment then. Until then it is missing information, and leaves a gap (A7, A17).
 
-**Two passes (C4).** A shared extraction sees only the shared context and returns each promise's text, due time and promisees. A matching pass per participant then sees that participant's commitments only, and returns commitment IDs and typed answers, never text (M2). It is not asked when there is nothing to compare. A later message changes only the commitments of parties in its own audience (C5).
+**Two passes (C4).** A shared extraction sees only the shared context and returns each promise's text, due time and promisees. A matching pass per participant then sees that participant's commitments only, and returns commitment IDs and typed answers, never text (M2). It is not asked when there is nothing to compare: no commitment to show, and no gap in their record before the message (A12). A later message changes only the commitments of parties in its own audience (C5).
 
 **When it runs.**
 
 - **C6 Content only.** Never on metadata. A message that waits for content gets its one run when content arrives.
 - **C11 Owed.** For a business-side signal's latest decision, when the promise was not conclusively "no" ("cannot tell" counts as a promise); when any audience member has an open commitment; or when the signal has a standing assertion on any commitment and has been decided again (C17). It may conclusively return no promises. When nothing calls for it, that is recorded as the decision's outcome.
-- **C14, C18 Order.** A signal's writer waits while any earlier business-side signal sharing a participant is undecided, waits for content, is owed a decision or is owed its outcome. "Earlier" is the provider's message time. A signal owed an invalidation (C20.3) holds back later ones to the counterparties it covers, though they may have left it. A signal whose identity is pending, failed or ambiguous holds nothing back; it is a late arrival when it settles. An owed outcome is retried, never skipped.
+- **C14, C18 Order.** A signal's writer waits while any earlier business-side signal sharing a participant is undecided, waits for content, is owed a decision or is owed its outcome. It stops waiting for content once that wait has ended unresolved (A8). "Earlier" is the provider's message time. A signal owed an invalidation (C20.3) holds back later ones to the counterparties it covers, though they may have left it. A signal whose identity is pending, failed or ambiguous holds nothing back; it is a late arrival when it settles. An owed outcome is retried, never skipped.
 
 **What a run does.**
 
 - **C19.1 State as of the message.** Every run sees each commitment as of that message's position: the state its earlier messages support (C19.6e). What this message was already recorded as doing is shown apart.
 - **C7 Accounting.** Every commitment shown is answered: matched to one extracted promise, kept, taken back, unchanged, or "not in the message". A promise matches at most one; an unmatched promise is new. Commitments among the signal's standing assertions are shown whatever their status, except retracted ones. An answer that leaves one out, or matches two promises to one commitment, writes nothing.
 - **C16 Support.** When the message no longer supports a change, the commitment takes the state derived from the remaining standing assertions. When nothing that stands made it, it is retracted, and no later outcome may assert anything of it. Only the matching pass's accounting retracts: a judgement that flips to "no promise" does not.
+- **A13 Unknown promises.** The matching pass says, in a typed answer, whether the message refers to an earlier promise that is none of the commitments shown. Such a reference is matched to nothing and recorded as that. It retracts, keeps and withdraws nothing, and neither pass may record that something was never promised.
 - **C9 Parties.** A party who leaves the signal's audience is covered by an invalidation (C20.7). A party who joins gets a commitment only through the decision and the writer.
 - **C10 Direction.** When a signal becomes counterparty-authored, an invalidation covers everyone it asserts anything for (C20.3).
 
@@ -442,9 +461,67 @@ The writer reads messages the business sent, by hand or as Olo's approved replie
 - Replays run in message-time order, once each. One run settles every replay the signal owes that counterparty (C19.5). A replayed effect already current is recorded and writes no version. A replay is never itself a trigger (C19.4).
 - A message that repeated, changed or kept a promise before the promise had arrived may have recorded it itself. On the replay the promise belongs to the earlier commitment, and that record is retracted, whatever later messages assert of it.
 
-**Which model answered.** Each outcome records the prompt version and the model that answered. It must also record the model's build, when the provider reports one, since a provider can change what it serves under one name (Fable, increment 4 acceptance). The same holds for each triage decision (product owner, 2026-12-20). Required for both before the labelled evaluation, so that a result is tied to the build it measured. Not yet built: the accepted code keeps the model's name only.
+**Which model answered.** Each outcome records the prompt version, the model that answered and, when the provider reports one, the model's build, since a provider can change what it serves under one name (Fable, increment 4 acceptance). So does each triage decision (product owner, 2026-12-20). A result is thereby tied to the build it measured. A provider that reports no build leaves the field empty. An outcome or decision written before this was built has none, and none can be supplied later.
+
+**A validated answer is used again (A14, A16).** No model question is asked again on a timer. An answer that passed every check is kept, and used again only for an identical basis: the signal and the question; the prompt version and the configured model's name; the evidence judged; and the context shown, as the stale check covers it (open commitments, open work and gap facts). A failed, malformed, refused or over-limit reply is no answer: nothing is kept, and the question stays owed and is retried under C14 and the attempt limit. An answer whose basis changed before it was applied is discarded and the question asked again. The build is known only after the reply, so it is no part of the basis, and a new build alone voids nothing. The rule is the same for Jev, triage and the writer.
 
 Health reports outcomes owed and the oldest, runs that failed, counterparties with unsettled commitments, the messages that no longer support what they asserted, the oldest replay, and promisees not recorded. A promisee is counted only while the message is still the business's and its latest judgement still calls for the writer.
+
+### Missing information
+
+Some information may never come: a message's content, or whose an address is. Code waits for it, asks for it again on a lengthening schedule, and then records durably that it never came. No model takes part (Fable's rulings A7–A19).
+
+**What is waited for (A7).**
+
+| Missing | When | How its wait ends (A18) |
+| --- | --- | --- |
+| Content | The mailbox provides content, and this message's has not arrived or cannot be read | Its source is asked again (A14, A15, A19) |
+| Audience (K3) | An address is claimed by several contacts or disputed; or the message's addresses are not settled yet, which is work code owes, so that wait cannot end | After a quiet period |
+| A promisee (C15) | An address a promise was made to has no settled identity | After a quiet period |
+
+A failure of a service is never missing information. A model outage, a budget refusal or a stale check stays under C14: retried, never skipped, never unresolved.
+
+**Retries (A14, A15).** A retry is an attempt by code to retrieve or resolve. Only a definite "not there" counts.
+
+| What happened | Counts toward the ceiling | Effect |
+| --- | --- | --- |
+| The source answered and the information is absent | Yes | The schedule lengthens; at the ceiling the wait becomes unresolved |
+| The source could not answer: unreachable, refused, rate-limited, timed out, authorisation lost | No | The wait stays, later writers still wait (C18), and health names the source. It is asked again on the transport's own backoff, and the next counted attempt still waits for its scheduled time |
+| A model outage, budget refusal or stale check | No | Unchanged under C14 |
+
+The ceiling needs both a number of definite absences and a least time since the first. If a source stays unavailable, only the owner's approved declaration that it is lost ends its waits; code never infers it, and the owner can declare it back.
+
+**The approved policy (A19)** is a versioned record the owner approved, not code. With none in force nothing is retried and no wait ends. The values approved on 2026-12-20:
+
+| Counted attempt | Earliest time after the previous definite absence |
+| --- | --- |
+| 1 (initial) | none |
+| 2 | 60 seconds |
+| 3 | 6 minutes |
+| 4 | 6 hours |
+| 5 | 6 days |
+
+The wait becomes unresolved at the fifth definite absence, provided six days have passed since the first. The quiet period is the same six days.
+
+**The quiet period (A18).** A wait no source can satisfy ends once nothing it depends on has changed for that long, counted from its start or the last change, whichever is later, after one final evaluation by code. A change that alters the evaluation without settling it starts the period again; a record about anything else does not. The period does not run while a source that could supply a relevant record is unavailable, or while work code owes to settle the message's addresses has failed or not run. An unresolved wait is reversible: a later relevant record reopens it.
+
+**Unresolved (A8).** An unresolved signal stops blocking: it holds back no later writer. It records nothing for the missing part, and an unresolved historical signal never opens work. Health lists it by an opaque reference. For a message since activation, information that never arrived is put before the operator, and no work item is made of it (product owner, 2026-12-20).
+
+**Arrival (A9).** The unresolved record is closed by a new one, never removed. For commitments the signal is then a late one (C19): written normally, then one ordered replay. For work, A2 decides: a historical signal gets A3's record, and one since activation owes the work question.
+
+**The gap.**
+
+- **A10 It covers no one.** An unresolved signal records no commitment outcome, not even one that asserts nothing, since "covered and asserted nothing" is evidence and "not covered" is not (C19.6b). If part of a message was readable and the writer ran on it, that outcome stands for what it read, and the gap stands for the rest.
+- **A11 A current fact.** A counterparty's record has a gap while any waiting or unresolved signal involves them. It is computed whenever it is read, and ends only under A9, once what arrived has been decided, written and replayed. It is not "unsettled" (section 5, Commitments).
+- **A12 Every reader is told.** The participant's own matching pass and discovery pass are given a typed fact: an earlier message could not be read, when it was sent, what kind of information is missing, and an opaque reference. No content. Their timeline and recall carry a marker at the message's position, and health lists the gap for as long as it stands.
+- **A13 No absence is concluded across it.** Jev alone may not dismiss a message from a participant with a gap; triage still may, by its explicit typed answer, having been shown it. Neither the writer nor the matching pass records that something was never promised. No commitment is retracted, kept or taken back because of a gap.
+
+**A gap is private (A17).**
+
+- It is told only to the pass of a party whose part in the unread message is established by the addresses already recorded, the test C20 uses. The shared pass, and everyone else's, is told nothing, not even that there is one: its request is the same with a gap as without.
+- A13 is enforced by code when the answers are combined. If any participant of the signal has a gap, "no work" needs that participant's own pass to answer "no work" outright, having seen the gap. The shared pass's answer stands for the shared content only.
+- If some such pass does not conclude, the signal is work (U2). Its statement and reason are fixed and say only that a participant pass did not conclude, and so does the shared decision record. What that pass was told, and its reason, stay in that participant's own record.
+- A hidden recipient's gap reaches that recipient's pass only. For an unresolved promisee, the gap attaches to each party visible on the message, any of whom it could be, each in their own pass.
 
 ### Work items
 
@@ -499,7 +576,7 @@ Everything written on an item must be safe for every member of its audience to s
 - **M4 Safe stop.** When a private signal concerns an unfinished shared item, the shared item's version increases, its waiting proposal is superseded, and it is handed off with a neutral reason: "Related activity needs a person's review before this continues." The private signal is decided separately, on its own audience. The operator sees the link between the two; models and preparation never do. Finished items are unaffected.
 - **M5 Audience changes.** Attaching a signal never changes an item's audience. It changes only when settlement or an upgrade changes the visible parties on a signal the item answers. Settling an address replaces that address with its contact; a newly found visible party is added; no one is removed. An expansion blocks the item until its statement is rewritten (E3). Signals not visible to the whole audience stay recorded but are withheld from preparation; if one still needs a response, the item is handed off.
 - **M6 Recipients.** An item may address only members of its own audience. It never inherits a message's Cc list.
-- **M7 Dismissal.** If any participant has open work or commitments, unsettled commitments included, Jev alone cannot dismiss the signal. Code passes triage only the fact that Jev may not dismiss. A confirmed private match also prevents dismissal.
+- **M7 Dismissal.** If any participant has open work or commitments, unsettled commitments included, Jev alone cannot dismiss the signal. Code passes triage only the fact that Jev may not dismiss. A confirmed private match also prevents dismissal. A gap in a participant's record prevents it too, but is enforced when the answers are combined and passed to no one (A13, A17).
 - **M8 Hidden parties.** Calendar attendees who cannot see each other may share an audience, but item text never names one to another. Operator-only details are stored separately from the item's statement and reason. Outside-party counts use the message's combined records.
 
 #### The answering item (Fable, X2)
@@ -564,6 +641,15 @@ A typed answer of the wrong shape (a missing or mistyped field, a merge or choic
 
 Some work exists because nothing happened: an unanswered message, an unpaid invoice, a promise past its date. Any record or work item may carry a time to look again. It comes from a provider-stated time, from a wait the preparation agent requests, or from a default the owner states. One scheduled scan finds what is due and unchanged and emits a due signal, which goes through the same contract, candidates and Jev questions as any other. No code defines what overdue or unanswered means for a business.
 
+**What the clock may fire for (A6).** A due signal is fired for a commitment only when all of these hold:
+
+- it is open, and its counterparty is settled;
+- every standing assertion on it is supported (C20), and its promisee is resolved (C15);
+- its due time is stated by a standing assertion;
+- that due time is at or after the boundary of the source whose message states it.
+
+A commitment due before the boundary never fires. If a message since activation moves its due time to at or after the boundary, it becomes eligible; if it restates one still before the boundary, it does not. One established or settled only after its due time fires once, on settlement, marked late. W8's identity, one per commitment and due time, is unchanged. The rule is built (`due_commitments`); the clock that fires is not, and its firing is verified when it is.
+
 ## 7. Preparation, approval, execution and verification
 
 ### Preparation
@@ -581,6 +667,8 @@ There is one preparation architecture for every kind of work. The dispatcher sta
 **Grounding.** Every fact a tool returns is a handle issued for that run. The agent selects facts; it does not author them. It never types a timestamp, a provider ID or a recipient into an action. Every claim about what a counterparty said carries a verbatim quote, which code checks against the original. Times are always presented in the business's local time zone, with the weekday, rendered by code.
 
 **The prompt** has a fixed core with no capability words: how to ground, how to weigh readings, when to act, ask, wait or hand off, and how to write as this business. Each capability contributes a prose playbook.
+
+**Insufficient context never justifies a speculative action** (product owner, 2026-12-20). Where the counterparty's record has a gap, or what a proposal would rest on is missing, unsettled or unresolved, the turn asks the counterparty or hands off; it does not propose an action on a guess. Every context tool that reads a counterparty's record states its gaps (A12), the agent may not rest a claim on something being absent across one (A13), and one participant's gap never appears in work prepared for several (A17). X3 builds and demonstrates this. X4 carries it into execution: an action whose basis is missing, unsettled or unresolved is not carried out, and information that has arrived or gone missing since the proposal was made is a change to its basis. How X4 checks that is decided with its design.
 
 **Judgement is guided, not coded.** The agent lists the plausible readings of a request and what each would lead to. If one action is right under all of them, it acts. If they diverge, it resolves the difference from memory or the vault where it can, and otherwise asks the counterparty with a concrete offer. How readily the business wants Olo to choose on a counterparty's behalf is stated in the vault, not in code.
 
@@ -685,8 +773,8 @@ Each invariant applies from the milestone in which the component it constrains e
 | # | Invariant | Applies from | How it is checked |
 | --- | --- | --- | --- |
 | I1 | No code inspects natural-language wording to route, reject, interpret or select an action | X0.5 | Every regular expression and keyword list in Olo is on a short allowlist of technical uses (identifiers, MIME, quoted-history removal); a build check fails on any other |
-| I2 | No stage before Jev can mark a canonical signal as finished | X2 | Trace each signal kind from storage to the Jev call |
-| I3 | Nothing uncertain is dismissed | X2 | Every dismissal records its decider. A Jev dismissal has a recorded probability beyond the dismissal threshold of the set in force; none exists while no dismissal threshold is in force. A triage dismissal has an explicit no-work answer with its reason |
+| I2 | No stage before Jev can mark a canonical signal as finished. A historical signal is never asked: code records that it was not (A3) | X2 | Trace each signal kind from storage to the Jev call, or to its "not asked" record, which only a signal whose message time precedes its source's approved boundary has |
+| I3 | Nothing uncertain is dismissed | X2 | Every dismissal records its decider. A Jev dismissal has a recorded probability beyond the dismissal threshold of the set in force; none exists while no dismissal threshold is in force. A triage dismissal has an explicit no-work answer with its reason. With a gap in a participant's record, that participant's own pass has given one too (A13) |
 | I4 | The worker is the only writer of the authoritative database | X0.5 | File ownership and the executor's start-up refusal; no write call in agent or executor code |
 | I5 | The preparation agent has no write path except proposals and its own outcome store | X0.5 | The measured tool surface equals the declared one on every platform. At X0.5 the declared surface is empty |
 | I6 | Tools return only the run's counterparty's records and business information | X3 | Tests with injected instructions retrieve nothing else |
@@ -696,7 +784,7 @@ Each invariant applies from the milestone in which the component it constrains e
 | I10 | No capability-specific logic exists outside a capability's six places | X3 | Capability words are absent from the shared modules and the core prompt; the extensibility test passes |
 | I11 | No provider-specific name for the generative model appears outside the model-access seam | X2 | Search |
 | I12 | The Hermes core is unmodified | X0.5 | The existing core-diff check |
-| I13 | Work reaches a person only as an approval, a reasoned handoff, an identity or configuration question, or an uncertain execution | X0.5 | Open items waiting on a person are enumerated by category; no other category is reported |
+| I13 | What waits on a person is only an approval, a reasoned handoff, an identity or configuration question, an uncertain execution, or information about a message since activation that never arrived (product owner, 2026-12-20) | X0.5 | Open items waiting on a person are enumerated by category; no other category is reported |
 | I14 | A tool call resolves its work item from a binding set by code for that turn, and is refused without one | X3 | One regression test per run-isolation requirement in section 7 |
 | I15 | There is exactly one provider record per provider key; a change of counterparty is a version of it | X0.5 | A uniqueness constraint, and tests that reassign an event |
 
@@ -706,7 +794,7 @@ Measured by independent evaluation on held-out material the implementer has not 
 
 | Area | Criterion |
 | --- | --- |
-| Reach | 100% of canonical signals and clock firings receive a recorded decision |
+| Reach | 100% of canonical signals and clock firings receive a recorded decision: for a historical signal, that it was not asked (A3). One that cannot be judged at all is listed for as long as that lasts |
 | Jev discovery | Miss rate and false-work rate reported at the chosen thresholds, including cold signals (new enquiries, automated notices, terse requests) and cases that need history to recognise. Target miss rate: to set |
 | Correlation | A reply to a clarification attaches to its work item, including a reply that names no date; a finished item reopens; two items on one matter merge |
 | Preparation | On held-out requests: correct action, appropriate clarification, or reasoned handoff. Rates reported; target: to set. A false-positive work item ends as "nothing needed", not as a proposal |
@@ -885,7 +973,7 @@ Final review verdicts:
 | Remove | What remains of legacy routing and prose-commitment handling. Automated-sender detection as a filter on work; it keeps its role in the rolodex only |
 | Depends on | X1.1; the X0.5 verification results for `ctx.llm` (closed by decision B) and Jev |
 | Excluded | Preparation, proposals, execution, any capability logic, Hindsight recall in Jev's state, additional Jev questions |
-| Acceptance | 100% of canonical signals and clock firings receive a recorded decision. Dismissal is disabled until thresholds are calibrated and documented. Miss and false-work rates are reported on labelled material including cold signals. On fixtures: a reply attaches to its item, a finished item reopens, two items merge, Olo's own sent reply opens no work, a retry after a crash creates no duplicate. A business-side promise yields one commitment and a repeat does not duplicate it. An unanswered thread yields exactly one due signal |
+| Acceptance | 100% of canonical signals and clock firings receive a recorded decision. Dismissal is disabled until thresholds are calibrated and documented. Miss and false-work rates are reported on labelled material including cold signals. On fixtures: a reply attaches to its item, a finished item reopens, two items merge, Olo's own sent reply opens no work, a retry after a crash creates no duplicate. A business-side promise yields one commitment and a repeat does not duplicate it. An unanswered thread yields exactly one due signal. A mailbox's history opens no work, and its commitments, timeline and memory are as they would be without a boundary (A1–A6) |
 | Checkpoint | Audit and alignment review by the auditor |
 
 ### X3: Generic preparation and the action registry
@@ -899,6 +987,7 @@ Final review verdicts:
 | Depends on | X2 |
 | Excluded | Executor changes; proposals are validated and captured but not executed. Capability tools and playbooks beyond what the extensibility test needs |
 | Decide first | Whether owner facts carry an internal-only marker (section 11). How the provider-record store stops taking its shape from calendar events, with I10 |
+| Insufficient context | Never justifies a speculative action (product owner, 2026-12-20; section 7). Demonstrated on work items whose counterparty's record has a gap, or whose own message could not be read in full |
 | Acceptance | A counterparty question yields a message proposal or a reasoned handoff. A false-positive work item ends as nothing needed. No accepted proposal references a foreign, stale or fabricated handle or an unverifiable quote. The dummy-action test passes. Invariants I5, I6, I10 and I14 are demonstrated. Preparation outcomes are measured on labelled material |
 | Checkpoint | Audit and alignment review by the auditor |
 
@@ -914,7 +1003,7 @@ Final review verdicts:
 | Depends on | X3 |
 | Excluded | Messages to several recipients or in new threads; earned autonomy; any owner-facing front end |
 | Risk | Larger than it reads: the executor has three hard-coded operations, each tied to a provider record, and making it registry-driven reworks the most security-critical component (Fable) |
-| Acceptance | A proposal travels queue, approval, execution, verified outcome and work item `done`, with the approver recorded. A proposal on a superseded or merged work item cannot execute. With the policy approver off, nothing executes. The outcome appears on the timeline and as a business-bank record with no counterparty identifiers |
+| Acceptance | A proposal travels queue, approval, execution, verified outcome and work item `done`, with the approver recorded. A proposal on a superseded or merged work item cannot execute. With the policy approver off, nothing executes. No action is carried out on a basis that is missing, unsettled or unresolved (section 7). The outcome appears on the timeline and as a business-bank record with no counterparty identifiers |
 | Checkpoint | Audit and alignment review by the auditor, with the approval and execution boundary in depth |
 
 ### X5: Proofs of concept and acceptance
@@ -1414,6 +1503,29 @@ Three new obligations. None is a defect in this increment (Fable):
 
 Verdicts, Fable's disposition, evidence, every outstanding obligation and the open decisions: `docs/olo/x2/ACCEPTANCE_X2_STAGE2_INC4.md`.
 
+### Verified by running: the activation boundary and missing information
+
+Fable's rulings A1–A19, under the product policy of 2026-12-20, built in `olo/boundary.py`, `olo/waits/` and `olo/models/answers.py` and through discovery, commitment writing, the timeline, recall and health. Synthetic messages went through the worker, discovery and the writer. Judges and the writer were typed doubles that record every request, or the real clients over loopback endpoints. No model was paid for.
+
+| Property | Observed |
+| --- | --- |
+| Boundary and clock, cases 68–79, 84, 85 | Each demonstrated (`tests/olo/test_x2_boundary.py`). The same history, all of it before the boundary or none of it, leaves equal commitments, timelines and projected documents |
+| Waits, gaps and retries, cases 80–83, 86, 87, 89–92, 94–97, 105–109 | Each demonstrated (`tests/olo/test_x2_waits.py`) |
+| Isolation of gaps and reuse of answers, cases 88, 93, 98–104 | Each demonstrated on the requests as sent (`tests/olo/test_x2_gap_isolation.py`). In case 101 the shared request and Bob's are equal, whole, with Alice's gap and without it |
+| Model build | Recorded with each triage decision and each extraction and matching, as the provider names it, or empty |
+| The clock's firing | Not built. Cases 74–79 verify which commitments it may fire for, under which identity and whether late. That it fires once is Increment 6's to verify |
+
+Read from the rulings where they left a choice:
+
+- **No approved boundary means not activated** (A1). Nothing is decided for such a source, so a missing approval can never open work from history. Case 69's "run with no boundary" is shown as a boundary before every message.
+- **A historical message's promise question is asked by the writer** (A3, A4). A3's decision uses no model, and C11 owes the writer whenever the question was not conclusively "no".
+- **Evidence that content is gone lets the message be judged on its metadata at once** (R3, unchanged), while the content itself is still asked for on the schedule, and still holds back later writers until it arrives or is unresolved (A7, A8).
+- **A party with a gap always has a pass of their own,** even on a message to them alone, where one pass would otherwise do (M2). The shared request is then the same in every case. It costs one more triage call for each such message.
+- **The matching pass runs for a counterparty with a gap though there is no commitment to show** (C4, A12): that is when a reference to an unknown promise matters most.
+- **Content the owner purged is never fetched back.** Its wait ends at once, as the owner's doing; the gap stands and is listed, and no one is asked to act on it. The rulings do not mention a purge.
+- **An undetermined message is never Jev's alone to dismiss.** Its own audience is what is missing, and no participant's pass can answer for it.
+- **Restating an item's statement (E4) is asked again on failure as before:** A16's basis is a signal, and a restatement concerns an item.
+
 ### Assumptions requiring functional verification
 
 | # | Assumption | Verified in | If false |
@@ -1446,8 +1558,10 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 | Whether owner facts carry an internal-only marker. Today every unscoped fact is recalled in every run and may be stated to any counterparty; a person approving catches a disclosure, a policy approver does not (Fable) | Before X3 | Architect |
 | How the provider-record store stops taking its shape from calendar events (a breach of section 1, not only a limitation) | X3, with I10 | Architect |
 | Whether the extensibility test also adds an adapter and a provider record type | Before X5 acceptance | Architect |
-| Whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable). Settled together with how a wait for content ends when no backfill reaches it (X2 Stage 2, increment 1 acceptance, obligation 5). It also settles whether a late or backfilled message's promise whose due time has already passed may open work: if no later message kept it, the clock would fire at once (Fable, C19) | Before discovery runs on a real mailbox | Product owner |
+| **Decided** (product owner, 2026-12-20; Fable's A1–A19, section 6): history gives context and commitments and opens no work of its own; a wait for content ends on the approved policy; a promise due before activation never fires. The question was: whether old mail imported by backfill may open work. Canonicalization gives it one identity and one decision, but sets no age policy (Fable). Settled together with how a wait for content ends when no backfill reaches it (X2 Stage 2, increment 1 acceptance, obligation 5). It also settles whether a late or backfilled message's promise whose due time has already passed may open work: if no later message kept it, the clock would fire at once (Fable, C19) | Before discovery runs on a real mailbox | Product owner |
 | How a commitment made to several participants is recorded: a commitment has one counterparty (Fable, X2) | Before the commitment writer is built | Architect. Decided by Fable's C1: one commitment for each person the promise was made to (section 5, Commitments) |
+| How far A13 reaches: whether a gap from before activation also stops Jev dismissing that counterparty's later mail. Built as ruled, for every gap (Fable recommends accepting it) | Before Jev's dismissal is enabled | Product owner |
+| A model budget for reconstructing historical commitments. The scope is the configured backfill; each historical message the business sent costs at least one extraction. Today only the daily generative budget bounds it | Before a source with history is activated | Product owner |
 | Automatic Hindsight restart. A retain cancelled on timeout or reported failed holds its document until Olo's supervisor restarts Hindsight, and Olo starts no restart. Recommendation (Fable): one supervised restart, only when documents wait on restart evidence and the server lists no pending or running work | Before X3 relies on unattended projection | Product owner |
 
 ### Explicitly deferred
@@ -1488,6 +1602,8 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
 - Citations among current documents may be incomplete (F1): a derived item recalled while its scope is current may draw on a current document it does not cite. Its text is current; only its links are partial.
 - A document that is merely not projected at present (its content unreadable for now, or its commitment not yet settled) is not retired. It keeps its scope's learned memory withheld until it is projected again, and health names it; a row from before the derived-memory rule has no recorded scope, so such a document withholds the whole bank's learned memory. The clear does not wait for it.
 - While any scope of a bank owes an invalidation, the whole bank waits to be consolidated (section 5, Derived invalidation). A replacement that waits on an unsettled retain therefore holds the bank's consolidation until Olo's supervisor restarts Hindsight.
+- Finding a counterparty's gaps reads and verifies the content of each of their messages, so discovery and matching cost more as their record grows, like recall below.
+- One old gap sends all of that counterparty's later mail to triage, and costs a participant pass for each message (A13). Whether to limit this to gaps since activation is open (Outstanding decisions).
 - The recall gate computes the current rendering of every consolidated document in the scope recalled, one signal at a time, so recall costs more as a counterparty's documents grow.
 
 ### Carry-forwards
@@ -1503,10 +1619,15 @@ Not required by any milestone, and so not scheduled: whether the official Hindsi
   - the operator's view shows an absorbed item's handoff reason when its survivor is handed off with none (I13);
   - every caller of `apply()` passes the time used for gathering.
   X2 Stage 2 increment 3 leaves: the model clients' configuration in the worker's settings and their use by scheduled discovery; a calibration set and an approved threshold set before Jev may dismiss (U3, A5); per-decider miss rates and audit sampling of dismissals (I3); and the live verification listed in section 11.
-  Commitment writing leaves: the scheduled run that calls it (`olo.promises.settle_owed`) after discovery's decisions, and that calls `olo.promises.settle_by_rule` whether or not discovery, a model or a budget is available (C20.4); the clock firing due signals from `due_commitments` (C8, C19.3, C20.2, W8); extraction and matching quality on labelled material; and a wait for content that never ends holding back the later writers of its participants (C18), settled with the backfill decision.
-  Added at increment 4's acceptance (section 11): the model build in each commitment outcome and each triage decision, before the labelled evaluation; due signals from current commitments only; and no production path that records a commitment without the writer.
-- **X3:** preparation contexts withhold unsettled commitments (C19.3, C20.2), including from the counterparty timeline, whose exact reads state every version recorded; the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
-- **X4:** the registry-driven executor, planned as the security-critical rework it is.
+  Commitment writing leaves: the scheduled run that calls it (`olo.promises.settle_owed`) after discovery's decisions, and that calls `olo.promises.settle_by_rule` whether or not discovery, a model or a budget is available (C20.4); the clock firing due signals from `due_commitments` (C8, C19.3, C20.2, A6, W8); and extraction and matching quality on labelled material.
+  Added at increment 4's acceptance (section 11): due signals from current commitments only; and no production path that records a commitment without the writer. Its third obligation, the model build in each commitment outcome and each triage decision, is built.
+  The activation boundary and missing information leave to **increment 6**:
+  - the clock's firing under A6, with cases 74–79 verified by firing: once for each commitment and due time, never for one due before activation, once and marked late for one settled after its due time;
+  - the scheduled run calling `olo.waits.tend` before discovery, with each source's retriever, whether or not a model or a budget is available;
+  - the owner's commands to approve a boundary and the retry policy and to declare a source lost or back, before any source is activated. The functions exist and refuse anyone but the bound owner;
+  - live verification of the two requests A12 and A13 changed (`olo-promise-match/2` and `olo-triage-participant-gap/1`), and their quality in the labelled evaluation.
+- **X3:** insufficient context never justifies a speculative action, and every context tool states the gaps of the record it reads (section 7, A12, A13, A17); preparation contexts withhold unsettled commitments (C19.3, C20.2), including from the counterparty timeline, whose exact reads state every version recorded; the internal-only owner-fact decision; the provider-record shape (I10), with discovery's two Calendar dependencies (only Calendar has a newest-revision reader; candidate gathering reads Calendar payload fields when rendering a signal); outcome phrases, scheduling rendering and provider wording move from shared memory and projection code into the action registry (I10); the shared-context rule for several participants (decision A); session identity by the documented handler contract or the specified fallback (A8).
+- **X4:** the registry-driven executor, planned as the security-critical rework it is; and no action carried out on a basis that is missing, unsettled or unresolved (section 7).
 - **Before X5 acceptance:** the extensibility test's scope.
 - **Housekeeping, unscheduled:** split `olo/projection.py` and remove its size waiver.
 
@@ -1546,4 +1667,5 @@ Approved changes to this document since it was first committed, and where each i
 | X2 commitment writing, support: an outcome records what its message asserts of each commitment and whom it covered; a commitment's state, now or as of a message, is derived from the standing assertions, and a version is written only when it changes; a change to a message's support replays the later messages even when the current state is unchanged; a party who left a message holds the later ones back until that is settled; a visible party's blind-copied address is not shown to the writer. C19.1's third point, and the wording of C7, C10, C16 and C17, replaced | Fable's C19.6 and its clarification; Neon's audit of `5155abecda` | Sections 5, 6 and 11 |
 | X2 commitment writing, current authority: what a message asserts counts only while its records say it is the business's and addressed to that counterparty; their commitments, and what was learned about them, are withheld from the moment they do not; an invalidation written by code alone, independent of discovery, models, budgets and order, takes the assertions back and owes the replays; nothing derived or stored rests on an unsupported assertion. C9, C10 and C14's wording on departures and direction replaced; a repeat asserting nothing confirmed | Fable's C20.1–C20.7; Neon's audit of `9980fd3485` | Sections 5, 6 and 11 |
 | X2 Stage 2, increment 4 acceptance with implementation `89ef80efcb` and evidence `eddcb422c0`: three final Neon verdicts PASS; Fable's disposition, accepting nine implementation choices; the full Linux suite on that commit; live integration verified and kept apart from unmeasured quality; each outcome required to record the generative model's build when the provider reports it; two further obligations (due signals from current commitments only, no commitment without the writer); the disposition corrected: the Jev pin is already decided as `jev-1.16.0` | Product owner, X2 Stage 2 increment 4 acceptance | Sections 6 and 11 |
+| Activation boundary, waits and gaps: history is ingested for context and commitments and opens no work of its own; one owner-approved boundary for each source; an approved retry schedule and quiet period, an unresolved state that stops blocking, and reopening on arrival; gaps told privately to each reader and concluded across by no one; validated answers used again for an identical basis; the clock limited to due times since activation; insufficient context never justifying speculative action, carried into X3 and X4. The backfill decision closed. I2, I3, I13 and R3's wording amended | Product owner's policy of 2026-12-20; Fable's rulings A1–A19 | Sections 3, 5, 6, 7, 9, 10 and 11 |
 | Model-build recording extended from commitment outcomes to triage decisions, both before the labelled evaluation: each requires reproducible model provenance | Product owner, 2026-12-20, with the publication of increment 4's acceptance | Sections 6 and 11 |

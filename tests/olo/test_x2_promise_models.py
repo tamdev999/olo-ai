@@ -47,7 +47,7 @@ class Scripted:
             return self.extraction
         return reply({"commitments": [
             {"commitment_id": c["commitment_id"], "answer": self.answer, "promise": ""}
-            for c in asked["commitments"]]})
+            for c in asked["commitments"]], "unknown_promise": "no"})
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_the_real_writer_extracts_once_and_matches_each_person_alone(b, tmp_path
                                                   ("promise matching", 2)]
     assert b.sql("SELECT DISTINCT derived_by FROM business_commitment_versions ORDER BY 1") == [
         (f"olo-promise-extract/2 {GENERATIVE_MODEL}",),
-        (f"olo-promise-match/1 {GENERATIVE_MODEL}",)]
+        (f"olo-promise-match/2 {GENERATIVE_MODEL}",)]
 
 
 def test_the_message_is_data_in_the_request(b, tmp_path) -> None:
@@ -130,6 +130,7 @@ BAD = {
     "cannot tell for one of two promises": promises(
         (LIST, "", ["cannot_tell"]), ("Send the plan.", "", ["p1", "cannot_tell"])),
     "no date": promises((LIST, "soon", ["p1"])),
+    "a year no zone can state": promises((LIST, "0001-01-01", ["p1"])),
     "blank promise": promises((" ", "", ["p1"])),
     "an error": Reply(500, {"error": "down"}),
 }

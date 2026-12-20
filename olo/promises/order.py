@@ -19,7 +19,9 @@ and then, only while no new decision is owed:
 
 **Waiting** (``blocked``): the writer waits while an earlier business-side message sharing a
 participant is undecided, waits for content, is owed a decision or is owed its own outcome
-(C14, C18).  An earlier message owed an invalidation holds back the later ones to whom it
+(C14, C18).  It waits for content while the source may still supply it, whatever was decided on the
+message's metadata, and stops once that wait has ended unresolved (A7, A8).  An earlier message
+owed an invalidation holds back the later ones to whom it
 covers, though they may have left it.  A message whose identity is pending, failed or ambiguous
 has no known participants and blocks nothing else; it is a late arrival once it settles.
 
@@ -55,6 +57,9 @@ from olo.promises.records import (
     promisee_reference,
     replays_owed,
 )
+from olo.waits.missing import content_missing
+from olo.waits.records import CONTENT as MISSING_CONTENT
+from olo.waits.records import unresolved
 
 __all__ = [
     "Decision",
@@ -215,10 +220,12 @@ def due(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Due]:
 
 def not_required(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[int]:
     """The decision whose own run nothing calls for and no outcome records yet, else None: not
-    while a record's identity is pending, when whom the message is to is not known."""
+    while whom the message is to is not known, because a record's identity is pending or the
+    audience is undetermined.  Such a message covers no one, not even by asserting nothing
+    (A10)."""
     decision = _settled_decision(conn, source, canonical)
     audience = signal_audience(conn, source, canonical)
-    if (decision is None or audience is None
+    if (decision is None or audience is None or audience.kind == Kind.UNDETERMINED
             or has_outcome(conn, source, canonical, decision.seq)
             or _called_for(conn, source, canonical, decision, audience)):
         return None
@@ -264,8 +271,11 @@ def _why_unsettled(conn: sqlite3.Connection, at: Position,
     shared = frozenset(participants_of(conn, source, record)) & contacts
     if not shared:
         return None
+    if content_missing(conn, source, canonical):
+        return None if unresolved(conn, source, canonical, MISSING_CONTENT) \
+            else "waits for its content"
     if isinstance(basis(conn, source, canonical), Waiting):
-        return "waits for its content"
+        return "waits for its content"               # here, and its switch not yet recorded
     if decision_owed(conn, source, canonical):
         return "is owed a decision"
     found = due(conn, source, canonical)

@@ -15,14 +15,14 @@ from olo.canonical import direction
 from olo.memory.business_commitments import unsettled_counterparties
 from olo.promises.effects import ready
 from olo.promises.order import INVALIDATION, SENT, decided_signals, due, not_required
-from olo.promises.records import DECISION, replays_owed
+from olo.promises.records import DECISION, replays_owed, unknown_promises
 
 __all__ = ["conditions", "summary"]
 
 _EMPTY = {"outcomes_owed": 0, "outcomes_owed_oldest": None, "outcomes_waiting": 0,
           "outcomes_failed": 0, "invalidations_owed": 0, "replays_owed": 0,
           "replays_owed_oldest": None, "counterparties_unsettled": 0,
-          "promisees_not_recorded": 0}
+          "promisees_not_recorded": 0, "unknown_promises": 0}
 
 
 def _promisees_not_recorded(conn: sqlite3.Connection) -> int:
@@ -43,6 +43,7 @@ def summary(conn: sqlite3.Connection) -> dict[str, Optional[int | str]]:
     out = dict(_EMPTY)
     try:
         out["promisees_not_recorded"] = _promisees_not_recorded(conn)
+        out["unknown_promises"] = len(unknown_promises(conn))
         out["counterparties_unsettled"] = len(unsettled_counterparties(conn))
         failed = {(r[0], r[1]) for r in conn.execute(
             "SELECT source, canonical_id FROM commitment_failures")}
@@ -85,4 +86,7 @@ def conditions(conn: sqlite3.Connection) -> list[tuple[str, str]]:
         out.append(("attention", f"{s['promisees_not_recorded']} promisee(s) of the business's"
                                  " messages have no settled identity: no commitment to them is"
                                  " recorded"))
+    if s["unknown_promises"]:
+        out.append(("attention", f"{s['unknown_promises']} message(s) refer to a promise Olo has"
+                                 " no record of: nothing is matched to it and nothing changes"))
     return out

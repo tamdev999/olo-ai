@@ -18,7 +18,8 @@ handles still open.  Above them:
   and verifies (``olo.signal_content.load_content``).  The wait for content ends only with it,
   or with recorded evidence that it is unavailable (``unavailable``): the message deleted
   (``olo.message_state``), or not found when its content was fetched (an
-  ``email.content_unavailable`` record).  There is no timer; health shows the wait.
+  ``email.content_unavailable`` record).  Evidence lets the message be judged on its metadata;
+  what it says is missing all the same, and asked for again (olo.waits).  Health shows the wait.
 * **Representation (R13).**  Content once readable, otherwise metadata.  The switch is
   one-way and durable (``canonical_representation``, ``record_switches``): if content later
   becomes unreadable, metadata does not return.  ``projected`` says whether a record is its
@@ -218,7 +219,10 @@ def unavailable(conn: sqlite3.Connection, source: str, message_id: str) -> Optio
         return "deleted from the mailbox"
     row = conn.execute("SELECT reason FROM content_unavailable WHERE source=? AND message_id=?",
                        (source, message_id)).fetchone()
-    return row[0] if row else None
+    if row:
+        return row[0]
+    from olo.waits.records import lost
+    return "its source was declared lost by the owner" if lost(conn, source) else None
 
 
 def apply_evidence(conn: sqlite3.Connection, source: str, signals, now: str) -> int:
@@ -575,7 +579,8 @@ def conditions(conn: sqlite3.Connection) -> list[str]:
     out = []
     if s["waiting_for_content"]:
         out.append(f"{s['waiting_for_content']} message(s) wait for full content from a mailbox"
-                   " that provides it (no timer: content, a deletion or a failed fetch ends it)")
+                   " that provides it (its arrival, a deletion or a failed fetch lets them be"
+                   " judged)")
     if s["unreadable_content"]:
         out.append(f"{s['unreadable_content']} message(s) have full content stored but"
                    " unreadable: before the switch their metadata is the basis; after it no"

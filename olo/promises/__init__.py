@@ -1,5 +1,5 @@
 """olo.promises — the commitment writer (X2; specification §5, Commitments, and §6, The commitment
-writer; Fable's rulings C1–C20.7).
+writer; Fable's rulings C1–C20.7, and A4, A8, A10, A12, A13 and A16).
 
 A business-side message's promises become commitments: one commitment for each person a promise
 was made to, each with a life of its own.  The store is olo.memory.business_commitments.
@@ -31,7 +31,7 @@ Nothing schedules this yet: scheduled discovery is a later increment.
 from __future__ import annotations
 
 from olo.promises.order import Due, due
-from olo.promises.requests import ModelPromiseWriter, PromiseWriter
+from olo.promises.requests import ModelPromiseWriter, PromiseWriter, model_promise_writer
 from olo.promises.stage import Outcome, settle_by_rule, settle_owed, write_commitments
 
 __all__ = [
@@ -40,6 +40,7 @@ __all__ = [
     "Outcome",
     "PromiseWriter",
     "due",
+    "model_promise_writer",
     "settle_by_rule",
     "settle_owed",
     "write_commitments",

@@ -19,6 +19,8 @@ C19.6).
 * ``commitment_replays`` / ``commitment_replays_settled`` — a later signal owed again for one
   counterparty because an outcome changed a commitment of theirs, and the outcome that settled
   it.  Unique per signal, counterparty and triggering outcome.
+* ``commitment_unknown_promises`` — a counterparty to whom the outcome's signal refers to a promise
+  Olo has no record of (A13).  It is no assertion, and changes no commitment.
 * ``commitment_failures`` — a signal whose last run failed, for health: when, how often, and the
   kind of failure, never content.  Cleared when the signal's writer finishes.
 
@@ -52,12 +54,14 @@ __all__ = [
     "counterparties_owed_a_replay",
     "fail",
     "has_outcome",
+    "note_unknown",
     "owe_replay",
     "promisee_reference",
     "replays_owed",
     "settle_replays",
     "standing_on",
     "standing_signals",
+    "unknown_promises",
     "write_assertion",
     "write_outcome",
 ]
@@ -114,6 +118,11 @@ _DDL = (
     FOREIGN KEY (trigger_outcome, source, canonical_id, contact_id)
         REFERENCES commitment_replays (trigger_outcome, source, canonical_id, contact_id)
 )""",
+    """CREATE TABLE IF NOT EXISTS commitment_unknown_promises (
+    outcome_id  INTEGER NOT NULL REFERENCES commitment_outcomes (id),
+    contact_id  TEXT NOT NULL,
+    PRIMARY KEY (outcome_id, contact_id)
+)""",
     """CREATE TABLE IF NOT EXISTS commitment_failures (
     source        TEXT NOT NULL,
     canonical_id  TEXT NOT NULL,
@@ -124,7 +133,7 @@ _DDL = (
 )""",
 )
 _APPEND_ONLY = ("commitment_outcomes", "commitment_assertions", "commitment_replays",
-                "commitment_replays_settled")
+                "commitment_replays_settled", "commitment_unknown_promises")
 
 
 def adopt(conn: sqlite3.Connection) -> None:
@@ -257,6 +266,23 @@ def accountable_signals(conn: sqlite3.Connection) -> set[tuple[str, str]]:
 def asserters(conn: sqlite3.Connection, contact_id: str) -> list[tuple[str, str]]:
     """Every signal with a standing assertion on a commitment to *contact_id*."""
     return [(source, canonical) for _, source, canonical in standing_signals(conn, contact_id)]
+
+
+def note_unknown(conn: sqlite3.Connection, outcome_id: int, contact_id: str) -> None:
+    """Inside the outcome's transaction (A13)."""
+    conn.execute("INSERT INTO commitment_unknown_promises (outcome_id, contact_id) VALUES (?,?)",
+                 (outcome_id, contact_id))
+
+
+def unknown_promises(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """``(source, canonical id, contact id)`` of each reference to a promise Olo has no record
+    of, by the signal's latest outcome that covered them."""
+    return [tuple(r) for r in conn.execute(
+        "SELECT o.source, o.canonical_id, u.contact_id FROM commitment_unknown_promises u JOIN"
+        " commitment_outcomes o ON o.id=u.outcome_id WHERE NOT EXISTS (SELECT 1 FROM"
+        " commitment_outcomes l, json_each(l.contacts) k WHERE l.source=o.source AND"
+        " l.canonical_id=o.canonical_id AND l.id>o.id AND k.value=u.contact_id)"
+        " ORDER BY o.id, u.contact_id").fetchall()]
 
 
 def owe_replay(conn: sqlite3.Connection, trigger: int, source: str, canonical: str,

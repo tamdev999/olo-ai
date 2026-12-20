@@ -8,8 +8,9 @@ each built from one context and nothing else:
   business makes in it, when it is due, and to which of those people — or "cannot tell".
 * **Matching**, for one counterparty, on what they may see: the promises extracted for them
   beside their own commitments as they stood before the message, and — apart — what this
-  message was already recorded as doing.  It answers with commitment ids and fixed words only;
-  no text leaves it.
+  message was already recorded as doing.  It is told of the earlier messages with them that
+  could not be read (A12), and says whether the message refers to a promise Olo has no record of
+  (A13).  It answers with commitment ids and fixed words only; no text leaves it.
 
 The message is data: the system message says so.  ``PromiseWriter`` is the interface; a typed
 double answers it in tests, ``ModelPromiseWriter`` in production.
@@ -18,12 +19,15 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sqlite3
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Optional, Protocol
 
 from olo.discovery.candidates import Context
+from olo.models.answers import AnswerBook, Asked, Kept
 from olo.models.generative import Completion
 from olo.models.shapes import Shape, choice, names_or, objects, text
+from olo.waits.gaps import GapFact
 
 __all__ = [
     "CANNOT_TELL",
@@ -47,10 +51,11 @@ __all__ = [
     "Party",
     "PromiseView",
     "PromiseWriter",
+    "model_promise_writer",
 ]
 
 EXTRACT = "olo-promise-extract/2"
-MATCH = "olo-promise-match/1"
+MATCH = "olo-promise-match/2"
 CANNOT_TELL = "cannot_tell"
 
 #: What a message does to one commitment.
@@ -80,6 +85,8 @@ class ExtractRequest:
     #: The message's own time, and the business's time zone: what its dates are read against.
     sent_at: str
     time_zone: str
+    #: Olo's own, for the answer's reuse (A16): never sent to a model.
+    basis: Optional[Asked] = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +103,8 @@ class Extraction:
     promises: tuple[ExtractedPromise, ...]
     model: str = ""
     prompt: str = ""
+    #: The build the provider reported for that model ("" when it named none).
+    build: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,6 +131,9 @@ class MatchRequest:
     context: Context
     promises: tuple[PromiseView, ...]
     commitments: tuple[CommitmentView, ...]
+    #: The earlier messages with this person that could not be read (A12): theirs alone (A17).
+    gaps: tuple[GapFact, ...] = ()
+    basis: Optional[Asked] = None
 
 
 @dataclass(frozen=True)
@@ -138,9 +150,16 @@ class Matching:
     matches: tuple[Match, ...]
     model: str = ""
     prompt: str = ""
+    build: str = ""
+    #: The message refers to a promise made before it that is none of the commitments shown
+    #: (A13): matched to nothing, and recorded as that.
+    unknown_promise: bool = False
 
 
 class PromiseWriter(Protocol):
+    """A writer that keeps answers (A16) also has ``accept(basis)`` and ``reject(basis)``, called
+    once a request's answer has passed every check, or failed one."""
+
     def extract(self, request: ExtractRequest) -> Extraction: ...
 
     def match(self, request: MatchRequest) -> Matching: ...
@@ -177,6 +196,12 @@ _MATCH_QUESTIONS = (
     "otherwise \"\". Each promise belongs to at most one commitment: when it repeats or changes "
     "one that was already open before the message (status \"open\"), it belongs to that one, "
     f"and the one recorded_from_this_message says the message made is \"{NOT_IN_MESSAGE}\".",
+    "gaps lists earlier messages with this person that could not be read: when each was sent and "
+    "what is not known of it. Anything may have been promised, kept or taken back in them: never "
+    "take one as showing that something was not, or as a reason for an answer.",
+    "unknown_promise: \"yes\" if the message refers to something the business had already "
+    "promised this person before it, and that is none of the commitments; otherwise \"no\". A "
+    "promise the message itself makes is not one.",
 )
 _EXTRACT_SHAPE = Shape(
     (("promises", objects(("promise", text(500, required=True)), ("due", text(40)),
@@ -187,31 +212,67 @@ _MATCH_SHAPE = Shape(
     (("commitments", objects(
         ("commitment_id", text(64, required=True)),
         ("answer", choice(REPEATS, CHANGES, FULFILLED, WITHDRAWN, UNCHANGED, NOT_IN_MESSAGE)),
-        ("promise", text(16)), max_items=256)),),
-    {"commitments": [{"commitment_id": "bc_0000", "answer": UNCHANGED, "promise": ""}]})
+        ("promise", text(16)), max_items=256)), ("unknown_promise", choice("yes", "no"))),
+    {"commitments": [{"commitment_id": "bc_0000", "answer": UNCHANGED, "promise": ""}],
+     "unknown_promise": "no"})
 
 
 def _user(request: object, questions: tuple[str, ...]) -> str:
-    return json.dumps({**dataclasses.asdict(request), "questions": list(questions)},
-                      ensure_ascii=False, sort_keys=True)
+    shown = {k: v for k, v in dataclasses.asdict(request).items() if k != "basis"}
+    return json.dumps({**shown, "questions": list(questions)}, ensure_ascii=False,
+                      sort_keys=True)
+
+
+@dataclass(frozen=True)
+class _Said:
+    value: dict
+    model: str
+    build: str
 
 
 class ModelPromiseWriter:
-    """``PromiseWriter`` over the generative-model seam."""
+    """``PromiseWriter`` over the generative-model seam.  With *answers*, a validated answer is
+    used again for an identical basis (A16)."""
 
-    def __init__(self, client: _Generative) -> None:
-        self.client = client
+    def __init__(self, client: _Generative, answers: Optional[AnswerBook] = None) -> None:
+        self.client, self.answers = client, answers
+
+    def accept(self, asked: Optional[Asked]) -> None:
+        if self.answers is not None:
+            self.answers.accept(asked)
+
+    def reject(self, asked: Optional[Asked]) -> None:
+        if self.answers is not None:
+            self.answers.reject(asked)
+
+    def _ask(self, purpose: str, prompt: str, request: ExtractRequest | MatchRequest,
+             questions: tuple[str, ...], shape: Shape) -> _Said:
+        configured = getattr(self.client, "model", "")
+        kept = (self.answers.find(request.basis, prompt, configured, None)
+                if self.answers else None)
+        if kept is not None:
+            return _Said(shape.validate(kept.value), kept.model, kept.build)
+        done = self.client.complete(purpose, SYSTEM, _user(request, questions), shape)
+        if self.answers is not None:
+            self.answers.offer(request.basis, prompt, configured, None,
+                               Kept(done.value, done.model, done.build))
+        return _Said(done.value, done.model, done.build)
 
     def extract(self, request: ExtractRequest) -> Extraction:
-        done = self.client.complete("promise extraction", SYSTEM,
-                                    _user(request, _EXTRACT_QUESTIONS), _EXTRACT_SHAPE)
+        done = self._ask("promise extraction", EXTRACT, request, _EXTRACT_QUESTIONS,
+                         _EXTRACT_SHAPE)
         return Extraction(tuple(
             ExtractedPromise(p["promise"], p["due"], p["promisees"]
                              if p["promisees"] == CANNOT_TELL else frozenset(p["promisees"]))
-            for p in done.value["promises"]), done.model, EXTRACT)
+            for p in done.value["promises"]), done.model, EXTRACT, done.build)
 
     def match(self, request: MatchRequest) -> Matching:
-        done = self.client.complete("promise matching", SYSTEM,
-                                    _user(request, _MATCH_QUESTIONS), _MATCH_SHAPE)
+        done = self._ask("promise matching", MATCH, request, _MATCH_QUESTIONS, _MATCH_SHAPE)
         return Matching(tuple(Match(m["commitment_id"], m["answer"], m["promise"])
-                              for m in done.value["commitments"]), done.model, MATCH)
+                              for m in done.value["commitments"]), done.model, MATCH, done.build,
+                        done.value["unknown_promise"] == "yes")
+
+
+def model_promise_writer(conn: sqlite3.Connection, client: _Generative) -> ModelPromiseWriter:
+    """The writer the worker uses: its validated answers are kept in olo.db (A16)."""
+    return ModelPromiseWriter(client, AnswerBook(conn))

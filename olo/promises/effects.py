@@ -31,6 +31,7 @@ from olo.promises.records import (
     NOT_REQUIRED,
     NOTHING,
     WRITTEN,
+    note_unknown,
     owe_replay,
     settle_replays,
     write_assertion,
@@ -95,6 +96,8 @@ def apply(conn: sqlite3.Connection, work: Work, plan: Plan, now: str) -> bool:
             WRITTEN if plan.writes else NOTHING, now, contacts=tuple(work.due.contacts),
             unresolved=plan.unresolved, evidence=plan.evidence)
         _support(conn, plan, work, outcome, now)
+        for contact in plan.unknown:
+            note_unknown(conn, outcome, contact)
         for signal in later:
             if signal.unrecorded is not None:
                 write_outcome(conn, signal.source, signal.canonical, signal.unrecorded,

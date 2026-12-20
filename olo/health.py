@@ -242,7 +242,15 @@ def _operator_items(conn: sqlite3.Connection) -> dict[str, int]:
         # A stored signal reference that named no single signal when signals became
         # source-qualified (F8): it authorises nothing until an operator resolves it.
         "signal_references_unresolved": _unresolved_references(conn),
+        # A wait that ended without what a message since activation lacks (olo.waits, A8): no
+        # retry is scheduled, and no work item is made of it.
+        "information_gaps": _information_gaps(conn),
     }
+
+
+def _information_gaps(conn: sqlite3.Connection) -> int:
+    from olo.waits.health import escalated
+    return len(escalated(conn))
 
 
 def _unresolved_references(conn: sqlite3.Connection) -> int:
@@ -308,6 +316,8 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
         "canonical": _canonical_summary(conn),
         # The commitment writer's outcomes, replays and unrecorded promisees (olo.promises).
         "commitments": _promises_summary(conn),
+        # What messages still lack, and what never came (olo.waits).
+        "missing_information": _missing_summary(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
@@ -325,6 +335,11 @@ def _canonical_summary(conn: sqlite3.Connection) -> dict[str, int]:
 
 def _promises_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     from olo.promises.health import summary
+    return summary(conn)
+
+
+def _missing_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    from olo.waits.health import summary
     return summary(conn)
 
 
@@ -355,8 +370,10 @@ def processing(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
                 conn, "SELECT COUNT(*) FROM signal_resolution"
                       " WHERE commitment_outcome='ledger_invalid' AND commitment_status='skipped'"),
         },
-        # Work waiting on a person: identity questions only (I13).
-        "awaiting_operator": {k: op[k] for k in ("identity_ambiguous", "identifier_conflicts")},
+        # What waits on a person (I13): identity questions, and information that never arrived
+        # for a message since activation (A8).
+        "awaiting_operator": {k: op[k] for k in ("identity_ambiguous", "identifier_conflicts",
+                                                 "information_gaps")},
     }
 
 
@@ -444,6 +461,8 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     out.extend(Condition("attention", "signals", m) for m in canonical_conditions(conn))
     from olo.promises.health import conditions as promise_conditions
     out.extend(Condition(severity, "commitments", m) for severity, m in promise_conditions(conn))
+    from olo.waits.health import conditions as wait_conditions
+    out.extend(Condition(severity, "information", m) for severity, m in wait_conditions(conn))
     from olo.hindsight_service import supervisor_conditions
     for severity, message in supervisor_conditions(conn, now):
         out.append(Condition(severity, "hindsight", message))

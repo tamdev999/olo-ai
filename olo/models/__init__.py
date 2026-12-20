@@ -9,6 +9,7 @@ Modules:
 * ``usage``      — the append-only usage ledger (every attempt admitted, then settled) and
   per-day budgets.
 * ``shapes``     — the typed shape a structured answer must have; unnamed fields are dropped.
+* ``answers``    — validated answers, kept and used again for an identical basis (A16).
 * ``generative`` — the model-access seam: the one provider-neutral generative client.
 * ``jev``        — the Jev client: pinned version, typed questions, call and token budgets.
 

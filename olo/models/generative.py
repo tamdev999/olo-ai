@@ -9,7 +9,9 @@ configuration (``GenerativeConfig``), so a change of provider changes configurat
 * **Wire format.** A chat-completions request (``POST <endpoint>/chat/completions``) with a
   system and a user message, ``max_tokens`` and a JSON-object response format.  The answer is
   the first choice's message content, parsed as JSON and checked against the caller's shape
-  (olo.models.shapes); fields the shape does not name are dropped.
+  (olo.models.shapes); fields the shape does not name are dropped.  The model and the build the
+  reply names (``system_fingerprint``) are returned with it, so each record can say what
+  answered.
 * **Request options.** Configuration may set only the options named in ``OPTIONS`` —
   sampling, a stop sequence, and whether and how hard the model reasons — each checked.  No
   other field can be configured: not the output limit under any name, tools, functions,
@@ -172,6 +174,9 @@ class Completion:
     input_tokens: int
     output_tokens: int
     cost_usd: float
+    #: The build the service says it ran ("" when it names none): what it serves under one
+    #: model name can change.
+    build: str = ""
 
 
 def _usage(body: object) -> Optional[tuple[int, int]]:
@@ -182,6 +187,12 @@ def _usage(body: object) -> Optional[tuple[int, int]]:
     if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (i, o)):
         return None
     return i, o
+
+
+def _named(body: object, field_: str) -> str:
+    """A name the reply carries, bounded; '' when it carries none."""
+    value = body.get(field_) if isinstance(body, dict) else None
+    return value.strip()[:200] if isinstance(value, str) else ""
 
 
 def _answer(body: object, shape: Shape) -> tuple[str, object]:
@@ -268,6 +279,6 @@ class GenerativeClient:
         if outcome != "answered":
             raise Refused(str(value))
         charge = actual or ticket.worst
-        named = reply.body.get("model") if isinstance(reply.body, dict) else None
-        return Completion(value, named if isinstance(named, str) and named else self.cfg.model,
-                          charge.input_tokens, charge.output_tokens, charge.usd)
+        return Completion(value, _named(reply.body, "model") or self.cfg.model,
+                          charge.input_tokens, charge.output_tokens, charge.usd,
+                          _named(reply.body, "system_fingerprint"))

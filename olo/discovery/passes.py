@@ -12,6 +12,17 @@ context to what its readers may see, and applies rules to the typed answers.
 * **The shared pass** sees only what every member of the signal's audience may see.  It says
   whether work exists, how urgent it is, and writes the statement and reason; it confirms its
   own candidates.  It is told only whether Jev may dismiss (M7) — never why.
+* **Gaps (A13, A17).**  A party whose record has a gap has a pass of their own, told of it, which
+  answers the work question too.  The shared request is the same with a gap as without one: it is
+  told nothing.  Code combines the answers (``_work``): a "no work" needs every such party's
+  explicit one.  When one does not give it, the signal is work, under a fixed statement and
+  reason that name no gap.
+* **History (A2, A3, A5).**  A signal from before its source's boundary is never asked anything:
+  code records ``not_asked``, with no model.  A change to one (R5) is recorded the same way, so it
+  re-runs the commitment writer and never the work question.  When the boundary moves before it, the
+  question is owed.  A signal of a source the owner has not activated waits.
+* **A validated answer is used again (A16)** for an identical basis: each request says what it is
+  judged on (``Asked``), and an answer is accepted once every check on it has passed.
 * **Reach (M3)** is code's: each confirmed item is answered, informed or stopped safely by the
   rules of ``olo.discovery.audience.reach``.
 * **Selection (S1–S3).**  Several eligible items: one request in the author's view (or the
@@ -54,13 +65,17 @@ context to what its readers may see, and applies rules to the typed answers.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Optional, Protocol
 
+from olo.boundary import NOT_ASKED, PRECEDES, activated, historical
+from olo.canonical import Basis, basis
 from olo.discovery.audience import (
     BUSINESS,
     Kind,
@@ -72,6 +87,7 @@ from olo.discovery.candidates import (
     Context,
     GatherConfig,
     Gathering,
+    Judged,
     SignalView,
     gather,
     selection_view,
@@ -80,7 +96,15 @@ from olo.discovery.candidates import (
     words,
 )
 from olo.discovery.effects import Effect, NewItem, Restatement, apply
-from olo.discovery.evidence import Inconclusive, PassEvidence, TriageEvidence, conclusive
+from olo.discovery.evidence import (
+    TRIAGE_VALUES,
+    Inconclusive,
+    PassEvidence,
+    TriageEvidence,
+    common,
+    conclusive,
+    dumps,
+)
 from olo.discovery.items import (
     HANDOFF_ONLY,
     ItemVersion,
@@ -89,9 +113,14 @@ from olo.discovery.items import (
     current,
     expands,
 )
+from olo.discovery.triage import PARTICIPANT
+from olo.models.answers import Asked, digest
+from olo.waits.gaps import GapFact, gap_facts
 
 __all__ = [
+    "CHECK",
     "EQUALLY_APPLICABLE",
+    "NOT_CONCLUDED",
     "Judge",
     "Outcome",
     "ParticipantAnswer",
@@ -108,6 +137,10 @@ __all__ = [
 ]
 
 EQUALLY_APPLICABLE = "equally applicable"
+#: A13, A17: the statement and reason of a signal the shared pass found no work in and some
+#: participant pass did not conclude on.  Everyone the item serves may read them.
+CHECK = "Check whether this message needs a reply."
+NOT_CONCLUDED = "A participant pass did not conclude that nothing is needed."
 logger = logging.getLogger(__name__)
 
 
@@ -118,6 +151,8 @@ class SharedRequest:
     jev_may_dismiss: bool
     #: The business wrote the message: the promise question is asked (U7).
     business_side: bool = False
+    #: Olo's own, for the answer's reuse (A16): never sent to a model.
+    basis: Optional[Asked] = None
 
 
 @dataclass(frozen=True)
@@ -138,19 +173,25 @@ class SharedAnswer:
 @dataclass(frozen=True)
 class ParticipantRequest:
     context: Context
+    #: The gaps in this party's own record (A12).  With any, the work question is asked too.
+    gaps: tuple[GapFact, ...] = ()
+    basis: Optional[Asked] = None
 
 
 @dataclass(frozen=True)
 class ParticipantAnswer:
-    """Item IDs only: no free text leaves a participant pass.  Its evidence goes to the record
-    alone, never into another request (M2, U6)."""
+    """Item IDs and typed answers only: no free text leaves a participant pass.  Its evidence
+    goes to the record alone, never into another request (M2, U6)."""
     same_matter: frozenset[str]
     evidence: Optional[PassEvidence] = None
+    #: ``work``, ``no_work`` or ``cannot_tell``, exactly when the request told of a gap (A13).
+    work: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class SelectionRequest:
     context: Context
+    basis: Optional[Asked] = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +209,9 @@ class RestateRequest:
 
 
 class Judge(Protocol):
+    """A judge that keeps answers (A16) also has ``accept(basis)`` and ``reject(basis)``, called
+    once a request's answer has passed every check here, or failed one."""
+
     def shared(self, request: SharedRequest) -> SharedAnswer: ...
 
     def participant(self, request: ParticipantRequest) -> ParticipantAnswer: ...
@@ -216,7 +260,8 @@ _SHAPES: dict[type, Callable[[object], bool]] = {
                              and isinstance(a.statement, str) and isinstance(a.reason, str)
                              and _names(a.same_matter) and isinstance(a.by, str)
                              and _of(a.promise, bool) and _of(a.evidence, PassEvidence)),
-    ParticipantAnswer: lambda a: _names(a.same_matter) and _of(a.evidence, PassEvidence),
+    ParticipantAnswer: lambda a: (_names(a.same_matter) and _of(a.evidence, PassEvidence)
+                                  and a.work in (None, *TRIAGE_VALUES["work"])),
     SelectionAnswer: lambda a: (_pairs(a.merges) and isinstance(a.answers, str)
                                 and _of(a.evidence, TriageEvidence)),
 }
@@ -230,6 +275,27 @@ def _ask(call: Callable, request: object, kind: type) -> object:
     if not isinstance(answer, kind) or not _SHAPES[kind](answer):
         raise _Invalid("malformed answer")
     return answer
+
+
+@contextmanager
+def _checked(judge: _Recorder, basis: Asked) -> Iterator[None]:
+    """A request and every check on its answer: kept when they all pass, dropped when one does
+    not (A16)."""
+    try:
+        yield
+    except BaseException:
+        judge.reject(basis)
+        raise
+    judge.accept(basis)
+
+
+def _basis(g: Gathering, question: str, view: str, *also: object) -> Asked:
+    """What a request is judged on: the signal's evidence and audience, and what its own view is
+    shown.  A view's basis never depends on what another is shown (A17)."""
+    judged = g.judged
+    return Asked(judged.source, judged.canonical, question, digest(
+        [dataclasses.astuple(judged.basis), g.audience.kind.value, sorted(g.audience.members),
+         g.audience.author, dict(g.shown).get(view), also]))
 
 
 def _ids(context: Context) -> frozenset[str]:
@@ -249,21 +315,68 @@ def _same_matter(conn: sqlite3.Connection, confirmed: frozenset[str], shown: fro
             raise _Invalid(str(exc)) from None
 
 
-def _participants(conn: sqlite3.Connection, judge: Judge, g: Gathering) -> frozenset[str]:
-    confirmed: set[str] = set()
-    for _, context in sorted(g.private.items()):
-        answer = _ask(judge.participant, ParticipantRequest(context), ParticipantAnswer)
+@dataclass(frozen=True)
+class _Private:
+    """The participant passes' typed answers together."""
+    confirmed: frozenset[str]
+    #: A13: every party with a gap in their record answered "no work" outright.
+    concluded: bool
+
+
+def _participant(conn: sqlite3.Connection, judge: Judge, g: Gathering, member: str, now: str
+                 ) -> ParticipantAnswer:
+    context, gaps = g.private[member], gap_facts(conn, g.gaps.get(member, ()), now)
+    shown = [(c.item_id, c.version) for c in context.candidates]
+    basis = _basis(g, f"participant:{member}", member, shown)
+    with _checked(judge, basis):
+        answer = _ask(judge.participant, ParticipantRequest(context, gaps, basis),
+                      ParticipantAnswer)
         if not answer.same_matter <= _ids(context):
             raise _Invalid("participant pass named an item it was not shown")
+        if (answer.work is not None) != bool(gaps):
+            raise _Invalid("a participant told of a gap without its work answer" if gaps
+                           else "a work answer from a participant not asked for one")
         _same_matter(conn, answer.same_matter, _ids(context), answer.evidence)
-        confirmed |= answer.same_matter
-    return frozenset(confirmed)
+        if answer.work is not None:
+            yes = answer.work != TRIAGE_VALUES["work"][1]
+            try:                                      # A13: triage's explicit answer, with a reason
+                conclusive(conn, "work", yes, "triage", answer.evidence)
+            except Inconclusive as exc:
+                raise _Invalid(str(exc)) from None
+    return answer
+
+
+def _participants(conn: sqlite3.Connection, judge: Judge, g: Gathering, now: str) -> _Private:
+    answers = [_participant(conn, judge, g, member, now) for member in sorted(g.private)]
+    return _Private(frozenset().union(*(a.same_matter for a in answers)),
+                    all(a.work in (None, TRIAGE_VALUES["work"][1]) for a in answers))
+
+
+def _work(shared: SharedAnswer, private: _Private) -> tuple[bool, str, str]:
+    """``(whether there is work, the statement, the reason)`` from the answers together (A13,
+    A17): the shared pass's "no work" stands for what it saw, and a party with a gap must say
+    so too."""
+    if shared.work or private.concluded:
+        return shared.work, shared.statement, shared.reason
+    return True, CHECK, NOT_CONCLUDED
 
 
 def _shared(conn: sqlite3.Connection, judge: Judge, g: Gathering,
             may_dismiss: bool) -> SharedAnswer:
+    """The shared pass.  A signal whose own audience is undetermined is never Jev's alone to
+    dismiss: no party's pass can speak for it (A13)."""
+    may_dismiss = may_dismiss and g.audience.kind != Kind.UNDETERMINED
+    shown = [(c.item_id, c.version) for c in g.shared.candidates]
+    basis = _basis(g, "shared", "shared", shown, may_dismiss)
+    with _checked(judge, basis):
+        return _shared_answer(conn, judge, g, may_dismiss, basis)
+
+
+def _shared_answer(conn: sqlite3.Connection, judge: Judge, g: Gathering, may_dismiss: bool,
+                   basis: Asked) -> SharedAnswer:
     business = g.audience.author == BUSINESS
-    answer = _ask(judge.shared, SharedRequest(g.shared, may_dismiss, business), SharedAnswer)
+    answer = _ask(judge.shared, SharedRequest(g.shared, may_dismiss, business, basis),
+                  SharedAnswer)
     if (answer.promise is not None) != business:     # U7: asked on exactly these messages
         raise _Invalid("a business-side message without its promise answer" if business
                        else "a promise answer on a message the business did not write")
@@ -327,32 +440,33 @@ def _mergeable(conn: sqlite3.Connection, a: ItemVersion, b: ItemVersion) -> bool
                            a.kind == Kind.NONE and items_linked(conn, a.item_id, b.item_id))
 
 
-def _selection(conn: sqlite3.Connection, judge: Judge, source: str, canonical: str,
-               sig: SignalAudience, shown: list[ItemVersion], now: str
-               ) -> tuple[tuple[tuple[str, str], ...], dict[str, str], str]:
+def _selection(conn: sqlite3.Connection, judge: Judge, g: Gathering, shown: list[ItemVersion],
+               now: str) -> tuple[tuple[tuple[str, str], ...], dict[str, str], str]:
     """One S1 request over *shown*: ``(merges, where each item ends, the answer)``, checked."""
-    context = view_context(conn, source, canonical, selection_view(sig), shown, now)
-    answer = _ask(judge.select, SelectionRequest(context), SelectionAnswer)
+    context = view_context(conn, g.judged.source, g.judged.canonical,
+                           selection_view(g.audience), shown, now)
     items = {i.item_id: i for i in shown}
-    if any(a not in items or b not in items or a == b for a, b in answer.merges):
-        raise _Invalid("selection merged an item it was not shown")
-    if not all(_mergeable(conn, items[a], items[b]) for a, b in answer.merges):
-        raise _Invalid("selection merged items of unequal audience")
-    if answer.answers != EQUALLY_APPLICABLE and answer.answers not in items:
-        raise _Invalid("selection named no shown item")
+    basis = _basis(g, "selection", "selection", sorted((i.item_id, i.version) for i in shown))
+    with _checked(judge, basis):
+        answer = _ask(judge.select, SelectionRequest(context, basis), SelectionAnswer)
+        if any(a not in items or b not in items or a == b for a, b in answer.merges):
+            raise _Invalid("selection merged an item it was not shown")
+        if not all(_mergeable(conn, items[a], items[b]) for a, b in answer.merges):
+            raise _Invalid("selection merged items of unequal audience")
+        if answer.answers != EQUALLY_APPLICABLE and answer.answers not in items:
+            raise _Invalid("selection named no shown item")
     return answer.merges, _merged(answer.merges, items), answer.answers
 
 
-def _select(conn: sqlite3.Connection, judge: Judge, source: str, canonical: str,
-            sig: SignalAudience, eligible: list[ItemVersion], now: str
-            ) -> tuple[tuple[tuple[str, str], ...], str, list[str]]:
+def _select(conn: sqlite3.Connection, judge: Judge, g: Gathering, eligible: list[ItemVersion],
+            now: str) -> tuple[tuple[tuple[str, str], ...], str, list[str]]:
     """``(merges, answering item, items informed instead)``."""
     if len(eligible) == 1:
         return (), eligible[0].item_id, []
-    merges, ends, said = _selection(conn, judge, source, canonical, sig, eligible, now)
+    merges, ends, said = _selection(conn, judge, g, eligible, now)
     items = {i.item_id: i for i in eligible}
     standing = sorted(set(ends.values()))
-    chosen = (_tie_break(conn, sig, [items[i] for i in standing]).item_id
+    chosen = (_tie_break(conn, g.audience, [items[i] for i in standing]).item_id
               if said == EQUALLY_APPLICABLE else ends[said])
     return merges, chosen, [i for i in standing if i != chosen]
 
@@ -385,27 +499,27 @@ def _fresh(conn: sqlite3.Connection, judge: Judge, g: Gathering, source: str,
            canonical: str, now: str) -> tuple[_Plan, str]:
     """A signal no item answers: judged afresh (W4, M2, M3, M7, S1–S3)."""
     sig = g.audience
-    private = _participants(conn, judge, g)
-    shared = _shared(conn, judge, g, may_dismiss=not (g.open_work or private))
-    sorted_ = _classify(conn, source, canonical, sig, shared.same_matter | private)
+    private = _participants(conn, judge, g, now)
+    shared = _shared(conn, judge, g, may_dismiss=not (g.open_work or private.confirmed))
+    work, statement, reason = _work(shared, private)
+    sorted_ = _classify(conn, source, canonical, sig, shared.same_matter | private.confirmed)
     plan = _Plan(stops=tuple(i.item_id for i in sorted_[Reach.STOP]))
     informs = [i.item_id for i in sorted_[Reach.INFORM]]
     eligible = sorted_[Reach.ANSWER]
-    if not shared.work:
+    if not work:
         plan.informs = tuple(sorted(informs + [i.item_id for i in eligible]))
         plan.decision = "informed" if plan.informs or plan.stops else "no_work"
-        return plan, shared.reason
+        return plan, reason
     if eligible:
-        plan.merges, plan.answers, others = _select(conn, judge, source, canonical, sig,
-                                                    eligible, now)
+        plan.merges, plan.answers, others = _select(conn, judge, g, eligible, now)
         plan.reopen = current(conn, plan.answers).finished
         plan.decision = "reopened" if plan.reopen else "answered"
         informs += others
     else:
-        plan.opens = NewItem(sig.kind, sig.members, shared.statement, shared.reason)
+        plan.opens = NewItem(sig.kind, sig.members, statement, reason)
         plan.decision = "opened"
     plan.informs = tuple(sorted(set(informs) - {plan.answers}))
-    return plan, shared.reason
+    return plan, reason
 
 
 def _last_judged(conn: sqlite3.Connection, source: str, canonical: str
@@ -460,16 +574,15 @@ def _equal_to_signal(conn: sqlite3.Connection, source: str, canonical: str,
 
 
 def _merging(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: ItemVersion,
-             equal: list[ItemVersion], identified: bool, source: str, canonical: str,
-             now: str) -> tuple[tuple[tuple[str, str], ...], list[str]]:
+             equal: list[ItemVersion], identified: bool, now: str
+             ) -> tuple[tuple[tuple[str, str], ...], list[str]]:
     """``(merges, equal items left apart — informed)``.  A newly identified item merges with
     the one S1 selects (T3); an item that keeps its audience is compared with them in one
     selection, which may merge it (S1, W7) — the signal stays its (W6)."""
-    sig = g.audience
     if identified:
-        merges, chosen, others = _select(conn, judge, source, canonical, sig, equal, now)
+        merges, chosen, others = _select(conn, judge, g, equal, now)
         return merges + ((item.item_id, chosen),), others
-    merges, ends, _ = _selection(conn, judge, source, canonical, sig, [item, *equal], now)
+    merges, ends, _ = _selection(conn, judge, g, [item, *equal], now)
     return merges, [i.item_id for i in equal if ends[i.item_id] != ends[item.item_id]]
 
 
@@ -494,38 +607,46 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
     signal as it now is against every other candidate."""
     sig = g.audience
     plan = _Plan(answers=item.item_id, decision="kept")
-    if not item.finished and not (g.shared.candidates or g.private):
+    if not item.finished and not g.has_candidates:
         return plan, "kept by its answering item"
-    private = _participants(conn, judge, g)
+    private = _participants(conn, judge, g, now)
     shared = _shared(conn, judge, g, may_dismiss=False)
-    found = _classify(conn, source, canonical, sig, shared.same_matter | private)
+    work, _, reason = _work(shared, private)
+    found = _classify(conn, source, canonical, sig, shared.same_matter | private.confirmed)
     plan.stops = tuple(_ids_of(found[Reach.STOP]))
     informs = _ids_of(found[Reach.INFORM])
     identified = item.kind in HANDOFF_ONLY and sig.kind not in HANDOFF_ONLY
     widened = blocked(item) or (change is not None and expands(
         conn, change.item_id, change.kind, change.added, change.identified))
-    equal = [] if (item.finished and not shared.work) or (widened and not identified) else [
+    equal = [] if (item.finished and not work) or (widened and not identified) else [
         x for x in found[Reach.ANSWER]
         if (_equal_to_signal(conn, source, canonical, sig, x) if identified
             else _mergeable(conn, item, x))]
     informs += [x.item_id for x in found[Reach.ANSWER] if x not in equal]
     if equal:
-        plan.merges, apart = _merging(conn, judge, g, item, equal, identified, source,
-                                      canonical, now)
+        plan.merges, apart = _merging(conn, judge, g, item, equal, identified, now)
         informs += apart
-    plan.reopen = shared.work
-    if shared.work and item.finished and all(
+    plan.reopen = work
+    if work and item.finished and all(
             current(conn, i).finished for i in _joined(item.item_id, plan.merges)):
         plan.decision = "reopened"
     plan.informs = tuple(sorted(set(informs) - {item.item_id}))
-    return plan, shared.reason
+    return plan, reason
+
+
+def _not_asked(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
+    row = conn.execute("SELECT decision FROM processed_signals WHERE source=? AND"
+                       " canonical_id=? ORDER BY seq DESC LIMIT 1",
+                       (source, canonical)).fetchone()
+    return row is not None and row[0] == NOT_ASKED
 
 
 def decision_owed(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[str]:
     """Why a decision on this canonical signal is owed now, or None: olo.canonical.owed's
-    triggers, and (T6) a change of audience kind on a signal an undetermined or hidden item
-    answers — a Bcc recipient found to be the business's own adds no participant.  Like
-    owed's, T6's trigger waits while the signal is not decidable (olo.canonical.decidable)."""
+    triggers, (A1) a signal recorded as not asked that the boundary no longer precedes, and
+    (T6) a change of audience kind on a signal an undetermined or hidden item answers — a Bcc
+    recipient found to be the business's own adds no participant.  Like owed's, these wait
+    while the signal is not decidable (olo.canonical.decidable)."""
     from olo.canonical import decidable, owed
     from olo.discovery.audience import signal_audience
     why = owed(conn, source, canonical)
@@ -533,6 +654,8 @@ def decision_owed(conn: sqlite3.Connection, source: str, canonical: str) -> Opti
         return why
     if decidable(conn, source, canonical) is None:
         return None
+    if _not_asked(conn, source, canonical) and not historical(conn, source, canonical):
+        return "the work question was not asked"
     prior = answering_item(conn, source, canonical)
     if prior is None or current(conn, prior).kind not in HANDOFF_ONLY:
         return None
@@ -554,6 +677,14 @@ class _Recorder:
         self.participants: list[ParticipantAnswer] = []
         self.selections: list[SelectionAnswer] = []
 
+    def accept(self, basis: Asked) -> None:
+        if hasattr(self._judge, "accept"):
+            self._judge.accept(basis)
+
+    def reject(self, basis: Asked) -> None:
+        if hasattr(self._judge, "reject"):
+            self._judge.reject(basis)
+
     def shared(self, request: SharedRequest) -> SharedAnswer:
         answer = self._judge.shared(request)
         self.shared_answers.append(answer)
@@ -570,31 +701,60 @@ class _Recorder:
         return answer
 
     def record(self, g: Gathering) -> dict:
-        """``decider``, ``thresholds``, ``jev_model`` and ``evidence`` for the Effect."""
-        from olo.discovery.evidence import dumps
+        """``decider``, ``thresholds``, ``jev_model`` and ``evidence`` for the Effect, and each
+        party's own record of a pass told of a gap (A17)."""
         shared = self.shared_answers[-1] if self.shared_answers else None
         ev = shared.evidence if shared else None
         # Participant passes run in party order (``_participants``).
+        private = dict(zip(sorted(g.private), self.participants))
+        told = {party: a for party, a in private.items() if party in g.gaps}
         evidence = {
             "shared": None if shared is None else {
                 "work": shared.work, "by": shared.by, "promise": shared.promise,
                 "evidence": ev},
-            "participants": {party: answer.evidence for party, answer
-                             in zip(sorted(g.private), self.participants)},
+            # A party here only for a gap is not named: only the others' passes are (A17).
+            "participants": {
+                party: common(a.evidence, PARTICIPANT) if party in told else a.evidence
+                for party, a in private.items()
+                if party not in told or g.private[party].candidates},
             "selections": [answer.evidence for answer in self.selections],
         }
-        return {"decider": shared.by if shared else "rule",
+        decider = shared.by if shared else "rule"
+        if shared is not None and not shared.work and told:
+            decider = "triage"                        # A13: not the shared pass's conclusion alone
+            if any(a.work != TRIAGE_VALUES["work"][1] for a in told.values()):
+                evidence["participants_concluded"] = False
+        return {"decider": decider,
                 "thresholds": ev.thresholds if ev else "",
                 "jev_model": ev.jev.model if ev else "",
-                "evidence": dumps(evidence)}
+                "evidence": dumps(evidence),
+                "participants": tuple((party, dumps({
+                    "gaps": [[f.ref, f.words, f.at] for f in g.gaps[party]],
+                    "work": a.work, "evidence": a.evidence})) for party, a in told.items())}
 
 
 # ── Entry points ─────────────────────────────────────────────────────────────
 
+def _history(source: str, canonical: str, judged: Basis, g: Gathering,
+             item: Optional[ItemVersion], change: Optional[Restatement]) -> Effect:
+    """A3: the decision on a historical signal, by code alone.  An item that answers it already
+    (its boundary was moved later) keeps it, with the audience its records now give (M5)."""
+    return Effect(
+        source, canonical, judged, frozenset(), g.audience.kind, g.audience.members, g.scope,
+        NOT_ASKED, PRECEDES, restate=change, answers=item.item_id if item else None,
+        prior=(item.item_id, item.version) if item else None,
+        evidence=dumps({"shared": None, "participants": {}, "selections": []}),
+        historical=True)
+
+
+def _applied(conn: sqlite3.Connection, effect: Effect, now: str, cfg: GatherConfig) -> Outcome:
+    written, item = apply(conn, effect, now, cfg)
+    return Outcome("decided", effect.decision, item) if written else Outcome("stale")
+
+
 def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge, now: str,
              cfg: GatherConfig = GatherConfig()) -> Outcome:
     """Judge one canonical signal whose decision is owed and write its effect atomically."""
-    from olo.canonical import Basis, basis
     why = decision_owed(conn, source, canonical)
     judged = basis(conn, source, canonical)
     prior = answering_item(conn, source, canonical)
@@ -602,9 +762,14 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
     g = gather(conn, source, canonical, now, cfg, prior) if why else None
     if g is None or not isinstance(judged, Basis):
         return Outcome("not_owed")
+    if activated(conn, source) is None:
+        return Outcome("waiting", why="the owner has not activated its source")
+    change = _restatement(conn, prior, source, canonical, g.audience) if prior else None
+    if historical(conn, source, canonical):
+        return _applied(conn, _history(source, canonical, judged, g, item, change), now, cfg)
     if g.blocked:
         return Outcome("waiting", why="a candidate is being restated")
-    change = _restatement(conn, prior, source, canonical, g.audience) if prior else None
+    g = dataclasses.replace(g, judged=Judged(source, canonical, judged))
     recorder = _Recorder(judge)
     try:
         if item is not None:
@@ -619,8 +784,7 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
         g.scope, plan.decision, reason, plan.merges, change, plan.opens, plan.answers, plan.reopen,
         plan.informs, plan.stops, (item.item_id, item.version) if item else None,
         **recorder.record(g))
-    written, item = apply(conn, effect, now, cfg)
-    return Outcome("decided", plan.decision, item) if written else Outcome("stale")
+    return _applied(conn, effect, now, cfg)
 
 
 def restate(conn: sqlite3.Connection, item_id: str, writer: Writer, now: str) -> bool:

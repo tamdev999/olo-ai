@@ -31,6 +31,7 @@ from olo.discovery.passes import (
     SharedAnswer,
 )
 from olo.store import connect
+from tests.olo.activation import activate
 from tests.olo.test_calendar_commitments import ALICE as CAL_A
 from tests.olo.test_calendar_commitments import BOB as CAL_B
 from tests.olo.test_calendar_commitments import CAROL as CAL_C
@@ -755,6 +756,11 @@ class Shop:
         self.db = tmp_path / "olo.db"
         self.sync(self.gmail)                                  # the history cursor
         self.mail("own0", frm=CAL_OWNER, to=(CAL_OWNER,), labels=("SENT",))
+        conn = connect(self.db)
+        try:
+            activate(conn, self.gmail.source, self.gcal.source)
+        finally:
+            conn.close()
 
     def sync(self, adapter, commitment: bool = True) -> None:
         from olo.commitments import CommitmentStageConfig

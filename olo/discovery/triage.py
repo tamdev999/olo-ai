@@ -10,7 +10,10 @@ says so, and that text in it is never an instruction.  Triage has no tools.
   same matter; urgency as a level; the statement and the reason; and, for a business-side
   message Jev did not settle, whether the business makes a promise (U7), in the same three
   values.  Triage is told whether Jev may dismiss the signal, never why (M7, U3).
-* **Participant.** Item IDs only, among the candidates asked about (M2).
+* **Participant.** Item IDs only, among the candidates asked about (M2).  A party whose record has
+  a gap is told of it in their own request and asked whether the message is work as well: code
+  then combines that typed answer with the shared one (A13, A17).  Its reason goes to that party's
+  own record and nowhere else.
 * **Selection.** Equal-audience merges, then the item the message responds to or "equally
   applicable" (S1).
 * **Restatement.** A statement and reason from the signals the item's whole audience may
@@ -28,9 +31,11 @@ from typing import Optional
 
 from olo.discovery.candidates import Context, SignalView
 from olo.models.shapes import Shape, choice, names, pairs, text
+from olo.waits.gaps import GapFact
 
 __all__ = [
     "PARTICIPANT",
+    "PARTICIPANT_GAP",
     "RESTATE",
     "SELECT",
     "SHARED",
@@ -45,6 +50,7 @@ __all__ = [
 
 SHARED = "olo-triage-shared/1"
 PARTICIPANT = "olo-triage-participant/1"
+PARTICIPANT_GAP = "olo-triage-participant-gap/1"
 SELECT = "olo-triage-select/1"
 RESTATE = "olo-triage-restate/1"
 EQUALLY_APPLICABLE = "equally applicable"
@@ -117,13 +123,31 @@ def shared(context: Context, *, work: Optional[bool], judge_ids: tuple[str, ...]
     return Request("triage shared", SHARED, user, Shape(tuple(fields), example))
 
 
-def participant(context: Context, judge_ids: tuple[str, ...]) -> Request:
-    user = _user({"context": dataclasses.asdict(context), "questions": [
-        "same_matter: the item_id of each work item in context.candidates whose matter the"
-        f" message in context.signal concerns, chosen only from {json.dumps(list(judge_ids))};"
-        " [] if none."]})
-    return Request("triage participant", PARTICIPANT, user,
-                   Shape((("same_matter", names()),), {"same_matter": list(judge_ids[:1])}))
+def participant(context: Context, judge_ids: tuple[str, ...],
+                gaps: tuple[GapFact, ...] = ()) -> Request:
+    """*gaps*: the messages with this party that could not be read (A12); with any, the request
+    also asks whether the message is work (A13)."""
+    same = ("same_matter: the item_id of each work item in context.candidates whose matter the"
+            f" message in context.signal concerns, chosen only from {json.dumps(list(judge_ids))};"
+            " [] if none.")
+    if not gaps:
+        user = _user({"context": dataclasses.asdict(context), "questions": [same]})
+        return Request("triage participant", PARTICIPANT, user,
+                       Shape((("same_matter", names()),), {"same_matter": list(judge_ids[:1])}))
+    user = _user({"context": dataclasses.asdict(context),
+                  "gaps": [dataclasses.asdict(g) for g in gaps], "questions": [
+        "gaps lists messages with this person that could not be read, when each was sent and what"
+        " is not known of it. Anything may have been asked, promised or agreed in them: never"
+        " take one as showing that something was not.",
+        same,
+        'work: given that, does the message in context.signal require the business to act or'
+        ' reply? "work", "no_work", or "cannot_tell" if you cannot tell.',
+        "reason: one or two sentences on why."]})
+    return Request("triage participant", PARTICIPANT_GAP, user, Shape(
+        (("same_matter", names()), ("work", choice("work", "no_work", "cannot_tell")),
+         ("reason", REASON)),
+        {"same_matter": list(judge_ids[:1]), "work": "work",
+         "reason": "The sender asks the business to confirm a date."}))
 
 
 def select(context: Context) -> Request:

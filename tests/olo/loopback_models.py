@@ -174,7 +174,8 @@ def default_answer(p: dict) -> dict:
     if k == "select":
         return {"merges": [], "answers": EQUALLY_APPLICABLE}
     if k == "participant":
-        return {"same_matter": allowed(p)}
+        told = {"work": "work", "reason": "The message asks for a reply."} if "gaps" in p else {}
+        return {"same_matter": allowed(p), **told}
     out = {"work": "work", "same_matter": allowed(p), "urgency": "normal",
            "statement": "Reply to the message.", "reason": "The message asks for a reply.",
            "promise": "promise"}
@@ -186,8 +187,10 @@ class TriageScript:
     to send as is)."""
 
     def __init__(self, answer: Optional[Callable] = None, *, extra: Optional[dict] = None,
-                 finish: str = "stop", usage: bool = True) -> None:
+                 finish: str = "stop", usage: bool = True, build: str = "") -> None:
         self.answer, self.extra, self.finish, self.usage = answer, extra or {}, finish, usage
+        #: The build the service names with each answer ("" for none).
+        self.build = build
 
     def __call__(self, seen: Seen) -> Reply:
         p = payload(seen)
@@ -201,6 +204,8 @@ class TriageScript:
         body = {"model": GENERATIVE_MODEL,
                 "choices": [{"message": {"role": "assistant", "content": json.dumps(out)},
                              "finish_reason": self.finish}]}
+        if self.build:
+            body["system_fingerprint"] = self.build
         if self.usage:
             body["usage"] = {"prompt_tokens": len(seen.raw) // 4, "completion_tokens": 40}
         return Reply(200, body)

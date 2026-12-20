@@ -66,6 +66,7 @@ __all__ = [
     "addresses",
     "affected_addresses",
     "attributed_by_history",
+    "claims",
     "contested",
     "contested_addresses",
     "decide_address",
@@ -239,6 +240,16 @@ def _claimants(conn: sqlite3.Connection, email: str) -> set[str]:
     return {r[0] for r in conn.execute(
         "SELECT contact_id FROM contact_identifiers WHERE identifier_type='email'"
         " AND identifier_value=? AND revoked_at IS NULL", (email,))}
+
+
+def claims(conn: sqlite3.Connection, email: str) -> tuple[frozenset[str], frozenset[str]]:
+    """``(contacts with an active claim to *email*, contacts in an open dispute over it)``: all
+    that settling the address depends on."""
+    disputed = conn.execute(
+        "SELECT existing_contact_id, new_contact_id FROM identifier_conflicts WHERE"
+        " identifier_type='email' AND identifier_value=? AND resolved_contact_id IS NULL",
+        (email,)).fetchall() if _has_table(conn, "identifier_conflicts") else []
+    return frozenset(_claimants(conn, email)), frozenset(c for pair in disputed for c in pair)
 
 
 def _holder(conn: sqlite3.Connection, email: str) -> str:

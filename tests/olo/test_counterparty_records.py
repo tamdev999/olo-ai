@@ -138,7 +138,8 @@ def processing_state(cal) -> tuple[dict, int]:
         conn.close()
 
 
-NO_ONE_WAITING = {"identity_ambiguous": 0, "identifier_conflicts": 0}
+#: Every category of work that waits on a person at this layer (I13).
+NO_ONE_WAITING = {"identity_ambiguous": 0, "identifier_conflicts": 0, "information_gaps": 0}
 
 
 # ── B1: an event naming no counterparty is a provider record ──────────────────

@@ -37,6 +37,7 @@ __all__ = [
     "contact_member",
     "equal_audiences",
     "member_addresses",
+    "named_parties",
     "reach",
     "signal_audience",
 ]
@@ -199,15 +200,22 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     return SignalAudience(Kind.NONE, frozenset(), frozenset(), author)
 
 
+def named_parties(conn: sqlite3.Connection, source: str,
+                  canonical: str) -> tuple[frozenset[str], frozenset[str]]:
+    """``(visible, blind-copied)`` outside parties the addresses recorded so far name on the
+    message, whatever its identity still waits for."""
+    found = _addresses(conn, source, _record_ids(conn, source, canonical))
+    visible = frozenset(m for role, _, m in found if role != _BCC)
+    return visible, frozenset(m for _, _, m in found) - visible
+
+
 def addressees(conn: sqlite3.Connection, source: str, canonical: str) -> frozenset[str]:
     """The contacts the message is visibly addressed to, or its sole Bcc recipient, by the
     addresses recorded so far: those a commitment can be made to (C2, C3, C15).  For a settled
     ``parties`` audience, its identified members.  A further record whose identity is still
     pending takes no one off the message, though there is no audience to judge it on yet."""
-    found = _addresses(conn, source, _record_ids(conn, source, canonical))
-    named = frozenset(m for role, _, m in found if role != _BCC)
+    named, blind = named_parties(conn, source, canonical)
     if not named:
-        blind = frozenset(m for _, _, m in found)
         named = blind if len(blind) == 1 else frozenset()
     return frozenset(m[len(_CONTACT):] for m in named if m.startswith(_CONTACT))
 

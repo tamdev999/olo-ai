@@ -23,6 +23,15 @@ the decision itself — so a dismissal (``no_work``) is told from a signal that 
 items (``informed``) — the decider of the work question, the threshold set in force ("none"
 included) and every pass's evidence, with each conclusion and the threshold a Jev conclusion
 passed.  It is written in the decision's own transaction and is append-only.
+
+**A private gap stays private (A17).**  A party whose record has a gap answers the work question
+in their own pass, having been told of it.  Everything that pass was told and said is in
+``participant_evidence``, that party's own record.  ``decision_evidence`` holds of it only what it
+would hold with no gap, and, when the pass did not conclude that nothing is needed, that some
+participant pass did not (``common``).
+
+**What answered (A16; product owner, 2026-12-20).**  Triage's evidence names the model, its prompt and the
+build the provider reported.
 """
 from __future__ import annotations
 
@@ -45,9 +54,11 @@ __all__ = [
     "PassEvidence",
     "TriageEvidence",
     "adopt",
+    "common",
     "conclusive",
     "dumps",
     "write",
+    "write_participant",
 ]
 
 ANSWERED, NOT_ASKED, UNAVAILABLE, REFUSED = "answered", "not_asked", "unavailable", "refused"
@@ -66,18 +77,28 @@ _DDL = (
     evidence      TEXT NOT NULL,
     PRIMARY KEY (source, canonical_id, seq)
 )""",
+    # A17: what a party's own pass was told of the gaps in their record and what it answered.
+    """CREATE TABLE IF NOT EXISTS participant_evidence (
+    source        TEXT NOT NULL,
+    canonical_id  TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    member        TEXT NOT NULL,
+    evidence      TEXT NOT NULL,
+    PRIMARY KEY (source, canonical_id, seq, member)
+)""",
 )
+_APPEND_ONLY = ("decision_evidence", "participant_evidence")
 
 
 def adopt(conn: sqlite3.Connection) -> None:
     """Migration (olo.store.migrate, in its transaction).  Idempotent."""
     for ddl in _DDL:
         conn.execute(ddl)
-    for op in ("UPDATE", "DELETE"):
-        conn.execute(
-            f"CREATE TRIGGER IF NOT EXISTS decision_evidence_no_{op.lower()} BEFORE {op} ON"
-            f" decision_evidence BEGIN SELECT RAISE(ABORT, 'decision_evidence is append-only');"
-            f" END")
+    for table in _APPEND_ONLY:
+        for op in ("UPDATE", "DELETE"):
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table}"
+                f" BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END")
 
 
 @dataclass(frozen=True)
@@ -103,6 +124,8 @@ class TriageEvidence:
     reason: str
     model: str
     prompt: str
+    #: The build the provider reported for the model that answered ("" when it named none).
+    build: str = ""
 
     def answer(self, name: str) -> object:
         return dict(self.answers).get(name)
@@ -134,6 +157,17 @@ class PassEvidence:
     def same_matter(self) -> tuple[Conclusion, ...]:
         """The per-candidate same-matter conclusions."""
         return tuple(c for c in self.conclusions if c.question == "same")
+
+
+def common(ev: Optional[PassEvidence], prompt: str) -> Optional[PassEvidence]:
+    """A participant pass's evidence as the shared decision record may hold it: its same-matter
+    part alone, under the *prompt* a pass told of no gap has (A17)."""
+    if ev is None:
+        return None
+    named = ev.triage.answer("same_matter") if ev.triage else None
+    said = None if named is None else dataclasses.replace(
+        ev.triage, answers=(("same_matter", named),), reason="", prompt=prompt)
+    return dataclasses.replace(ev, triage=said, conclusions=ev.same_matter())
 
 
 class Inconclusive(ValueError):
@@ -212,3 +246,11 @@ def write(conn: sqlite3.Connection, source: str, canonical: str, seq: int, decis
         "INSERT INTO decision_evidence (source, canonical_id, seq, decision, decider,"
         " thresholds, evidence) VALUES (?,?,?,?,?,?,?)",
         (source, canonical, seq, decision, decider, thresholds, evidence))
+
+
+def write_participant(conn: sqlite3.Connection, source: str, canonical: str, seq: int,
+                      member: str, evidence: str) -> None:
+    """Inside the decision's transaction: one party's own record (A17)."""
+    conn.execute(
+        "INSERT INTO participant_evidence (source, canonical_id, seq, member, evidence)"
+        " VALUES (?,?,?,?,?)", (source, canonical, seq, member, evidence))

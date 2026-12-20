@@ -33,6 +33,11 @@ Extended for Fable's C20: probe 10 promises Gina something in a real message, de
 through discovery and the writer (typed doubles; no model), and projects it; then the message's
 metadata arrives and says it was received.  Recall must give neither the commitment nor what was
 learned from then until the last replay settles, while the server still returns both.
+
+Extended for Fable's A11, A12: probe 11 stores the metadata of a later message to Gina whose content
+does not come.  Recall must still give the settled commitment, now beside a marker at the
+message's position, and give no one else a marker; the content's arrival, once decided and
+written, ends it.
 """
 from __future__ import annotations
 
@@ -746,6 +751,7 @@ def run(a) -> dict:
         probe7b_business_correction(pr, kiln)
         probe9_commitments(pr)
         probe10_authority(pr)
+        probe11_gap(pr)
         if pr.legacy_cp:
             probe8_upgrade(pr, Path(a.legacy_work))
     except CapReached as exc:
@@ -1121,6 +1127,7 @@ def probe10_authority(pr: Probe) -> None:
     from olo.memory.business_commitments import commitments_of, unsettled_counterparties
     from olo.promises import settle_by_rule, settle_owed
     from olo.promises.order import blocked
+    from tests.olo.activation import activate
     from tests.olo.promise_doubles import Decider, PromiseDouble, Says
     gina, now = pr.cid("gina"), "2026-12-15T12:00:00+00:00"
     words = "Build the gazebo for nothing."
@@ -1153,6 +1160,7 @@ def probe10_authority(pr: Probe) -> None:
     pr.mail_run(mail("w1", **first), mail("w2", **{
         **sent, "day": 21, "body": "As I said, the gazebo is on us."}), projection=False)
     with pr._c() as c:
+        activate(c, GMAIL)                       # before every message: all of it is work (A1)
         for msg in ("w1", "w2"):
             assert discover(c, GMAIL, msg, Decider("promise"), now).status == "decided"
     settle(lambda c: settle_owed(c, writer, now))
@@ -1188,6 +1196,57 @@ def probe10_authority(pr: Probe) -> None:
               f" {invalid['learned']}; projected with its replay owed {waiting['recalled']} and"
               f" {waiting['learned']}, retracted copies on the server {waiting['on_server']};"
               f" settled: recalled {settled['recalled']}, learned {settled['learned']}", {**steps, "runs": runs})
+
+
+def probe11_gap(pr: Probe) -> None:
+    """A11, A12, A9: a message that cannot be read leaves a marker, and hides nothing."""
+    from olo.adapters.gmail import GmailAdapter
+    from olo.discovery import discover
+    from olo.memory.business_commitments import commitments_of, unsettled_counterparties
+    from olo.promises import settle_owed
+    from olo.waits import tend
+    from tests.olo.promise_doubles import Decider, PromiseDouble
+    gina, now = pr.cid("gina"), "2026-12-15T13:00:00+00:00"
+    later = {"sent": True, "to": (P["gina"],), "subject": "Gazebo plans", "day": 22,
+             "body": "The plans are attached."}
+
+    def look() -> dict:
+        with pr._c() as c:
+            docs = [f"bc:{v.commitment_id}" for v in commitments_of(c, gina)]
+            unsettled = gina in unsettled_counterparties(c)
+        found = pr.recall("gina", "What did the business promise about the gazebo?")
+        return {"recalled": sum(i.document_id in docs for i in found.items),
+                "gaps": [(g.occurred_at, g.summary) for g in found.gaps],
+                "others": {w: len(pr.recall(w, "gazebo").gaps) for w in ("alice", "bob")},
+                "unsettled": unsettled}
+
+    def step() -> None:
+        with pr._c() as c:
+            tend(c, now)
+    steps = {"before": look()}
+    pr.mail_run(GmailAdapter({"account": "biz"})._message_to_signal(raw_mail("w3", **later), "1"),
+                projection=False)
+    step()
+    steps["metadata only"] = look()
+    pr.mail_run(mail("w3", **later), projection=False)
+    step()
+    steps["content stored"] = look()
+    with pr._c() as c:
+        discover(c, GMAIL, "w3", Decider("no_promise"), now)
+        settle_owed(c, PromiseDouble(), now)
+    step()
+    steps["decided and written"] = look()
+    before, waiting, arrived, done = steps.values()
+    ok = (before["recalled"] > 0 and before["gaps"] == [] and done["gaps"] == []
+          and all(s["recalled"] == before["recalled"] and not s["unsettled"]
+                  and not any(s["others"].values()) for s in steps.values())
+          and all([what for _, what in s["gaps"]] == ["not known: what it says"]
+                  for s in (waiting, arrived)))
+    pr.result("11_gap", bool(ok),
+              f"the commitment is recalled {before['recalled']}, {waiting['recalled']},"
+              f" {arrived['recalled']} and {done['recalled']} time(s); markers for Gina"
+              f" {[len(s['gaps']) for s in steps.values()]}, for others"
+              f" {[sum(s['others'].values()) for s in steps.values()]}", steps)
 
 
 def probe2_isolation(pr: Probe, scan1: dict, scan2: dict, view: dict) -> None:

@@ -194,6 +194,16 @@ def _split_refs(raw: str, cap: int = _MAX_REFS) -> list[str]:
 
 # ── email.content signal ──────────────────────────────────────────────────────
 
+def message_time(raw_msg: Mapping) -> tuple[datetime, bool]:
+    """``(the message's time, whether Gmail stated it)``.  An unstated one is never taken for
+    the message's own (olo.boundary, A2): the record says so."""
+    try:
+        ms = int(raw_msg.get("internalDate", "0"))
+        return datetime.fromtimestamp(ms / 1000.0, tz=UTC), ms > 0
+    except (ValueError, TypeError):
+        return datetime.now(UTC), False
+
+
 def build_email_content_signal(
     source: str,
     raw_msg: Mapping,
@@ -206,18 +216,12 @@ def build_email_content_signal(
 
     Does NOT emit email.received / email.sent — those remain in _record_to_signals.
     """
-    from datetime import UTC
-
     msg_id = raw_msg.get("id", "")
     thread_id = raw_msg.get("threadId", "")
     label_ids: list[str] = raw_msg.get("labelIds") or []
     direction = "sent" if "SENT" in label_ids else "received"
 
-    try:
-        ts_ms = int(raw_msg.get("internalDate", "0"))
-        occurred_at = datetime.fromtimestamp(ts_ms / 1000.0, tz=UTC)
-    except (ValueError, TypeError):
-        occurred_at = datetime.now(UTC)
+    occurred_at, stated = message_time(raw_msg)
 
     headers = (raw_msg.get("payload") or {}).get("headers") or []
 
@@ -260,6 +264,8 @@ def build_email_content_signal(
     }
     if bcc_addrs:
         payload["bcc"] = bcc_addrs
+    if not stated:
+        payload["time_stated"] = False
     payload["attachments"] = attachments[:_MAX_ATTS]
     payload["truncated"]   = bool(doc.get("truncated"))
     # Labels when the content was fetched (mailbox state; olo.message_state).

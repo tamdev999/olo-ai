@@ -132,6 +132,16 @@ class NoWriter:
         raise AssertionError("the writer was asked to match")
 
 
+def told_of_gaps(request, work: str) -> dict:
+    """What a typed double adds to a participant answer when its request tells of a gap (A13):
+    *work*, as triage's explicit answer with its reason."""
+    if not request.gaps:
+        return {}
+    said = TriageEvidence((("same_matter", ()), ("work", work)), "typed double", "double", "double")
+    return {"work": work, "evidence": PassEvidence(JevEvidence(NOT_ASKED), said, "none", (
+        Conclusion("work", work != "no_work", "triage"),))}
+
+
 class Decider:
     """Discovery's typed judge: no work, and *promise* ("promise", "no_promise" or
     "cannot_tell") for a message the business wrote."""
@@ -153,7 +163,7 @@ class Decider:
 
     def participant(self, request) -> ParticipantAnswer:
         self.requests.append(request)
-        return ParticipantAnswer(frozenset())
+        return ParticipantAnswer(frozenset(), **told_of_gaps(request, "no_work"))
 
 
 class Business:

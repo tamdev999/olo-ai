@@ -754,11 +754,8 @@ class GmailAdapter(MonitorAdapter):
         label_ids: list[str] = msg.get("labelIds", [])
         kind = "email.sent" if "SENT" in label_ids else "email.received"
 
-        try:
-            ts_ms = int(msg.get("internalDate", "0"))
-            occurred_at = datetime.fromtimestamp(ts_ms / 1000.0, tz=UTC)
-        except (ValueError, TypeError):
-            occurred_at = datetime.now(UTC)
+        from olo.adapters.gmail_full import message_time
+        occurred_at, stated = message_time(msg)
 
         payload_headers = msg.get("payload", {}).get("headers", [])
         hdrs = _extract_headers(payload_headers)
@@ -780,6 +777,8 @@ class GmailAdapter(MonitorAdapter):
                 "in_reply_to": hdrs.get("in_reply_to", ""),
             },
         }
+        if not stated:
+            payload["time_stated"] = False
 
         return NormalizedSignal(
             source=self.source,

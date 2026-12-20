@@ -206,7 +206,8 @@ def test_only_ambiguous_identity_awaits_an_operator(tmp_path) -> None:
     waiting = processing(conn)["awaiting_operator"]
     records = conn.execute("SELECT COUNT(*) FROM provider_records").fetchone()[0]
     conn.close()
-    assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 1}   # m8 and its dispute
+    assert waiting == {"identity_ambiguous": 1, "identifier_conflicts": 1,   # m8 and its dispute
+                       "information_gaps": 0}
     assert records == 1
 
 

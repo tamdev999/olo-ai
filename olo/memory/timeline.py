@@ -17,6 +17,8 @@ from olo.db, and any original by its handle.
   ``bc:<id>:v<n>``                a version of a business commitment to them       derived
   ``outcome:<id>``                an outcome of an action for them                 derived
   ``fact:<id>:v<n>``              a version of an owner fact scoped to them        owner_stated
+  ``gap_<ref>``                   a message involving them that Olo could not      derived
+                                  read in full, while that stands (A12)
   ==============================  ===============================================  ==============
 
 A provider-record version belongs to the counterparty recorded on it, never to the one whose span
@@ -51,7 +53,7 @@ from dataclasses import dataclass
 from olo.memory.provenance import DERIVED, OWNER_STATED, PROVIDER_STATE, signal_provenance
 from olo.signals import signal_handle
 
-__all__ = ["Entry", "UnknownHandle", "read_handle", "read_scoped", "timeline"]
+__all__ = ["Entry", "UnknownHandle", "gap_entries", "read_handle", "read_scoped", "timeline"]
 
 _HANDLE = re.compile(  # technical: Olo's own handle grammar
     r"(?P<sig>sig:[a-z0-9_]{1,32}:.+)"
@@ -59,7 +61,8 @@ _HANDLE = re.compile(  # technical: Olo's own handle grammar
     r"|(?P<bc>bc:(?P<cid>[^:]+):v(?P<cv>\d+))"
     r"|(?P<outcome>outcome:(?P<oid>[^:]+))"
     r"|(?P<fact>fact:(?P<fid>[^:]+):v(?P<fv>\d+))"
-    r"|(?P<biz>bizoutcome:(?P<bref>[0-9a-f]{32}))")
+    r"|(?P<biz>bizoutcome:(?P<bref>[0-9a-f]{32}))"
+    r"|(?P<gap>gap_[0-9a-f]{16})")
 
 
 class UnknownHandle(LookupError):
@@ -154,7 +157,19 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
         entries.append(Entry(handle, "owner_fact", stated, OWNER_STATED, status,
                              source if _HANDLE.fullmatch(source or "") and source.startswith(
                                  "sig:") else handle))
+    entries += gap_entries(conn, contact_id)
     return sorted(entries, key=lambda e: (_utc(e.occurred_at), e.handle))
+
+
+def gap_entries(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
+    """The gaps in the counterparty's record, each at its message's position (A12): what kind of
+    information is missing, and nothing else.  Each is its own original."""
+    from olo.participants import _has_table
+    from olo.waits.gaps import gaps_of
+    if not _has_table(conn, "information_waits"):
+        return []                                      # read before the upgrade
+    return [Entry(g.ref, "information_gap", g.at, DERIVED, f"not known: {g.words}", g.ref)
+            for g in gaps_of(conn, f"contact:{contact_id}")]
 
 
 def _provider_entries(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
@@ -237,6 +252,8 @@ def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
             raise UnknownHandle(handle)
         return {"handle": handle, "kind": "business_outcome", "provenance": DERIVED,
                 "verified": True, "statement": statement}
+    if m["gap"]:
+        return _read_gap(conn, handle)
     if m["outcome"]:
         from olo.memory.outcomes import outcomes_of
         found = outcomes_of(conn, outcome_id=m["oid"])
@@ -250,6 +267,18 @@ def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
         raise UnknownHandle(handle)
     return {"handle": handle, "kind": "owner_fact", "provenance": OWNER_STATED,
             "verified": True, "record": found[0].__dict__, "original": found[0].source_handle}
+
+
+def _read_gap(conn: sqlite3.Connection, handle: str) -> dict:
+    """A gap's marker: when the message was sent, what is missing and whether Olo still waits for
+    it.  It names no message."""
+    from olo.waits.gaps import find
+    g = find(conn, handle)
+    if g is None:
+        raise UnknownHandle(handle)
+    return {"handle": handle, "kind": "information_gap", "provenance": DERIVED, "verified": True,
+            "record": {"occurred_at": g.at, "missing": g.words, "state": g.state},
+            "original": handle}
 
 
 def _read_signal(conn: sqlite3.Connection, handle: str) -> dict:

@@ -45,6 +45,7 @@ __all__ = [
     "current_profile",
     "enforced_configuration",
     "fact_history",
+    "owner_approval",
     "owner_identity",
     "retire_owner",
     "source_resolvable",
@@ -130,15 +131,22 @@ def retire_owner(conn: sqlite3.Connection, *, now: str) -> None:
     conn.commit()
 
 
-def _approved(conn: sqlite3.Connection, approver: str, approval: str) -> str:
+def owner_approval(conn: sqlite3.Connection, approver: str, approval: str,
+                   what: str = "this record") -> str:
+    """The bound owner identity, when *approver* is it and *approval* says how it was given;
+    refused otherwise.  *what* is approved, in the refusal's words."""
     owner = owner_identity(conn)
     if owner is None:
         raise NotOwner("no owner identity is bound")
     if _identity(approver) != owner:
-        raise NotOwner("only the owner approves an owner-stated fact")
+        raise NotOwner(f"only the owner approves {what}")
     if not (approval or "").strip():
-        raise VaultRefused("an owner-stated fact records how it was approved")
+        raise VaultRefused(f"{what} records how it was approved")
     return owner
+
+
+def _approved(conn: sqlite3.Connection, approver: str, approval: str) -> str:
+    return owner_approval(conn, approver, approval, "an owner-stated fact")
 
 
 def _source(conn: sqlite3.Connection, handle: str, scope: Optional[str] = None) -> str:

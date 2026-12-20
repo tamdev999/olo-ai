@@ -1,6 +1,7 @@
 """`hermes olo operator|review|resolve` — the operator workflow (olo.operator).
 
-``review`` lists the identity questions Olo left for a person.  ``resolve``
+``review`` lists the identity questions Olo left for a person, and the messages since
+activation whose missing information never arrived (olo.waits).  ``resolve``
 records a decision on one and ``operator`` manages who may decide.  Every command that decides
 something asks for the operator's passphrase on the terminal; it is never
 read from arguments, the environment or a pipe.
@@ -91,6 +92,12 @@ def _cmd_review(args: argparse.Namespace) -> None:
     print(f"Identifier conflicts: {len(conflicts)}")
     for r in conflicts:
         print(f"  {r[0]}:{r[1]} claimed by {r[2]}, {r[3]}")
+    from olo.waits.health import escalated
+    gaps = escalated(conn)
+    print(f"Messages whose missing information never arrived: {len(gaps)}")
+    for g in gaps:
+        print(f"  {g.missing.source}/{g.missing.canonical}: not known: {g.words}"
+              f" (sent {g.at}, {g.ref})")
 
 
 def _cmd_resolve_identity(args: argparse.Namespace) -> None:
@@ -125,7 +132,8 @@ def register(subs) -> None:
     rv.add_argument("--reason", required=True)
     rv.set_defaults(func=_cmd_revoke)
 
-    review = subs.add_parser("review", help="List the identity questions waiting for an operator")
+    review = subs.add_parser("review", help="List what waits for an operator: identity questions and"
+                                               " information that never arrived")
     review.set_defaults(func=_cmd_review)
 
     res = subs.add_parser("resolve", help="Record an operator decision")

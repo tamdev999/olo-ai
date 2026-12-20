@@ -51,9 +51,11 @@ def _same(index: int) -> Noul:
                 f" `candidates[{index}]`.")
 
 
-def state(context: Context) -> dict:
-    """The request's context as Jev's state."""
-    return dataclasses.asdict(context)
+def state(context: Context, gaps: tuple = ()) -> dict:
+    """The request's context as Jev's state, with the gaps in the party's record when their own
+    pass has any (A12)."""
+    told = {"gaps": [dataclasses.asdict(g) for g in gaps]} if gaps else {}
+    return {**dataclasses.asdict(context), **told}
 
 
 def _candidates(context: Context) -> dict[str, Question]:

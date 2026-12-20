@@ -11,7 +11,12 @@ run settled by code alone; nothing is written here.
 * **Matching** runs per counterparty, on their own commitments only, each as it stood before
   the message (C19.1) with what this message was already recorded as making of it.  Every one
   shown must be answered, with an answer it allows; each promise belongs to at most one.  A
-  promise no commitment claims is a new one.  With nothing to show, no request is made.
+  promise no commitment claims is a new one.  With nothing to show and no gap, no request is made.
+* **A gap (A12, A13)** in a counterparty's record before the message is told to their own matching
+  pass, which then runs even with no commitment to show.  A reference to a promise Olo has no
+  record of is matched to nothing and recorded as that (``unknown``): it retracts, keeps and
+  withdraws nothing.  The extraction is shared, so it is told nothing (A17).
+* **A validated answer is used again (A16)** while everything it was judged on is the same.
 * **A replay** matches and writes for its own counterparties alone (C19.2).
 * **By rule**, with no request and no writer: a message that is no longer the business's, or no
   longer addressed to someone, asserts nothing of their commitments (C9, C10, C20.3).
@@ -35,8 +40,9 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, astuple, dataclass, replace
 from datetime import date, datetime, time
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -51,6 +57,7 @@ from olo.discovery.audience import (
 )
 from olo.discovery.candidates import Context, business_zone, words, writer_context
 from olo.memory.business_commitments import MAX_PROMISE, RETRACTED, CommitmentState
+from olo.models.answers import Asked, digest
 from olo.promises.chronology import (
     Chronicle,
     Position,
@@ -86,6 +93,7 @@ from olo.promises.requests import (
     PromiseView,
     PromiseWriter,
 )
+from olo.waits.gaps import GapFact, gap_facts, gaps_of
 
 __all__ = [
     "Asserted",
@@ -123,6 +131,8 @@ class Work:
     addresses: tuple[tuple[str, tuple[str, ...]], ...] = ()
     shared: Optional[Context] = None
     contexts: tuple[tuple[str, Context], ...] = ()
+    #: Counterparty → the gaps in their record before the message (A12).
+    gaps: tuple[tuple[str, tuple[GapFact, ...]], ...] = ()
 
     @property
     def handle(self) -> str:
@@ -155,6 +165,8 @@ class Plan:
     #: before: their later messages are replayed (C19).
     changed: frozenset[str] = frozenset()
     unresolved: tuple[str, ...] = ()
+    #: The counterparties to whom the message refers to a promise Olo has no record of (A13).
+    unknown: tuple[str, ...] = ()
     evidence: str = "{}"
 
 
@@ -178,7 +190,15 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, due: Due) -> O
         addresses=tuple(sorted(member_addresses(conn, source, canonical, audience).items())),
         shared=writer_context(conn, source, canonical, audience.members, at.at),
         contexts=tuple((c, writer_context(conn, source, canonical, frozenset(
-            {contact_member(c)}), at.at)) for c in sorted(due.contacts)))
+            {contact_member(c)}), at.at)) for c in sorted(due.contacts)),
+        gaps=tuple((c, _gaps_before(conn, c, at)) for c in sorted(due.contacts)))
+
+
+def _gaps_before(conn: sqlite3.Connection, contact: str, at: Position) -> tuple[GapFact, ...]:
+    """The gaps in *contact*'s record at earlier positions, as of the message (C19.1)."""
+    earlier = tuple(g for g in gaps_of(conn, contact_member(contact)) if position(
+        conn, g.missing.source, g.missing.canonical) < at)
+    return gap_facts(conn, earlier, at.at)
 
 
 # ── Asking ───────────────────────────────────────────────────────────────────
@@ -192,7 +212,8 @@ def _is_extraction(a: object) -> bool:
 
 
 def _is_matching(a: object) -> bool:
-    return isinstance(a, Matching) and isinstance(a.matches, tuple) and all(
+    return isinstance(a, Matching) and isinstance(a.matches, tuple) and isinstance(
+        a.unknown_promise, bool) and all(
         isinstance(m, Match) and all(isinstance(v, str) for v in (
             m.commitment_id, m.answer, m.promise)) for m in a.matches)
 
@@ -218,8 +239,33 @@ def _due_at(value: str, zone: str) -> Optional[str]:
             moment = datetime.fromisoformat(value)
         except ValueError:
             raise NoAnswer("a due time that is no date") from None
-    return (moment if moment.utcoffset() is not None
-            else moment.replace(tzinfo=ZoneInfo(zone))).isoformat()
+    moment = moment if moment.utcoffset() is not None else moment.replace(tzinfo=ZoneInfo(zone))
+    if not 1 < moment.year < 9999:                   # no zone can state it: refused, never kept
+        raise NoAnswer("a due time out of range")
+    return moment.isoformat()
+
+
+@contextmanager
+def _checked(writer: PromiseWriter, request: ExtractRequest | MatchRequest) -> Iterator[None]:
+    """A request and every check on its answer: kept when they all pass, dropped when one does
+    not (A16).  A writer that keeps nothing has neither step."""
+    try:
+        yield
+    except BaseException:
+        if hasattr(writer, "reject"):
+            writer.reject(request.basis)
+        raise
+    if hasattr(writer, "accept"):
+        writer.accept(request.basis)
+
+
+def _on(work: Work, question: str, request: ExtractRequest | MatchRequest
+        ) -> ExtractRequest | MatchRequest:
+    """*request* with what its answer is judged on: the message's evidence and all the request
+    shows.  Its times are stated from the message's own time, so they do not change by the
+    hour."""
+    return replace(request, basis=Asked(work.source, work.canonical, question, digest(
+        [astuple(work.basis), asdict(request)])))
 
 
 # ── Extraction ───────────────────────────────────────────────────────────────
@@ -236,18 +282,20 @@ class _Promise:
 def _extract(work: Work, writer: PromiseWriter) -> tuple[list[_Promise], Extraction]:
     parties = {f"p{n}": member for n, (member, _) in enumerate(work.addresses, 1)}
     who = dict(work.addresses)
-    answer = _ask(writer.extract, ExtractRequest(
+    request = _on(work, "extract", ExtractRequest(
         work.shared, tuple(Party(ref, ", ".join(who[m])) for ref, m in parties.items()),
         datetime.fromisoformat(work.at.at).astimezone(ZoneInfo(work.zone)).isoformat(
-            timespec="minutes"), work.zone), _is_extraction)
+            timespec="minutes"), work.zone))
     out = []
-    for n, p in enumerate(answer.promises, 1):
-        refs = frozenset(parties) if p.promisees == CANNOT_TELL else p.promisees
-        if not refs or not refs <= parties.keys():
-            raise NoAnswer("a promisee the message was not addressed to")      # C2
-        out.append(_Promise(f"n{n}", p.promise.strip(), _due_at(p.due, work.zone),
-                            frozenset(parties[r] for r in refs),
-                            f"{answer.prompt} {answer.model}".strip() or "commitment writer"))
+    with _checked(writer, request):
+        answer = _ask(writer.extract, request, _is_extraction)
+        for n, p in enumerate(answer.promises, 1):
+            refs = frozenset(parties) if p.promisees == CANNOT_TELL else p.promisees
+            if not refs or not refs <= parties.keys():
+                raise NoAnswer("a promisee the message was not addressed to")      # C2
+            out.append(_Promise(f"n{n}", p.promise.strip(), _due_at(p.due, work.zone),
+                                frozenset(parties[r] for r in refs),
+                                f"{answer.prompt} {answer.model}".strip() or "commitment writer"))
     return out, answer
 
 
@@ -289,10 +337,19 @@ def _match(conn: sqlite3.Connection, work: Work, contact: str, context: Context,
            writer: PromiseWriter) -> Matching:
     """One counterparty's matching pass, checked: every commitment shown is answered once,
     with an answer it allows, and no promise is claimed twice (C7)."""
-    answer = _ask(writer.match, MatchRequest(
+    request = _on(work, f"match:{contact}", MatchRequest(
         context, tuple(PromiseView(p.ref, p.promise, words(conn, p.due_at, work.at.at))
                        for p in mine),
-        tuple(_view(conn, cid, c, work.at) for cid, c in shown.items())), _is_matching)
+        tuple(_view(conn, cid, c, work.at) for cid, c in shown.items()),
+        dict(work.gaps)[contact]))
+    with _checked(writer, request):
+        answer = _ask(writer.match, request, _is_matching)
+        _check_matching(answer, shown, mine, work.at)
+    return answer
+
+
+def _check_matching(answer: Matching, shown: dict[str, Chronicle], mine: list[_Promise],
+                    at: Position) -> None:
     named = [m.commitment_id for m in answer.matches]
     if sorted(named) != sorted(shown):
         raise NoAnswer("not every commitment shown was answered, once")
@@ -300,11 +357,10 @@ def _match(conn: sqlite3.Connection, work: Work, contact: str, context: Context,
     if len(set(claimed)) != len(claimed) or not set(claimed) <= {p.ref for p in mine}:
         raise NoAnswer("a promise claimed twice, or not one shown")
     for m in answer.matches:
-        if m.answer not in _answers(shown[m.commitment_id], work.at):
+        if m.answer not in _answers(shown[m.commitment_id], at):
             raise NoAnswer("an answer the commitment does not allow")
         if m.promise and m.answer not in (REPEATS, CHANGES):
             raise NoAnswer("a promise named for an answer that takes none")
-    return answer
 
 
 # ── What an answer records, and what follows from it ─────────────────────────
@@ -334,7 +390,7 @@ def _for_contact(conn: sqlite3.Connection, work: Work, contact: str, promises: l
     out: list[Asserted] = []
     claimed: set[str] = set()
     said: dict = {}
-    if shown:
+    if shown or dict(work.gaps)[contact]:
         answer = _match(conn, work, contact, dict(work.contexts)[contact], shown,
                         list(mine.values()), writer)
         by = f"{answer.prompt} {answer.model}".strip() or "commitment writer"
@@ -344,7 +400,8 @@ def _for_contact(conn: sqlite3.Connection, work: Work, contact: str, promises: l
                 out.append(Asserted(contact, m.commitment_id, a))
         claimed = {m.promise for m in answer.matches if m.promise}
         said = {"matches": [[m.commitment_id, m.answer, m.promise] for m in answer.matches],
-                "model": answer.model, "prompt": answer.prompt}
+                "model": answer.model, "build": answer.build, "prompt": answer.prompt,
+                "unknown_promise": answer.unknown_promise}
     out += [Asserted(contact, f"bc_{secrets.token_hex(10)}",
                      Assertion(CREATE, p.promise, p.due_at, p.derived_by))
             for p in mine.values() if p.ref not in claimed]
@@ -392,16 +449,16 @@ def _follow(work: Work, asserted: list[Asserted]) -> tuple[list[Write], frozense
 
 
 def _plan(work: Work, asserted: list[Asserted], unresolved: tuple[str, ...],
-          evidence: dict) -> Plan:
+          unknown: tuple[str, ...], evidence: dict) -> Plan:
     writes, changed = _follow(work, asserted)
-    return Plan(tuple(writes), tuple(asserted), changed, unresolved, json.dumps(
+    return Plan(tuple(writes), tuple(asserted), changed, unresolved, unknown, json.dumps(
         {"by_rule": work.due.by_rule, **evidence}, sort_keys=True, ensure_ascii=False))
 
 
 def take_back(work: Work) -> Plan:
     """The plan of a run by rule: the message asserts nothing of the commitments of those it
     covers any more (C9, C10, C20.3, C20.6)."""
-    return _plan(work, [], (), {"facts": work.due.facts} if work.due.facts else {})
+    return _plan(work, [], (), (), {"facts": work.due.facts} if work.due.facts else {})
 
 
 def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
@@ -417,8 +474,9 @@ def judge(conn: sqlite3.Connection, work: Work, writer: PromiseWriter) -> Plan:
     for contact in sorted(work.due.contacts):
         found, matching[contact] = _for_contact(conn, work, contact, promises, writer)
         asserted += found
-    return _plan(work, asserted, unresolved, {"matching": matching, "extraction": {
+    unknown = tuple(c for c, m in matching.items() if m.get("unknown_promise"))
+    return _plan(work, asserted, unresolved, unknown, {"matching": matching, "extraction": {
         "promises": [[p.ref, p.promise, p.due_at, sorted(
             m if m.startswith("contact:")
             else promisee_reference(work.source, work.canonical, m) for m in p.members)]
-            for p in promises], "model": said.model, "prompt": said.prompt}})
+            for p in promises], "model": said.model, "build": said.build, "prompt": said.prompt}})

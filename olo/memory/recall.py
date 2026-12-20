@@ -67,6 +67,7 @@ from olo.memory.provenance import (
     PROVIDER_STATE,
     signal_provenance,
 )
+from olo.memory.timeline import Entry, gap_entries
 
 __all__ = ["RecallResult", "Recalled", "recall_business", "recall_counterparty"]
 
@@ -86,6 +87,9 @@ class Recalled:
 class RecallResult:
     items: list[Recalled] = field(default_factory=list)
     dropped: int = 0
+    #: The gaps in the counterparty's record, each at its message's position (A12): nothing
+    #: recalled, or not recalled, shows that something never happened there.
+    gaps: list[Entry] = field(default_factory=list)
 
 
 class _Registry:
@@ -283,7 +287,9 @@ def recall_counterparty(conn: sqlite3.Connection, client: Any, bank_id: str, con
                          trace=False, bank_id=bank_id, include_source_facts=True)
     from olo.memory.business_commitments import unsettled_counterparties
     learned = learned and not unsettled_counterparties(conn, contact_id)
-    return _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id), learned)
+    out = _label(resp, tag, lambda doc: _counterparty_label(reg, doc, contact_id), learned)
+    out.gaps = gap_entries(conn, contact_id)
+    return out
 
 
 def recall_business(conn: sqlite3.Connection, client: Any, bank_id: str, query: str, *,

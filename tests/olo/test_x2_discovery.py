@@ -59,6 +59,7 @@ from olo.discovery.passes import (
     SharedAnswer,
 )
 from olo.store import connect
+from tests.olo.activation import activate
 from tests.olo.test_x2_canonical import A_ID, AT, B_ID, C_ID, raw
 from tests.olo.test_x2_canonical import people as crm_people
 from tests.olo.test_x2_participants import (
@@ -112,9 +113,10 @@ def run(p, *signals) -> None:
 
 def people(p) -> None:
     """Alice, Bob and Carol in the CRM, and the business's own address learned from mail it
-    sent (as the worker learns it)."""
+    sent (as the worker learns it); its mailbox activated before any of its messages (A1)."""
     crm_people(p)
     run(p, email("own0", sent=True, to=(OWNER,), thread="own")[0])   # metadata only
+    with_conn(p, activate, SOURCE)
 
 
 # ── The judge double ─────────────────────────────────────────────────────────
@@ -162,7 +164,14 @@ class Judge:
 
     def participant(self, request) -> ParticipantAnswer:
         self.requests.append(("participant", dumped(request)))
-        return ParticipantAnswer(self._same(request.context))
+        same = self._same(request.context)
+        if not request.gaps:
+            return ParticipantAnswer(same)
+        work = "work" if self.work else "no_work"         # A13: asked when told of a gap
+        return ParticipantAnswer(same, PassEvidence(JevEvidence(NOT_ASKED), TriageEvidence(
+            (("same_matter", tuple(sorted(same))), ("work", work)), "typed double",
+            "typed double", "typed double"), "none", (
+                Conclusion("work", self.work, "triage"),)), work)
 
     def select(self, request) -> SelectionAnswer:
         self.requests.append(("select", dumped(request)))
@@ -467,6 +476,7 @@ def test_one_email_in_two_mailboxes_is_two_signals_and_one_item(tmp_path) -> Non
     other.queue.append(md)
     run_source(other, db_path=p.db, commitment=CommitmentStageConfig(), projection=None)
     first = opened(p, "m1", at(0))
+    with_conn(p, activate, "gmail_owner")
     out = judge_signal(p, "m1", Judge(), at(1), source="gmail_owner")
     assert out.decision == "answered" and out.item == first and items(p) == 1
 
@@ -662,6 +672,7 @@ def test_calendar_attendees_are_not_named_to_each_other(tmp_path) -> None:
         try:
             [(src, ext)] = conn.execute(
                 "SELECT source, external_id FROM signals WHERE kind LIKE 'calendar.%'")
+            activate(conn, src)
             judge = Judge(echo=True)
             out = discover(conn, src, ext, judge, at(0))
             assert out.decision == "opened"

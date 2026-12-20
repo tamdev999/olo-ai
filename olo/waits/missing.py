@@ -1,0 +1,186 @@
+"""olo/waits/missing.py — what a signal lacks now, and whom that concerns (A7, A10, A17, A18).
+
+Read from the canonical records whenever it matters; no wait needs to have been recorded.
+
+* **Content.**  A message of a mailbox that provides full content (R3) whose content is not
+  stored, or is stored and cannot be read.  Evidence that the source no longer has it lets the
+  message be judged on its metadata, as before; what it says is missing all the same.
+* **Audience (K3).**  Whose message it is cannot be said: an address is claimed by several
+  contacts or disputed, or some record's addresses are still being settled, or settling them
+  failed.  The last two are work code owes, and while it owes it the wait cannot end (A18).
+* **Promisee (C15).**  The message's latest writer named someone whose address has no settled
+  identity; each such address is missing on its own (``subject``, an opaque reference).
+
+**Whom it concerns (A17).**  Each outside party the addresses already recorded name on the
+message, Bcc recipients included; for a promisee, each party visibly on the message, any of whom
+it could be.  A contested address is no claimant's.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import dataclass
+from typing import Optional
+
+from olo.waits.records import AUDIENCE, CONTENT, PROMISEE, lost
+
+__all__ = [
+    "Missing",
+    "content_missing",
+    "evidence",
+    "facts",
+    "involved",
+    "missing",
+    "purged",
+    "reference",
+    "stopped",
+]
+
+
+@dataclass(frozen=True, order=True)
+class Missing:
+    source: str
+    canonical: str
+    what: str
+    subject: str = ""
+
+
+def reference(m: Missing) -> str:
+    """An opaque reference: it names no message, mailbox or address."""
+    digest = hashlib.sha256(json.dumps([m.source, m.canonical, m.what, m.subject]).encode())
+    return f"gap_{digest.hexdigest()[:16]}"
+
+
+# ── What is missing ──────────────────────────────────────────────────────────
+
+def content_missing(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
+    from olo import canonical as c
+    found = c.records(conn, source, canonical)
+    if c.CONTENT in found:
+        return not c.readable(conn, source, found[c.CONTENT])
+    return c.METADATA in found and c.provides_content(conn, source)
+
+
+def purged(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
+    """The content arrived and its stored copy is gone: only the owner's purge removes one
+    (`hermes olo purge-content`).  It is never fetched back."""
+    from olo import canonical as c
+    from olo.blobs import get_blob_raw
+    from olo.signal_content import load_content
+    found = c.records(conn, source, canonical).get(c.CONTENT)
+    return found is not None and load_content(
+        json.loads(found[2]), lambda sha: get_blob_raw(source, sha, conn)).status == "missing"
+
+
+def evidence(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[tuple[str, str]]:
+    """``(when, why)`` the source was first recorded as no longer having this message's content
+    (olo.canonical, R3), or None."""
+    from olo.message_state import DELETED
+    row = conn.execute("SELECT noted_at, reason FROM content_unavailable WHERE source=? AND"
+                       " message_id=?", (source, canonical)).fetchone()
+    if row is None:
+        row = conn.execute("SELECT changed_at, 'deleted from the mailbox' FROM"
+                           " gmail_message_state WHERE source=? AND message_id=? AND state=?",
+                           (source, canonical, DELETED)).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def _unsettled_record(conn: sqlite3.Connection, source: str,
+                      canonical: str) -> Optional[tuple[str, str]]:
+    """``(status, since)`` of a record whose addresses are not settled yet."""
+    from olo.canonical import records
+    ids = [r[0] for r in records(conn, source, canonical).values()]
+    marks = ",".join("?" * len(ids)) or "''"
+    row = conn.execute(
+        "SELECT identity_status, MIN(updated_at) FROM signal_resolution WHERE source=? AND"
+        f" signal_id IN ({marks}) AND identity_status IN ('pending','failed')"
+        " GROUP BY identity_status ORDER BY identity_status LIMIT 1", (source, *ids)).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def _promisees(conn: sqlite3.Connection, source: str, canonical: str) -> list[str]:
+    from olo.canonical import direction
+    from olo.discovery.audience import Kind, signal_audience
+    from olo.promises.records import DECISION, promisee_reference
+    row = conn.execute("SELECT unresolved FROM commitment_outcomes WHERE source=? AND"
+                       " canonical_id=? AND cause=? ORDER BY seq DESC LIMIT 1",
+                       (source, canonical, DECISION)).fetchone()
+    named = set(json.loads(row[0])) if row else set()
+    audience = signal_audience(conn, source, canonical) if named else None
+    if (audience is None or audience.kind != Kind.PARTIES
+            or direction(conn, source, canonical)[0] != "sent"):
+        return []
+    return sorted(named & {promisee_reference(source, canonical, m) for m in audience.members
+                           if m.startswith("address:")})
+
+
+def missing(conn: sqlite3.Connection, source: str, canonical: str) -> tuple[Missing, ...]:
+    """Everything the signal lacks now."""
+    from olo.canonical import identity_status
+    out = []
+    if content_missing(conn, source, canonical):
+        out.append(Missing(source, canonical, CONTENT))
+    if (_unsettled_record(conn, source, canonical) is not None
+            or identity_status(conn, source, canonical) == "ambiguous"):
+        out.append(Missing(source, canonical, AUDIENCE))
+    out += [Missing(source, canonical, PROMISEE, ref)
+            for ref in _promisees(conn, source, canonical)]
+    return tuple(out)
+
+
+# ── Whom it concerns ─────────────────────────────────────────────────────────
+
+def involved(conn: sqlite3.Connection, m: Missing) -> frozenset[str]:
+    """The parties (``contact:`` or ``address:`` members) whose record has the gap."""
+    from olo.discovery.audience import named_parties
+    visible, blind = named_parties(conn, m.source, m.canonical)
+    return visible if m.what == PROMISEE else visible | blind
+
+
+# ── What an event-driven wait depends on (A18) ───────────────────────────────
+
+def facts(conn: sqlite3.Connection, m: Missing) -> str:
+    """A digest of the records that could settle the message's unsettled addresses: how each is
+    recorded, who claims it, and whether it is disputed.  A record of anyone else changes
+    nothing here.  '' for content, which its source supplies."""
+    if m.what == CONTENT:
+        return ""
+    from olo.canonical import records
+    from olo.participants import claims
+    ids = [r[0] for r in records(conn, m.source, m.canonical).values()]
+    marks = ",".join("?" * len(ids)) or "''"
+    rows = [tuple(r) for r in conn.execute(
+        "SELECT DISTINCT email, disposition, COALESCE(contact_id,''),"
+        " COALESCE(decided_contact_id,'') FROM signal_addresses WHERE source=? AND signal_id IN"
+        f" ({marks}) AND disposition IN ('unknown','contested') ORDER BY 1, 2, 3, 4",
+        (m.source, *ids))]
+    emails = sorted({r[0] for r in rows})
+    state = [rows, [[e, *(sorted(who) for who in claims(conn, e))] for e in emails]]
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()
+
+
+#: Steps of a run that settle addresses, with the recorded states that leave work undone
+#: (olo.health).  The identity stage is ``degraded`` by an ambiguous message, which is no failure.
+_UNDONE = (("identity", "failed"), ("participants", "failed"), ("participants", "degraded"),
+           ("resettlement", "failed"), ("resettlement", "degraded"))
+
+
+def stopped(conn: sqlite3.Connection, m: Missing) -> Optional[tuple[str, str]]:
+    """``(why, since)`` the quiet period does not run (A18), or None: the message's own identity
+    work has failed or not run, a step that settles addresses failed, or a source that could
+    supply a relevant record is unavailable.  A source declared lost supplies nothing."""
+    own = _unsettled_record(conn, m.source, m.canonical)
+    if own is not None:
+        return f"identity {own[0]}", own[1]
+    for stage, status, at in conn.execute(
+            "SELECT stage, status, COALESCE(last_success_at, last_attempt_at) FROM"
+            " pipeline_health WHERE source=? ORDER BY stage", (m.source,)):
+        if (stage, status) in _UNDONE:
+            return f"{stage} {status}", at
+    for source, at in conn.execute(
+            "SELECT source, COALESCE(last_success_at, last_attempt_at) FROM pipeline_health"
+            " WHERE stage='ingest' AND status='failed' ORDER BY source"):
+        if not lost(conn, source):
+            return f"source {source} unavailable", at
+    return None

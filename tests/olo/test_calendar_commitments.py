@@ -359,7 +359,8 @@ class TestCalendarPipeline:
                 unprojected = backlog(conn)["ledger_unprojected"]
             finally:
                 conn.close()
-            assert waiting == {"identity_ambiguous": 0, "identifier_conflicts": 0}
+            assert waiting == {"identity_ambiguous": 0, "identifier_conflicts": 0,
+                               "information_gaps": 0}
             # The change is a memory in each customer's own timeline, never in both
             # (tests/olo/test_counterparty_records.py); v1 stays Alice's.
             docs = cal.hindsight.docs("olo-biz")

@@ -43,7 +43,7 @@ item against olo.db at two levels:
 A handle is recognised by its syntax (``olo.memory.timeline``): ``sig:<source>:<id>``,
 ``legacy:sig:<id>``, ``ledger:<id>:v<n>[:ended]``, ``bc:<id>:v<n>``, ``fact:<id>:v<n>`` of a fact
 ever scoped to a counterparty, a commitment's or outcome's own id after ``bc:`` / ``outcome:``,
-and a contact id.  A word followed by a colon in prose ("Expected outcome:", "Accounting
+a contact id, and a gap's reference (``gap_<hex>``).  A word followed by a colon in prose ("Expected outcome:", "Accounting
 ledger:", "Shipping to BC:") is not a handle.
 
 Every comparison is made on Unicode-normalised text (``_fold``: NFKC, invisible format
@@ -109,7 +109,7 @@ _FIXED_DOCUMENTS = frozenset({"profile:business", "config:enforced"})
 #: (technical: Olo's own handle grammar).
 _HANDLE_SYNTAX = re.compile(
     r"(?<![\w-])(?:legacy:sig:\S+|sig:\S+"
-    r"|ledger:[^\s:]+:v\d+(?::ended)?|bc:[^\s:]+:v\d+|cid_\w+)")
+    r"|ledger:[^\s:]+:v\d+(?::ended)?|bc:[^\s:]+:v\d+|cid_\w+|gap_[0-9a-f]{16})")
 #: A fact version handle; it opens a counterparty's record when the fact was ever scoped.
 _FACT_HANDLE = re.compile(r"(?<![\w-])fact:([^\s:]+):v\d+")      # technical
 #: A commitment or outcome named by its own id (no version).

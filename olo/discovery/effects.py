@@ -98,12 +98,19 @@ class Effect:
     thresholds: str = ""
     jev_model: str = ""
     evidence: str = "{}"
+    #: Each party told of a gap → their own record of that pass (A17).
+    participants: tuple[tuple[str, str], ...] = ()
+    #: The signal preceded its source's boundary when judged (A2, A3).
+    historical: bool = False
 
 
 def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> bool:
     """W5, M1: the judgement still holds — the same answering item (or none) at the same
     version, and the same scope: audience, candidates at the same versions, and what each
     view was shown."""
+    from olo.boundary import historical
+    if historical(conn, e.source, e.canonical) != e.historical:
+        return False                                   # the boundary moved while it was judged
     holder = e.prior[0] if e.prior else None
     if answering_item(conn, e.source, e.canonical) != holder:
         return False
@@ -159,8 +166,11 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
             (e.source, e.canonical, seq, e.kind.value, json.dumps(sorted(e.members)),
              json.dumps(sorted([list(c) for c in e.candidates]))))
         from olo.discovery.evidence import write as write_evidence
+        from olo.discovery.evidence import write_participant
         write_evidence(conn, e.source, e.canonical, seq, e.decision, e.decider,
                        e.thresholds, e.evidence)
+        for member, evidence in e.participants:
+            write_participant(conn, e.source, e.canonical, seq, member, evidence)
         answered = _write(conn, e, now)
         conn.execute("COMMIT")
     except BaseException:
