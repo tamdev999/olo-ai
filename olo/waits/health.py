@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any
 
 from olo.waits.gaps import Gap, standing
+from olo.waits.missing import Missing
 from olo.waits.records import CONTENT, PROMISEE, UNRESOLVED, WAITING, lost, waits
 from olo.waits.tend import PURGED
 
@@ -33,12 +34,14 @@ def _escalates(conn: sqlite3.Connection, g: Gap) -> bool:
 
 def escalated(conn: sqlite3.Connection) -> list[Gap]:
     """What never arrived for messages since activation, oldest first: read from the recorded
-    ends of waits, so it costs nothing where there are none."""
+    ends of waits, so it costs nothing where there are none.  Each gap is its own wait's: one that
+    ended otherwise — purged, say — is not listed for a neighbour that ended unresolved."""
     try:
-        ended = {(w.source, w.canonical) for w in waits(conn)
+        ended = {Missing(w.source, w.canonical, w.missing, w.subject) for w in waits(conn)
                  if w.state == UNRESOLVED and w.ended_by != PURGED}
-        return sorted(g for signal in ended for g in standing(conn, *signal)
-                      if _escalates(conn, g))
+        return sorted(g for signal in {(m.source, m.canonical) for m in ended}
+                      for g in standing(conn, *signal) if g.missing in ended
+                      and _escalates(conn, g))
     except sqlite3.OperationalError:
         return []                             # a database from before missing information
 

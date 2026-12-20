@@ -5,8 +5,10 @@ check its caller makes, and used again only for an identical basis:
 
 * the signal and the question (``Asked``: which pass, and for whom);
 * the prompt's version and the configured model's name;
-* the evidence judged and the context shown, as the caller's stale check covers them
-  (``Asked.digest``), with exactly what was asked of them (``detail``).
+* the evidence judged and everything the request showed — the message and each earlier one in
+  its thread as now read, the business's and the counterparty's facts, candidates, records,
+  commitments and gap facts, apart from the hour (``Asked.digest``: the caller's stale check
+  covers exactly this) — with exactly what was asked of them (``detail``).
 
 A failed, malformed, refused or over-limit reply is no answer, so nothing is kept and the question
 stays owed.  An answer whose basis moved before it was applied is discarded with its judgement; the new

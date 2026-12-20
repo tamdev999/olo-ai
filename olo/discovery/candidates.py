@@ -46,14 +46,18 @@ places each piece only in a context every reader of it may see.  Nothing reads w
   context only.  While that party owes a replay, every commitment of theirs is unsettled: none
   is stated, and the signal still counts as having open work (M7), which is all triage learns.
 * **Merged items (W7).**  An item's signals are those of its whole merge tree.
-* **Scope (W5, M1).**  A gathering's ``scope`` is everything its requests are restricted to:
-  the signal's audience, every candidate and its version, the blocked ones, and what each
-  view — the shared one, each participant's, and selection's — is shown: recipients, thread
-  messages, candidates, records and open commitments, and whether there is open work (M7).  A
-  judgement is written only while the scope gathered then is still the scope.
+* **Scope (W5, M1, A16).**  A gathering's ``scope`` is everything its requests are restricted
+  to: the signal's audience, every candidate and its version, the blocked ones, whether there is
+  open work (M7), and the whole of what each view — the shared one, each participant's, and
+  selection's — is shown, as it reads apart from the hour: the signal and each earlier thread
+  message as now read, with the evidence each is read from, the business's and the
+  counterparty's facts, candidates, records, open commitments and gap facts.  A judgement is
+  written only while the scope gathered then is still the scope, and an answer is used again
+  only for the same scope.  Selection is shown the view gathered with the passes (``chooser``).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from dataclasses import dataclass, field
@@ -88,6 +92,7 @@ __all__ = [
     "selection_view",
     "shared_signals",
     "view_context",
+    "with_candidates",
     "words",
     "writer_context",
 ]
@@ -177,6 +182,9 @@ class Gathering:
     #: What each view is shown, by view: ``shared``, ``selection`` (when there are
     #: candidates) and each participant's.
     shown: tuple[tuple[str, tuple], ...] = ()
+    #: Selection's view, its candidates still to be added (``with_candidates``): None when the
+    #: signal has no candidate.
+    chooser: Optional[Context] = None
     #: Set by discovery when it judges (olo.discovery.passes.discover).
     judged: Optional[Judged] = None
 
@@ -677,18 +685,23 @@ def _context(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalA
         _shown_records(conn, sig, view, records, now))
 
 
-def _restriction(conn: sqlite3.Connection, context: Context, sig: SignalAudience,
-                 view: frozenset[str], records: frozenset[str]) -> tuple:
-    """What one view is shown (W5): the signal's recipients, the thread messages, the
-    candidates, the records, held or not, and the open commitments.  Times are stated without
-    their distance from now, so the same facts are the same at any hour (A16)."""
-    held = ()
-    if context.counterparty:
-        who = _viewer(view)
-        held = (_held_lines(conn, who, records, ""), _commitment_lines(conn, who, ""))
-    return (context.signal.recipients, tuple(v.handle for v in context.thread),
-            tuple(c.item_id for c in context.candidates),
-            _shown_records(conn, sig, view, records, ""), held)
+def _read_from(conn: sqlite3.Connection, source: str, handle: str) -> tuple:
+    """The evidence a thread message is read from now (olo.canonical.basis): its representation,
+    record and content digest, participants and identity."""
+    from olo.canonical import Basis, basis
+    found = basis(conn, source, handle.split(":", 2)[2])
+    return dataclasses.astuple(found) if isinstance(found, Basis) else (repr(found),)
+
+
+def _restriction(conn: sqlite3.Connection, source: str, canonical: str, sig: SignalAudience,
+                 view: frozenset[str], items: list[ItemVersion], records: frozenset[str],
+                 calendar: bool, facts: bool) -> tuple:
+    """Everything one view is shown (W5, A16): the same context rendered with no distance from
+    now — so the same facts are the same at any hour — and the evidence each thread message is
+    read from, so a message read anew is a new basis even where it reads the same."""
+    seen = _context(conn, source, canonical, sig, view, items, records, "", calendar, facts)
+    return (dataclasses.astuple(seen),
+            tuple(_read_from(conn, source, v.handle) for v in seen.thread))
 
 
 def _gaps(conn: sqlite3.Connection, sig: SignalAudience) -> dict[str, tuple]:
@@ -729,15 +742,19 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
                       facts=sig.single)
     private = {m: _context(conn, source, canonical, sig, frozenset({m}), items, records, now,
                            calendar, facts=True) for m, items in sorted(mine.items())}
-    shown = [("shared", _restriction(conn, common, sig, view, records))]
+    shown = [("shared", _restriction(conn, source, canonical, sig, view, shared, records,
+                                     calendar, facts=sig.single))]
+    chooser = None
     if found:
-        chooser = selection_view(sig)
-        shown.append(("selection", _restriction(conn, _context(
-            conn, source, canonical, sig, chooser, [], records, now, calendar,
-            facts=len(chooser) == 1), sig, chooser, records)))
-    shown += [(m, (*_restriction(conn, c, sig, frozenset({m}), records),
-                   tuple((g.ref, g.words) for g in gaps.get(m, ()))))
-              for m, c in private.items()]
+        who = selection_view(sig)
+        chooser = _context(conn, source, canonical, sig, who, [], records, now, calendar,
+                           facts=len(who) == 1)
+        shown.append(("selection", _restriction(conn, source, canonical, sig, who, [], records,
+                                                calendar, facts=len(who) == 1)))
+    shown += [(m, (*_restriction(conn, source, canonical, sig, frozenset({m}), mine[m],
+                                 records, calendar, facts=True),
+                   tuple((g.ref, g.words, g.at) for g in gaps.get(m, ()))))
+              for m in private]
     return Gathering(
         audience=sig,
         shared=common,
@@ -746,7 +763,16 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
         blocked=tuple(i.item_id for i in held),
         open_work=_open_work(conn, sig, found),
         gaps=gaps,
-        shown=tuple(shown))
+        shown=tuple(shown),
+        chooser=chooser)
+
+
+def with_candidates(conn: sqlite3.Connection, context: Context, items: list[ItemVersion],
+                    now: str) -> Context:
+    """*context* showing *items*: selection's request, from the view gathered with the passes
+    (the caller has checked that the view may read each: S1's selection in the author's
+    view)."""
+    return dataclasses.replace(context, candidates=tuple(_view(conn, i, now) for i in items))
 
 
 def view_context(conn: sqlite3.Connection, source: str, canonical: str, view: frozenset[str],

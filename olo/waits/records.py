@@ -267,10 +267,12 @@ class LossRefused(ValueError):
 
 def _declare(conn: sqlite3.Connection, source: str, is_lost: bool, approved_by: str,
              approval: str, now: str) -> None:
-    from olo.memory.schema import write_transaction
+    from olo.memory.schema import checked_instant, write_transaction
     from olo.memory.vault import VaultRefused, owner_approval
     if not source.strip():
         raise LossRefused("name the source")
+    if not checked_instant(now):
+        raise LossRefused("a declaration is recorded at an instant with its offset")
     with write_transaction(conn, "source_loss"):
         try:
             owner = owner_approval(conn, approved_by, approval, "a source's loss")

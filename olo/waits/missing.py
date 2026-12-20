@@ -4,7 +4,9 @@ Read from the canonical records whenever it matters; no wait needs to have been 
 
 * **Content.**  A message of a mailbox that provides full content (R3) whose content is not
   stored, or is stored and cannot be read.  Evidence that the source no longer has it lets the
-  message be judged on its metadata, as before; what it says is missing all the same.
+  message be judged on its metadata, as before; what it says is missing all the same.  A stored
+  copy the owner purged (``purged``) is known by the purge the audit log records, never by its
+  absence alone.
 * **Audience (K3).**  Whose message it is cannot be said: an address is claimed by several
   contacts or disputed, or some record's addresses are still being settled, or settling them
   failed.  The last two are work code owes, and while it owes it the wait cannot end (A18).
@@ -12,8 +14,9 @@ Read from the canonical records whenever it matters; no wait needs to have been 
   identity; each such address is missing on its own (``subject``, an opaque reference).
 
 **Whom it concerns (A17).**  Each outside party the addresses already recorded name on the
-message, Bcc recipients included; for a promisee, each party visibly on the message, any of whom
-it could be.  A contested address is no claimant's.
+message, Bcc recipients included; for a promisee, each party a commitment could be made to on
+the message, any of whom it could be — those visibly on it, or its sole Bcc recipient.  A
+contested address is no claimant's.
 """
 from __future__ import annotations
 
@@ -62,15 +65,29 @@ def content_missing(conn: sqlite3.Connection, source: str, canonical: str) -> bo
     return c.METADATA in found and c.provides_content(conn, source)
 
 
+def _purged_at(conn: sqlite3.Connection, source: str) -> list[str]:
+    """When the owner purged *source*'s stored content, as each purge command records it in the
+    audit log (``content.purged``, naming the source)."""
+    return [r[0] for r in conn.execute(
+        "SELECT at FROM audit_events WHERE action='content.purged' AND"
+        " json_extract(detail, '$.source')=?", (source,))]
+
+
 def purged(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
-    """The content arrived and its stored copy is gone: only the owner's purge removes one
-    (`hermes olo purge-content`).  It is never fetched back."""
+    """The content arrived, its stored copy is gone, and the owner recorded a purge of its source
+    at or after the copy was stored (`hermes olo purge-content`).  It is never fetched back.  A
+    copy gone with no such purge is not taken for one: it was lost, and is asked for again."""
     from olo import canonical as c
     from olo.blobs import get_blob_raw
     from olo.signal_content import load_content
+    from olo.waits.records import instant
     found = c.records(conn, source, canonical).get(c.CONTENT)
-    return found is not None and load_content(
-        json.loads(found[2]), lambda sha: get_blob_raw(source, sha, conn)).status == "missing"
+    if found is None or load_content(json.loads(found[2]), lambda sha: get_blob_raw(
+            source, sha, conn)).status != "missing":
+        return False
+    (stored,) = conn.execute("SELECT ingested_at FROM signals WHERE source=? AND external_id=?",
+                             (source, found[0])).fetchone()
+    return any(instant(at) >= instant(stored) for at in _purged_at(conn, source))
 
 
 def evidence(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[tuple[str, str]]:
@@ -132,10 +149,14 @@ def missing(conn: sqlite3.Connection, source: str, canonical: str) -> tuple[Miss
 # ── Whom it concerns ─────────────────────────────────────────────────────────
 
 def involved(conn: sqlite3.Connection, m: Missing) -> frozenset[str]:
-    """The parties (``contact:`` or ``address:`` members) whose record has the gap."""
+    """The parties (``contact:`` or ``address:`` members) whose record has the gap.  A promisee is
+    one of those a commitment can be made to (``addressees``): each party visibly on the
+    message, or its sole Bcc recipient when no one is visibly on it (K1, C3)."""
     from olo.discovery.audience import named_parties
     visible, blind = named_parties(conn, m.source, m.canonical)
-    return visible if m.what == PROMISEE else visible | blind
+    if m.what != PROMISEE:
+        return visible | blind
+    return visible or (blind if len(blind) == 1 else frozenset())
 
 
 # ── What an event-driven wait depends on (A18) ───────────────────────────────

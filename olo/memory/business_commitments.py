@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Optional
 
 from olo.memory.provenance import COUNTERPARTY_STATED, DERIVED, signal_provenance
@@ -302,13 +302,66 @@ def overdue_at_activation(conn: sqlite3.Connection, contact_id: str) -> frozense
                      if activated(conn, source) is not None and not reached(conn, source, due))
 
 
+def _moment(value: str) -> datetime:
+    moment = datetime.fromisoformat(value)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
 def _after(a: str, b: str) -> bool:
-    return datetime.fromisoformat(a) > datetime.fromisoformat(b)
+    return _moment(a) > _moment(b)
+
+
+def _replays_withheld(conn: sqlite3.Connection, contact_id: str) -> list[tuple[str, str]]:
+    """``(from, until)`` of each replay the counterparty was owed and has been settled: unsettled
+    from when it was owed (C19.3)."""
+    return [tuple(r) for r in conn.execute(
+        "SELECT r.owed_at, o.written_at FROM commitment_replays r JOIN commitment_replays_settled"
+        " s ON s.trigger_outcome=r.trigger_outcome AND s.source=r.source AND"
+        " s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id JOIN commitment_outcomes o"
+        " ON o.id=s.outcome_id WHERE r.contact_id=?", (contact_id,))]
+
+
+def _records_changed(conn: sqlite3.Connection, source: str, canonical: str,
+                     since: str) -> list[str]:
+    """When the message's records changed after *since*: a record stored, or its identity or
+    addresses settled anew.  Support is read from these alone (``supports``)."""
+    from olo.canonical import records
+    ids = [r[0] for r in records(conn, source, canonical).values()]
+    marks = ",".join("?" * len(ids)) or "''"
+    found = [r[0] for r in conn.execute(
+        f"SELECT ingested_at FROM signals WHERE source=? AND external_id IN ({marks}) UNION"
+        f" SELECT updated_at FROM signal_resolution WHERE source=? AND signal_id IN ({marks})",
+        (source, *ids, source, *ids))]
+    return [t for t in found if t and _after(t, since)]
+
+
+def _invalidations_withheld(conn: sqlite3.Connection, contact_id: str) -> list[tuple[str, str]]:
+    """``(from, until)`` of each time something a message asserted of the counterparty's
+    commitments stood unsupported until code took it back (C20.2, C20.3): from the first change to
+    that message's records after the last run that wrote it — supported then (C20.6) — until the
+    run that took it back.  A change with no recorded time counts from that run."""
+    from olo.promises.order import INVALIDATION
+    out = []
+    for oid, source, canonical, contacts, until in conn.execute(
+            "SELECT id, source, canonical_id, contacts, written_at FROM commitment_outcomes"
+            " WHERE cause LIKE ? ORDER BY id", (f"{INVALIDATION}:%",)).fetchall():
+        if contact_id not in json.loads(contacts):
+            continue
+        row = conn.execute(
+            "SELECT MAX(written_at) FROM commitment_outcomes WHERE source=? AND canonical_id=?"
+            " AND id < ? AND cause NOT LIKE ?",
+            (source, canonical, oid, f"{INVALIDATION}:%")).fetchone()
+        written = row[0] if row and row[0] else until
+        changed = _records_changed(conn, source, canonical, written)
+        out.append((min(changed, key=_moment) if changed else written, until))
+    return out
 
 
 def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
-    """Whether the due time had passed before the commitment could fire at it: its current due
-    time was first recorded after, or a replay the counterparty was owed then settled after."""
+    """Whether the due time had passed before the commitment could fire at it (A6): its current
+    due time was first recorded after, or its counterparty was withheld at that time and
+    released only after it — by a replay owed (C19.3), or by something asserted of their
+    commitments that stood unsupported until taken back, with or without a replay (C20.2)."""
     known = c.recorded_at
     for v in reversed(commitment_history(conn, c.commitment_id)):
         if v.due_at != c.due_at or v.status != "open":
@@ -316,12 +369,9 @@ def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
         known = v.recorded_at
     if _after(known, c.due_at):
         return True
-    return any(not _after(owed, c.due_at) and _after(settled, c.due_at)
-               for owed, settled in conn.execute(
-        "SELECT r.owed_at, o.written_at FROM commitment_replays r JOIN commitment_replays_settled"
-        " s ON s.trigger_outcome=r.trigger_outcome AND s.source=r.source AND"
-        " s.canonical_id=r.canonical_id AND s.contact_id=r.contact_id JOIN commitment_outcomes o"
-        " ON o.id=s.outcome_id WHERE r.contact_id=?", (c.contact_id,)).fetchall())
+    return any(not _after(start, c.due_at) and _after(until, c.due_at)
+               for start, until in (*_replays_withheld(conn, c.contact_id),
+                                    *_invalidations_withheld(conn, c.contact_id)))
 
 
 def due_commitments(conn: sqlite3.Connection, now: str) -> list[DueCommitment]:

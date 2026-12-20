@@ -90,9 +90,8 @@ from olo.discovery.candidates import (
     Judged,
     SignalView,
     gather,
-    selection_view,
     shared_signals,
-    view_context,
+    with_candidates,
     words,
 )
 from olo.discovery.effects import Effect, NewItem, Restatement, apply
@@ -442,9 +441,9 @@ def _mergeable(conn: sqlite3.Connection, a: ItemVersion, b: ItemVersion) -> bool
 
 def _selection(conn: sqlite3.Connection, judge: Judge, g: Gathering, shown: list[ItemVersion],
                now: str) -> tuple[tuple[tuple[str, str], ...], dict[str, str], str]:
-    """One S1 request over *shown*: ``(merges, where each item ends, the answer)``, checked."""
-    context = view_context(conn, g.judged.source, g.judged.canonical,
-                           selection_view(g.audience), shown, now)
+    """One S1 request over *shown*: ``(merges, where each item ends, the answer)``, checked.  It
+    is shown the view gathered with the passes, so what it saw is what its basis names (A16)."""
+    context = with_candidates(conn, g.chooser, shown, now)
     items = {i.item_id: i for i in shown}
     basis = _basis(g, "selection", "selection", sorted((i.item_id, i.version) for i in shown))
     with _checked(judge, basis):

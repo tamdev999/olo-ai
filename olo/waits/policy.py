@@ -57,9 +57,11 @@ class RetryPolicy:
 
 def approve_policy(conn: sqlite3.Connection, p: RetryPolicy, *, approved_by: str, approval: str,
                    now: str) -> RetryPolicy:
-    """Put *p* in force as the owner approved it, as a new version."""
-    from olo.memory.schema import write_transaction
+    """Put *p* in force as the owner approved it, as a new version, at the instant *now*."""
+    from olo.memory.schema import checked_instant, write_transaction
     from olo.memory.vault import VaultRefused, owner_approval
+    if not checked_instant(now):
+        raise PolicyRefused("an approval is recorded at an instant with its offset")
     with write_transaction(conn, "wait_policy"):
         try:
             owner = owner_approval(conn, approved_by, approval, "a retry policy")

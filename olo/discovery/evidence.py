@@ -161,11 +161,14 @@ class PassEvidence:
 
 def common(ev: Optional[PassEvidence], prompt: str) -> Optional[PassEvidence]:
     """A participant pass's evidence as the shared decision record may hold it: its same-matter
-    part alone, under the *prompt* a pass told of no gap has (A17)."""
+    part alone, under the *prompt* a pass told of no gap has (A17).  Triage appears only where it
+    judged a candidate: a pass told of no gap asks triage nothing once Jev has settled them all,
+    so a triage call made for the gap alone leaves no trace here."""
     if ev is None:
         return None
     named = ev.triage.answer("same_matter") if ev.triage else None
-    said = None if named is None else dataclasses.replace(
+    judged = any(c.by == "triage" for c in ev.same_matter())
+    said = None if named is None or not judged else dataclasses.replace(
         ev.triage, answers=(("same_matter", named),), reason="", prompt=prompt)
     return dataclasses.replace(ev, triage=said, conclusions=ev.same_matter())
 
