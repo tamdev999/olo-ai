@@ -66,7 +66,9 @@ Fable's disposition lists the Jev pin (`jev-1.14.0` or `jev-1.16.0`) among the d
 - **Needed:** before the labelled evaluation is run, since outcomes written earlier cannot be given a build afterwards.
 - **Where it is recorded:** the specification, section 6 (The commitment writer) and section 11.
 
-Fable names outcomes. Triage's decision record has the same gap, and triage's quality is also to be measured on labelled material. That is reported here, not decided.
+Fable names outcomes. Triage's decision record has the same gap, and triage's quality is also to be measured on labelled material. That was reported here at acceptance, not decided.
+
+**Decided by the product owner on 2026-12-20, after publication of this record:** the requirement covers triage decisions as well as commitment outcomes, both before the labelled evaluation. Both require reproducible model provenance.
 
 ## Implementation choices accepted
 
@@ -90,7 +92,7 @@ The earlier reading "standing changes with the outcome, not before it" is supers
 
 None is a defect in this increment (Fable).
 
-1. **Model build:** as above.
+1. **Model build:** as above, in triage decisions and in commitment outcomes.
 2. **A retracted promise found again has a new commitment ID.** The clock takes due signals from current commitments only, so nothing follows a retracted one.
 3. **No production path may record a commitment without the writer.** Such a record has no assertions, so C20 cannot protect it.
 
