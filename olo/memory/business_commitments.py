@@ -90,7 +90,9 @@ class DueCommitment:
     due_at: str
     contact_id: str
     version: int
-    #: Established, or settled, only after the due time had passed (A6).
+    #: May have been withheld across its due time (A6, A20): established or settled only after
+    #: it.  It may overstate, never understate; it is attribution only (eligibility and W8's
+    #: identity never read it), and any count of it is an upper bound.  No start is recorded.
     late: bool = False
 
 

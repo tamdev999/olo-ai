@@ -22,8 +22,10 @@ which (U6).  Triage failing gives no answer: the signal stays undecided and is r
 * **Every conclusion is recorded**, per question and, for same-matter, per candidate: who drew
   it and, for Jev, the threshold it passed.
 * **Selection and restatement.**  Triage alone: Jev has no question for them.
-* **Gaps (A13, A17).**  A participant told of a gap in their own record is asked the work question by
-  triage alone: Jev's probability never settles it.
+* **Gaps (A13, A17, A21).**  A participant told of a gap in their own record is asked the work
+  question by triage alone: Jev's probability never settles it.  Jev is never shown a gap fact, so
+  its probabilities are exactly those of a pass with no gap, and are recorded where they always
+  are (U6); the gap goes to that participant's triage request only.
 * **A validated answer is used again (A16)** for an identical basis (olo.models.answers): each
   question to Jev or triage is looked up first, and an answer is kept once discovery has accepted the
   pass it belongs to.
@@ -133,13 +135,13 @@ class ModelJudge:
         return self.thresholds.version if self.thresholds else NONE
 
     def _jev(self, purpose: str, context: Context, asked: dict[str, Question],
-             basis: Optional[Asked], gaps: tuple = ()
-             ) -> tuple[JevEvidence, Optional[dict[str, float]]]:
+             basis: Optional[Asked]) -> tuple[JevEvidence, Optional[dict[str, float]]]:
+        """Jev on the request's context alone: never a gap fact (A21)."""
         if self.jev is None or not asked:
             return JevEvidence(NOT_ASKED, self.jev.model if self.jev else "",
                                questions.VERSION), None
         try:
-            answer = self._jev_answer(purpose, questions.state(context, gaps), asked, basis)
+            answer = self._jev_answer(purpose, questions.state(context), asked, basis)
         except Refused:
             return JevEvidence(REFUSED, self.jev.model, questions.VERSION), None
         except ModelError:
@@ -238,7 +240,7 @@ class ModelJudge:
     def participant(self, request: ParticipantRequest) -> ParticipantAnswer:
         context = request.context
         jev, values = self._jev("jev participant", context, questions.participant(context),
-                                request.basis, request.gaps)
+                                request.basis)
         confirmed, judge_ids, conclusions = self._candidates(context, values)
         said: Optional[TriageEvidence] = None
         work: Optional[str] = None

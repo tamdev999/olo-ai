@@ -7,8 +7,9 @@ arrived and what it changed has been decided, written and replayed.
 
 * **It is not "unsettled" (A11).**  Their commitments stay visible, replays run, and a due
   commitment stays due.
-* **Each reader of their record is told (A12)**: their own matching and discovery pass, their
-  timeline, their recall, and health.  A model is given a typed fact (``GapFact``) — an opaque
+* **Each reader of their record is told (A12)**: their own matching pass and discovery pass (its
+  triage request alone: Jev is never shown a gap, A21), their timeline, their recall, and
+  health.  A model is given a typed fact (``GapFact``) — an opaque
   reference, when the message was sent, and what kind of information is missing — and nothing
   of the message itself.
 * **No one concludes absence across it (A13).**  Discovery enforces that when it combines the
