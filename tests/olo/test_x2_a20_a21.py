@@ -17,7 +17,7 @@ import pytest
 from olo.discovery.candidates import gather
 from olo.memory import business_commitments
 from olo.memory.business_commitments import DueCommitment, due_commitments
-from tests.olo.activation import use_policy
+from tests.olo.activation import activate, use_policy
 from olo.waits import gaps_of
 from tests.olo.loopback_models import JevScript, TriageScript, payload
 from tests.olo.promise_doubles import Business
@@ -25,8 +25,8 @@ from tests.olo.test_x2_discovery import advance, at, content, email, item, opene
 from tests.olo.test_x2_gap_isolation import NO_WORK, UNSURE, says
 from tests.olo.test_x2_model_discovery import CALIBRATED, decide_with, evidence, models, put
 from tests.olo.test_x2_neon_remediation import MALFORMED
-from tests.olo.test_x2_neon_remediation import c20  # the fixture case 110 runs on
-from tests.olo.test_x2_neon_remediation import test_m1_withheld_by_an_invalidation_with_no_replay
+from tests.olo.test_x2_neon_remediation import at_day
+from tests.olo import test_x2_neon_remediation as neon
 from tests.olo.test_x2_canonical import A_ID
 from tests.olo.test_x2_participants import ALICE, BOB, OWNER, SOURCE
 from tests.olo.test_x2_waits import ALICES
@@ -39,10 +39,14 @@ LATER = "2024-04-01T00:00:00+00:00"
 # ══ 111, 112: the late flag is attribution only (A20) ════════════════════════
 
 @pytest.fixture
-def withheld(c20):
-    """Neon (S) 6's second case: e1, due on the 8th, withheld from the 7th until the 10th."""
-    test_m1_withheld_by_an_invalidation_with_no_replay(c20, 7, True)
-    return c20
+def withheld(tmp_path):
+    """Neon (S) 6's second case, as case 110 runs it: e1, due on the 8th, withheld from the 7th
+    until the 10th."""
+    b = Business(tmp_path)
+    b.ask(lambda c: activate(c, SOURCE, at="2024-03-05T00:00:00+00:00"))
+    at_day(b, 7)
+    neon.test_m1_withheld_by_an_invalidation_with_no_replay(b, 7, True)
+    return b
 
 
 def test_111_a_commitment_marked_late_is_eligible_exactly_as_an_unmarked_one(
