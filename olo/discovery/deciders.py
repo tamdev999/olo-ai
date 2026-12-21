@@ -15,7 +15,9 @@ which (U6).  Triage failing gives no answer: the signal stays undecided and is r
   settled every candidate and the promise question, no triage call is made.  Otherwise triage answers what
   Jev left: work in three values (``cannot_tell`` opens work, U2), the candidates Jev did not
   settle, and the promise; it always writes the statement and reason, since Jev cannot
-  write.  Urgency is Jev's when Jev answered, else triage's level.
+  write.  A ``cannot_tell`` it gives no statement opens work under the fixed ``CHECK``, marked as
+  the rule's wording (A22); a ``work`` with none is no answer.  Urgency is Jev's when Jev
+  answered, else triage's level.
 * **Participant pass.**  Same-matter only, on the participant's context; triage is asked only
   about the candidates Jev did not settle, and answers with item IDs.  Its probabilities go to
   the record and into no other request (M2).
@@ -50,6 +52,7 @@ from olo.discovery.evidence import (
     TriageEvidence,
 )
 from olo.discovery.passes import (
+    CHECK,
     ParticipantAnswer,
     ParticipantRequest,
     RestateRequest,
@@ -233,9 +236,11 @@ class ModelJudge:
                                                     request_.prompt, build),
                                 self._version, tuple(conclusions))
         urgency = values["urgency"] if values is not None else triage.URGENCY[value["urgency"]]
-        return SharedAnswer(work, urgency, value["statement"] if work else "",
+        statement = value["statement"] if work else ""
+        unworded = value.get("work") == "cannot_tell" and not statement    # A22
+        return SharedAnswer(work, urgency, CHECK if unworded else statement,
                             value["reason"], frozenset(confirmed | set(value["same_matter"])),
-                            by, promise, evidence)
+                            by, promise, evidence, unworded)
 
     def participant(self, request: ParticipantRequest) -> ParticipantAnswer:
         context = request.context

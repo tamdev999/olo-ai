@@ -22,7 +22,8 @@ says so.  A participant pass's probabilities are recorded here and enter no othe
 the decision itself — so a dismissal (``no_work``) is told from a signal that only informed
 items (``informed``) — the decider of the work question, the threshold set in force ("none"
 included) and every pass's evidence, with each conclusion and the threshold a Jev conclusion
-passed.  It is written in the decision's own transaction and is append-only.
+passed.  A statement triage did not write, under A22's rule, is marked ``statement_by: rule``.
+It is written in the decision's own transaction and is append-only.
 
 **A private gap stays private (A17).**  A party whose record has a gap answers the work question
 in their own pass, having been told of it.  Everything that pass was told and said is in

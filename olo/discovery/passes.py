@@ -17,6 +17,10 @@ context to what its readers may see, and applies rules to the typed answers.
   told nothing.  Code combines the answers (``_work``): a "no work" needs every such party's
   explicit one.  When one does not give it, the signal is work, under a fixed statement and
   reason that name no gap.
+* **Cannot tell, unworded (A22).**  Triage's ``cannot_tell`` opens work whether or not it wrote a
+  statement (U2): with none, the judge supplies the fixed statement ``CHECK``, and the record says
+  the wording is the rule's.  Discovery accepts that wording on triage's ``cannot_tell`` alone; work
+  answered ``work`` with no statement is still no answer.
 * **History (A2, A3, A5).**  A signal from before its source's boundary is never asked anything:
   code records ``not_asked``, with no model.  A change to one (R5) is recorded the same way, so it
   re-runs the commitment writer and never the work question.  When the boundary moves before it, the
@@ -137,7 +141,8 @@ __all__ = [
 
 EQUALLY_APPLICABLE = "equally applicable"
 #: A13, A17: the statement and reason of a signal the shared pass found no work in and some
-#: participant pass did not conclude on.  Everyone the item serves may read them.
+#: participant pass did not conclude on.  Everyone the item serves may read them.  ``CHECK`` is
+#: also the statement of a triage ``cannot_tell`` that wrote none (A22).
 CHECK = "Check whether this message needs a reply."
 NOT_CONCLUDED = "A participant pass did not conclude that nothing is needed."
 logger = logging.getLogger(__name__)
@@ -167,6 +172,8 @@ class SharedAnswer:
     promise: Optional[bool] = None
     #: What each decider was asked and said (U1–U6).
     evidence: Optional[PassEvidence] = None
+    #: A22: the statement is ``CHECK``, supplied by rule for triage's ``cannot_tell`` with none.
+    statement_by_rule: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,7 +265,8 @@ _SHAPES: dict[type, Callable[[object], bool]] = {
                              and not isinstance(a.urgency, bool)
                              and isinstance(a.statement, str) and isinstance(a.reason, str)
                              and _names(a.same_matter) and isinstance(a.by, str)
-                             and _of(a.promise, bool) and _of(a.evidence, PassEvidence)),
+                             and _of(a.promise, bool) and _of(a.evidence, PassEvidence)
+                             and isinstance(a.statement_by_rule, bool)),
     ParticipantAnswer: lambda a: (_names(a.same_matter) and _of(a.evidence, PassEvidence)
                                   and a.work in (None, *TRIAGE_VALUES["work"])),
     SelectionAnswer: lambda a: (_pairs(a.merges) and isinstance(a.answers, str)
@@ -381,6 +389,8 @@ def _shared_answer(conn: sqlite3.Connection, judge: Judge, g: Gathering, may_dis
                        else "a promise answer on a message the business did not write")
     if not answer.same_matter <= _ids(g.shared) or not 0.0 <= answer.urgency <= 1.0:
         raise _Invalid("shared pass answer out of range")
+    if answer.statement_by_rule and not _unworded(answer):
+        raise _Invalid("the rule's wording on an answer that is not triage's cannot tell")
     if answer.work and not answer.statement.strip():
         raise _Invalid("work without a statement")
     if not answer.work and not answer.reason.strip():
@@ -395,6 +405,14 @@ def _shared_answer(conn: sqlite3.Connection, judge: Judge, g: Gathering, may_dis
     except Inconclusive as exc:
         raise _Invalid(str(exc)) from None
     return answer
+
+
+def _unworded(answer: SharedAnswer) -> bool:
+    """A22: the answer is triage's own ``cannot_tell``, under the fixed statement."""
+    said = answer.evidence.triage.answer("work") if answer.evidence and answer.evidence.triage \
+        else None
+    return (answer.work and answer.by == "triage" and answer.statement == CHECK
+            and said == TRIAGE_VALUES["work"][2])
 
 
 # ── Rules over typed answers ─────────────────────────────────────────────────
@@ -718,6 +736,8 @@ class _Recorder:
                 if party not in told or g.private[party].candidates},
             "selections": [answer.evidence for answer in self.selections],
         }
+        if shared is not None and shared.statement_by_rule:
+            evidence["shared"]["statement_by"] = "rule"     # A22: not the model's words
         decider = shared.by if shared else "rule"
         if shared is not None and not shared.work and told:
             decider = "triage"                        # A13: not the shared pass's conclusion alone
