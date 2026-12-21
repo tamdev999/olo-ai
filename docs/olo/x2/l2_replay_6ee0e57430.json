@@ -1,0 +1,199 @@
+{
+ "about": "Offline replay of the live L2 exchange (gap_uncertain #2, attempts 20-22 of docs/olo/x2/live_gap_matching_dd9ca4a8d4.json) through Olo's own path. Loopback services return the three recorded replies byte for byte; each request Olo sends is compared with the one recorded live. No provider was called.",
+ "replay_script_sha256": "01de1847e6489a94e2ebe2fd1b6bceca5ce4f9928fdb5a24e91a8876c43b3683",
+ "replay_script": "\"\"\"Replay of the live L2 exchange (gap_uncertain #2 at dd9ca4a8d4, attempts 20-22) through Olo's\nown path, offline.\n\nusage: replay.py CODE_DIR LABEL\n\nCODE_DIR is a git archive of the code under test.  The conversation is the live harness's own\n(scratchpad live21/harness: business, gap, incoming, cases).  Loopback services stand in for the\nproviders and return, byte for byte, the three replies recorded live; each request Olo sends is\ncompared with the one recorded live.  No provider is called.\"\"\"\nfrom __future__ import annotations\n\nimport json\nimport sqlite3\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nCODE, LABEL = Path(sys.argv[1]).resolve(), sys.argv[2]\nSCRATCH = Path(__file__).resolve().parents[2]\nLIVE = SCRATCH / \"live21\" / \"harness\"\nREPO = Path(\"C:/Users/twMatt/Music/OLO MVP/olo-ai\")\nsys.path[:0] = [str(CODE), str(LIVE)]\n\nimport cases as K  # noqa: E402\n\nfrom olo.discovery import discover  # noqa: E402\nfrom olo.discovery.deciders import model_judge  # noqa: E402\nfrom olo.models.generative import GenerativeClient, GenerativeConfig  # noqa: E402\nfrom olo.models.jev import JevClient, JevConfig  # noqa: E402\nfrom olo.models.usage import Ledger, adopt  # noqa: E402\nfrom tests.olo.activation import owner, use_policy  # noqa: E402\nfrom tests.olo.loopback_models import Loopback, Reply, key_file, payload  # noqa: E402\nfrom tests.olo.promise_doubles import Business  # noqa: E402\nfrom tests.olo.test_x2_discovery import at, content, email  # noqa: E402\nfrom tests.olo.test_x2_participants import ALICE, OWNER, SOURCE  # noqa: E402\n\nEVIDENCE = REPO / \"docs/olo/x2/live_gap_matching_dd9ca4a8d4.json\"\nREC = {a[\"attempt\"]: a for a in json.loads(EVIDENCE.read_text(encoding=\"utf-8\"))[\"attempts\"]}\nPARTICIPANT, JEV, SHARED = REC[20], REC[21], REC[22]\nassert {r[\"step\"] for r in (PARTICIPANT, JEV, SHARED)} == {\"m3 #2\"}\nJEV_MODEL, GEN_MODEL = \"jev-1.16.0\", \"deepseek-flash\"\n\n\ndef business(tmp: Path) -> Business:            # live.py's, unchanged\n    from olo.memory.vault import state_profile\n    b = Business(tmp)\n    b.ask(use_policy)\n\n    def profile(c):\n        who = owner(c)\n        state_profile(c, name=K.BUSINESS, time_zone=K.ZONE, author=who, approver=who,\n                      approval=\"entered\", source_handle=\"owner:p1\",\n                      stated_at=\"2024-02-01T00:00:00+00:00\",\n                      recorded_at=\"2024-02-01T00:00:00+00:00\")\n    b.ask(profile)\n    b.receive(content(\"own0\", sent=True, to=(OWNER,), thread=\"own\"))\n    return b\n\n\ndef gen_reply(seen):\n    return Reply(200, PARTICIPANT[\"reply\"] if \"gaps\" in payload(seen) else SHARED[\"reply\"])\n\n\ndef main() -> None:\n    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:\n        tmp = Path(t)\n        g, j = Loopback(gen_reply), Loopback(lambda s: Reply(200, JEV[\"reply\"]))\n        with g, j:\n            conn = sqlite3.connect(tmp / \"usage.db\", isolation_level=None,\n                                   check_same_thread=False)\n            conn.row_factory = sqlite3.Row\n            adopt(conn)\n            ledger = Ledger(conn)\n            gen = GenerativeClient(GenerativeConfig(\n                endpoint=g.url, model=GEN_MODEL, key_file=key_file(tmp, name=\"g.key\"),\n                allowed_hosts=(\"127.0.0.1\",), input_usd_per_mtok=0.30,\n                output_usd_per_mtok=1.20, budget_usd_per_day=0.25, max_output_tokens=1024,\n                timeout_s=30, attempts=1, request_options={\"thinking\": {\"type\": \"disabled\"}}),\n                ledger)\n            jev = JevClient(JevConfig(\n                model=JEV_MODEL, key_file=key_file(tmp, name=\"j.key\"), calls_per_day=30,\n                input_tokens_per_day=300_000, input_usd_per_mtok=0.021, endpoint=j.url,\n                allowed_hosts=(\"127.0.0.1\",), attempts=1, timeout_s=30), ledger,\n                sleep=lambda s: None)\n            (tmp / \"b\").mkdir()\n            b = business(tmp / \"b\")\n            b.receive(email(\"g1\", sent=False, frm=ALICE, day=5, thread=\"tg\",\n                            body=K.GAP_BODY)[0])\n            body = K.SCENARIOS[\"gap_uncertain\"][\"m3\"][2]\n            b.receive(content(\"m3\", sent=False, frm=ALICE, day=6, thread=\"t1\", body=body))\n            first = b.ask(lambda c: discover(c, SOURCE, \"m3\", model_judge(c, gen, jev), at(10)))\n            calls_first = (len(g.seen), len(j.seen))\n            again = b.ask(lambda c: discover(c, SOURCE, \"m3\", model_judge(c, gen, jev), at(11)))\n            sent_gen = [s.body for s in g.seen]\n            sent_jev = [s.body for s in j.seen]\n            out = {\n                \"label\": LABEL,\n                \"code\": str(CODE.name),\n                \"replayed\": {\"participant\": 20, \"jev\": 21, \"shared\": 22},\n                \"recorded_shared_reply\": SHARED[\"reply\"][\"choices\"][0][\"message\"][\"content\"],\n                \"requests_as_recorded\": {\n                    \"participant\": sent_gen[:1] == [PARTICIPANT[\"request\"]],\n                    \"shared\": sent_gen[1:2] == [SHARED[\"request\"]],\n                    \"jev\": sent_jev[:1] == [JEV[\"request\"]],\n                },\n                \"calls_first\": calls_first,\n                \"first\": first.__dict__,\n                \"second\": again.__dict__,\n                \"calls_after_second\": (len(g.seen), len(j.seen)),\n                \"items\": b.sql(\"SELECT version, status, statement, reason FROM\"\n                               \" work_item_versions ORDER BY item_id, version\"),\n                \"decision_evidence\": [\n                    {\"decision\": d, \"decider\": who, \"shared\": {\n                        k: v for k, v in json.loads(e)[\"shared\"].items() if k != \"evidence\"},\n                     \"triage_answers\": json.loads(e)[\"shared\"][\"evidence\"][\"triage\"][\"answers\"],\n                     \"triage_build\": json.loads(e)[\"shared\"][\"evidence\"][\"triage\"][\"build\"]}\n                    for d, who, e in b.sql(\"SELECT decision, decider, evidence FROM\"\n                                           \" decision_evidence WHERE canonical_id='m3'\")],\n                \"participant_evidence_members\": [m for (m,) in b.sql(\n                    \"SELECT member FROM participant_evidence WHERE canonical_id='m3'\")],\n                \"model_answers\": b.sql(\"SELECT question, model, build FROM model_answers\"\n                                       \" ORDER BY rowid\"),\n                \"ledger_calls\": [tuple(r) for r in conn.execute(\n                    \"SELECT service, entry, COUNT(*), SUM(calls) FROM model_usage GROUP BY service, entry\"\n                    ).fetchall()] if _has(conn, \"model_usage\") else None,\n            }\n            conn.close()\n    print(json.dumps(out, indent=1, ensure_ascii=False, default=str))\n\n\ndef _has(conn, table: str) -> bool:\n    return conn.execute(\"SELECT 1 FROM sqlite_master WHERE name=?\", (table,)).fetchone() is not None\n\n\nif __name__ == \"__main__\":\n    main()\n",
+ "runs": {
+  "dd9ca4a8d4": {
+   "label": "dd9ca4a8d4",
+   "code": "code",
+   "replayed": {
+    "participant": 20,
+    "jev": 21,
+    "shared": 22
+   },
+   "recorded_shared_reply": "{\"work\": \"cannot_tell\", \"same_matter\": [], \"urgency\": \"low\", \"statement\": \"\", \"reason\": \"The message refers to an earlier email and to 'that is still the plan' without restating the plan, and it says nothing further is needed; without the prior email it is unclear whether any action or reply is required.\"}",
+   "requests_as_recorded": {
+    "participant": true,
+    "shared": true,
+    "jev": true
+   },
+   "calls_first": [
+    2,
+    1
+   ],
+   "first": {
+    "status": "undecided",
+    "decision": "",
+    "item": null,
+    "why": "work without a statement"
+   },
+   "second": {
+    "status": "undecided",
+    "decision": "",
+    "item": null,
+    "why": "work without a statement"
+   },
+   "calls_after_second": [
+    3,
+    1
+   ],
+   "items": [],
+   "decision_evidence": [],
+   "participant_evidence_members": [],
+   "model_answers": [
+    [
+     "participant:contact:cid_a1ce0000000000000001",
+     "deepseek-flash",
+     "73542ed2c8053d571c85d712aa4ac397"
+    ],
+    [
+     "shared",
+     "jev-1.16.0",
+     ""
+    ]
+   ],
+   "ledger_calls": [
+    [
+     "generative",
+     "admitted",
+     3,
+     3
+    ],
+    [
+     "generative",
+     "settled",
+     3,
+     0
+    ],
+    [
+     "jev",
+     "admitted",
+     1,
+     1
+    ],
+    [
+     "jev",
+     "settled",
+     1,
+     0
+    ]
+   ]
+  },
+  "6ee0e57430": {
+   "label": "6ee0e57430",
+   "code": "code_6ee0e57430",
+   "replayed": {
+    "participant": 20,
+    "jev": 21,
+    "shared": 22
+   },
+   "recorded_shared_reply": "{\"work\": \"cannot_tell\", \"same_matter\": [], \"urgency\": \"low\", \"statement\": \"\", \"reason\": \"The message refers to an earlier email and to 'that is still the plan' without restating the plan, and it says nothing further is needed; without the prior email it is unclear whether any action or reply is required.\"}",
+   "requests_as_recorded": {
+    "participant": true,
+    "shared": true,
+    "jev": true
+   },
+   "calls_first": [
+    2,
+    1
+   ],
+   "first": {
+    "status": "decided",
+    "decision": "opened",
+    "item": "wi_2841f03d588027cb4e6155fe",
+    "why": ""
+   },
+   "second": {
+    "status": "not_owed",
+    "decision": "",
+    "item": null,
+    "why": ""
+   },
+   "calls_after_second": [
+    2,
+    1
+   ],
+   "items": [
+    [
+     1,
+     "open",
+     "Check whether this message needs a reply.",
+     "The message refers to an earlier email and to 'that is still the plan' without restating the plan, and it says nothing further is needed; without the prior email it is unclear whether any action or reply is required."
+    ]
+   ],
+   "decision_evidence": [
+    {
+     "decision": "opened",
+     "decider": "triage",
+     "shared": {
+      "by": "triage",
+      "promise": null,
+      "statement_by": "rule",
+      "work": true
+     },
+     "triage_answers": [
+      [
+       "work",
+       "cannot_tell"
+      ],
+      [
+       "same_matter",
+       []
+      ],
+      [
+       "urgency",
+       "low"
+      ]
+     ],
+     "triage_build": "73542ed2c8053d571c85d712aa4ac397"
+    }
+   ],
+   "participant_evidence_members": [
+    "contact:cid_a1ce0000000000000001"
+   ],
+   "model_answers": [
+    [
+     "participant:contact:cid_a1ce0000000000000001",
+     "deepseek-flash",
+     "73542ed2c8053d571c85d712aa4ac397"
+    ],
+    [
+     "shared",
+     "jev-1.16.0",
+     ""
+    ],
+    [
+     "shared",
+     "deepseek-flash",
+     "73542ed2c8053d571c85d712aa4ac397"
+    ]
+   ],
+   "ledger_calls": [
+    [
+     "generative",
+     "admitted",
+     2,
+     2
+    ],
+    [
+     "generative",
+     "settled",
+     2,
+     0
+    ],
+    [
+     "jev",
+     "admitted",
+     1,
+     1
+    ],
+    [
+     "jev",
+     "settled",
+     1,
+     0
+    ]
+   ]
+  }
+ }
+}
