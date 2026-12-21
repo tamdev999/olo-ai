@@ -93,8 +93,8 @@ def _repair(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSign
 
 
 def store(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...],
-          clock: Callable[[], datetime]) -> None:
-    """Store *signals* as a run of their own, the source's cursor unchanged.  Raises
+          clock: Callable[[], datetime]) -> str:
+    """Store *signals* as a run of their own, the source's cursor unchanged; the run's id.  Raises
     ``SourceBusy`` while another run holds the source: the wait is then tried again."""
     from olo.signals import format_utc
     from olo.store import (
@@ -115,3 +115,4 @@ def store(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal
         status = "succeeded"
     finally:
         finish_run(source, run_id, status, conn, clock=clock)
+    return run_id
