@@ -8,7 +8,8 @@ A retry is made by code and asks the source, never a model.  The answer is one o
   its authorisation lost.  This says nothing about the message, and counts for nothing.
 
 ``store`` writes what was found as any batch of the source: under its lease, without moving its
-cursor.  The worker's next run settles its identities and records the switch to the content.
+cursor, and without the content of a message the owner purged, even meanwhile (A23, A24).  The
+worker's next run settles its identities and records the switch to the content.
 """
 from __future__ import annotations
 
@@ -81,11 +82,14 @@ def ask(retriever: Retriever, message_id: str) -> Answer:
 
 def _repair(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...]) -> None:
     """Put back the bytes of a stored copy that no longer verifies.  Copies are kept by the hash of
-    their bytes, so this changes no evidence: it is the same copy, readable again."""
+    their bytes, so this changes no evidence: it is the same copy, readable again.  A purged
+    message's is left as it is (A23)."""
     import hashlib
 
     from olo.blobs import get_blob_raw
-    for blob in (b for s in signals for b in s.blobs or ()):
+    from olo.purges import message_of, purged
+    for blob in (b for s in signals if not purged(conn, source, message_of(s.kind, s.external_id))
+                 for b in s.blobs or ()):
         raw = get_blob_raw(source, blob.sha256, conn)
         if raw is None or hashlib.sha256(raw).hexdigest() != blob.sha256:
             conn.execute("UPDATE content_blobs SET data=?, encoding='identity' WHERE source=? AND"
@@ -93,8 +97,8 @@ def _repair(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSign
 
 
 def store(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...],
-          clock: Callable[[], datetime]) -> str:
-    """Store *signals* as a run of their own, the source's cursor unchanged; the run's id.  Raises
+          clock: Callable[[], datetime]) -> None:
+    """Store *signals* as a run of their own, the source's cursor unchanged.  Raises
     ``SourceBusy`` while another run holds the source: the wait is then tried again."""
     from olo.signals import format_utc
     from olo.store import (
@@ -115,4 +119,3 @@ def store(conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal
         status = "succeeded"
     finally:
         finish_run(source, run_id, status, conn, clock=clock)
-    return run_id

@@ -14,8 +14,10 @@
   records in the transaction that writes it.  They are never polled: what they depend on is
   read, and a change that does not settle them starts the period again.
 * **A source the owner declared lost (A15)** ends its content waits at once; declared back, they
-  wait again.  So does the owner's purge of stored content: it is never fetched back, even when
-  it is recorded while the source is being asked.
+  wait again.
+* **A message whose content the owner purged (A23, A24)** is not asked for: its wait ends at once,
+  as the owner's doing, and its gap stands.  So it does when the purge is recorded while its
+  source is being asked, whatever the answer: that is neither an absence nor an outage.
 
 It takes no model, budget or judge, so a wait can neither cost anything nor be held up by an
 outage of one, and an outage of one can never end a wait (A7).
@@ -28,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from olo.memory.schema import write_transaction
+from olo.purges import purged
 from olo.waits.gaps import finished
 from olo.waits.missing import (
     Missing,
@@ -35,8 +38,6 @@ from olo.waits.missing import (
     evidence,
     facts,
     missing,
-    purge_follows,
-    purged,
     stopped,
 )
 from olo.waits.policy import RetryPolicy, policy_in_force
@@ -111,6 +112,12 @@ def _attempt_due(w: Wait, policy: RetryPolicy, now: str) -> bool:
 
 
 # ── The record brought to what is missing now ────────────────────────────────
+
+def _end(conn: sqlite3.Connection, w: Wait, now: str, why: str,
+         policy: Optional[RetryPolicy]) -> None:
+    """At once: by the owner's doing, not by any count."""
+    note(conn, w.id, UNRESOLVED, now, detail=why, policy=policy.version if policy else None)
+
 
 def _open_new(conn: sqlite3.Connection, m: Missing, now: str,
               policy: Optional[RetryPolicy]) -> None:
@@ -194,8 +201,7 @@ def _bring_up_to_date(conn: sqlite3.Connection, source: str, canonical: str, now
                 continue
             why = LOST if lost(conn, source) else PURGED if purged(conn, source, canonical) else ""
             if why:
-                note(conn, w.id, UNRESOLVED, now, detail=why,
-                     policy=policy.version if policy else None)
+                _end(conn, w, now, why, policy)
 
 
 # ── Retrieval ────────────────────────────────────────────────────────────────
@@ -207,10 +213,9 @@ def _retry(conn: sqlite3.Connection, w: Wait, retriever: Retriever, now: str,
     answer = ask(retriever, w.canonical)               # outside any transaction
     if isinstance(answer, Found):
         try:
-            run = store(conn, w.source, answer.signals, clock)
+            store(conn, w.source, answer.signals, clock)
         except SourceBusy:                             # another run holds the source: next time
             return True
-        _withdraw_if_purged(conn, w.source, w.canonical, run)
         _bring_up_to_date(conn, w.source, w.canonical, now)
         if not content_missing(conn, w.source, w.canonical):
             return True
@@ -219,6 +224,9 @@ def _retry(conn: sqlite3.Connection, w: Wait, retriever: Retriever, now: str,
         current = _fresh(conn, w.id, w.source, w.canonical)
         if current.state != WAITING or len(current.events) != len(w.events):
             return True                                # another step moved it meanwhile
+        if purged(conn, w.source, w.canonical):        # recorded while its source was asked
+            _end(conn, current, now, PURGED, policy_in_force(conn))
+            return True
         if isinstance(answer, Absent):
             conn.execute("INSERT OR IGNORE INTO content_unavailable (source, message_id, reason,"
                          " noted_at) VALUES (?,?,?,?)",
@@ -228,15 +236,6 @@ def _retry(conn: sqlite3.Connection, w: Wait, retriever: Retriever, now: str,
         if current.unanswered_since is None:
             note(conn, w.id, UNANSWERED, now, detail=answer.reason)
     return False
-
-
-def _withdraw_if_purged(conn: sqlite3.Connection, source: str, canonical: str, run: str) -> None:
-    """The owner purged the source while it was being asked: what this run stored is removed, as
-    the purge would have removed it, so purged content is not fetched back.  Read and removed in
-    one transaction, after the run committed: a purge recorded later removes it itself."""
-    with write_transaction(conn, "information_purged"):
-        if purge_follows(conn, source, canonical):
-            conn.execute("DELETE FROM content_blobs WHERE source=? AND run_id=?", (source, run))
 
 
 def _retrieve(conn: sqlite3.Connection, retrievers: Mapping[str, Retriever], now: str,

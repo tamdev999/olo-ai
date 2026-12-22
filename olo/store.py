@@ -781,6 +781,16 @@ def _insert_blob(
     )
 
 
+def _purged_records(
+    conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...],
+) -> frozenset[str]:
+    """The records among *signals* whose message's content the owner purged (olo.purges)."""
+    from olo.purges import message_of, purged_messages
+    of = {s.external_id: message_of(s.kind, s.external_id) for s in signals if s.blobs}
+    purged = purged_messages(conn, source, set(of.values())) if of else frozenset()
+    return frozenset(record for record, message in of.items() if message in purged)
+
+
 # ── Atomic ingest ──────────────────────────────────────────────────────────────
 
 def ingest_batch(
@@ -802,6 +812,10 @@ def ingest_batch(
     'subject_id' keys are forwarded to _audit.  Written inside the same
     BEGIN IMMEDIATE … COMMIT block as signals and the checkpoint so they are
     committed exactly once — rolled back on any failure, written on retry.
+
+    The content of a message the owner purged is not stored; its records are (A23).  The
+    purge is read inside the transaction, so none can commit between that and the storing
+    (A24).
 
     Returns (inserted, duplicates, conflicts).
     Raises LeaseLost, CheckpointMoved, AdapterContractError, or any exception
@@ -860,6 +874,7 @@ def ingest_batch(
 
         # 1b. Insert blobs (before signals, same transaction; INSERT OR IGNORE)
         #     Also validate that every content_ref sha256 is satisfiable.
+        withheld = _purged_records(conn, source, batch_signals)
         for signal in batch_signals:
             if signal.source != source:
                 conn.execute("ROLLBACK")
@@ -867,7 +882,7 @@ def ingest_batch(
                     f"signal source {signal.source!r} != run source {source!r}"
                 )
             # Insert each blob
-            for blob in (signal.blobs or ()):
+            for blob in (() if signal.external_id in withheld else signal.blobs or ()):
                 _insert_blob(conn, source, blob, run_id, now_str)
 
             # Validate refs: every content_ref sha256 must exist in this batch

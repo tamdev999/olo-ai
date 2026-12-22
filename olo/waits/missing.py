@@ -4,9 +4,8 @@ Read from the canonical records whenever it matters; no wait needs to have been 
 
 * **Content.**  A message of a mailbox that provides full content (R3) whose content is not
   stored, or is stored and cannot be read.  Evidence that the source no longer has it lets the
-  message be judged on its metadata, as before; what it says is missing all the same.  A stored
-  copy the owner purged (``purged``) is known by the purge the audit log records after the copy
-  was stored, in the log's own order and never by the wall clock, and never by its absence alone.
+  message be judged on its metadata, as before; what it says is missing all the same.  Content
+  the owner purged is missing too, and never asked for (olo.purges).
 * **Audience (K3).**  Whose message it is cannot be said: an address is claimed by several
   contacts or disputed, or some record's addresses are still being settled, or settling them
   failed.  The last two are work code owes, and while it owes it the wait cannot end (A18).
@@ -35,8 +34,6 @@ __all__ = [
     "facts",
     "involved",
     "missing",
-    "purge_follows",
-    "purged",
     "reference",
     "stopped",
 ]
@@ -64,40 +61,6 @@ def content_missing(conn: sqlite3.Connection, source: str, canonical: str) -> bo
     if c.CONTENT in found:
         return not c.readable(conn, source, found[c.CONTENT])
     return c.METADATA in found and c.provides_content(conn, source)
-
-
-#: A purge of the source (``content.purged``, by `hermes olo purge-content` or ``purge_content``)
-#: recorded after the batch that stored the record (``batch.committed``, written in the same
-#: transaction as the record and named by its run and instant).  Positions in the append-only
-#: audit log are the order in which those transactions committed; their instants are read from
-#: the wall clock, which can step back, and cannot be compared.  Two batches of one run at the
-#: same instant cannot be told apart: the earlier is taken, so such a purge is never missed.
-_PURGE_FOLLOWS = (
-    "SELECT EXISTS (SELECT 1 FROM audit_events p WHERE p.action='content.purged' AND"
-    " json_extract(p.detail, '$.source')=:source AND p.id > ("
-    "  SELECT MIN(a.id) FROM signals s JOIN audit_events a ON a.action='batch.committed' AND"
-    "  a.at=s.ingested_at AND json_extract(a.detail, '$.run_id')=s.run_id"
-    "  WHERE s.source=:source AND s.external_id=:record))")
-
-
-def purge_follows(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
-    """The owner recorded a purge of the source after the message's content record was stored."""
-    from olo import canonical as c
-    found = c.records(conn, source, canonical).get(c.CONTENT)
-    return found is not None and conn.execute(
-        _PURGE_FOLLOWS, {"source": source, "record": found[0]}).fetchone()[0] == 1
-
-
-def purged(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
-    """The content arrived, its stored copy is gone, and the owner recorded a purge of its source
-    after the copy was stored (``purge_follows``).  It is never fetched back.  A copy gone with no
-    such purge is not taken for one: it was lost, and is asked for again."""
-    from olo import canonical as c
-    from olo.blobs import get_blob_raw
-    from olo.signal_content import load_content
-    found = c.records(conn, source, canonical).get(c.CONTENT)
-    return (found is not None and load_content(json.loads(found[2]), lambda sha: get_blob_raw(
-        source, sha, conn)).status == "missing" and purge_follows(conn, source, canonical))
 
 
 def evidence(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[tuple[str, str]]:
