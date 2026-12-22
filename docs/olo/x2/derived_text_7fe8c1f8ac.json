@@ -1,0 +1,14 @@
+{
+ "what": "text written from a message before its purge, and whether a later request and timeline are given it; synthetic, on the candidate's code",
+ "candidate": "7fe8c1f8ac9691bcd201c6197ed3e209f8173853",
+ "script_sha256": "41660f955cd398ff4b7d5d32752924a884f8c9d47a2beab8028d4a62b853a72c",
+ "script": "\"\"\"What was written from m1 before the purge, and who is still given it (scratch; not a test of the suite).\"\"\"\nfrom tests.olo.test_x2_a26 import *  # noqa\nfrom olo.promises.requests import FULFILLED  # noqa\n\ndef test_derived(b, monkeypatch, capsys):\n    sync(b, Gmail(letter(\"m1\"), letter(\"m3\", sent=True, day=3)))\n    b.writer.says[\"m3\"] = (Says(f\"Send what '{SUBJECT}' asks for.\"),)\n    first = Careless(confirm=())\n    b.ask(lambda c: discover(c, SOURCE, \"m1\", first, b.now()))\n    b.decide(\"m3\"); b.settle()\n    purge(b)\n    receive(b, *email(\"m2\", sent=False, frm=ALICE, day=5, body=\"Any news?\"))\n    judge = Judge(confirm=())\n    b.ask(lambda c: discover(c, SOURCE, \"m2\", judge, b.now()))\n    req = json.loads(judge.of(\"shared\")[0])[\"context\"]\n    out = {\"candidate statements\": MAIL_WORDS in json.dumps(req[\"candidates\"]),\n           \"open commitments\": MAIL_WORDS in json.dumps(req[\"counterparty\"]),\n           \"signal and thread\": MAIL_WORDS in json.dumps([req[\"signal\"], req[\"thread\"]]),\n           \"timeline\": [e.kind for e in b.ask(timeline, A_ID) if MAIL_WORDS in json.dumps(e.__dict__, default=str)]}\n    raise AssertionError(out)\n",
+ "observed": {
+  "candidate statements": true,
+  "open commitments": true,
+  "signal and thread": false,
+  "timeline": [
+   "business_commitment"
+  ]
+ }
+}
