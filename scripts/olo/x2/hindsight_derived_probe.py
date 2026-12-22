@@ -28,7 +28,7 @@ import types
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import psutil
 
@@ -98,7 +98,8 @@ class DRun(ap.Run):
     def calls(self, name: str, since: int = 0) -> list[dict]:
         return [c for c in self.sent[since:] if c["call"] == name]
 
-    def stage(self, bank: str, *, timeout: int = 60, client: Any = None, **limits) -> dict:
+    def stage(self, bank: str, *, timeout: int = 60, client: Any = None,
+              clock: Callable[[], datetime] = ap.now_dt, **limits) -> dict:
         wanted = [dict(i) for i in self.items[bank]]
         projection.desired_documents = lambda *a, **k: [dict(i) for i in wanted]
         projection.desired_all = lambda *a, **k: [dict(i) for i in wanted]
@@ -109,7 +110,7 @@ class DRun(ap.Run):
                                                        **limits),
                                await_commitment=False,
                                role="business" if bank == BIZ else "counterparty")
-        counts = run_projection_stage(self.conn, ap.SOURCE, cfg, ap.now_dt)
+        counts = run_projection_stage(self.conn, ap.SOURCE, cfg, clock)
         return {k: v for k, v in counts.items() if v not in (0, None, {}, [])}
 
     # ── what Olo and the server hold ──
@@ -176,7 +177,7 @@ def item9_consolidation(r: DRun) -> None:
     held = ap.wait_until(lambda: r.stub.held("consolidation") == 1, 90)
     op = r.olo_ops(CP, "consolidation")[-1]
     t0 = time.monotonic()
-    overdue = r.stage(CP, timeout=0)                       # past Olo's own timeout
+    overdue = r.stage(CP, timeout=0, clock=ap.ahead)       # past Olo's own timeout
     failed = ap.wait_until(lambda: r.op(CP, op).get("status") == "failed", LIMIT_S * 4, 1)
     elapsed = round(time.monotonic() - t0, 1)
     before = sorted(o["id"] for o in r.obs(CP))
@@ -210,7 +211,7 @@ def item9_refresh(r: DRun) -> None:
         "SELECT operation_id FROM hindsight_operations WHERE bank_id=? AND kind='mental_model'"
         " AND status='submitted' AND operation_id NOT LIKE 'intent:%'", (BIZ,))]
     t0 = time.monotonic()
-    overdue = r.stage(BIZ, timeout=0)
+    overdue = r.stage(BIZ, timeout=0, clock=ap.ahead)
     failed = ap.wait_until(lambda: all(r.op(BIZ, o).get("status") == "failed" for o in ops),
                            LIMIT_S * 4, 1)
     elapsed = round(time.monotonic() - t0, 1)

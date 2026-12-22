@@ -59,6 +59,13 @@ def now_dt() -> datetime:
     return datetime.now(UTC)
 
 
+def ahead() -> datetime:
+    """A clock CLOCK_STEP ahead of the one every other run reads.  A run that must be past Olo's
+    timeout reads it too: with a timeout of 0 it follows the request by less than a second, and
+    WSL's clock steps back about 0.7 to 1.2 s every half minute, which put it before the request."""
+    return now_dt() + CLOCK_STEP
+
+
 def wait_until(fn: Callable[[], Any], timeout: float = 90.0, step: float = 0.5) -> Any:
     deadline = time.monotonic() + timeout
     while True:
@@ -717,7 +724,7 @@ def consolidation_prepare(r: Run) -> None:
                                         " bank_id=? AND kind='consolidation' ORDER BY rowid",
                                         (CP,))]
     cancels = len(r.cancels)
-    overdue = r.stage(CP, timeout=0)
+    overdue = r.stage(CP, timeout=0, clock=ahead)
     n = len(r.server_ops(CP, "consolidation"))
     obs_before = len(r.observations(CP))
     r.stub.release("consolidation")
@@ -849,8 +856,8 @@ def s6_after(r: Run, restarted_at: str) -> None:
             held_now=r.held(CP, "fact:s6"))
     # The clock steps back once the refresh is requested (Fable, A36): the requesting run reads one
     # that is ahead, so by the clock the refresh is written before it was requested.  WSL's clock
-    # does this by itself, about 0.7 s every half minute, and failed this check when it fell here.
-    counts = r.stage(BIZ, clock=lambda: now_dt() + CLOCK_STEP)
+    # does this by itself, and failed this check when it fell here.
+    counts = r.stage(BIZ, clock=ahead)
     requested = r.olo_model_requests() > r.marks["s6b"]["requests"]
     asked_at = r.conn.execute("SELECT requested_at FROM hindsight_refresh_due").fetchone()
 
@@ -895,7 +902,7 @@ def olo_refresh_phase(r: Run) -> None:
                                         " bank_id=? AND kind='mental_model' AND status='submitted'",
                                         (BIZ,))]
     cancels, n = len(r.cancels), r.olo_model_requests()
-    wait = r.stage(BIZ, timeout=0)
+    wait = r.stage(BIZ, timeout=0, clock=ahead)
     r.check("M2 Olo's refresh past its timeout is reported overdue, never cancelled; Olo requests"
             " no other while it runs",
             bool(held) and wait.get("operations_overdue", 0) >= 1 and len(r.cancels) == cancels
