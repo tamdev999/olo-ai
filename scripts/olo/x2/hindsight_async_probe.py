@@ -32,6 +32,7 @@ import types
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -40,10 +41,12 @@ import psutil
 
 from hermes_cli.process_identity import worker_birth
 from olo import projection
+from olo.hindsight import lifecycle
 from olo.hindsight.client import (HindsightAPIError, HindsightClient, HindsightConfig,
                                   HindsightUnavailable, _request)
 from olo.hindsight_replace import confirmed_renderings
-from olo.hindsight_service import Probe, ServiceSpec, restart_evidence, start, supervise_once
+from olo.hindsight_service import (IDENTIFIED, OTHER, ServiceSpec, answering, probe, start, stop,
+                                   supervise_once)
 from olo.memory.mental_models import MENTAL_MODELS
 from olo.projection import PROSE_STRATEGY, ProjectionConfig, ProjectionLimits, run_projection_stage
 from olo.signals import format_utc
@@ -156,11 +159,12 @@ class Server:
         home.mkdir(parents=True, exist_ok=True)
         self.log = work / "server.log"
         self.spec = ServiceSpec(business_id="x2async", bank_id=CP, home=home,
-                                executable=venv / "bin" / "hindsight-api", port=port)
+                                executable=venv / "bin" / "hindsight-api", port=port,
+                                api_key=run.tenant, host="::1")
 
     def spawn(self, spec: ServiceSpec) -> tuple[int, float]:
         with open(self.log, "ab") as log:
-            proc = subprocess.Popen([str(spec.executable), "--host", "::1", "--port", str(self.port)],
+            proc = subprocess.Popen([str(spec.executable), "--host", spec.host, "--port", str(self.port)],
                                     cwd=str(spec.home), env=self.env, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         self.pidfile.write_text(str(proc.pid), encoding="utf-8")          # the stack's `down` stops it by this pid
@@ -168,20 +172,18 @@ class Server:
 
     def healthy(self) -> bool:
         try:
-            with urllib.request.urlopen(f"http://[::1]:{self.port}/health", timeout=3) as r:
+            host = f"[{self.spec.host}]" if ":" in self.spec.host else self.spec.host
+            with urllib.request.urlopen(f"http://{host}:{self.port}/health", timeout=3) as r:
                 return r.status == 200
         except OSError:
             return False
-
-    def check(self, spec: ServiceSpec) -> Probe:
-        return Probe("healthy") if self.healthy() else Probe("down", "no answer on /health")
 
     @property
     def conn(self):
         return self.run.conn                          # scenario 7 reopens it
 
     def pass_(self) -> str:
-        return supervise_once(self.conn, self.spec, now_dt(), check=self.check, spawn=self.spawn)
+        return supervise_once(self.conn, self.spec, now_dt(), spawn=self.spawn)
 
     def start(self) -> int:
         pid = start(self.conn, self.spec, format_utc(now_dt()), spawn=self.spawn)
@@ -412,6 +414,41 @@ def single_writer(r: Run, server: Server) -> None:
         "workers_setting": env.get("HINDSIGHT_API_WORKERS", "unset (default 1)"),
         "worker_enabled_setting": env.get("HINDSIGHT_API_WORKER_ENABLED", "unset (default on)"),
         "worker_id_setting": "set" if env.get("HINDSIGHT_API_WORKER_ID") else "unset (hostname)"}
+
+
+def settled(r: Run, op: str) -> bool:
+    """Whether a restart has settled the cancelled *op*, by the order of Olo's records."""
+    row = r.conn.execute(f"SELECT {lifecycle.STAMP_COLUMNS} FROM hindsight_operations o WHERE"
+                         " o.operation_id=?", (op,)).fetchone()
+    return lifecycle.History(r.conn).settled(lifecycle.Stamp(*row))
+
+
+def attribution(r: Run, server: Server) -> None:
+    """A38, with the supervisor's own ``answering``: the operating system names Olo's process for
+    its own answers and for no other process's, on the address the probes use and on the one Olo
+    uses in service, 127.0.0.1 (there WSL sends an ordinary connection out through Windows)."""
+    seen: dict[str, Any] = {}
+    for host in ("::1", "127.0.0.1"):
+        if server.spec.host != host:
+            stop(r.conn, format_utc(now_dt()), reason=f"probe: serve on {host}")
+            server.spec = replace(server.spec, host=host)
+            server.start()
+        pid = server.pid()
+        birth = worker_birth(psutil.Process(pid))
+        answers = [answering(server.spec, pid, birth) for _ in range(40)]
+        seen[host] = {"identified": answers.count(IDENTIFIED), "asked": len(answers),
+                      "probe": probe(server.spec).status,
+                      "this process named instead": answering(
+                          server.spec, os.getpid(), worker_birth(psutil.Process())),
+                      "last_record": r.conn.execute(
+                          "SELECT event FROM hindsight_service_events ORDER BY id DESC LIMIT 1"
+                      ).fetchone()[0]}
+    r.check("8 every answer of the real server is attributed to the process Olo started, and none"
+            " to another, on ::1 and on 127.0.0.1",
+            all(s["identified"] == s["asked"] and s["probe"] == "healthy"
+                and s["this process named instead"] == OTHER
+                and s["last_record"] == lifecycle.CONFIRMED for s in seen.values()),
+            hosts=seen, boot_identity=bool(lifecycle.boot_identity()))
 
 
 def db_backends() -> int:
@@ -1012,19 +1049,17 @@ def main() -> int:
         s6b_prepare(r)
         mental_model_prepare(r)
         s3_prepare(r)
-        r.marks["evidence_before"] = restart_evidence(r.conn)(format_utc(now_dt()))
-        cancel_at = r.conn.execute("SELECT settled_at FROM hindsight_operations WHERE"
-                                   " operation_id=?", (r.marks["s1"]["op"],)).fetchone()[0]
+        r.marks["evidence_before"] = settled(r, r.marks["s1"]["op"])
         before = {"while_running": db_backends()}
         mark = len(r.stub.calls())
         restarted_at = format_utc(now_dt())
         restart = server.crash_and_recover()
-        r.marks["evidence_after"] = restart_evidence(r.conn)(cancel_at)
+        r.marks["evidence_after"] = settled(r, r.marks["s1"]["op"])
         s3_after(r, restart, mark)
         s6_after(r, restarted_at)
         olo_refresh_phase(r)
         deletion_during_consolidation(r)
-        from olo.hindsight_service import stop
+        attribution(r, server)
         stop(r.conn, format_utc(now_dt()))           # Olo's stop: terminate, wait for the exit
         wait_until(lambda: db_backends() == 0, 30)
         before["after_stop"] = db_backends()

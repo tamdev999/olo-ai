@@ -195,15 +195,17 @@ def resolve_intent(conn: sqlite3.Connection, cfg: Any, intent: str, submitted_at
     if found:
         begin_held(conn, cfg.lease)
         swept = conn.execute(
-            "SELECT status, settled_at, detail FROM hindsight_operations WHERE operation_id=?"
+            "SELECT status, settled_at, detail, lifecycle_position, lifecycle_boot,"
+            " lifecycle_legacy FROM hindsight_operations WHERE operation_id=?"
             " AND bank_id=? AND kind='server'", (found, cfg.bank_id)).fetchone()
         if swept is not None:
             conn.execute("DELETE FROM hindsight_operations WHERE operation_id=? AND bank_id=?",
                          (found, cfg.bank_id))
             conn.execute("UPDATE hindsight_operations SET operation_id=?, status=?, settled_at=?,"
-                         " detail=?, listed_before=NULL WHERE operation_id=? AND bank_id=?",
+                         " detail=?, listed_before=NULL, lifecycle_position=?, lifecycle_boot=?,"
+                         " lifecycle_legacy=? WHERE operation_id=? AND bank_id=?",
                          (found, swept[0], swept[1],
-                          f"adopted for {intent} ({model}); {swept[2] or ''}"[:500],
+                          f"adopted for {intent} ({model}); {swept[2] or ''}"[:500], *swept[3:],
                           intent, cfg.bank_id))
         else:
             conn.execute("UPDATE hindsight_operations SET operation_id=?, detail=?,"

@@ -18,7 +18,7 @@ A pass probes the server, then acts:
   =========================  ===================================================
   probe                      action
   =========================  ===================================================
-  healthy                    none (a server Olo did not start is adopted, once)
+  healthy                    none (a server Olo did not identify is adopted: ``answering``)
   tenant auth off / wrong    ``misconfigured``: never restarted — another
   key                        business's server may hold the port, and a
                              restart cannot fix configuration
@@ -52,12 +52,14 @@ kernel's start ticks since boot, because psutil's epoch ``create_time()`` adds
 the ``/proc/stat`` btime it re-reads on every call and WSL2 re-anchors btime,
 so another process would read a live server's epoch birth seconds off, take it
 for dead, adopt it and never stop it.  (The ``create_time`` column holds it.)  Every start, restart, stop and condition is an event
-in ``hindsight_service_events``; the projection stage reconciles the bank
-after a restart (olo.hindsight_reconcile).
+in ``hindsight_service_events`` (olo.hindsight.lifecycle: the order of these rows, never their
+times, decides what a restart settles); the projection stage reconciles the bank after a restart
+(olo.hindsight_reconcile).
 """
 from __future__ import annotations
 
 import http.client
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -69,8 +71,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-__all__ = ["HindsightMisconfigured", "Probe", "ServiceSpec", "business_home", "configuration_violations",
-           "configure", "migrate", "probe", "service_status", "start", "stop", "supervise_once"]
+from olo.hindsight import lifecycle
+
+__all__ = ["HindsightMisconfigured", "Probe", "ServiceSpec", "answering", "business_home",
+           "configuration_violations", "configure", "migrate", "probe", "service_status", "start", "stop", "supervise_once"]
 
 START_GRACE = timedelta(minutes=3)
 UNHEALTHY_AFTER = 3
@@ -100,19 +104,16 @@ CREATE TABLE IF NOT EXISTS hindsight_service_state (
     last_healthy_at      TEXT,
     detail               TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS hindsight_service_events (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    at      TEXT NOT NULL,
-    event   TEXT NOT NULL,   -- started | restarted | stopped | adopted | unhealthy |
-                             -- crashloop | misconfigured | healthy
-    detail  TEXT NOT NULL DEFAULT ''
-);
 """
 
 
 def migrate(conn: sqlite3.Connection) -> None:
     conn.executescript(_DDL)
     conn.commit()
+    if not lifecycle.adopted(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        lifecycle.adopt(conn)
+        conn.execute("COMMIT")
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,7 @@ class ServiceSpec:
     api_key: str = ""
     key_file: Optional[str] = None
     hf_home: Optional[str] = None
+    host: str = "127.0.0.1"
 
     @property
     def log_path(self) -> Path:
@@ -135,6 +137,11 @@ class ServiceSpec:
 class Probe:
     status: str           # healthy | down | tenant_auth_off | wrong_key | error
     detail: str = ""
+    replied: bool = False  # "down", though something answered over HTTP
+
+    @property
+    def answered(self) -> bool:
+        return self.replied or self.status != "down"
 
 
 def configure(conn: sqlite3.Connection, business_id: str, venv: str, now: str, *,
@@ -191,24 +198,110 @@ def probe(spec: ServiceSpec, timeout: float = 3.0) -> Probe:
     every outbound connection.  Nothing follows redirects (loopback only, the
     tenant key never leaves this host).
     """
-    conn = http.client.HTTPConnection("127.0.0.1", spec.port, timeout=timeout)
+    conn = http.client.HTTPConnection(spec.host, spec.port, timeout=timeout)
+    try:
+        return _exchange(conn, spec)
+    finally:
+        conn.close()
+
+
+def _exchange(conn: http.client.HTTPConnection, spec: ServiceSpec) -> Probe:
     config = f"/v1/default/banks/{spec.bank_id}/config"
     try:
         if _get(conn, "/health", {}) != 200:
-            return Probe("down", "health check did not return 200")
+            return Probe("down", "health check did not return 200", replied=True)
         anonymous = _get(conn, config, {})
         if anonymous != 401:
             return Probe("tenant_auth_off", f"unauthenticated request answered HTTP {anonymous}")
         authed = _get(conn, config, {"Authorization": f"Bearer {spec.api_key}"})
     except (http.client.HTTPException, OSError) as exc:
         return Probe("down", f"{type(exc).__name__}")
-    finally:
-        conn.close()
     if authed == 401:
         return Probe("wrong_key", "the server on this port rejects this business's tenant key")
     if authed not in (200, 404):
         return Probe("error", f"authenticated request answered HTTP {authed}")
     return Probe("healthy")
+
+
+#: Whose answer comes back on the business's port (``answering``).
+IDENTIFIED, OTHER, UNKNOWN = "identified", "other", "unknown"
+#: Reads of the kernel's socket table before what it does not show counts as absent.
+_READS = 5
+
+
+def _direct_socket(spec: ServiceSpec, timeout: float) -> socket.socket:
+    """A connection to the port that stays in this kernel, so both its ends are in this kernel's
+    socket table.  WSL's mirrored and Consomme networking send TCP for 127.0.0.1 out to Windows
+    and back, and then the server's end names the relay's port, not the caller's.  A socket held
+    to the loopback device, from another loopback address, is not sent out."""
+    sock = socket.socket(socket.AF_INET6 if ":" in spec.host else socket.AF_INET)
+    sock.settimeout(timeout)
+    try:
+        if sys.platform == "linux":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lo")
+            if spec.host == "127.0.0.1":
+                sock.bind(("127.0.0.2", 0))
+        sock.connect((spec.host, spec.port))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def _owns(pid: int, wanted: Callable) -> bool:
+    """Whether process *pid* holds a TCP socket *wanted* accepts, by the operating system's own
+    table.  Read again before a no: the table is not read in one piece."""
+    import psutil
+    for n in range(_READS):
+        if n:
+            time.sleep(0.02)
+        if any(wanted(c) for c in psutil.Process(pid).net_connections(kind="tcp")):
+            return True
+    return False
+
+
+def _still_open(sock: Optional[socket.socket]) -> bool:
+    if sock is None:
+        return False
+    sock.setblocking(False)
+    try:
+        return sock.recv(1, socket.MSG_PEEK) != b""
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def answering(spec: ServiceSpec, pid: Optional[int], birth: Optional[float],
+              timeout: float = 3.0) -> str:
+    """Whether the process Olo identified (*pid*, *birth*) is the one answering on the port, by
+    the operating system's record of who holds the sockets (A38); the answer alone says nothing.
+
+    ``identified``: it answered healthy on a connection whose other end that process holds.
+    ``other``: it is gone, does not listen on the port, or a connection that was answered and is
+    still open ends elsewhere.  ``unknown``: neither could be shown, so nothing is recorded."""
+    import psutil
+    try:
+        if not _alive(pid, birth) or not _owns(pid, lambda c: c.status == psutil.CONN_LISTEN
+                                               and c.laddr.port == spec.port):
+            return OTHER
+        conn = http.client.HTTPConnection(spec.host, spec.port, timeout=timeout)
+        conn.auto_open = 0                   # never reconnected some other way
+        conn.sock = sock = _direct_socket(spec, timeout)
+        try:
+            caller, server = sock.getsockname()[:2], sock.getpeername()[:2]
+            result = _exchange(conn, spec)
+            if not result.answered:
+                return UNKNOWN
+            if _owns(pid, lambda c: c.laddr == server and c.raddr == caller):
+                return IDENTIFIED if result.status == "healthy" and _alive(pid, birth) else UNKNOWN
+            return OTHER if _still_open(conn.sock) else UNKNOWN
+        finally:
+            sock.close()
+    except psutil.NoSuchProcess:
+        return OTHER
+    except (psutil.Error, OSError):
+        return UNKNOWN
 
 
 # ── Process ───────────────────────────────────────────────────────────────────
@@ -225,8 +318,10 @@ def _alive(pid: Optional[int], birth: Optional[float]) -> bool:
     try:
         proc = psutil.Process(pid)
         return abs(_birth(proc) - birth) < 0.01 and proc.status() != psutil.STATUS_ZOMBIE
-    except psutil.Error:
+    except psutil.NoSuchProcess:
         return False
+    except psutil.Error:
+        return True                          # not shown to be gone
 
 
 def _environment(spec: ServiceSpec) -> dict[str, str]:
@@ -243,15 +338,10 @@ def _spawn(spec: ServiceSpec) -> tuple[int, float]:
     import psutil
     with open(spec.log_path, "ab") as log:     # the child keeps its own descriptor
         proc = subprocess.Popen(
-            [str(spec.executable), "--host", "127.0.0.1", "--port", str(spec.port)],
+            [str(spec.executable), "--host", spec.host, "--port", str(spec.port)],
             cwd=str(spec.home), env=_environment(spec), stdin=subprocess.DEVNULL,
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     return proc.pid, _birth(psutil.Process(proc.pid))
-
-
-def _event(conn: sqlite3.Connection, now: str, event: str, detail: str = "") -> None:
-    conn.execute("INSERT INTO hindsight_service_events (at, event, detail) VALUES (?,?,?)",
-                 (now, event, detail[:500]))
 
 
 def _state(conn: sqlite3.Connection) -> dict:
@@ -378,11 +468,16 @@ def _start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
         raise RuntimeError(f"Hindsight for {spec.business_id} is already running (pid {st['pid']})")
     if not spec.executable.exists():
         raise FileNotFoundError(f"Hindsight executable not found: {spec.executable}")
+    _environment(spec)                       # an unreadable key file begins no start
+    # Recorded before the process exists: whatever it answers is then recorded after this (A38).
+    conn.execute("BEGIN IMMEDIATE")
+    begun = lifecycle.record(conn, now, lifecycle.BEGUN, f"port {spec.port}")
+    conn.execute("COMMIT")
     pid, created = spawn(spec)
     conn.execute("BEGIN IMMEDIATE")
     _save(conn, now, pid=pid, create_time=created, started_at=now, status="starting",
           failures=0, detail="")
-    _event(conn, now, event, f"pid {pid} port {spec.port}")
+    lifecycle.record(conn, now, event, f"pid {pid} birth {created} port {spec.port}", start=begun)
     conn.execute("COMMIT")
     return pid
 
@@ -465,7 +560,7 @@ def _stop(conn: sqlite3.Connection, now: str, *, reason: str, timeout: float = 1
                        if databases else "")
     conn.execute("BEGIN IMMEDIATE")
     _save(conn, now, pid=None, create_time=None, status="stopped", failures=0, detail=detail)
-    _event(conn, now, "stopped", detail)
+    lifecycle.record(conn, now, lifecycle.STOPPED, detail)
     conn.execute("COMMIT")
     return stopped or bool(databases)
 
@@ -487,38 +582,51 @@ def _restarts_within(conn: sqlite3.Connection, now: datetime, window: timedelta)
 def supervise_once(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
                    check: Callable[[ServiceSpec], Probe] = probe,
                    spawn: Callable[[ServiceSpec], tuple[int, float]] = _spawn,
+                   attribute: Callable[[ServiceSpec, Optional[int], Optional[float]], str]
+                   = answering,
                    unhealthy_after: int = UNHEALTHY_AFTER, max_restarts: int = MAX_RESTARTS,
                    restart_window: timedelta = RESTART_WINDOW,
                    start_grace: timedelta = START_GRACE) -> str:
     """One supervision pass; returns the resulting status (module table)."""
     with _lifecycle(conn):
-        return _supervise(conn, spec, now_dt, check=check, spawn=spawn,
+        return _supervise(conn, spec, now_dt, check=check, spawn=spawn, attribute=attribute,
                           unhealthy_after=unhealthy_after, max_restarts=max_restarts,
                           restart_window=restart_window, start_grace=start_grace)
 
 
 def _supervise(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
                check: Callable[[ServiceSpec], Probe],
-               spawn: Callable[[ServiceSpec], tuple[int, float]], unhealthy_after: int,
-               max_restarts: int, restart_window: timedelta, start_grace: timedelta) -> str:
+               spawn: Callable[[ServiceSpec], tuple[int, float]],
+               attribute: Callable[[ServiceSpec, Optional[int], Optional[float]], str],
+               unhealthy_after: int, max_restarts: int, restart_window: timedelta, start_grace: timedelta) -> str:
     from olo.signals import format_utc
     migrate(conn)
     now = format_utc(now_dt)
     st = _state(conn)
-    alive = _alive(st["pid"], st["create_time"])
     result = check(spec)
+    who = attribute(spec, st["pid"], st["create_time"]) if result.answered else None
+    alive = _alive(st["pid"], st["create_time"])
+    if who == OTHER or (who == IDENTIFIED and result.status == "healthy"):
+        conn.execute("BEGIN IMMEDIATE")
+        if who == OTHER:
+            lifecycle.note_adoption(conn, now, result.detail or "a server Olo did not identify"
+                                                                " answers on the port")
+        else:
+            lifecycle.confirm(conn, now)
+        conn.execute("COMMIT")
 
     def save(status: str, **fields) -> str:
         conn.execute("BEGIN IMMEDIATE")
-        if status != st["status"] and status in ("misconfigured", "crashloop", "adopted"):
-            _event(conn, now, status, result.detail)
+        if status != st["status"] and status in ("misconfigured", "crashloop"):
+            lifecycle.record(conn, now, status, result.detail)
         _save(conn, now, status=status, **fields)
         conn.execute("COMMIT")
         return status
 
     if result.status == "healthy":
-        return save("healthy" if alive else "adopted", last_healthy_at=now, failures=0,
-                    detail="" if alive else "a server Olo did not start answers on the port")
+        return save("adopted" if who == OTHER else "healthy", last_healthy_at=now, failures=0,
+                    detail={OTHER: "a server Olo did not identify answers on the port",
+                            UNKNOWN: "which process answers could not be shown"}.get(who, ""))
     if result.status in ("tenant_auth_off", "wrong_key"):
         return save("misconfigured", detail=result.detail)
     if st["status"] in ("crashloop", "stopped"):
@@ -544,44 +652,6 @@ def _supervise(conn: sqlite3.Connection, spec: ServiceSpec, now_dt: datetime, *,
     _start(conn, spec, now, spawn=spawn,
            event="restarted" if st["pid"] or st["started_at"] else "started")
     return "restarting"
-
-
-#: Events that say which process serves: one Olo started, none, or one it did not start.
-_LIFECYCLE = ("started", "restarted", "stopped", "adopted")
-
-
-def restart_evidence(conn: sqlite3.Connection) -> Callable[[str], bool]:
-    """``restarted(at)``: whether the Hindsight process serving at *at* has since terminated and
-    a server Olo started after *at* has answered healthy (olo.hindsight_unsettled: what settles a
-    cancelled operation).  Read from the supervisor's own records only:
-
-    * the latest lifecycle event at or before *at* is a start, so the process serving then was
-      the one Olo recorded (pid and birth);
-    * Olo started a process after *at* and it has answered healthy since; a start is refused
-      while the recorded process is alive and a stop waits for it to exit, so that start proves
-      every process Olo recorded before it terminated;
-    * and no server Olo did not start has answered since that earlier start (``adopted``): its
-      worker is not one Olo can prove stopped.
-
-    Without a supervisor nothing is evidence: an unsupervised server is never taken as
-    restarted."""
-    try:
-        events = conn.execute("SELECT id, at, event FROM hindsight_service_events WHERE event IN"
-                              " (?,?,?,?) ORDER BY id", _LIFECYCLE).fetchall()
-        state = conn.execute("SELECT started_at, last_healthy_at FROM hindsight_service_state"
-                             " WHERE id=1").fetchone()
-    except sqlite3.OperationalError:
-        return lambda at: False
-    started_at, healthy_at = tuple(state) if state else (None, None)
-    healthy_since_start = bool(started_at and healthy_at and healthy_at >= started_at)
-
-    def restarted(at: str) -> bool:
-        before = [e for e in events if e[1] <= at]
-        if not before or before[-1][2] not in ("started", "restarted"):
-            return False
-        adopted = any(e[0] > before[-1][0] and e[2] == "adopted" for e in events)
-        return healthy_since_start and started_at > at and not adopted
-    return restarted
 
 
 def service_status(conn: sqlite3.Connection, limit: int = 10) -> dict:

@@ -12,7 +12,8 @@ from olo import hindsight_service
 from olo.hindsight_service import Probe, service_status, start, stop, supervise_once
 from olo.store import connect
 from olo.store import migrate as migrate_store
-from tests.olo.test_hindsight_service import T0, answers, children, conn, events, spawner, spec
+from tests.olo.test_hindsight_service import (T0, answers, children, conn, events, holds_the_port,
+                                              spawner, spec)
 
 pytestmark = pytest.mark.not_integration
 
@@ -24,7 +25,8 @@ class TestGraceOnEveryStart:
         spawn, calls = spawner(children)
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
         assert supervise_once(conn, spec(tmp_path), T0 + timedelta(minutes=1),
-                              check=answers("healthy"), spawn=spawn) == "healthy"
+                              check=answers("healthy"), attribute=holds_the_port,
+                              spawn=spawn) == "healthy"
         # An operator restarts it later: it warms up again, so it is starting, not unhealthy.
         later = T0 + timedelta(hours=2)
         stop(conn, later.isoformat(), reason="operator")
@@ -38,7 +40,8 @@ class TestGraceOnEveryStart:
         spawn, calls = spawner(children)
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
         assert supervise_once(conn, spec(tmp_path), T0 + timedelta(minutes=1),
-                              check=answers("healthy"), spawn=spawn) == "healthy"
+                              check=answers("healthy"), attribute=holds_the_port,
+                              spawn=spawn) == "healthy"
         children[0].kill()
         children[0].wait(10)
         crash = T0 + timedelta(minutes=10)
@@ -53,7 +56,8 @@ class TestGraceOnEveryStart:
         spawn, _ = spawner(children)
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
         assert supervise_once(conn, spec(tmp_path), T0 + timedelta(seconds=20),
-                              check=answers("healthy"), spawn=spawn) == "healthy"
+                              check=answers("healthy"), attribute=holds_the_port,
+                              spawn=spawn) == "healthy"
         assert supervise_once(conn, spec(tmp_path), T0 + timedelta(seconds=40),
                               check=answers("down"), spawn=spawn) == "unhealthy"
 

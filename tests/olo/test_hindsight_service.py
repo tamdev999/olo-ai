@@ -20,7 +20,10 @@ import psutil
 import pytest
 
 from hermes_cli.process_identity import worker_birth
+from olo.hindsight import lifecycle
 from olo.hindsight_service import (
+    IDENTIFIED,
+    OTHER,
     Probe,
     ServiceSpec,
     configure,
@@ -28,6 +31,7 @@ from olo.hindsight_service import (
     migrate,
     probe,
     service_status,
+    _alive,
     start,
     stop,
     supervise_once,
@@ -82,8 +86,18 @@ def answers(*statuses: str):
     return lambda _spec: Probe(next(seq))
 
 
+def holds_the_port(_spec, pid, birth) -> str:
+    """Who answered, for an injected probe: the recorded process while it lives.  A sleeping
+    stand-in opens no port the operating system could attribute (tests/olo/test_x2_a37.py has
+    real ones)."""
+    return IDENTIFIED if _alive(pid, birth) else OTHER
+
+
 def events(conn) -> list[str]:
-    return [r[0] for r in conn.execute("SELECT event FROM hindsight_service_events ORDER BY id")]
+    """What the supervisor did.  A start's other two steps, recorded around it, are A38's
+    (tests/olo/test_x2_a37.py)."""
+    return [r[0] for r in conn.execute("SELECT event FROM hindsight_service_events ORDER BY id")
+            if r[0] not in (lifecycle.BEGUN, lifecycle.CONFIRMED)]
 
 
 class TestSupervision:
@@ -91,7 +105,8 @@ class TestSupervision:
         spawn, calls = spawner(children)
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
         assert supervise_once(conn, spec(tmp_path), T0 + timedelta(minutes=1),
-                              check=answers("healthy"), spawn=spawn) == "healthy"
+                              check=answers("healthy"), attribute=holds_the_port,
+                              spawn=spawn) == "healthy"
         assert len(calls) == 1 and events(conn) == ["started"]
 
     def test_a_dead_server_is_restarted_at_once(self, conn, tmp_path, children) -> None:
@@ -141,7 +156,8 @@ class TestSupervision:
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
         for i in range(2):
             assert supervise_once(conn, spec(tmp_path), T0 + timedelta(minutes=10 + i),
-                                  check=answers(bad), spawn=spawn) == "misconfigured"
+                                  check=answers(bad), attribute=holds_the_port,
+                                  spawn=spawn) == "misconfigured"
         assert len(calls) == 1 and events(conn) == ["started", "misconfigured"]
 
     def test_an_operator_stop_is_respected(self, conn, tmp_path, children) -> None:
@@ -159,11 +175,12 @@ class TestSupervision:
         assert calls == [] and events(conn) == ["adopted"]
 
     def test_a_restart_makes_the_projection_reconcile(self, conn, tmp_path, children) -> None:
-        from olo.projection import _restart_since
+        """By the order of the records (A43), so the starts' times do not matter."""
         spawn, _ = spawner(children)
+        before = lifecycle.position(conn)
         start(conn, spec(tmp_path), T0.isoformat(), spawn=spawn)
-        assert _restart_since(conn, "olo-biz", (T0 - timedelta(hours=1)).isoformat())
-        assert not _restart_since(conn, "olo-biz", (T0 + timedelta(hours=1)).isoformat())
+        assert lifecycle.started_since(conn, before)
+        assert not lifecycle.started_since(conn, lifecycle.position(conn))
 
 
 def test_configuration_uses_setup_sh_port_key_and_venv(conn, tmp_path, monkeypatch) -> None:

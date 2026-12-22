@@ -607,8 +607,7 @@ def item10_supervisor(r: DRun, server: ap.Server, good_env: str) -> None:
     os.kill(old, signal.SIGKILL)  # windows-footgun: ok — WSL only; the server crashes
     ap.wait_until(lambda: not psutil.pid_exists(old) or
                   psutil.Process(old).status() == psutil.STATUS_ZOMBIE, 30)
-    passes = [supervise_once(r.conn, server.spec, ap.now_dt(), check=server.check,
-                             spawn=counting) for _ in range(2)]
+    passes = [supervise_once(r.conn, server.spec, ap.now_dt(), spawn=counting) for _ in range(2)]
     seen: dict[str, str] = {}
     for bad in ("HINDSIGHT_API_WORKERS=2", "HINDSIGHT_API_OPERATION_RETENTION_DAYS=3",
                 "HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT=0", "HINDSIGHT_API_REFLECT_WALL_TIMEOUT=0"):
@@ -619,8 +618,7 @@ def item10_supervisor(r: DRun, server: ap.Server, good_env: str) -> None:
         except HindsightMisconfigured as exc:
             seen[bad] = f"refused: {exc}"[:200]
     env_file.write_text(good_env, encoding="utf-8")
-    restored = supervise_once(r.conn, server.spec, ap.now_dt(), check=server.check,
-                              spawn=server.spawn)
+    restored = supervise_once(r.conn, server.spec, ap.now_dt(), spawn=server.spawn)
     ap.wait_until(server.healthy, 240, 1.0)
     server.pass_()
     r.check("10a Olo's supervisor neither restarts nor starts Hindsight under any setting Olo"

@@ -24,8 +24,8 @@ So an operation is settled only by:
   the worker's own 'completed'                           that operation
   the server refusing the request (``refused``)          the request: never accepted
   "not found" on a poll in a later stage run             an unknown submission (a lost reply)
-  a Hindsight restart after the cancellation or failure  a cancelled operation; a failed retain
-  (olo.hindsight_service ``restart_evidence``)
+  a restart recorded after the cancellation or failure   a cancelled operation; a failed retain
+  (olo.hindsight.lifecycle ``History.settled``)
   =====================================================  =========================================
 
 Until then it is unsettled and may still write.  While an unsettled retain names a document, only a
@@ -41,10 +41,10 @@ is cleared while one is unsettled, ``admit`` accepts only an absent copy or the 
 reconciliation forgets a basis it finds contradicted, and the one-time upgrade started every basis
 unknown.  So a basis equal to the fingerprint is the rendering any late write carries.
 
-Nothing new is stored: the waiting state is derived from olo.db's operation records (status, and
-the time of the cancellation or failure) and the supervisor's record of Hindsight's lifecycle, so
-it survives an Olo restart.  Olo restarts nothing itself (the owner's choice); health reports each
-waiting document and that a restart by Olo's supervisor releases it.
+The waiting state is derived from olo.db's operation records (status, and where the cancellation
+or failure stands in the supervisor's record of Hindsight's lifecycle) and that record, so it
+survives an Olo restart.  Olo restarts nothing itself (the owner's choice); health reports each
+waiting operation and what releases it: a restart by Olo's supervisor, or only a host restart.
 """
 from __future__ import annotations
 
@@ -52,6 +52,8 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
+
+from olo.hindsight.lifecycle import STAMP_COLUMNS, History, Stamp
 
 __all__ = ["OPEN", "cancel", "conditions", "hold_open", "open_retirements", "overdue", "refusal",
            "refused", "stop_children", "unsettled_operations", "unsettled_retains"]
@@ -92,24 +94,26 @@ def cancel(client: Any, bank_id: str, op: str, reply: dict) -> bool:
         return False
 
 
-def _unsettled(conn: sqlite3.Connection, rows: Iterable[tuple]) -> list[tuple]:
-    """The rows ``(…, status, at)`` whose operation is not settled by a restart after *at*."""
-    from olo.hindsight_service import restart_evidence
-    restarted = restart_evidence(conn)
-    return [r for r in rows if r[-2] == "submitted" or not restarted(r[-1])]
+#: Retains that may still write: in flight, cancelled, or failed by the worker (not refused).
+_RETAINS = ("o.kind='retain' AND (o.status IN ('submitted','cancelled') OR (o.status='failed'"
+            f" AND COALESCE(o.detail, '') NOT LIKE '{REFUSED}%'))")
+
+
+def _unsettled(history: History, rows: Iterable[sqlite3.Row]) -> list[tuple]:
+    """The rows ``(…, status, *STAMP_COLUMNS)`` whose operation no restart has settled."""
+    rows = [tuple(r) for r in rows]
+    return [r for r in rows if r[-5] == "submitted" or not history.settled(Stamp(*r[-4:]))]
 
 
 def unsettled_retains(conn: sqlite3.Connection, bank_id: str) -> dict[str, list[str]]:
-    """``document id → operation ids`` of every retain of *bank_id* that may still write: in
-    flight, cancelled, or failed by the worker (not refused), with no restart since."""
+    """``document id → operation ids`` of every retain of *bank_id* that may still write
+    (``_RETAINS``), no restart having settled it."""
     rows = conn.execute(
-        "SELECT d.document_id, o.operation_id, o.status, COALESCE(o.settled_at, o.submitted_at)"
+        f"SELECT d.document_id, o.operation_id, o.status, {STAMP_COLUMNS}"
         " FROM hindsight_operation_docs d JOIN hindsight_operations o"
-        " ON o.operation_id = d.operation_id WHERE o.bank_id=? AND o.kind='retain'"
-        " AND (o.status IN ('submitted','cancelled') OR (o.status='failed'"
-        "      AND COALESCE(o.detail, '') NOT LIKE ?))", (bank_id, REFUSED + "%")).fetchall()
+        f" ON o.operation_id = d.operation_id WHERE o.bank_id=? AND {_RETAINS}", (bank_id,))
     out: dict[str, list[str]] = {}
-    for doc, op, _status, _at in _unsettled(conn, rows):
+    for doc, op, *_ in _unsettled(History(conn), rows):
         out.setdefault(doc, []).append(op)
     return out
 
@@ -120,10 +124,10 @@ def unsettled_operations(conn: sqlite3.Connection, bank_id: str, kinds: tuple[st
     restart since (before X2 Stage 1 a budget stop's sweep recorded the server's own as
     ``server``; those rows still wait on restart evidence)."""
     rows = conn.execute(
-        f"SELECT operation_id, status, COALESCE(settled_at, submitted_at) FROM hindsight_operations"
-        f" WHERE bank_id=? AND kind IN ({','.join('?' * len(kinds))})"
-        " AND status IN ('submitted','cancelled')", (bank_id, *kinds)).fetchall()
-    return [r[0] for r in _unsettled(conn, rows)]
+        f"SELECT o.operation_id, o.status, {STAMP_COLUMNS} FROM hindsight_operations o"
+        f" WHERE o.bank_id=? AND o.kind IN ({','.join('?' * len(kinds))})"
+        " AND o.status IN ('submitted','cancelled')", (bank_id, *kinds))
+    return [r[0] for r in _unsettled(History(conn), rows)]
 
 
 def stop_children(client: Any, bank_id: str, reply: dict) -> bool:
@@ -204,38 +208,41 @@ def hold_open(conn: sqlite3.Connection, cfg: Any, doc: str, is_open: bool,
 
 
 def conditions(conn: sqlite3.Connection) -> list[str]:
-    """For health: per bank, the documents named by retains that may still write, the
-    retirements held open, and the model and consolidation operations Olo waits on — each
-    released by a Hindsight restart by Olo's supervisor (Olo does not restart it itself)."""
+    """For health: per bank, the operations that may still write though Olo no longer waits for
+    their answer, with the documents they name and what releases them (olo.hindsight.lifecycle
+    ``History.route``; Olo restarts nothing itself), and the retirements held open."""
     try:
+        rows = conn.execute(
+            f"SELECT o.bank_id, o.kind, o.operation_id, o.status, {STAMP_COLUMNS}"
+            f" FROM hindsight_operations o WHERE ({_RETAINS}) OR (o.kind <> 'retain' AND"
+            " o.status='cancelled') ORDER BY o.bank_id, o.rowid").fetchall()
         banks = [r[0] for r in conn.execute(
-            "SELECT DISTINCT bank_id FROM hindsight_operations WHERE status != 'completed'")]
+            "SELECT DISTINCT bank_id FROM hindsight_operations ORDER BY bank_id")]
     except sqlite3.OperationalError:
         return []
-    remedy = ("a Hindsight restart by Olo's supervisor releases it (`hermes olo hindsight stop`, "
-              "then `start`)")
+    history = History(conn)
+    waiting: dict[tuple[str, bool, str], list[str]] = {}
+    for bank, kind, op, status, *stamp in _unsettled(history, rows):
+        if status != "submitted":            # in flight: polled as usual
+            waiting.setdefault((bank, kind == "retain", history.route(Stamp(*stamp))), []).append(op)
     out = []
+    for (bank, retain, route), ops in waiting.items():
+        if retain:
+            docs = sorted({r[0] for op in ops for r in conn.execute(
+                "SELECT document_id FROM hindsight_operation_docs WHERE operation_id=?", (op,))})
+            out.append(f"bank {bank}: {len(ops)} cancelled or failed retain(s) ({_some(ops)}) may"
+                       f" still write {len(docs)} document(s) ({_some(docs)}): a changed rendering"
+                       f" waits and a retirement stays open until {route}")
+        else:
+            out.append(f"bank {bank}: {len(ops)} cancelled consolidation or mental-model"
+                       f" operation(s) ({_some(ops)}) may still write; no other is requested until"
+                       f" {route}")
     for bank in banks:
-        waiting = {d: ops for d, ops in unsettled_retains(conn, bank).items()
-                   if not _only_in_flight(conn, ops)}
-        if waiting:
-            names = ", ".join(sorted(waiting)[:10]) + (" …" if len(waiting) > 10 else "")
-            out.append(f"bank {bank}: {len(waiting)} document(s) named by a cancelled or failed"
-                       f" retain that may still write ({names}): a changed rendering waits and a"
-                       f" retirement stays open until {remedy}")
         held = open_retirements(conn, bank)
         if held:
-            out.append(f"bank {bank}: {len(held)} retirement(s) held open ({', '.join(held[:10])})")
-        ops = [op for op in unsettled_operations(conn, bank, ("consolidation", "mental_model",
-                                                               "server"))
-               if not _only_in_flight(conn, [op])]
-        if ops:
-            out.append(f"bank {bank}: {len(ops)} cancelled consolidation or mental-model"
-                       f" operation(s) may still write; no other is requested until {remedy}")
+            out.append(f"bank {bank}: {len(held)} retirement(s) held open ({_some(held)})")
     return out
 
 
-def _only_in_flight(conn: sqlite3.Connection, ops: list[str]) -> bool:
-    """Every one of *ops* is still in flight (polled as usual, not waiting on a restart)."""
-    return all(conn.execute("SELECT status FROM hindsight_operations WHERE operation_id=?",
-                            (op,)).fetchone()[0] == "submitted" for op in ops)
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:10]) + (" …" if len(names) > 10 else "")

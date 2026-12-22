@@ -56,6 +56,8 @@ def main() -> None:
         _ensure_database()
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"          # connections are kept open, as uvicorn keeps them
+
         def log_message(self, *_):
             pass
 

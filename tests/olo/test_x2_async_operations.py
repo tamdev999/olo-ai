@@ -28,11 +28,13 @@ import psutil
 import pytest
 
 from hermes_cli.process_identity import worker_birth
+from olo.hindsight import lifecycle
 from olo.hindsight_replace import confirmed_renderings
 from olo.hindsight_service import Probe, ServiceSpec, start, stop, supervise_once
 from olo.memory.recall import recall_business
 from olo.store import connect
 from tests.olo.memory.world import owner_fact
+from tests.olo.test_hindsight_service import holds_the_port
 from tests.olo.test_s5_pipeline import Guard
 from tests.olo.test_x1_remediation import BIZ, CP, both_cfg, run_business
 from tests.olo.test_x2_participants import SOURCE
@@ -188,7 +190,7 @@ class StandIn:
 
     def healthy(self, minutes: int) -> None:
         supervise_once(self.conn, self.spec, at(minutes), check=lambda s: Probe("healthy"),
-                       spawn=self._spawn)
+                       attribute=holds_the_port, spawn=self._spawn)
 
     def restart(self, minutes: int) -> None:
         """The server process dies; the supervisor restarts it; it answers healthy."""
@@ -215,37 +217,42 @@ def supervisor(tmp_path, db):
     sup.close()
 
 
+def released(conn, position: int) -> bool:
+    """Whether a restart has settled an operation recorded cancelled at *position* of the
+    supervisor's record (no boot identity: olo.hindsight.lifecycle; A37 to A39)."""
+    return lifecycle.History(conn).settled(lifecycle.Stamp(position, None, 0, iso(0)))
+
+
 class TestRestartEvidence:
     def test_without_a_supervisor_nothing_is_a_restart(self, db) -> None:
-        from olo.hindsight_service import restart_evidence
-        assert not restart_evidence(db)(iso(0))
+        assert not released(db, lifecycle.position(db))
 
     def test_a_supervised_restart_after_the_moment_is_evidence_once_healthy(
             self, db, supervisor) -> None:
-        from olo.hindsight_service import restart_evidence
         supervisor.start(0)
-        assert not restart_evidence(db)(iso(10))
+        cancelled = lifecycle.position(db)
+        assert not released(db, cancelled)
         supervisor.restart(20)
-        assert restart_evidence(db)(iso(10))
-        assert not restart_evidence(db)(iso(30))        # nothing restarted since then
+        assert released(db, cancelled)
+        assert not released(db, lifecycle.position(db))        # nothing restarted since then
 
     def test_a_start_that_has_not_answered_healthy_is_not_evidence(self, db, supervisor) -> None:
-        from olo.hindsight_service import restart_evidence
         supervisor.start(0)
+        cancelled = lifecycle.position(db)
         supervisor.stop(15)
         from olo.hindsight_service import _start
         _start(db, supervisor.spec, iso(20), spawn=lambda s: (999_999_999, 1.0),
                event="started")
-        assert not restart_evidence(db)(iso(10))
+        assert not released(db, cancelled)
 
     def test_a_server_olo_did_not_start_answering_is_never_evidence(self, db, supervisor) -> None:
-        from olo.hindsight_service import restart_evidence
         supervisor.start(0)
+        cancelled = lifecycle.position(db)
         supervisor.stop(5)                     # Olo's process is gone, yet a server answers:
         supervisor.healthy(6)                  # adopted (a server Olo did not start)
-        assert not restart_evidence(db)(iso(10))
+        assert not released(db, cancelled)
         supervisor.start(20)
-        assert not restart_evidence(db)(iso(10))   # the adopted server's worker is unproven
+        assert not released(db, cancelled)     # the adopted server's worker is unproven
 
 
 # ── B1: a cancelled retain may still write ────────────────────────────────────
@@ -576,6 +583,7 @@ class TestMentalModels:
                       " VALUES ('srv-auto', ?, '', ?, 0, 0, 'cancelled', ?,"
                       " 'usage budget exceeded: an operation olo.db did not record, cancelled',"
                       " 'server')", (BIZ, iso(12), iso(12)))
+        lifecycle.stamp(world, "srv-auto")       # as the upgrade, and every cancellation, does
         world.commit()
         run_business(world, SOURCE, cfg, lambda: at(20), owner="biz")
         assert refresh_due(world), "settled while a cancelled refresh may still write"

@@ -117,6 +117,7 @@ from olo.signal_content import (
     load_content,
     prepare_signal,
 )
+from olo.hindsight import lifecycle
 from olo.hindsight.refresh import INTENT_PREFIX, ModelRequests, refresh, resolve_intent
 from olo.hindsight_derived import (discharge, last_clear, owe_invalidation, owed_scopes,
                                    retained_scope, row_scope, withholding)
@@ -1002,6 +1003,8 @@ def _settle(conn, cfg: ProjectionConfig, op: str, status: str, now: str, detail:
     conn.execute(
         "UPDATE hindsight_operations SET status=?, settled_at=?, detail=?"
         " WHERE operation_id=? AND bank_id=?", (status, now, detail[:500], op, bank_id))
+    if status in ("cancelled", "failed"):
+        lifecycle.stamp(conn, op)            # it may still write: ordered among the starts (A37)
     # Completed confirms only a rendering sent under the replacement contract (its basis is the
     # fingerprint it was sent with: olo.hindsight_replace); any other stays unconfirmed.
     n = conn.execute(
@@ -1073,7 +1076,7 @@ def _record_cancelled(out: dict[str, int], conn, cfg: ProjectionConfig, op: str,
     """Record a cancellation together with what it did NOT undo.
 
     The documents stay 'failed'; the detail names every document the server still holds (never
-    a rollback).  Unsettled until Hindsight restarts (olo.hindsight_unsettled).
+    a rollback).  Unsettled until a restart is shown after it (olo.hindsight_unsettled).
     """
     _record(out, conn, cfg, op, kind, "cancelled", now, why)
     if kind in _OPERATION_OUTCOME:
@@ -1540,7 +1543,7 @@ def _reconcile(conn, cfg: ProjectionConfig, now_dt: datetime, now: str, counts: 
                                                   lease=cfg.lease)
         return
     last = last_reconciliation(conn, cfg.bank_id)
-    restarted = _restart_since(conn, cfg.bank_id, last["at"] if last else None)
+    restarted = lifecycle.started_since(conn, last["lifecycle_position"] if last else None)
     due = (last is None or now_dt - datetime.fromisoformat(last["at"])
            >= timedelta(hours=cfg.limits.reconcile_every_hours))
     tracked = conn.execute("SELECT COUNT(*) FROM hindsight_projection WHERE bank_id=?",
@@ -1567,17 +1570,6 @@ def _reconcile(conn, cfg: ProjectionConfig, now_dt: datetime, now: str, counts: 
         return
     for key in ("missing", "drifted", "present_unconfirmed", "unexpected"):
         counts[f"reconcile_{key}"] = len(getattr(report, key))
-
-
-def _restart_since(conn, bank_id: str, since: Optional[str]) -> bool:
-    """A Hindsight restart (olo.hindsight_service) after *since*."""
-    try:
-        row = conn.execute(
-            "SELECT MAX(at) FROM hindsight_service_events WHERE event IN ('started','restarted')"
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return False
-    return bool(row and row[0] and (since is None or row[0] > since))
 
 
 def _retire(conn, cfg: ProjectionConfig, desired: set[str], now: str, counts: dict) -> None:

@@ -141,6 +141,21 @@ of the newer version removes it. Going back to an older version, or to the copy 
 may still hold content purged since or restored before, is the owner's decision and never a routine
 step.
 
+The same holds for a version from before the restart rule (Fable's A37–A43): it decides by comparing
+times which cancelled Hindsight operations are over, and could write beside one that is still running.
+
+**After upgrading to the restart rule**, every Hindsight operation cancelled earlier waits again,
+including those the older version had released. `hermes olo status` lists each with what releases it.
+Usually that is one restart by Olo's supervisor, at a time of your choosing:
+
+```bash
+hermes olo hindsight stop
+hermes olo hindsight start
+```
+
+Where a server Olo did not start is on record, only a restart of the host releases it, once the
+supervisor has run again. Olo restarts neither by itself for this.
+
 ---
 
 ## Recovery

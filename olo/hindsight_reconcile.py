@@ -66,6 +66,8 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from olo.hindsight.lifecycle import position
+
 __all__ = ["ReconcileRefused", "ReconcileReport", "authoritative_enforced_config",
            "mark_bank_lost", "reconcile_bank", "server_documents"]
 
@@ -81,7 +83,8 @@ CREATE TABLE IF NOT EXISTS hindsight_reconciliations (
     at          TEXT NOT NULL,
     trigger     TEXT NOT NULL,           -- scheduled | bank_recreated | restart | operator
     status      TEXT NOT NULL,           -- ok | recovered | bank_missing | failed
-    report      TEXT NOT NULL            -- JSON ReconcileReport
+    report      TEXT NOT NULL,           -- JSON ReconcileReport
+    lifecycle_position INTEGER           -- olo.hindsight.lifecycle, before the bank was read
 );
 """
 
@@ -125,7 +128,17 @@ def migrate(conn: sqlite3.Connection) -> None:
     from olo.store import migrate as migrate_store
     migrate_store(conn)              # the outbox's server basis (olo.hindsight_replace)
     conn.executescript(_DDL)
+    if "lifecycle_position" not in {r[1] for r in conn.execute(
+            "PRAGMA table_info(hindsight_reconciliations)")}:
+        conn.execute("ALTER TABLE hindsight_reconciliations ADD COLUMN lifecycle_position INTEGER")
     conn.commit()
+
+
+def _log(conn: sqlite3.Connection, bank_id: str, now: str, trigger: str, status: str,
+         report: dict, position: int) -> None:
+    conn.execute("INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report,"
+                 " lifecycle_position) VALUES (?,?,?,?,?,?)",
+                 (bank_id, now, trigger, status, json.dumps(report), position))
 
 
 def server_documents(client: Any, bank_id: str, page_size: int = 200) -> dict[str, dict] | None:
@@ -251,11 +264,8 @@ def mark_bank_lost(conn: sqlite3.Connection, bank_id: str, now: str, trigger: st
             owe_invalidation(conn, bank_id, WHOLE_BANK, now, f"bank lost ({trigger})")
         n = len(docs)
         report = ReconcileReport(bank_missing=True)
-        conn.execute(
-            "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
-            " VALUES (?,?,?,?,?)",
-            (bank_id, now, trigger, "bank_missing",
-             json.dumps({**report.summary(), "marked_missing": n})))
+        _log(conn, bank_id, now, trigger, "bank_missing",
+             {**report.summary(), "marked_missing": n}, position(conn))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -276,16 +286,15 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
     migrate_memory(conn)
     report = ReconcileReport()
     desired = _desired(conn, bank_id, await_commitment, enforced_config)
+    before = position(conn)                  # a restart while the bank is read counts as later
     try:
         held = server_documents(client, bank_id)
     except LeaseLost:
         raise
     except Exception as exc:
         begin_held(conn, lease)
-        conn.execute(
-            "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
-            " VALUES (?,?,?,?,?)", (bank_id, now, trigger, "failed",
-                                    json.dumps({"error": f"{type(exc).__name__}: {exc}"[:300]})))
+        _log(conn, bank_id, now, trigger, "failed",
+             {"error": f"{type(exc).__name__}: {exc}"[:300]}, before)
         conn.execute("COMMIT")
         raise
     if held is None:
@@ -351,15 +360,10 @@ def reconcile_bank(conn: sqlite3.Connection, client: Any, bank_id: str, now: str
         report.pending_retirements = conn.execute(
             "SELECT COUNT(*) FROM hindsight_pending_retirements WHERE bank_id=?",
             (bank_id,)).fetchone()[0]
-        conn.execute(
-            "INSERT INTO hindsight_reconciliations (bank_id, at, trigger, status, report)"
-            " VALUES (?,?,?,?,?)",
-            (bank_id, now, trigger, report.status,
-             json.dumps({**report.summary(), "missing_ids": report.missing[:50],
-                         "drifted_ids": report.drifted[:50],
-                         "unexpected_ids": report.unexpected[:50],
-                         "obsolete_ids": report.obsolete[:50],
-                         "orphaned_ids": report.orphaned[:50]})))
+        _log(conn, bank_id, now, trigger, report.status,
+             {**report.summary(), "missing_ids": report.missing[:50],
+              "drifted_ids": report.drifted[:50], "unexpected_ids": report.unexpected[:50],
+              "obsolete_ids": report.obsolete[:50], "orphaned_ids": report.orphaned[:50]}, before)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -386,10 +390,10 @@ def _unconfirm(conn: sqlite3.Connection, bank_id: str, doc: str) -> None:
 def last_reconciliation(conn: sqlite3.Connection, bank_id: str) -> dict | None:
     migrate(conn)
     row = conn.execute(
-        "SELECT at, trigger, status, report FROM hindsight_reconciliations WHERE bank_id=?"
+        "SELECT at, trigger, status, report, lifecycle_position FROM hindsight_reconciliations WHERE bank_id=?"
         " ORDER BY id DESC LIMIT 1", (bank_id,)).fetchone()
     return None if row is None else {"at": row[0], "trigger": row[1], "status": row[2],
-                                     **json.loads(row[3])}
+                                     "lifecycle_position": row[4], **json.loads(row[3])}
 
 
 def report_dict(report: ReconcileReport) -> dict:
