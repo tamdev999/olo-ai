@@ -125,6 +125,9 @@ prepared again. An earlier version did not record what each text was written fro
 only might have come from purged content is withheld too. `hermes olo status` shows the counts
 (`purged`).
 
+If a refresh of the business bank's mental models was owed at the upgrade, it is requested once
+more, because an earlier version did not record enough to show which request answered it.
+
 1. Stop the scheduled Olo jobs, and let a run in progress finish.
 2. Copy `olo.db` together with its `-wal` and `-shm` files.
 3. Install the new version everywhere it runs, the executor's own copy included

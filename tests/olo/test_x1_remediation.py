@@ -338,7 +338,7 @@ def _listing(hs) -> None:
 def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(conn,
                                                                              tmp_path) -> None:
     """A request whose reply was lost is matched to the server operation for the same model
-    created after the intent — never another model's, never an older one — even when that
+    that it did not list before — never another model's, never an older one — even when that
     operation completed before the next poll; it then settles completed, not lost."""
     owner_fact(conn, "hours", "We open at nine.")
     hs = TwoBanks()
@@ -350,6 +350,10 @@ def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(con
             raise HindsightError("connection reset")        # reply lost
         return real_create(model, bank_id=bank_id)
     hs.create_mental_model = create
+    old = {"id": "srv-old", "task_type": "refresh_mental_model", "status": "completed",
+           "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T11:00:00Z"}
+    hs.listed = [old]
+    _listing(hs)
     cfg = business_cfg(hs, tmp_path)
     run_projection_stage(conn, SOURCE, cfg, clock(12))
     [lost] = [r[0] for r in conn.execute("SELECT operation_id FROM hindsight_operations"
@@ -359,10 +363,7 @@ def test_f6_a_lost_reply_is_adopted_even_when_its_operation_already_finished(con
         {"id": "srv-other", "task_type": "refresh_mental_model", "status": "completed",
          "mental_model_id": "olo-business-operations", "created_at": "2026-12-11T12:00:03Z"},
         {"id": "srv-mine", "task_type": "refresh_mental_model", "status": "completed",
-         "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T12:00:02Z"},
-        {"id": "srv-old", "task_type": "refresh_mental_model", "status": "completed",
-         "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T11:00:00Z"}]
-    _listing(hs)
+         "mental_model_id": "olo-owner-responses", "created_at": "2026-12-11T12:00:02Z"}, old]
     run_projection_stage(conn, SOURCE, cfg, clock(12, 11))
     rows = dict(conn.execute("SELECT operation_id, status FROM hindsight_operations"
                              " WHERE kind='mental_model'").fetchall())

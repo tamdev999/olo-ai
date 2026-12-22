@@ -3,6 +3,7 @@
 ``client``  the loopback-only, no-redirect HTTP client (``HindsightClient``, ``HindsightConfig``)
             every Olo call to Hindsight goes through;
 ``budget``  the usage guard and token accounting the projection stage checks before it submits;
+``refresh`` the mental-model refresh the business bank owes: what it asks for and what settles it;
 ``setup.sh``, ``config_option_b.env.template``, ``requirements-hindsight.lock``: the
             per-business server's setup, configuration and pinned dependencies.
 """

@@ -22,22 +22,18 @@ accounting: the intent is persisted before the request is sent, and the operatio
 returns is recorded against it, so polling, timeout, cancellation and recovery cover it — a reply
 lost after the server accepted the request is found again by the projection, never assumed).
 
-``refresh_mental_models`` asks Hindsight to regenerate each model and ``refreshed_since`` reads
-whether each has been regenerated after a moment.  The projection uses both to settle a refresh
-it owes after deleting a business-bank document (olo.projection._refresh_owed): the requirement
-is persisted with the deletion and cleared only when every model reports a later refresh, so
-retired text does not stay in a model.
+``refresh_mental_models`` asks Hindsight to regenerate each model.  olo.hindsight.refresh uses it to
+settle a refresh owed after a business-bank document was deleted, so retired text does not stay in
+a model.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import Callable, Collection
 from typing import Any, Optional, Protocol
 
 from olo.memory.documents import BUSINESS_SCOPE_TAG
 
-__all__ = ["MENTAL_MODELS", "ensure_mental_models", "refresh_mental_models", "refreshed_since",
-           "utc_instant"]
+__all__ = ["MENTAL_MODELS", "ensure_mental_models", "refresh_mental_models"]
 
 _TRIGGER = {"refresh_after_consolidation": True, "exclude_mental_models": True}
 MENTAL_MODELS: tuple[dict, ...] = (
@@ -127,13 +123,15 @@ def ensure_mental_models(client: Any, bank_id: str, *,
     return report
 
 
-def refresh_mental_models(client: Any, bank_id: str, *,
+def refresh_mental_models(client: Any, bank_id: str, *, only: Collection[str],
                           ops: Optional[Operations] = None) -> dict[str, dict]:
-    """Ask Hindsight to regenerate each model: per model, ``operation_id`` (None when the reply
-    names none) or ``error``.  The caller has passed its usage guard first."""
+    """Ask Hindsight to regenerate each model of *only*: per model, ``operation_id`` (None when
+    the reply names none) or ``error``.  The caller has passed its usage guard first."""
     from olo.hindsight.client import HindsightError
     report: dict[str, dict] = {}
     for model in MENTAL_MODELS:
+        if model["id"] not in only:
+            continue
         try:
             reply = _send(ops, model["id"], "refresh",
                           lambda m=model: client.refresh_mental_model(m["id"], bank_id=bank_id))
@@ -143,27 +141,3 @@ def refresh_mental_models(client: Any, bank_id: str, *,
             report[model["id"]] = {"operation_id": None,
                                    "error": f"HTTP {getattr(exc, 'status_code', None)}"}
     return report
-
-
-def utc_instant(value: str) -> datetime:
-    """An ISO-8601 timestamp as a UTC instant, whatever its offset is written as ("Z",
-    "+00:00", another offset; none is UTC), so two timestamps compare as instants."""
-    dt = datetime.fromisoformat(str(value))
-    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
-
-
-def refreshed_since(client: Any, bank_id: str, since: str) -> dict[str, bool]:
-    """Per model, whether Hindsight reports generated content refreshed at or after *since*
-    (False when it cannot say: a missing model, an unreadable one, no content)."""
-    from olo.hindsight.client import HindsightError
-
-    out: dict[str, bool] = {}
-    for model in MENTAL_MODELS:
-        try:
-            have = client.get_mental_model(model["id"], bank_id=bank_id)
-            at = have.get("last_refreshed_at")
-            out[model["id"]] = bool(have.get("content")) and bool(at) and (
-                utc_instant(at) >= utc_instant(since))
-        except (HindsightError, ValueError, TypeError):
-            out[model["id"]] = False
-    return out

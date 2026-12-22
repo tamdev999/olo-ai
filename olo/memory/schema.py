@@ -104,10 +104,10 @@ CREATE TABLE IF NOT EXISTS hindsight_pending_retirements (
 );
 
 -- A bank whose mental models must be regenerated because a document they may draw on was
--- deleted (``since``: the latest such deletion).  Cleared only when a refresh Olo requested
--- after that deletion has completed for every model (``operations``: each model's refresh
--- operation) and each model reports content refreshed since the request: deleting the source
--- document is not the same as refreshing what was derived from it.
+-- deleted (``since``: the latest such deletion).  ``operations`` names, per model, the refresh
+-- Olo requested after recording it, and is forgotten when it is recorded again.  Cleared only when
+-- each has completed (olo.hindsight.refresh): deleting the source document is not the same as
+-- refreshing what was derived from it.  Its times are for people and the timeout.
 CREATE TABLE IF NOT EXISTS hindsight_refresh_due (
     bank_id       TEXT NOT NULL PRIMARY KEY,
     since         TEXT NOT NULL,

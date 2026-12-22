@@ -512,6 +512,8 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         _track_unknown_submissions(conn)
         from olo.hindsight_derived import adopt as adopt_scope_invalidation
         adopt_scope_invalidation(conn)
+        from olo.hindsight.refresh import adopt as adopt_refresh_order
+        adopt_refresh_order(conn)
         from olo.canonical import adopt as adopt_canonical
         adopt_canonical(conn)
         from olo.discovery.items import adopt as adopt_work_items

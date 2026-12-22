@@ -4,7 +4,7 @@ systemic failure refuses the bank), retirement of what olo.db no longer wants, t
 consolidation scope, the mental models and the refresh owed after a deletion."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -260,7 +260,7 @@ def _retract_hours(conn) -> None:
 def test_an_owed_refresh_survives_failures_stops_and_restarts(world, tmp_path) -> None:
     """B6 (Neon's reproduction): the refresh after a deletion is persisted with it.  An HTTP
     failure, a statistics outage, a budget stop and a new process keep it owed; the next run
-    that can, requests it; it clears only when the models report a later refresh."""
+    that can, requests it; it clears only when that refresh is confirmed complete."""
     from olo.hindsight.client import HindsightAPIError
     from olo.store import connect
     conn, hs, cfg = world
@@ -296,10 +296,11 @@ def test_an_owed_refresh_survives_failures_stops_and_restarts(world, tmp_path) -
     conn.close()
 
 
-def test_refresh_times_compare_as_instants_not_text(world) -> None:
-    """NB-R1 (Neon's re-audit): a request recorded as "+00:00" at the instant of a deletion
-    recorded as "Z" is not before it, so the completed refresh settles and none is re-requested
-    (as text, "+" sorts before "." and the request would look older than the deletion)."""
+@pytest.mark.parametrize("before", [0, 3600])
+def test_no_recorded_time_decides_whether_a_refresh_settles(world, before) -> None:
+    """NB-R1 (Neon's re-audit) was a request recorded as "+00:00" at the instant of a deletion
+    recorded as "Z", which looked older as text.  No time is compared now (Fable, A36), so one
+    recorded an hour before the deletion it answers, by a clock that stepped back, settles too."""
     conn, hs, cfg = world
     run_projection_stage(conn, SOURCE, cfg, clock)
     _retract_hours(conn)
@@ -308,7 +309,8 @@ def test_refresh_times_compare_as_instants_not_text(world) -> None:
     since = conn.execute("SELECT since FROM hindsight_refresh_due").fetchone()[0]
     same = datetime.fromisoformat(since).astimezone(UTC).replace(microsecond=0)
     conn.execute("UPDATE hindsight_refresh_due SET since=?, requested_at=?",
-                 (same.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), same.isoformat()))
+                 (same.strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
+                  (same - timedelta(seconds=before)).isoformat()))
     conn.commit()
     calls = len(hs.refreshes)
     done = run_projection_stage(conn, SOURCE, cfg, clock)
@@ -340,7 +342,8 @@ def test_a_held_document_counts_as_attention_in_the_run_health(world) -> None:
 
 def test_a_refresh_is_not_settled_by_deleting_the_document(world) -> None:
     """Deleting the document settles nothing: the refresh stays owed while Olo's refresh is
-    still running, and when a model reports no refresh since Olo's request."""
+    still running, and until its completion is confirmed.  That confirmation settles it, whatever
+    time the model reports (Fable, A36: it was compared with Olo's clock, which steps back)."""
     conn, hs, cfg = world
     run_projection_stage(conn, SOURCE, cfg, clock)
     _retract_hours(conn)
@@ -351,9 +354,10 @@ def test_a_refresh_is_not_settled_by_deleting_the_document(world) -> None:
     assert again["mental_models_refresh"] == "requested" and _owed(conn)
     for op in list(hs.ops):
         if op.startswith("refresh-"):
-            hs.ops[op] = "completed"                     # completed, but no new content
-    stale = run_projection_stage(conn, SOURCE, cfg, clock)
-    assert stale["mental_models_refresh"] == "requested" and _owed(conn)
+            hs.ops[op] = "completed"
+    assert hs.models[(BIZ, MENTAL_MODELS[0]["id"])]["last_refreshed_at"] < clock().isoformat()
+    ended = run_projection_stage(conn, SOURCE, cfg, clock)
+    assert ended["mental_models_refresh"] == "done" and not _owed(conn)
 
 
 def test_outcome_documents_under_derived_identifiers_are_retired(world) -> None:

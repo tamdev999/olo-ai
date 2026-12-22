@@ -32,7 +32,7 @@ import types
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -44,12 +44,15 @@ from olo.hindsight.client import (HindsightAPIError, HindsightClient, HindsightC
                                   HindsightUnavailable, _request)
 from olo.hindsight_replace import confirmed_renderings
 from olo.hindsight_service import Probe, ServiceSpec, restart_evidence, start, supervise_once
+from olo.memory.mental_models import MENTAL_MODELS
 from olo.projection import PROSE_STRATEGY, ProjectionConfig, ProjectionLimits, run_projection_stage
 from olo.signals import format_utc
 from olo.store import connect, migrate
 
 CP, BIZ, RAW = "x2acp", "x2abiz", "x2araw"
 SOURCE = "x2async"
+#: How far the clock steps back in check 6d: longer than the stub takes to refresh both models.
+CLOCK_STEP = timedelta(seconds=30)
 
 
 def now_dt() -> datetime:
@@ -245,7 +248,8 @@ class Run:
         self.client.cancel_operation = logged
 
     # ── Olo's projection, over the items this probe states as olo.db's desired set ──
-    def stage(self, bank: str, *, timeout: int = 60, client: Any = None) -> dict:
+    def stage(self, bank: str, *, timeout: int = 60, client: Any = None,
+              clock: Callable[[], datetime] = now_dt) -> dict:
         wanted = [dict(i) for i in self.items[bank]]
         projection.desired_documents = lambda *a, **k: [dict(i) for i in wanted]
         projection.desired_all = lambda *a, **k: [dict(i) for i in wanted]
@@ -255,7 +259,7 @@ class Run:
                                limits=ProjectionLimits(operation_timeout_minutes=timeout),
                                await_commitment=False,
                                role="business" if bank == BIZ else "counterparty")
-        counts = run_projection_stage(self.conn, SOURCE, cfg, now_dt)
+        counts = run_projection_stage(self.conn, SOURCE, cfg, clock)
         return {k: v for k, v in counts.items() if v not in (0, None, {}, [])}
 
     def cancel_runs(self, bank: str, ops: list[str], tries: int = 5) -> dict:
@@ -843,17 +847,27 @@ def s6_after(r: Run, restarted_at: str) -> None:
                                    " document_id='fact:s6'").fetchone(),
             stage=counts, retired_at=final, restarted_at=restarted_at,
             held_now=r.held(CP, "fact:s6"))
-    counts = r.stage(BIZ)
+    # The clock steps back once the refresh is requested (Fable, A36): the requesting run reads one
+    # that is ahead, so by the clock the refresh is written before it was requested.  WSL's clock
+    # does this by itself, about 0.7 s every half minute, and failed this check when it fell here.
+    counts = r.stage(BIZ, clock=lambda: now_dt() + CLOCK_STEP)
     requested = r.olo_model_requests() > r.marks["s6b"]["requests"]
+    asked_at = r.conn.execute("SELECT requested_at FROM hindsight_refresh_due").fetchone()
 
     def settled() -> bool:
         r.stage(BIZ)
         return r.conn.execute("SELECT COUNT(*) FROM hindsight_refresh_due").fetchone()[0] == 0
     done = wait_until(settled, 180, 3)
+    written = [(r.client.get_mental_model(m["id"], bank_id=BIZ) or {}).get("last_refreshed_at")
+               for m in MENTAL_MODELS]
+    stepped = bool(asked_at and asked_at[0]) and all(
+        w and datetime.fromisoformat(w) < datetime.fromisoformat(asked_at[0]) for w in written)
     r.check("6d after the restart the business retirement is final and its owed refresh is"
-            " requested, then settled",
-            counts.get("retired") == 1 and not r.held(BIZ, "fact:s6b") and requested and bool(done),
-            stage=counts, held_now=r.held(BIZ, "fact:s6b"), refresh_requested=requested,
+            " requested, then settled, though the clock stepped back between the two",
+            counts.get("retired") == 1 and not r.held(BIZ, "fact:s6b") and requested and bool(done)
+            and stepped,
+            stage=counts, requested_at_by_the_clock=asked_at and asked_at[0],
+            models_written_at=written, written_before_requested_by_the_clock=stepped, held_now=r.held(BIZ, "fact:s6b"), refresh_requested=requested,
             refresh_settled=bool(done), olo_model_requests=r.olo_model_requests())
 
 
