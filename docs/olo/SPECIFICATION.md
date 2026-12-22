@@ -1674,7 +1674,7 @@ X2 Stage 2, increment 6: an implementation candidate, not yet reviewed or accept
 | Isolation | No request about one counterparty holds another's address, words or commitments, in the whole of a run with both |
 | Operator and health | By `tests/olo/test_x2_operator.py`: an undetermined item shown with its identity question and counted once (K3); a survivor handed off with no reason shown with its absorbed item's (I13); messages owed a decision and those that cannot be decided yet, with the oldest of each; a pass that never ran or stopped running |
 | Owner's commands | `hermes olo boundary`, `retry-policy` and `source`: refused with no owner bound; each approval a new version naming the owner and how it was given; a source Olo never read refused by name |
-| Known defects | The Gmail paging test failed every time with the clock stepped back between two runs, and orders by record now, as `hermes olo status` does. `conditions()` reads a partly initialised database. A refresh folded into an operation older than the hundred listed settles nothing. The installed supervisor's test stopped the unit when the server answered, which on a busy machine is before any pass has recorded it; it now waits for the record |
+| Known defects | The Gmail paging test failed every time with the clock stepped back between two runs, and orders by record now, as `hermes olo status` does. `conditions()` reads a partly initialised database. A refresh folded into an operation older than the hundred listed settles nothing. The installed supervisor's test stopped the unit when the server answered, which on a busy machine is before any pass has recorded it; it now waits for the record. Two more tests were corrected: one searched Olo's own digest for the letters "bcc", and one took the scheduler's job as finished when its collection was, before the pass had run |
 
 Read from the rulings where they left a choice:
 
@@ -1683,7 +1683,7 @@ Read from the rulings where they left a choice:
 - **It waits while its counterparty is unsettled** (C19.3), like the commitment itself.
 - **The clock does not wait for messages no model has judged yet.** A6 asks whether the counterparty is settled, not whether every message is decided. With the model down, a promise may fire although an undecided message kept it; the due signal then says so when it is decided.
 - **The pass is the business's, with a lease of its own,** and runs after each source's collection. Memory projection comes before it, so what a pass wrote is projected by the next run.
-- **It starts nothing new after 20 minutes** and leaves the rest owed. Within the bound, earlier messages come first.
+- **It starts nothing new after 20 minutes** and leaves the rest owed. Within the bound, earlier messages come first. The job is the source's own, so the source is not collected again until its pass has ended.
 - **An incomplete pass is a failed job** (exit 1): anything left undecided, unwritten or unstated, a refused section, or Jev unavailable.
 - **A source not activated is left alone:** nothing of it is asked, decided or fired.
 - **No threshold set can be put in force by any command,** and none is. That is what keeps Jev from dismissing.

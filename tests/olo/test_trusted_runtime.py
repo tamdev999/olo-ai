@@ -570,6 +570,13 @@ def _ingested(box: Box) -> int:
         ).fetchone()[0]
 
 
+def _last_finished(box: Box, job_id: str) -> Optional[str]:
+    """When the scheduler last recorded the job finished.  A job still running loses a time set
+    for its next run, which its finish computes again; its run of a source ends before it does."""
+    jobs = json.loads((box.home / "cron" / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+    return next(j for j in jobs if j["id"] == job_id).get("last_run_at")
+
+
 def test_the_printed_cron_instructions_pin_the_trusted_interpreter(clean: Box) -> None:
     import shlex
 
@@ -635,11 +642,12 @@ def test_the_unattended_scheduler_runs_the_jobs_inside_the_boundary_across_a_res
                 assert run(["systemctl", "restart", timer]).returncode == 0
             else:
                 assert run(["systemctl", "start", timer]).returncode == 0
-            before = _ingested(clean)
+            before, finished = _ingested(clean), _last_finished(clean, job["id"])
             due = clean.as_owner(str(clean.trusted_python), "-c", DUE, job["id"])
             assert due.returncode == 0, due.stderr
             wait_until(
-                lambda: _ingested(clean) > before,
+                lambda: _ingested(clean) > before
+                and _last_finished(clean, job["id"]) != finished,
                 timeout=120,
                 what="the timer's tick runs the due job",
             )
