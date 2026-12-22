@@ -211,6 +211,9 @@ def conditions(conn: sqlite3.Connection) -> list[str]:
     """For health: per bank, the operations that may still write though Olo no longer waits for
     their answer, with the documents they name and what releases them (olo.hindsight.lifecycle
     ``History.route``; Olo restarts nothing itself), and the retirements held open."""
+    from olo.participants import _has_table
+    if not _has_table(conn, "hindsight_pending_retirements"):
+        return []                         # a database only partly initialised: Olo projects nothing
     try:
         rows = conn.execute(
             f"SELECT o.bank_id, o.kind, o.operation_id, o.status, {STAMP_COLUMNS}"

@@ -3,8 +3,8 @@
 
 Synthetic messages go through the worker, discovery and the commitment writer (typed doubles that
 record every request).  Days are of March 2024; the boundary is the fifth unless a test says
-otherwise.  The clock is not built: what is shown is which commitments it may fire for, and under
-which identity.  Its firing is Increment 6's to verify.
+otherwise.  Shown here is which commitments the clock may fire for, and under which identity; that
+it fires for them is shown by ``tests/olo/test_x2_clock.py``.
 """
 from __future__ import annotations
 
@@ -222,7 +222,7 @@ def test_73_a_content_upgrade_of_history_reruns_the_writer_alone(b) -> None:
     assert items(b.p) == 0
 
 
-# ══ 74–79: what the clock may fire for (its firing is Increment 6's) ═════════
+# ══ 74–79: what the clock may fire for (its firing: test_x2_clock.py) ═════════
 
 def test_74_history_due_after_the_boundary_is_due_once(b) -> None:
     """One eligible due signal, under one identity (W8), from its due time on."""

@@ -78,7 +78,7 @@ def _cmd_status(args: argparse.Namespace) -> None:
             # Show phase for Google sources
             phase_str = _cursor_phase_str(cursor)
             n = conn.execute(
-                "SELECT COUNT(*) AS n FROM signals WHERE source=?", (src,)
+                "SELECT COUNT(*) AS n FROM signals WHERE source=? AND kind<>'clock.due'", (src,)
             ).fetchone()["n"]
             lease = conn.execute(
                 "SELECT run_id, owner, expires_at FROM source_leases WHERE source=?",
@@ -93,7 +93,7 @@ def _cmd_status(args: argparse.Namespace) -> None:
 
     runs = conn.execute(
         "SELECT id, source, status, started_at, batches, inserted, error"
-        " FROM ingest_runs ORDER BY started_at DESC LIMIT 5"
+        " FROM ingest_runs ORDER BY rowid DESC LIMIT 5"       # the clock may step back
     ).fetchall()
     if runs:
         print("  Last runs:")
@@ -143,6 +143,7 @@ def _print_health(conn) -> None:
     if any(b["purged"].values()):
         print(f"    purged={_json.dumps(b['purged'], sort_keys=True)} (written from content you"
               " purged: withheld; restatements wait for scheduled work)")
+    _print_work(b)
     proc = b["processing"]
     print(f"    incomplete={_json.dumps({k: v for k, v in proc['incomplete'].items() if v}, sort_keys=True)}"
           f" permanent={_json.dumps({k: v for k, v in proc['permanent'].items() if v}, sort_keys=True)}"
@@ -172,6 +173,22 @@ def _print_health(conn) -> None:
             print(f"    [{c.severity.upper()}] {c.stage}: {c.message}")
     else:
         print("  Attention: none")
+
+
+def _print_work(b: dict) -> None:
+    """What is owed: decisions, commitment outcomes, missing information; and work items."""
+    import json as _json
+    work, info = b["work"], b["missing_information"]
+    print(f"    work_items={_json.dumps(work['items'], sort_keys=True)}"
+          f" due_signals={_json.dumps(work['clock'], sort_keys=True)}")
+    print(f"    decisions={_json.dumps(work['undecided'], sort_keys=True)}")
+    owed = {k: v for k, v in b["commitments"].items() if v}
+    if owed:
+        print(f"    commitment_outcomes={_json.dumps(owed, sort_keys=True)}")
+    if info["gaps"]:
+        counts = {k: info[k] for k in ("waiting", "unresolved", "escalated", "oldest")}
+        print(f"    missing_information={_json.dumps(counts, sort_keys=True)}")
+    print(f"    jev={work['jev']['version']} may_dismiss={work['jev']['may_dismiss']}")
 
 
 def _cursor_phase_str(cursor: str) -> str:
@@ -1310,6 +1327,9 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     # the owner's entry route to the business vault: owner / fact / profile (X1)
     from olo.hermes_plugin.cli_owner import register as _register_owner
     _register_owner(subs)
+    # what the owner alone decides of a source: boundary / retry-policy / source (X2)
+    from olo.hermes_plugin.cli_source import register as _register_source
+    _register_source(subs)
 
 
 def handler(args: argparse.Namespace) -> None:
@@ -1340,7 +1360,7 @@ def handler(args: argparse.Namespace) -> None:
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
               "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions,agent-trigger,"
-              "owner,fact,profile}",
+              "owner,fact,profile,boundary,retry-policy,source}",
               file=sys.stderr)
         sys.exit(1)
     func(args)

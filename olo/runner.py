@@ -54,6 +54,7 @@ from olo.store import (
 )
 
 if TYPE_CHECKING:
+    from olo.activation import Activation
     from olo.commitments import CommitmentStageConfig
     from olo.projection import ProjectionConfig
 
@@ -785,6 +786,20 @@ def retry_identity_resolution(
 
 # ── run_source ────────────────────────────────────────────────────────────────
 
+def _retry_failed(conn, source: str, identifier_map: dict, clock, own_identifiers,
+                  errors: dict) -> tuple[int, int, int]:
+    """Try again every settlement that failed, or its signal would never be decided and never
+    count as owed: ``(resolved, unresolved, failed)``.  One that fails again degrades the run."""
+    try:
+        done = retry_identity_resolution(
+            conn, source, statuses=("failed",), identifier_map=identifier_map, clock=clock,
+            own_identifiers=own_identifiers)
+    except Exception as exc:  # health: allow BLE001 -- recorded, run degraded; retried next run
+        errors["identity"] = f"{type(exc).__name__}: {exc}"
+        return 0, 0, 0
+    return done["resolved"], done["unresolved"], done["failed"]
+
+
 def run_source(
     adapter: MonitorAdapter,
     *,
@@ -931,13 +946,16 @@ def run_source(
         identifier_map, _contact_info = load_contact_index(conn)
         own_identifiers = own_identifiers | load_own_identifiers(conn)
 
+        retried = _retry_failed(conn, source, identifier_map, clock, own_identifiers, ds["errors"])
+
         # 2b. Recovery (S5): recreate tracking rows lost to an interrupted
         # ingest and resume every signal still pending from earlier runs.
         backfilled, (r, u, f) = _recover_pending(
             conn, source, identifier_map, clock, own_identifiers, _fault,
         )
         resumed = r + u + f
-        id_resolved, id_unresolved, id_failed = r, u, f
+        id_resolved, id_unresolved, id_failed = (n + again for n, again in zip(
+            (r, u, f), retried, strict=True))
         # Identities settled under the one-counterparty rule, restated as participant sets
         # (decision A; idempotent: nothing is read twice).
         _, unsettled = _settle_legacy_participants(conn, source, identifier_map, clock,
@@ -1206,6 +1224,14 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             conn.close()
 
+    # The work pass runs whatever became of the collection: what is already stored is owed still.
+    collected = _collect(adapter, args, stages)
+    worked = _work(adapter)
+    return max(collected, worked)
+
+
+def _collect(adapter: MonitorAdapter, args: argparse.Namespace, stages: Optional[Activation]) -> int:
+    """This source's run, reported: the exit code it calls for."""
     try:
         result = run_source(
             adapter, limit=args.limit, max_batches=args.max_batches,
@@ -1213,8 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
             projection=stages.projection if stages else None,
             own_identifiers=stages.own_identifiers if stages else frozenset(),
         )
-    except Exception as exc:
-        # run_source re-raises after recording; print and exit 1
+    except Exception as exc:  # health: allow BLE001 -- run_source recorded it; said, exit 1
         run_id_str = "unknown"
         print(
             f"olo: run {run_id_str} failed: {type(exc).__name__}: {exc}",
@@ -1265,7 +1290,34 @@ def main(argv: list[str] | None = None) -> int:
         print(f"olo: {result.attention_total} item(s) still need an operator "
               "(see `hermes olo status`)", file=sys.stderr)
     # succeeded → empty stdout and stderr (Hermes silent success)
+    return 0
 
+
+def _work(adapter: MonitorAdapter) -> int:
+    """The scheduled work pass (olo.work), after the source's own lease is released: the exit code
+    it calls for."""
+    from olo.adapters.contacts import migrate_contacts
+    from olo.memory.schema import migrate as migrate_memory
+    from olo.work import configured, run_pass
+    conn = connect(None)
+    try:
+        migrate(conn)
+        migrate_contacts(conn)
+        migrate_memory(conn)
+        own = adapter.retriever()
+        done = run_pass(conn, _default_owner(), configured(conn),
+                        {adapter.source: own} if own else {}, clock=utc_now)
+    except Exception as exc:  # health: allow BLE001 -- the scheduler must see it
+        print(f"olo: work pass failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    if done.status == "busy":
+        print("olo: work pass skipped (another is running)", file=sys.stderr)
+    if done.degraded:
+        print("olo: work pass degraded: " + "; ".join(done.degraded)
+              + " (see `hermes olo status`)", file=sys.stderr)
+        return 1
     return 0
 
 

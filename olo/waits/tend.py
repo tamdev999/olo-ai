@@ -253,7 +253,7 @@ def _retry(conn: sqlite3.Connection, w: Wait, retriever: Retriever, now: str,
 
 
 def _retrieve(conn: sqlite3.Connection, retrievers: Mapping[str, Retriever], now: str,
-              clock: Callable[[], datetime]) -> None:
+              clock: Callable[[], datetime], hold: Callable[[], None]) -> None:
     policy = policy_in_force(conn)
     if policy is None:
         return
@@ -264,17 +264,20 @@ def _retrieve(conn: sqlite3.Connection, retrievers: Mapping[str, Retriever], now
         if (retriever is None or w.missing != CONTENT or w.state != WAITING
                 or w.source in silent or not _attempt_due(w, policy, now)):
             continue
+        hold()
         if not _retry(conn, w, retriever, now, clock):
             silent.add(w.source)                       # not asked again in this step
 
 
 def tend(conn: sqlite3.Connection, now: str, retrievers: Optional[Mapping[str, Retriever]] = None,
-         *, clock: Optional[Callable[[], datetime]] = None) -> None:
+         *, clock: Optional[Callable[[], datetime]] = None,
+         hold: Callable[[], None] = lambda: None) -> None:
     """Bring every wait to what is missing now, and ask each available source (*retrievers*, by
-    source) for what is due.  *clock* times the run that stores what was found."""
+    source) for what is due.  *clock* times the run that stores what was found; *hold* is called
+    before each source is asked, and stops the step by raising."""
     from olo.canonical import canonical_signals
     from olo.store import utc_now
     for source, canonical in canonical_signals(conn):
         _bring_up_to_date(conn, source, canonical, now)
     if retrievers:
-        _retrieve(conn, retrievers, now, clock or utc_now)
+        _retrieve(conn, retrievers, now, clock or utc_now, hold)

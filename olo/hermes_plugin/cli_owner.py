@@ -78,12 +78,12 @@ def _owner(conn) -> str:
     return owner
 
 
-def _refused(call):
-    """Run a vault write, reporting its refusal as it is."""
+def _refused(call, *refusals: type[ValueError]):
+    """Run an owner's write, reporting its refusal (the vault's, or one of *refusals*) as it is."""
     from olo.memory.vault import VaultRefused
     try:
         return call()
-    except VaultRefused as exc:
+    except (VaultRefused, *refusals) as exc:
         raise SystemExit(f"olo: refused: {exc}") from None
 
 

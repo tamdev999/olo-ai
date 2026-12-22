@@ -277,6 +277,13 @@ def blocked(item: ItemVersion) -> bool:
     return item.statement is None and not item.merged
 
 
+def unstated(conn: sqlite3.Connection, item: ItemVersion) -> bool:
+    """Whether a statement is owed: the item is ``blocked``, or a purge withholds the one it has
+    (A31)."""
+    from olo.purges import statement_owed
+    return blocked(item) or statement_owed(conn, item.item_id)
+
+
 def _identified(conn: sqlite3.Connection, item_id: str) -> dict[str, str]:
     return {address: contact for address, contact in conn.execute(
         "SELECT address, contact_id FROM work_item_identified WHERE item_id=?", (item_id,))}
@@ -525,10 +532,11 @@ def expands(conn: sqlite3.Connection, item_id: str, kind: Kind, members: frozens
 
 def write_statement(conn: sqlite3.Connection, item_id: str, version: int, statement: str,
                     reason: str, now: str) -> bool:
-    """E4: write the statement of an expanded item, judged on *version* (False: nothing
-    written — the item moved on, or has a statement already)."""
+    """E4, A31: write the statement of an expanded item, or of one whose statement a purge
+    withholds, judged on *version* (False: nothing written — the item moved on, or has a
+    statement already)."""
     prev = current(conn, item_id)
-    if prev.version != version or not blocked(prev) or not statement.strip():
+    if prev.version != version or not unstated(conn, prev) or not statement.strip():
         return False
     _next(conn, prev, now, "statement restated", statement=statement, reason=reason)
     return True

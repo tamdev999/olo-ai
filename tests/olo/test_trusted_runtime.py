@@ -752,8 +752,11 @@ def test_the_hindsight_service_outlives_scheduler_ticks_and_stops_cleanly(
         return json.loads(out.stdout[out.stdout.index("{") :])
 
     def serving() -> Optional[tuple[int, int]]:
+        # Answering, and a pass of the supervisor has recorded it: stopped between the two, a
+        # start is rightly left unconfirmed.
         st = status()
-        if st["probe"] != "healthy" or not st["alive"] or not pidfile.exists():
+        if (st["probe"] != "healthy" or not st["alive"] or not pidfile.exists()
+                or st["events"][0]["event"] != "confirmed"):
             return None
         return st["pid"], int(pidfile.read_text().partition("\n")[0])
 

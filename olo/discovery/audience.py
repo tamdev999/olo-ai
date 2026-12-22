@@ -45,7 +45,8 @@ __all__ = [
 #: The author of a business-side message.
 BUSINESS = "business"
 #: An author that is neither an outside party nor the business: an automated sender, or a
-#: message whose records disagree on direction and whose sender is the business (R12).
+#: message whose records disagree on direction and whose sender is the business (R12), or a due
+#: signal of the clock.
 UNKNOWN_AUTHOR = "unknown"
 
 _CONTACT = "contact:"
@@ -179,8 +180,14 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     """The canonical signal's audience (K1), or None while its identity is pending or failed
     (it receives no decision: obligation 6).  Every record counts: one record settled beside
     another whose identity is pending or failed is no audience — that record's addresses are
-    not yet known."""
+    not yet known.  A due signal's is its commitment's counterparty (W8): it names no address
+    and has no author."""
     from olo.canonical import identity_status
+    from olo.clock import concerns
+    due = concerns(conn, source, canonical)
+    if due is not None:
+        return SignalAudience(Kind.PARTIES, frozenset({contact_member(due.contact_id)}),
+                              frozenset(), UNKNOWN_AUTHOR)
     ids = _record_ids(conn, source, canonical)
     status = identity_status(conn, source, canonical)
     if (status not in _SETTLED and status != "ambiguous") or _unsettled(conn, source, ids):

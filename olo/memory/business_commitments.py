@@ -19,8 +19,8 @@ commitment is derived, never provider state, and authorises nothing.
   anything asserted of their commitments is no longer supported, all of their commitments are
   unsettled: not due, not shown to discovery, not projected, not recalled.
 * **Due.**  ``due_commitments`` is the clock's eligibility rule (W8: a due signal is identified by
-  the commitment and its due time; A6: nothing due before its source was activated).  The
-  clock itself is not built.
+  the commitment and its due time; A6: nothing due before its source was activated);
+  olo.clock fires what it finds, once.
 
 The commitment writer is olo.promises: it records what each message supports, and a commitment's
 state follows from that (C19.6).  ``append_version`` is the writer's, inside its transaction.
@@ -40,7 +40,7 @@ from olo.memory.provenance import COUNTERPARTY_STATED, DERIVED, signal_provenanc
 __all__ = ["RETRACTED", "CommitmentRefused", "CommitmentState", "CommitmentVersion",
            "DueCommitment", "append_version", "check_support", "check_terms",
            "commitment_history", "commitments_of",
-           "current_commitment", "due_commitments", "overdue_at_activation",
+           "current_commitment", "due_commitments", "due_sources", "overdue_at_activation",
            "record_commitment", "supports",
            "unsettled_counterparties"]
 
@@ -93,6 +93,7 @@ class DueCommitment:
     #: May have been withheld across its due time (A6, A20): established or settled only after
     #: it.  It may overstate, never understate; it is attribution only (eligibility and W8's
     #: identity never read it), and any count of it is an upper bound.  No start is recorded.
+    #: Once it has fired, what the firing recorded.
     late: bool = False
 
 
@@ -284,7 +285,7 @@ def unsettled_counterparties(conn: sqlite3.Connection,
 
 # ── The clock's eligibility (A6) ─────────────────────────────────────────────
 
-def _due_sources(conn: sqlite3.Connection, contact_id: str) -> dict[str, tuple[str, str]]:
+def due_sources(conn: sqlite3.Connection, contact_id: str) -> dict[str, tuple[str, str]]:
     """Commitment → ``(source, due time)`` of the assertion that states its due time now: the
     latest standing one that gives its terms.  One recorded without the writer has none."""
     from olo.promises.chronology import chronicles
@@ -300,7 +301,7 @@ def overdue_at_activation(conn: sqlite3.Connection, contact_id: str) -> frozense
     """The counterparty's commitments whose due time precedes the boundary of the source whose
     message states it: shown as context and never due (A6)."""
     from olo.boundary import activated, reached
-    return frozenset(cid for cid, (source, due) in _due_sources(conn, contact_id).items()
+    return frozenset(cid for cid, (source, due) in due_sources(conn, contact_id).items()
                      if activated(conn, source) is not None and not reached(conn, source, due))
 
 
@@ -363,7 +364,12 @@ def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
     """Whether the due time had passed before the commitment could fire at it (A6): its current
     due time was first recorded after, or its counterparty was withheld at that time and
     released only after it — by a replay owed (C19.3), or by something asserted of their
-    commitments that stood unsupported until taken back, with or without a replay (C20.2)."""
+    commitments that stood unsupported until taken back, with or without a replay (C20.2).
+    One whose due signal has fired is what the firing recorded: on time is never late (A20)."""
+    from olo.clock import fired
+    firing = fired(conn, c.commitment_id, c.due_at)
+    if firing is not None:
+        return firing.late
     known = c.recorded_at
     for v in reversed(commitment_history(conn, c.commitment_id)):
         if v.due_at != c.due_at or v.status != "open":
@@ -376,24 +382,26 @@ def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
                                     *_invalidations_withheld(conn, c.contact_id)))
 
 
-def due_commitments(conn: sqlite3.Connection, now: str) -> list[DueCommitment]:
+def due_commitments(conn: sqlite3.Connection, now: str,
+                    contact_id: Optional[str] = None) -> list[DueCommitment]:
     """The clock's eligibility rule (C8, C19.3, C20.2, A6), earliest first: an open commitment
     whose due time has come at *now*, of a counterparty with nothing unsettled, whose due time
     a standing assertion states and is at or after the boundary of that message's source.  So
     nothing due before activation is ever due, nor anything whose source is not activated, nor a
     commitment recorded without the writer.  An unsettled one is left out, not lost: a later
-    scan finds it as it was settled.  The clock itself is not built."""
+    scan finds it as it was settled.  *contact_id*: that counterparty's alone.  Whether one has
+    fired already is olo.clock's to say."""
     from olo.boundary import reached
     moment = datetime.fromisoformat(now)
-    unsettled = unsettled_counterparties(conn)
+    unsettled = unsettled_counterparties(conn, contact_id)
     found = []
     stated: dict[str, dict[str, tuple[str, str]]] = {}
-    for c in commitments_of(conn):
+    for c in commitments_of(conn, contact_id):
         if (c.status != "open" or not c.due_at or c.contact_id in unsettled
                 or datetime.fromisoformat(c.due_at) > moment):
             continue
         if c.contact_id not in stated:
-            stated[c.contact_id] = _due_sources(conn, c.contact_id)
+            stated[c.contact_id] = due_sources(conn, c.contact_id)
         source, due = stated[c.contact_id].get(c.commitment_id, ("", ""))
         if due == c.due_at and reached(conn, source, due):
             found.append(DueCommitment(c.commitment_id, c.due_at, c.contact_id, c.version,

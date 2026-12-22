@@ -161,6 +161,34 @@ def test_171_completion_settles_whatever_the_clock_did(r, back) -> None:
     assert r.run() is None and r.hs.asked == EVERY
 
 
+@pytest.mark.parametrize("beyond", [False, True], ids=["in_the_list", "beyond_the_list"])
+def test_a_request_folded_into_an_old_operation_put_back_settles_nothing(
+        r, monkeypatch, beyond) -> None:
+    """An operation that had ended, and is running again when the request arrives, was started
+    before it: also where it is older than every one noted, so that no list named it."""
+    from olo.hindsight import refresh
+    old = {model: r.hs.begin(model, "completed") for model in EVERY}
+    for _ in range(refresh._NOTED if beyond else 1):
+        r.hs.time += timedelta(milliseconds=1)
+        r.hs.begin("another", "completed")
+    r.hs.folds = ("processing",)
+    listed = refresh._listed
+
+    def then_requeued(*args):
+        found = listed(*args)
+        r.hs.ops.update(dict.fromkeys(old.values(), "processing"))
+        assert beyond != (old[EVERY[0]] in found.refreshes)
+        return found
+    monkeypatch.setattr(refresh, "_listed", then_requeued)
+    r.delete("hours")
+    assert r.run() == "owed" and r.hs.asked == EVERY
+    monkeypatch.setattr(refresh, "_listed", listed)
+    r.hs.finish(*old.values())
+    assert r.run() == "owed" and r.owed and r.hs.asked == EVERY * 2     # asked for again
+    r.hs.finish()
+    assert r.run() == "done" and not r.owed
+
+
 @pytest.mark.parametrize("back", [0, 600], ids=["steady", "stepped_back"])
 def test_172_an_operation_requested_before_the_deletion_settles_nothing(r, back) -> None:
     """By a clock that stepped back, that request even looks later than the deletion."""
@@ -446,7 +474,7 @@ def test_177_the_replay_of_a_purged_message_is_closed_and_covers_no_one(b) -> No
 
 
 def test_178_its_counterpartys_due_commitment_is_eligible_to_fire(b) -> None:
-    """Eligible under A6.  The clock that fires is Increment 6's, and so is showing that it does."""
+    """Eligible under A6.  That it fires is shown by tests/olo/test_x2_clock.py."""
     owes_a_replay(b)
     assert b.ask(due_commitments, NOW) == []
     purge(b)

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-__all__ = ["Condition", "RunHealth", "assess", "backlog", "record_run"]
+__all__ = ["Condition", "RunHealth", "assess", "backlog", "record_run", "record_work"]
 
 STAGES = ("ingest", "identity", "commitment", "projection", "operator")
 
@@ -207,6 +207,19 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
     return RunHealth(tuple(degraded), attention_total, attention_new)
 
 
+def record_work(conn: sqlite3.Connection, key: str, now: str, status: str, degraded: bool,
+                detail: dict) -> None:
+    """Persist how the business's last scheduled work pass ended (olo.work)."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _upsert(conn, key, "work", now,
+                "failed" if status == "failed" else "degraded" if degraded else "ok", detail, None)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
     try:
         return int(conn.execute(sql, params).fetchone()[0] or 0)
@@ -329,7 +342,14 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
         "operators": _count_or_none(
             conn, "SELECT COUNT(*) FROM opsec.operator_credentials WHERE revoked_at IS NULL"),
         "processing": processing(conn),
+        # What is owed a decision, work items, due signals and Jev's standing (olo.work.report).
+        "work": _work_summary(conn),
     }
+
+
+def _work_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    from olo.work.report import summary
+    return summary(conn)
 
 
 def _canonical_summary(conn: sqlite3.Connection) -> dict[str, int]:
@@ -384,11 +404,17 @@ def processing(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
                 conn, "SELECT COUNT(*) FROM signal_resolution"
                       " WHERE commitment_outcome='ledger_invalid' AND commitment_status='skipped'"),
         },
-        # What waits on a person (I13): identity questions, and information that never arrived
-        # for a message since activation (A8).
-        "awaiting_operator": {k: op[k] for k in ("identity_ambiguous", "identifier_conflicts",
-                                                 "information_gaps")},
+        # What waits on a person, by category (I13): identity questions, information that never
+        # arrived for a message since activation (A8), handoffs, approvals and configuration.  An
+        # uncertain execution is in the executor's own ledger (``olo-operator``), not here.
+        "awaiting_operator": {**{k: op[k] for k in ("identity_ambiguous", "identifier_conflicts",
+                                                    "information_gaps")}, **_work_waiting(conn)},
     }
+
+
+def _work_waiting(conn: sqlite3.Connection) -> dict[str, int]:
+    from olo.work.report import waiting_on_person
+    return waiting_on_person(conn)
 
 
 def _count_or_none(conn: sqlite3.Connection, sql: str) -> Optional[int]:
@@ -463,7 +489,8 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
                 out.append(Condition(
                     "stalled", f"{source}/ingest",
                     f"no successful ingestion since {success or 'ever'} (last attempt {attempt})"))
-    for name, n in backlog(conn)["operator"].items():
+    waiting = backlog(conn)
+    for name, n in waiting["operator"].items():
         if n:
             out.append(Condition("attention", "operator", f"{n} {name.replace('_', ' ')}"))
     out.extend(_business_bank_conditions(conn))
@@ -475,6 +502,9 @@ def assess(conn: sqlite3.Connection, now: datetime, *,
     out.extend(Condition("attention", "signals", m) for m in canonical_conditions(conn))
     from olo.promises.health import conditions as promise_conditions
     out.extend(Condition(severity, "commitments", m) for severity, m in promise_conditions(conn))
+    from olo.work.report import conditions as work_conditions
+    out.extend(Condition(severity, "work", m)
+               for severity, m in work_conditions(conn, waiting["work"], now, stale_after))
     from olo.waits.health import conditions as wait_conditions
     out.extend(Condition(severity, "information", m) for severity, m in wait_conditions(conn))
     from olo.hindsight_service import supervisor_conditions

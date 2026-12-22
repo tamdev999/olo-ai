@@ -1,7 +1,9 @@
 """`hermes olo operator|review|resolve` — the operator workflow (olo.operator).
 
-``review`` lists the identity questions Olo left for a person, and the messages since
-activation whose missing information never arrived (olo.waits).  ``resolve``
+``review`` lists what waits for a person: identity questions, each with the work item that
+exists because of it (K3: one matter), work items handed off, with their reasons (I13), those
+waiting for an approval, configuration only the owner settles, and the messages since activation
+whose missing information never arrived (olo.waits).  ``resolve``
 records a decision on one and ``operator`` manages who may decide.  Every command that decides
 something asks for the operator's passphrase on the terminal; it is never
 read from arguments, the environment or a pipe.
@@ -72,8 +74,10 @@ def _cmd_revoke(args: argparse.Namespace) -> None:
 
 def _cmd_review(args: argparse.Namespace) -> None:
     from olo.canonical import ambiguous_signals
+    from olo.work import report
     conn = _conn()
     ambiguous = ambiguous_signals(conn)
+    items = report.in_question(conn)
     print(f"Ambiguous signal identities: {len(ambiguous)}")
     for r in ambiguous:
         # Once per message, its records named; each contested address once, listed until
@@ -82,6 +86,8 @@ def _cmd_review(args: argparse.Namespace) -> None:
               + (f" (records: {', '.join(r['records'])})" if len(r["records"]) > 1 else ""))
         for email, decided in sorted(r["addresses"].items()):
             print(f"    {email}: " + (f"decided for {decided}" if decided else "contested"))
+        for item in items.get((r["source"], r["signal"]), ()):
+            print(f"    {item.item_id} ({item.status}) waits for this answer")
     try:
         conflicts = conn.execute(
             "SELECT identifier_type, identifier_value, GROUP_CONCAT(DISTINCT existing_contact_id),"
@@ -92,6 +98,18 @@ def _cmd_review(args: argparse.Namespace) -> None:
     print(f"Identifier conflicts: {len(conflicts)}")
     for r in conflicts:
         print(f"  {r[0]}:{r[1]} claimed by {r[2]}, {r[3]}")
+    handed = report.handoffs(conn)
+    print(f"Work items handed to a person: {len(handed)}")
+    for h in handed:
+        print(f"  {h.item_id} (from {h.source}/{h.canonical}, since {h.since}): {h.statement}")
+        for reason in h.reasons or ("no reason was recorded",):
+            print(f"    reason: {reason}")
+    waiting = report.waiting_on_person(conn)
+    print(f"Work items waiting for an approval: {waiting['approvals']}")
+    unset = report.configuration(conn)
+    print(f"Configuration only the owner settles: {len(unset)}")
+    for what in unset:
+        print(f"  {what}")
     from olo.waits.health import escalated
     gaps = escalated(conn)
     print(f"Messages whose missing information never arrived: {len(gaps)}")
@@ -132,8 +150,8 @@ def register(subs) -> None:
     rv.add_argument("--reason", required=True)
     rv.set_defaults(func=_cmd_revoke)
 
-    review = subs.add_parser("review", help="List what waits for an operator: identity questions and"
-                                               " information that never arrived")
+    review = subs.add_parser("review", help="List what waits for a person: identity questions, handed-off"
+                                               " work, configuration and missing information")
     review.set_defaults(func=_cmd_review)
 
     res = subs.add_parser("resolve", help="Record an operator decision")

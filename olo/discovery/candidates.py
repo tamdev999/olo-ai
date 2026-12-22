@@ -335,10 +335,16 @@ def _text(conn: sqlite3.Connection, source: str, record_id: str, kind: str,
 
 def _signal_view(conn: sqlite3.Connection, source: str, canonical: str,
                  view: frozenset[str], now: str) -> Optional[SignalView]:
+    """None: nothing is stored, or it is a due signal whose words are held (olo.clock)."""
+    from olo import clock
     from olo.participants import participant_view
     row = _representation(conn, source, canonical)
-    if row is None:
+    if row is None or clock.held(conn, source, canonical):
         return None
+    due = clock.concerns(conn, source, canonical)
+    if due is not None:
+        return SignalView(f"sig:{source}:{canonical}", words(conn, row[3], now), "", (),
+                          clock.says(conn, due, now))
     payload = row[2]
     seen = participant_view(conn, _viewer(view), {
         "record": {"source": source, "external_id": row[0], "kind": row[1],
@@ -432,10 +438,11 @@ def linked_records(conn: sqlite3.Connection, source: str, canonical: str) -> fro
 
 
 def _interactions(conn: sqlite3.Connection, contact_id: str) -> tuple[Optional[str], ...]:
+    from olo.clock import KIND
     return conn.execute(
         "SELECT MIN(s.occurred_at), MAX(s.occurred_at) FROM signal_participants p JOIN signals s"
-        " ON s.source = p.source AND s.external_id = p.signal_id WHERE p.contact_id=?",
-        (contact_id,)).fetchone()
+        " ON s.source = p.source AND s.external_id = p.signal_id WHERE p.contact_id=?"
+        " AND s.kind<>?", (contact_id, KIND)).fetchone()
 
 
 def _when(conn: sqlite3.Connection, start: Optional[str], day: Optional[str], now: str) -> str:
@@ -760,11 +767,13 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
            cfg: GatherConfig = GatherConfig(),
            answering: Optional[str] = None) -> Optional[Gathering]:
     """The shared and participant contexts of one canonical signal (None: its identity is
-    pending or failed, so it receives no decision).  *answering*: the item already answering
-    it, which is not its candidate."""
+    pending or failed, or it is a due signal held while its counterparty's commitments are
+    unsettled, so it receives no decision).  *answering*: the item already answering it, which
+    is not its candidate."""
+    from olo.clock import held as due_held
     from olo.participants import CALENDAR_KINDS
     sig = signal_audience(conn, source, canonical)
-    if sig is None:
+    if sig is None or due_held(conn, source, canonical):
         return None
     found = _candidates(conn, source, canonical, sig, cfg, now, answering)
     held = [i for i in found if blocked(i)]

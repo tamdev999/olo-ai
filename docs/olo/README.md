@@ -112,6 +112,75 @@ same checks run locally and in `tests/olo/`.
 
 ---
 
+## Work: the scheduled pass
+
+After each source's collection, whether or not it succeeded, the worker makes one pass over what
+the business's records leave owed (`olo/work/`). It takes back commitments no message supports,
+asks sources again for missing information, restates work items that need it, decides every
+message that is owed a decision, writes commitments, and fires a due signal once for each open
+commitment whose time has come. Two passes never run at once.
+
+### Before the first pass can decide anything
+
+The owner does each of these once. All are refused unless an owner identity is bound
+(`hermes olo owner bind`). Each approval is a new version; none is edited.
+
+```bash
+# Judge this source's messages from this instant on; earlier ones are context only
+hermes olo boundary set --source gmail_acme --at 2026-01-05T00:00:00-06:00
+
+# When missing information is asked for again, and when waiting ends (all in seconds)
+hermes olo retry-policy approve --steps 60 360 21600 518400 \
+  --minimum-elapsed 518400 --quiet-period 518400
+
+# Only if a source will never provide what it still owes, or answers again after all
+hermes olo source lost --source gmail_acme
+hermes olo source back --source gmail_acme
+```
+
+`boundary show` and `retry-policy show` print what is in force. Set the first boundary of the
+business on the source that begins earliest: no other source's may precede it.
+
+### Models
+
+The worker reads the models it may use from `olo.models` in its own `config.yaml`. With no
+`generative` section no model is asked anything: rules, retries and due signals still run, and
+messages stay owed. With no `jev` section triage decides alone.
+
+```yaml
+olo:
+  models:
+    generative:
+      endpoint: https://api.example.com/v1
+      allowed_hosts: [api.example.com]
+      model: provider-model-name
+      key_file: /path/to/generative.key     # a file only the worker can read
+      input_usd_per_mtok: 0.30
+      output_usd_per_mtok: 1.20
+      budget_usd_per_day: 1.00
+      request_options:
+        thinking: {type: disabled}          # or state max_output_tokens instead
+    jev:
+      model: jev-1.16.0                     # this build accepts no other
+      key_file: /path/to/jev.key
+      calls_per_day: 1000
+      input_tokens_per_day: 1000000
+      input_usd_per_mtok: 0.042
+```
+
+A section that is not right is refused by name in every run, and the rest still works. Jev
+dismisses nothing until a calibrated, approved threshold set is in force, and there is none.
+When Jev cannot answer, triage decides and the run reports it.
+
+### What waits for a person
+
+`hermes olo review` lists it: identity questions, each with the work item that exists because of
+it; work items handed off, with the reason; items waiting for an approval; configuration only the
+owner settles; and information that never arrived. `hermes olo status` counts it, and shows what is
+owed a decision, what cannot be decided yet and why, with the oldest of each.
+
+---
+
 ## Upgrading
 
 The first command or worker run of a new version upgrades `olo.db` before it does anything else.

@@ -109,6 +109,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from olo.adapters.gmail_calendar import CALENDAR_KIND
+from olo.clock import KIND as CLOCK_KIND
 from olo.signal_content import (
     EMAIL_KINDS,
     PREP_CONTENT_ERROR,
@@ -406,8 +407,8 @@ def _signal_documents(
     ).fetchall()
     items: list[dict] = []
     for row in rows:
-        if row["commitment_outcome"] == "superseded" or row["kind"] == CALENDAR_KIND:
-            continue                   # a calendar part is its email's evidence, not a document
+        if row["commitment_outcome"] == "superseded" or row["kind"] in (CALENDAR_KIND, CLOCK_KIND):
+            continue                   # evidence of its email, or of its commitment's document
         if not projected(conn, source, row["external_id"], row["kind"]):
             continue                   # one representation of a message (olo.canonical, R13)
         # Only verified identities reach the commitment stage, so only they

@@ -5,10 +5,10 @@ doubles.  Same-matter quality belongs to the labelled evaluation, not here.
 Messages are ingested and settled by the real worker (olo.runner) on synthetic data; every
 model request a pass makes is captured, so isolation is checked on what each request held.
 
-Carried forward (not demonstrable before their milestone): W8 due signals (the clock), M6
-recipients and E5 sessions, transcripts, rejection comments and proposals (X3), E6 timelines
-and memory of work items (when items are projected), and the operator's single view of an
-undetermined item with its identity question (K3).
+Shown elsewhere: W8 due signals (``test_x2_clock.py``) and the operator's single view of an
+undetermined item with its identity question (K3; ``test_x2_operator.py``).  Carried forward (not
+demonstrable before their milestone): M6 recipients and E5 sessions, transcripts, rejection
+comments and proposals (X3), and E6 timelines and memory of work items (when items are projected).
 """
 from __future__ import annotations
 

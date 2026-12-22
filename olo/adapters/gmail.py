@@ -19,7 +19,7 @@ import json
 import re
 from collections.abc import Mapping
 from datetime import datetime, timezone, UTC
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from olo.adapters import (
     AdapterConfigError,
@@ -28,6 +28,9 @@ from olo.adapters import (
     SourceError,
 )
 from olo.signals import NormalizedSignal
+
+if TYPE_CHECKING:
+    from olo.waits.retrieval import Answer, Retriever
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 _SYSTEM_LABELS = frozenset({
@@ -105,6 +108,18 @@ def _extract_headers(payload_headers: list[dict]) -> dict:
     }
 
 
+class _MailboxContent:
+    """This mailbox asked again for one message's content (olo.waits.GmailContent).  Its
+    credentials are read only when it is asked: one that cannot connect has not answered (A15)."""
+
+    def __init__(self, adapter: GmailAdapter) -> None:
+        self._adapter = adapter
+
+    def content(self, message_id: str) -> Answer:
+        from olo.waits.retrieval import GmailContent
+        return GmailContent(self._adapter.source, self._adapter._get_client()).content(message_id)
+
+
 # ── Gmail adapter ─────────────────────────────────────────────────────────────
 
 class GmailAdapter(MonitorAdapter):
@@ -138,6 +153,9 @@ class GmailAdapter(MonitorAdapter):
         self._alias = alias
         self.source = f"gmail_{alias}"
         self._client: Optional["GoogleClient"] = client
+
+    def retriever(self) -> Retriever:
+        return _MailboxContent(self)
 
     def _get_client(self) -> "GoogleClient":
         if self._client is None:

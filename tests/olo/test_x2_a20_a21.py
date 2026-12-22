@@ -1,9 +1,9 @@
 """Fable's A20 (the late flag may overstate, never understate) and A21 (Jev is not shown gap
 facts): verification cases 110–115.
 
-Case 110 is shown by ``tests/olo/test_x2_neon_remediation.py`` (``m1_…``); the rest here.  The
-clock's firing is not built, so case 111 shows what it may fire for and under which identity: that
-it fires exactly once is Increment 6's to verify, with the firing record that supersedes the flag.
+Case 110 is shown by ``tests/olo/test_x2_neon_remediation.py`` (``m1_…``); the rest here.  Case
+111 is shown here for what the clock may fire for and under which identity: that it fires exactly
+once, and the firing record that supersedes the flag, by ``tests/olo/test_x2_clock.py``.
 
 Real Jev and generative clients call loopback endpoints that record each request as sent.
 """

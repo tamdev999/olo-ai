@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from olo.adapters.gmail import GmailAdapter
 from olo.runner import run_source
+from olo.store import utc_now
 from tests.olo import gmail_fixtures as gf
 from tests.olo.fake_google import FakeGoogleServer
 
@@ -32,6 +34,7 @@ class Mailbox:
     def __init__(self, fake: FakeGoogleServer, db: Path) -> None:
         self.fake, self.db = fake, db
         self.runs: list = []
+        self.clock = utc_now
 
     def adapter(self) -> GmailAdapter:
         """A fresh client and adapter for every run: nothing survives a restart but the cursor."""
@@ -42,7 +45,7 @@ class Mailbox:
         return GmailAdapter({"account": "biz"}, client=client)
 
     def run(self, **kw):
-        r = run_source(self.adapter(), db_path=self.db, **kw)
+        r = run_source(self.adapter(), db_path=self.db, clock=self.clock, **kw)
         self.runs.append(r)
         return r
 
@@ -210,12 +213,15 @@ def test_messages_removed_from_a_page_between_batches_skip_nothing(
     box.every_token_was_issued_by_google()
 
 
+@pytest.mark.parametrize("step", [60, -60], ids=["clock-forward", "clock-back"])
 def test_a_page_token_google_refuses_fails_the_run_visibly_and_keeps_the_cursor(
-    box: Mailbox,
+    box: Mailbox, step: int
 ) -> None:
     for i in ("r0", "r1"):
         box.mail(i)
     box.start_backfill()
+    # The host's clock may step back between two runs: the later one then looks the earlier.
+    box.clock = lambda: utc_now() + timedelta(seconds=step)
     with sqlite3.connect(box.db) as db:
         cursor = json.loads(box.cursor())
         cursor["page_token"] = (
@@ -234,7 +240,7 @@ def test_a_page_token_google_refuses_fails_the_run_visibly_and_keeps_the_cursor(
 
     with sqlite3.connect(box.db) as db:
         status, error = db.execute(
-            "SELECT status, error FROM ingest_runs WHERE source=? ORDER BY started_at DESC"
+            "SELECT status, error FROM ingest_runs WHERE source=? ORDER BY rowid DESC"
             " LIMIT 1",
             (SOURCE,),
         ).fetchone()

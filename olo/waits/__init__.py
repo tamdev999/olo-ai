@@ -20,7 +20,7 @@ and at the end of that schedule records durably what is missing.  Nothing here a
   is unresolved, as each reader is told of it (A10–A13, A17).
 * ``health``    — waits, gaps, unavailable sources, and what is escalated to the operator.
 
-Nothing schedules ``tend`` yet: the scheduled run is a later increment.
+``tend`` runs in every scheduled pass, before discovery (olo.work).
 """
 from __future__ import annotations
 

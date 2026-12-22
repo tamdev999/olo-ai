@@ -772,8 +772,11 @@ def _applied(conn: sqlite3.Connection, effect: Effect, now: str, cfg: GatherConf
 def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge, now: str,
              cfg: GatherConfig = GatherConfig()) -> Outcome:
     """Judge one canonical signal whose decision is owed and write its effect atomically."""
+    from olo.clock import held
     purge = latest_purge(conn)                              # before anything shown is read
     why = decision_owed(conn, source, canonical)
+    if why and held(conn, source, canonical):
+        return Outcome("waiting", why="the counterparty's commitments are unsettled")
     judged = basis(conn, source, canonical)
     prior = answering_item(conn, source, canonical)
     item = current(conn, prior) if prior else None          # its version is checked (M1)
@@ -805,20 +808,32 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
     return _applied(conn, effect, now, cfg)
 
 
+def restatable(conn: sqlite3.Connection, item_id: str, now: str) -> bool:
+    """Whether the item's whole audience may see a signal the owner has not purged: permitted
+    evidence for a new statement (A31)."""
+    from olo.purges import purged
+    seen = (s.handle.split(":", 2) for s in shared_signals(conn, item_id, now))
+    return any(not purged(conn, source, canonical) for _, source, canonical in seen)
+
+
 def restate(conn: sqlite3.Connection, item_id: str, writer: Writer, now: str) -> bool:
-    """E3/E4: write an expanded item's statement from the signals its whole audience may see.
-    False — the item stays blocked — on a failed or empty answer, or if it moved on or what the
-    writer was shown did: a purge recorded meanwhile leaves nothing it wrote (A29)."""
-    from olo.discovery.items import write_statement
+    """E3/E4, A31: write the statement of an expanded item, or of one whose statement a purge
+    withholds, from the signals its whole audience may see.  False — it is still owed — on a
+    failed or empty answer, or if the item moved on or what the writer was shown did: a purge
+    recorded meanwhile leaves nothing it wrote (A29).  After a purge the writer is asked only
+    where a message can still be read: otherwise the neutral wording stands."""
+    from olo.discovery.items import unstated, write_statement
     item = current(conn, item_id)
-    if not blocked(item):
+    if not unstated(conn, item):
         return False
     signals = shared_signals(conn, item_id, now)
+    if not blocked(item) and not restatable(conn, item_id, now):
+        return False
     request = RestateRequest(words(conn, now), signals)
     try:
         statement, reason = writer.restate(request)
-    except Exception:                                 # the item stays blocked, retried
-        logger.warning("restating work item %s failed; it stays blocked", item_id,
+    except Exception:                                 # still owed, retried
+        logger.warning("restating work item %s failed; it is still owed", item_id,
                      exc_info=True)
         return False
     conn.execute("BEGIN IMMEDIATE")

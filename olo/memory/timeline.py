@@ -114,6 +114,7 @@ def _commitment_original(conn: sqlite3.Connection, contact_id: str, cid: str, v)
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
     from olo.canonical import canonical_id, provenance, representation
+    from olo.clock import KIND
     from olo.purges import as_read, commitment_as_read
     entries: list[Entry] = []
     messages: dict[tuple[str, str], None] = {}
@@ -121,11 +122,11 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
             "SELECT s.source, s.external_id, s.kind"
             " FROM signals s JOIN signal_resolution sr"
             "   ON sr.signal_id = s.external_id AND sr.source = s.source"
-            " WHERE sr.identity_status='resolved' AND ("
+            " WHERE sr.identity_status='resolved' AND s.kind<>? AND ("
             "   (sr.participants_rule IS NULL AND sr.contact_id=?)"
             "   OR EXISTS (SELECT 1 FROM signal_participants p WHERE p.source=sr.source"
             "              AND p.signal_id=sr.signal_id AND p.contact_id=?))"
-            " ORDER BY s.id", (contact_id, contact_id)):
+            " ORDER BY s.id", (KIND, contact_id, contact_id)):
         messages.setdefault((source, canonical_id(kind, ext)), None)
     # One entry per canonical signal (olo.canonical, R15), under its representation's handle.
     for source, canonical in messages:

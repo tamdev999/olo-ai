@@ -26,7 +26,7 @@ from olo.purges.derived import (
     withheld,
     wording_of,
 )
-from olo.purges.effects import record_effects, summary
+from olo.purges.effects import record_effects, statement_owed, summary
 from olo.purges.reading import (
     WITHHELD,
     WITHHELD_COMMITMENT,
@@ -62,6 +62,7 @@ __all__ = [
     "record_effects",
     "signals_shown",
     "statement_of",
+    "statement_owed",
     "summary",
     "withheld",
     "withheld_record",

@@ -10,8 +10,9 @@ order of Olo's own records, and no time is compared:
   operation named against the earlier one, so ``operations`` names only what was asked for since;
 * requested, then started: a request may be folded into an operation the server already had, and
   Hindsight 1.2.1's reply does not say so.  What it has is therefore listed before the first
-  request of a run.  An operation not on that list is new.  One that is on it counts only if the
-  server, asked after the request, reports it not yet started;
+  request of a run.  An operation not on that list is new, unless it stands below the oldest of
+  a full list.  One that is not new counts only if the server, asked after the request, reports it
+  not yet started;
 * started, then confirmed: olo.db records it ``completed``, which polling writes from the server's
   own status for that operation.
 
@@ -124,7 +125,7 @@ class ModelRequests:
             return None
         known = self.conn.execute("SELECT 1 FROM hindsight_operations WHERE operation_id=?",
                                   (op,)).fetchone()
-        if op in self._before.refreshes and not self._waiting_to_start(op):
+        if not self._new(op) and not self._waiting_to_start(op):
             self.started.add(op)
         begin_held(self.conn, self.cfg.lease)
         if known:
@@ -137,6 +138,23 @@ class ModelRequests:
                  if op in self.started else "", intent))
         self.conn.execute("COMMIT")
         return op
+
+    def _new(self, op: str) -> bool:
+        """The server did not have *op* before the request.  Beyond the newest it lists, one that
+        ended or was put back in the queue while it was being asked would be missed: an operation
+        not noted is new only if it now stands above the oldest noted."""
+        if op in self._before.refreshes:
+            return False
+        noted = self._before.newest
+        if len(noted) < _NOTED:
+            return True                          # every refresh the server had was noted
+        try:
+            for o in iter_operations(self.cfg.client, task_type=_TASK, bank_id=self.cfg.bank_id):
+                if _id(o) in (op, noted[-1]):
+                    return _id(o) == op
+        except HindsightError:
+            pass                                 # not shown to be new: it settles nothing
+        return False
 
     def _waiting_to_start(self, op: str) -> bool:
         """Asked after the request, so a yes says it had not started when the request was made."""

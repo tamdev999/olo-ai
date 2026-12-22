@@ -3,7 +3,7 @@
 
 * Every derived text the purge reaches is named (``withheld_texts``; olo.purges.provenance).
 * A work item whose statement is among them is owed another (A31).  It stays open; writing the new
-  statement is a scheduled run's, which is not built.
+  statement is the scheduled pass's (olo.work).
 * An item in preparation or awaiting approval whose proposal is reached takes a new version, so
   nothing prepared for the earlier one can be used (A32; olo.discovery.items.usable).
 * A replay owed by a message the purge covers is released: its content cannot be judged again, and
@@ -22,7 +22,7 @@ from typing import Optional
 from olo.purges.derived import Text, statement_of
 from olo.purges.provenance import Provenance
 
-__all__ = ["record_effects", "summary"]
+__all__ = ["record_effects", "statement_owed", "summary"]
 
 RELEASED = "purge"
 
@@ -87,17 +87,26 @@ def record_effects(conn: sqlite3.Connection, now: str) -> None:
                          (purge, now))
 
 
+def statement_owed(conn: sqlite3.Connection, item: str) -> bool:
+    """A31: whether an unfinished item's current statement is one a purge withholds and left to
+    be written again.  A new statement ends it: the debt names the version whose words it was."""
+    row = conn.execute(
+        "SELECT version, status FROM work_item_versions WHERE item_id=? ORDER BY version DESC"
+        " LIMIT 1", (item,)).fetchone()
+    if row is None or row[1] in ("done", "dismissed", "merged"):
+        return False
+    return any(conn.execute("SELECT 1 FROM work_restatements_owed WHERE item_id=? AND version=?",
+                            (item, text.key[1])).fetchone()
+               for text in statement_of(conn, item, row[0]))
+
+
 def summary(conn: sqlite3.Connection) -> dict[str, int]:
     """For health, counts alone: texts withheld, and unfinished items still owed a statement."""
     from olo.participants import _has_table
     if not _has_table(conn, "work_restatements_owed"):
         return {"texts_withheld": 0, "restatements_owed": 0}
-    owed = {(r[0], r[1]) for r in conn.execute("SELECT item_id, version FROM"
-                                               " work_restatements_owed")}
     return {
         "texts_withheld": conn.execute("SELECT COUNT(*) FROM withheld_texts").fetchone()[0],
-        "restatements_owed": sum(
-            status not in ("done", "dismissed")
-            and any((item, t.key[1]) in owed for t in statement_of(conn, item, version))
-            for item, version, status in _standing_items(conn)),
+        "restatements_owed": sum(statement_owed(conn, item) for (item,) in conn.execute(
+            "SELECT DISTINCT item_id FROM work_restatements_owed")),
     }

@@ -4,8 +4,8 @@ through discovery; the writer is a typed double that records every request
 (tests.olo.promise_doubles), or the real one over a loopback endpoint
 (tests/olo/test_x2_promise_models.py).
 
-A test's ``case N`` is Fable's number.  Carried forward: the clock itself — here only which
-commitments it may fire for (cases 17 and 41).  Simulated: a reply the executor sent, as the
+A test's ``case N`` is Fable's number.  Cases 17 and 41 are shown here for which commitments
+the clock may fire for; that it fires, by ``test_x2_clock.py``.  Simulated: a reply the executor sent, as the
 message the worker collects afterwards (case 23), and a party leaving or joining a message by
 editing its recorded participants (cases 14, 30, 45), since a settled association is permanent
 and each message joins only who its records name.

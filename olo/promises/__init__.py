@@ -26,7 +26,7 @@ was made to, each with a life of its own.  The store is olo.memory.business_comm
 Whether a message supports what it asserted is read from the canonical records wherever it
 matters, and never waits for an outcome (C20.1, olo.memory.business_commitments.supports).
 
-Nothing schedules this yet: scheduled discovery is a later increment.
+Every scheduled pass runs it, after discovery's decisions (olo.work).
 """
 from __future__ import annotations
 

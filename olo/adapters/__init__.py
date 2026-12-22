@@ -8,8 +8,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Optional
 
 from olo.signals import NormalizedSignal
+
+if TYPE_CHECKING:
+    from olo.waits.retrieval import Retriever
 
 
 # ── Error types ───────────────────────────────────────────────────────────────
@@ -89,6 +93,11 @@ class MonitorAdapter(ABC):
             AdapterConfigError: adapter misconfigured.
         """
 
+    def retriever(self) -> Optional[Retriever]:
+        """What asks this source again for one message's content (olo.waits, A14); None for a
+        source whose records arrive whole."""
+        return None
+
 
 # ── Registry ──────────────────────────────────────────────────────────────────
 
@@ -140,3 +149,12 @@ def get_adapter(name: str, options: Mapping[str, str]) -> MonitorAdapter:
             f"Unknown adapter {name!r}. Known adapters: {known}"
         )
     return factory(options)
+
+
+def retriever_for(source: str) -> Optional[Retriever]:
+    """What asks *source* (``gmail_<alias>``) again for a message's content, as its own scheduled
+    adapter would; None for a source that is not asked again."""
+    name, _, account = source.partition("_")
+    if name != "gmail" or not account:
+        return None
+    return get_adapter(name, {"account": account}).retriever()

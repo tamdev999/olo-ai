@@ -307,8 +307,8 @@ def test_e2e_failure_and_recovery(e2e_home: Path) -> None:
 
         # Invariant 2: Olo run is 'failed'
         run_row = conn.execute(
-            "SELECT * FROM ingest_runs ORDER BY started_at DESC LIMIT 1"
-        ).fetchone()
+            "SELECT * FROM ingest_runs WHERE source='synthetic' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()                       # the work pass that follows keeps a run of its own
         assert run_row is not None, "no ingest_run row found"
         assert run_row["status"] == "failed", (
             f"Olo run status should be 'failed', got {run_row['status']!r}"
