@@ -471,7 +471,7 @@ def _start(conn: sqlite3.Connection, spec: ServiceSpec, now: str, *,
     _environment(spec)                       # an unreadable key file begins no start
     # Recorded before the process exists: whatever it answers is then recorded after this (A38).
     conn.execute("BEGIN IMMEDIATE")
-    begun = lifecycle.record(conn, now, lifecycle.BEGUN, f"port {spec.port}")
+    begun = lifecycle.record(conn, now, lifecycle.BEGUN, f"a start on port {spec.port}")
     conn.execute("COMMIT")
     pid, created = spawn(spec)
     conn.execute("BEGIN IMMEDIATE")

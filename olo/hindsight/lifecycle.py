@@ -138,7 +138,7 @@ def confirm(conn: sqlite3.Connection, now: str) -> None:
             "SELECT 1 FROM hindsight_service_events WHERE event=? AND start_id=?",
             (CONFIRMED, row[0])).fetchone():
         return
-    record(conn, now, CONFIRMED, start=row[0])
+    record(conn, now, CONFIRMED, "the process started answers healthy", row[0])
 
 
 def note_adoption(conn: sqlite3.Connection, now: str, detail: str) -> None:

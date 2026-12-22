@@ -806,7 +806,9 @@ def test_the_hindsight_service_outlives_scheduler_ticks_and_stops_cleanly(
         )
         # Newest first: systemd skips ExecStop= when the supervisor dies, so its restart is
         # a plain start (the server it left was ended by KillSignal=).
-        assert [e["event"] for e in st["events"]] == ["stopped", "started", "started"]
+        # Each start has its three steps: the server that answered was the process started.
+        steps = ["confirmed", "started", "begun"]
+        assert [e["event"] for e in st["events"]] == ["stopped", *steps, *steps]
     finally:
         run(["systemctl", "stop", f"olo-cron-{owner}.timer", tick, hs_name])
         for name in units:
