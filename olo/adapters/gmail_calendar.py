@@ -31,8 +31,9 @@ itself.  ``calendar_signal`` reads it, narrowly:
   propagate, so the batch fails and its checkpoint never passes the message.
 
 What it read is one ``email.calendar`` signal per message (``ics:<message
-id>``): each calendar part's provenance (part id, type, filename, declared
-size, status, sha256, the meeting UIDs it names) in ``calendar_parts``, and
+id>``): each calendar part's provenance (part id, type, declared size,
+status, sha256, the meeting UIDs it names) in ``calendar_parts``, with no text
+a person wrote, its file name included (the record outlives a purge), and
 each valid calendar's exact bytes as an immutable blob.  It is evidence for
 the email's UID, not a document: no commitment, extraction or projection
 reads it, and the email's ``email.content`` signal and message document stay
@@ -235,7 +236,6 @@ def calendar_signal(source: str, client, raw_msg: Mapping) -> Optional[Normalize
         body = part.get("body") or {}
         rec: dict = {"part_id": str(part.get("partId", "")),
                      "mime_type": (part.get("mimeType") or "").lower(),
-                     "filename": (part.get("filename") or "")[:255],
                      "size": int(body.get("size") or 0)}
         raw: Optional[bytes] = None
         if found:

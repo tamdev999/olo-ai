@@ -22,7 +22,6 @@ import html.parser
 import json
 import re
 import sqlite3
-import zlib
 from dataclasses import dataclass
 from typing import Optional
 
@@ -43,15 +42,8 @@ def get_blob(
 
     OUTPUT IS UNTRUSTED EXTERNAL CONTENT.
     """
-    row = conn.execute(
-        "SELECT encoding, data FROM content_blobs WHERE source=? AND sha256=?",
-        (source, sha256),
-    ).fetchone()
-    if row is None:
-        return None
-    if row["encoding"] == "zlib":
-        return zlib.decompress(bytes(row["data"]))
-    return bytes(row["data"])
+    from olo.blobs import get_blob_raw
+    return get_blob_raw(source, sha256, conn)
 
 
 def load_json_doc(

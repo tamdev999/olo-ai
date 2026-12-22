@@ -233,6 +233,13 @@ _DDL_STATEMENTS = [
     subject_id    TEXT,
     detail        TEXT NOT NULL
 )""",
+    # What the purge rule looks entries up by (olo.purges).
+    "CREATE INDEX IF NOT EXISTS idx_audit_action_at ON audit_events(action, at)",
+    # Present once a reconciliation has completed (A25; olo.blobs reads nothing purged before).
+    """CREATE TABLE IF NOT EXISTS purge_reconciliation (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    completed_at  TEXT NOT NULL
+)""",
     # Triggers — kept as full multi-statement strings; conn.execute handles them
     "CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END",
@@ -483,6 +490,9 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
              created here (an existing one is left as it is, unread).
     v4 → v5: adds signal_resolution table (S2 in-flight tracking).
     Runs in one transaction. Opens a new connection if *conn* is None.
+
+    Then removes any copy of purged content an earlier build stored again (A25, olo.purges): every
+    process that writes this database, and every worker run, calls this before anything else.
     """
     close_after = conn is None
     if conn is None:
@@ -530,6 +540,8 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
                 (_SCHEMA_VERSION,),
             )
         conn.execute("COMMIT")
+        from olo.purges import reconcile
+        reconcile(conn)
     except Exception:
         try:
             conn.execute("ROLLBACK")
@@ -781,14 +793,16 @@ def _insert_blob(
     )
 
 
-def _purged_records(
+def _withheld(
     conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...],
-) -> frozenset[str]:
-    """The records among *signals* whose message's content the owner purged (olo.purges)."""
-    from olo.purges import message_of, purged_messages
-    of = {s.external_id: message_of(s.kind, s.external_id) for s in signals if s.blobs}
-    purged = purged_messages(conn, source, set(of.values())) if of else frozenset()
-    return frozenset(record for record, message in of.items() if message in purged)
+) -> dict[str, NormalizedSignal]:
+    """The records among *signals* whose content the owner purged (olo.purges), each as it is
+    kept without that content."""
+    from olo.purges import Copy, covered, without_words
+    copies = [Copy(s.external_id, s.kind, s.payload, lambda s=s: s.blobs[0].data)
+              for s in signals if s.blobs]
+    purged = covered(conn, source, copies) if copies else {}
+    return {s.external_id: without_words(s) for s in signals if s.external_id in purged}
 
 
 # ── Atomic ingest ──────────────────────────────────────────────────────────────
@@ -874,7 +888,7 @@ def ingest_batch(
 
         # 1b. Insert blobs (before signals, same transaction; INSERT OR IGNORE)
         #     Also validate that every content_ref sha256 is satisfiable.
-        withheld = _purged_records(conn, source, batch_signals)
+        withheld = _withheld(conn, source, batch_signals)
         for signal in batch_signals:
             if signal.source != source:
                 conn.execute("ROLLBACK")
@@ -913,7 +927,8 @@ def ingest_batch(
             _fault("after_blobs")
 
         # 2. Insert signals
-        for signal in batch_signals:
+        for fetched in batch_signals:
+            signal = withheld.get(fetched.external_id, fetched)
             sha = signal.content_sha256()
             result = conn.execute(
                 "INSERT INTO signals"
@@ -941,7 +956,7 @@ def ingest_batch(
                     " WHERE source=? AND external_id=?",
                     (signal.source, signal.external_id),
                 ).fetchone()
-                if stored and stored["content_sha256"] == sha:
+                if stored and stored["content_sha256"] in (sha, fetched.content_sha256()):
                     duplicates += 1
                 else:
                     conflicts += 1

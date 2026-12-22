@@ -137,6 +137,9 @@ def _print_health(conn) -> None:
           f" in_flight={b['operations_in_flight']} ledger_unprojected={b['ledger_unprojected']}")
     if b["mailbox_states"]:
         print(f"    mailbox={_json.dumps(b['mailbox_states'], sort_keys=True)}")
+    if b["purged_copies_removed"]:
+        print(f"    purged_copies_removed={b['purged_copies_removed']} (content you had purged,"
+              " stored again by an earlier version)")
     proc = b["processing"]
     print(f"    incomplete={_json.dumps({k: v for k, v in proc['incomplete'].items() if v}, sort_keys=True)}"
           f" permanent={_json.dumps({k: v for k, v in proc['permanent'].items() if v}, sort_keys=True)}"

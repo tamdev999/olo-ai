@@ -62,7 +62,7 @@ from olo.waits.records import (
 )
 from olo.waits.retrieval import Absent, Found, Retriever, Unanswered, ask, store
 
-__all__ = ["CEILING", "LOST", "PURGED", "QUIET", "tend"]
+__all__ = ["CEILING", "LOST", "PURGED", "QUIET", "end_purged", "tend"]
 
 #: Why a wait ended unresolved.
 CEILING, QUIET, LOST = "its source no longer has it", "nothing relevant arrived", "source lost"
@@ -117,6 +117,20 @@ def _end(conn: sqlite3.Connection, w: Wait, now: str, why: str,
          policy: Optional[RetryPolicy]) -> None:
     """At once: by the owner's doing, not by any count."""
     note(conn, w.id, UNRESOLVED, now, detail=why, policy=policy.version if policy else None)
+
+
+def end_purged(conn: sqlite3.Connection, source: str, canonical: str, now: str) -> None:
+    """Record, in the caller's transaction, that the message's content is not waited for because
+    the owner purged it: its wait, open or ended otherwise, or a new one."""
+    if not content_missing(conn, source, canonical):
+        return                                         # no mail whose content is waited for
+    last = next((w for w in reversed(waits(conn, source, canonical)) if w.missing == CONTENT
+                 and not w.closed), None)
+    if last is None:
+        open_wait(conn, source, canonical, CONTENT, "", "", now)
+        last = waits(conn, source, canonical)[-1]
+    if last.ended_by != PURGED:
+        _end(conn, last, now, PURGED, policy_in_force(conn))
 
 
 def _open_new(conn: sqlite3.Connection, m: Missing, now: str,
