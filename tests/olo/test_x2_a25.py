@@ -268,6 +268,19 @@ def test_a_reader_throughout_the_upgrade_never_sees_any_of_it(b, earlier) -> Non
     assert len(looks) > 50 and seen == [] and len(removals(b)) == 3
 
 
+def test_a_start_leaves_no_transaction_open_on_any_connection(legacy) -> None:
+    """Python's default connection opens one by itself at the first write outside one."""
+    conn = sqlite3.connect(legacy.p.db)
+    conn.row_factory = sqlite3.Row
+    try:
+        for _ in range(2):
+            migrate(conn)
+            assert not conn.in_transaction
+    finally:
+        conn.close()
+    assert blobs(legacy, "m1") == 0 and len(removals(legacy)) == 1
+
+
 def test_two_starts_at_once_remove_each_copy_once(b, earlier, monkeypatch) -> None:
     """A second process finishes the work while the first is between choosing and removing."""
     restored(b, earlier, "m1", "m2")

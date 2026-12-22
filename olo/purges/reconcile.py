@@ -131,6 +131,7 @@ def _purged_again(conn: sqlite3.Connection, source: str, latest: int
 def reconcile(conn: sqlite3.Connection, now: Optional[datetime] = None) -> int:
     """Remove every stored copy of content the owner purged; how many were removed.  *now* stamps
     what is written and decides nothing."""
+    from olo.memory.schema import write_transaction
     from olo.signals import format_utc
     from olo.store import utc_now
     now = now or utc_now()
@@ -143,8 +144,9 @@ def reconcile(conn: sqlite3.Connection, now: Optional[datetime] = None) -> int:
         for message, records in again:
             removed += _remove(conn, source, message, records, shared, now)
     if conn.execute("SELECT 1 FROM purge_reconciliation").fetchone() is None:
-        conn.execute("INSERT OR IGNORE INTO purge_reconciliation (id, completed_at) VALUES (1, ?)",
-                     (format_utc(now),))
+        with write_transaction(conn, "purge_reconciliation"):
+            conn.execute("INSERT OR IGNORE INTO purge_reconciliation (id, completed_at)"
+                         " VALUES (1, ?)", (format_utc(now),))
     return removed
 
 
