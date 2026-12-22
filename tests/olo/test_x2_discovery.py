@@ -618,8 +618,9 @@ def test_bcc_recipients_restrict_context_and_appear_in_no_other_request(tmp_path
     out = judge_signal(p, "m1", judge, at(1))
     assert out.decision == "opened" and state(p, out.item).audience == frozenset({A})
     [shared] = judge.of("shared")
+    digest = json.loads(shared)["basis"]["digest"]     # no model is sent it; its hex may spell "bcc"
     for hidden in (BOB, DAVE, "Bob Baker", B_ID, "MARK-ALICE-FACT", "bcc"):
-        assert hidden not in shared
+        assert hidden not in shared.replace(digest, "")
     [bobs_pass] = judge.of("participant")
     # Bob sees the message as sent to him: Alice in To, his own Bcc entry, never Dave's.
     assert DAVE not in bobs_pass and "MARK-ALICE-FACT" not in bobs_pass and bobs in bobs_pass
