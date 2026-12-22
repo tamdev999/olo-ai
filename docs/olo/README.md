@@ -112,6 +112,27 @@ same checks run locally and in `tests/olo/`.
 
 ---
 
+## Upgrading
+
+The first command or worker run of a new version upgrades `olo.db` before it does anything else.
+It also removes any copy of content the owner had purged that an earlier version stored again;
+`hermes olo status` then shows how many (`purged_copies_removed`).
+
+1. Stop the scheduled Olo jobs, and let a run in progress finish.
+2. Copy `olo.db` together with its `-wal` and `-shm` files.
+3. Install the new version everywhere it runs, the executor's own copy included
+   (`olo/executor/install.py`).
+4. Run `hermes olo status` once, then start the jobs again.
+
+**The upgrade is one-way (Fable's A28).** Never run a version from before the purge rule (A23) on a
+database that a later version has upgraded. It does not know the rule, does not refuse the newer
+database, and can store purged content again; that content is readable until the next worker run
+of the newer version removes it. Going back to an older version, or to the copy from step 2, which
+may still hold content purged since or restored before, is the owner's decision and never a routine
+step.
+
+---
+
 ## Recovery
 
 If a cron run was interrupted mid-flight (process killed, machine restarted):

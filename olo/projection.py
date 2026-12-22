@@ -387,6 +387,7 @@ def _signal_documents(
 ) -> list[dict]:
     from olo.adapters.contacts import load_contact_index
     from olo.blobs import get_blob_raw
+    from olo.purges import as_read
 
     _, contact_info = load_contact_index(conn)
     marks = ",".join("?" * len(_IDENTITY_SETTLED))
@@ -413,6 +414,9 @@ def _signal_documents(
                 and row["commitment_status"] in _COMMITMENT_UNSETTLED):
             continue
         payload = json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"])
+        subject, payload = as_read(conn, source, row["external_id"], row["kind"], row["subject"],
+                                   payload)
+        row = {**dict(row), "subject": subject}      # as read: nothing a purge withholds (A26)
         loaded = load_content(payload, lambda sha: get_blob_raw(source, sha, conn))
         if loaded.status == "no_ref":
             content, sha = (row["subject"] or ""), ""

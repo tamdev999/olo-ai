@@ -256,13 +256,18 @@ def _day_words(conn: sqlite3.Connection, value: Optional[str], now: str) -> str:
 # ── The signal and its thread, as a view sees them ───────────────────────────
 
 def _representation(conn: sqlite3.Connection, source: str, canonical: str
-                    ) -> Optional[sqlite3.Row]:
+                    ) -> Optional[tuple[str, str, dict, str]]:
+    """``(record, kind, payload, message time)``, the payload without what a purge withholds."""
     from olo.canonical import representation
+    from olo.purges import as_read
     rep = representation(conn, source, canonical)
     if rep is None:
         return None
-    return conn.execute("SELECT external_id, kind, payload, occurred_at FROM signals WHERE"
-                        " source=? AND external_id=?", (source, rep[1])).fetchone()
+    record, kind, stored, occurred = conn.execute(
+        "SELECT external_id, kind, payload, occurred_at FROM signals WHERE source=? AND"
+        " external_id=?", (source, rep[1])).fetchone()
+    payload = json.loads(stored) if isinstance(stored, str) else dict(stored or {})
+    return record, kind, as_read(conn, source, record, kind, None, payload)[1], occurred
 
 
 def _viewer(view: frozenset[str]) -> str:
@@ -308,7 +313,7 @@ def _signal_view(conn: sqlite3.Connection, source: str, canonical: str,
     row = _representation(conn, source, canonical)
     if row is None:
         return None
-    payload = json.loads(row[2]) if isinstance(row[2], str) else dict(row[2] or {})
+    payload = row[2]
     seen = participant_view(conn, _viewer(view), {
         "record": {"source": source, "external_id": row[0], "kind": row[1],
                    "payload": payload}})["record"]["payload"]
@@ -321,8 +326,7 @@ def _thread_id(conn: sqlite3.Connection, source: str, canonical: str) -> str:
     row = _representation(conn, source, canonical)
     if row is None:
         return ""
-    payload = json.loads(row[2]) if isinstance(row[2], str) else dict(row[2] or {})
-    return str(payload.get("thread_id") or "")
+    return str(row[2].get("thread_id") or "")
 
 
 def _thread(conn: sqlite3.Connection, source: str, canonical: str) -> list[str]:

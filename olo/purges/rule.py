@@ -1,4 +1,4 @@
-"""olo/purges/rule.py — which stored or arriving content the owner has purged (Fable's A23–A25).
+"""olo/purges/rule.py — which stored or arriving content the owner has purged (Fable's A23–A27).
 
 A copy of a message's content was stored, and the audit log then records a purge of its source
 (``content.purged``): the message is purged, whether or not the copy still existed by then.
@@ -9,8 +9,9 @@ A copy of a message's content was stored, and the audit log then records a purge
 * **A calendar event is purged revision by revision.**  What arrives is a repeat, and purged, when
   its revision marker (the provider's ``updated``) is that of a copy the purge covers; when it is
   that copy's content under a new marker, told by the digest Olo kept; or when it has no marker
-  that says which revision it is.  Any other revision is new content: Olo never held it.  An
-  event is the same one in whichever calendar it is read.
+  that says which revision it is.  Any other revision is new content: Olo never held it.  The
+  event is the provider's own identifier for it, in whichever calendar of the source it is read
+  and in no other source (A27); a title, a time or a guest list never makes two events one.
 * **"After" is the audit log's order**, in which the purge and the batch that stored the copy
   committed, never a clock.  The batch is the ``batch.committed`` entry written in the record's
   own transaction, found by its run and by its instant.  That instant and a marker are compared
@@ -27,16 +28,22 @@ import json
 import sqlite3
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Optional
 
-from olo.signals import NormalizedSignal, canonical_json
+from olo.signals import canonical_json
 
-__all__ = ["EVENT_KINDS", "POSITION", "Copy", "covered", "message_of", "purged", "without_words"]
+__all__ = ["EVENTS", "EVENT_KINDS", "POSITION", "Copy", "covered", "message_of", "purged",
+           "stored_document"]
 
 EVENT_KINDS = ("calendar.event.cancelled", "calendar.event.changed")
+#: The condition the index on event identifiers is kept under (olo.store).
+EVENTS = "s.kind IN ('calendar.event.cancelled','calendar.event.changed')"
 _CALENDAR_PARTS = "ics:"
+#: What tells one record of an event's words from another of the same words: the revision, the
+#: calendar it was read in, and the document's digest and link, which follow from those.
+_NOT_CONTENT = ("updated", "sequence", "calendar_id", "content_refs", "html_link")
 
 #: Where in the audit log the batch that stored record ``s`` committed; 0 when it is not named.
 POSITION = ("COALESCE((SELECT MIN(a.id) FROM audit_events a WHERE a.action='batch.committed'"
@@ -51,6 +58,14 @@ class Copy:
     payload: Mapping[str, Any]
     #: The bytes of its document, read only if the rule needs them.
     document: Callable[[], Optional[bytes]]
+
+
+def stored_document(conn: sqlite3.Connection, source: str,
+                    payload: Mapping[str, Any]) -> Optional[bytes]:
+    """The bytes of the document a stored record names; None when they are not stored."""
+    from olo.blobs import read_blob
+    sha = _digest(payload)
+    return read_blob(source, sha, conn) if sha else None
 
 
 def message_of(kind: str, external_id: str) -> str:
@@ -103,15 +118,15 @@ class _Purged:
 def _purged_revisions(conn: sqlite3.Connection, source: str, events: set[str],
                       purges: tuple[int, ...]) -> dict[str, list[_Purged]]:
     out: dict[str, list[_Purged]] = {}
-    for record, payload, position in conn.execute(
-            f"SELECT s.external_id, s.payload, {POSITION} FROM signals s WHERE s.source=? AND"
-            " s.kind IN (?,?) AND json_array_length(s.payload, '$.content_refs') > 0 AND"
-            " json_extract(s.payload, '$.event_id') IN (SELECT value FROM json_each(?))"
-            " ORDER BY s.id", (source, *EVENT_KINDS, json.dumps(sorted(events)))):
-        purge = _after(purges, position)
-        if purge is not None:
-            data = json.loads(payload)
-            out.setdefault(data["event_id"], []).append(_Purged(record, data, purge))
+    for event in sorted(events):
+        for record, payload, position in conn.execute(
+                f"SELECT s.external_id, s.payload, {POSITION} FROM signals s WHERE s.source=?"
+                f" AND {EVENTS} AND json_extract(s.payload, '$.event_id')=?"
+                " AND json_array_length(s.payload, '$.content_refs') > 0 ORDER BY s.id",
+                (source, event)):
+            purge = _after(purges, position)
+            if purge is not None:
+                out.setdefault(event, []).append(_Purged(record, json.loads(payload), purge))
     return out
 
 
@@ -149,11 +164,20 @@ def _as_revision(document: Callable[[], Optional[bytes]],
         ).encode()).hexdigest()
 
 
+def _same_record(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    return all(a.get(k) == b.get(k) for k in {*a, *b} if k not in _NOT_CONTENT)
+
+
 def _repeats(copy: Copy, old: _Purged) -> bool:
     marker, digest = _marker(copy.payload), _digest(old.payload)
-    return (marker is None or copy.record == old.record or marker == _marker(old.payload)
-            or digest is not None and (digest == _digest(copy.payload)
-                                       or digest in _as_revision(copy.document, old.payload)))
+    if (marker is None or copy.record == old.record or marker == _marker(old.payload)
+            or digest is not None and digest == _digest(copy.payload)):
+        return True
+    if copy.document() is None:
+        # Its document is not held, being withheld or lost.  Where the record says nothing that
+        # the purged one does not, that it was new cannot be shown (A24, ties).
+        return _same_record(copy.payload, old.payload)
+    return digest is not None and digest in _as_revision(copy.document, old.payload)
 
 
 def _revision(copy: Copy, old: list[_Purged]) -> Optional[int]:
@@ -186,12 +210,3 @@ def covered(conn: sqlite3.Connection, source: str, copies: Iterable[Copy]) -> di
 def purged(conn: sqlite3.Connection, source: str, message: str) -> bool:
     """The owner purged this message's content."""
     return _message(conn, source, message, _purges(conn, source)) is not None
-
-
-def without_words(signal: NormalizedSignal) -> NormalizedSignal:
-    """The record kept of content that is withheld: a calendar event's says who, when and which
-    meeting, and none of what a person wrote about it (its title and place)."""
-    if signal.kind not in EVENT_KINDS:
-        return signal
-    return replace(signal, subject=None,
-                   payload={**signal.payload, "summary": None, "location": None})

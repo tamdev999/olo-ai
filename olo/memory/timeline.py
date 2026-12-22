@@ -114,6 +114,7 @@ def _commitment_original(conn: sqlite3.Connection, contact_id: str, cid: str, v)
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
     from olo.canonical import canonical_id, provenance, representation
+    from olo.purges import as_read
     entries: list[Entry] = []
     messages: dict[tuple[str, str], None] = {}
     for source, ext, kind in conn.execute(
@@ -135,6 +136,7 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
             "SELECT external_id, kind, occurred_at, subject, payload FROM signals"
             " WHERE source=? AND external_id=?", (source, rep_[1])).fetchone()
         data = json.loads(payload) if isinstance(payload, str) else dict(payload)
+        subject, _ = as_read(conn, source, ext, kind, subject, data)
         handle = signal_handle(source, ext)
         entries.append(Entry(handle, kind, occurred, provenance(conn, source, ext, kind, data),
                              subject or kind, handle))
@@ -297,7 +299,11 @@ def _read_signal(conn: sqlite3.Connection, handle: str) -> dict:
     loaded = load_content(data, lambda sha: get_blob_raw(source, sha, conn))
     content_ok = loaded.status in ("ok", "no_ref")
     from olo.canonical import provenance
-    return {"handle": handle, "kind": kind, "provenance": provenance(conn, source, ext, kind, data),
+    from olo.purges import as_read
+    said = provenance(conn, source, ext, kind, data)
+    # Verified as stored, and then read without what a purge withholds (A26).
+    subject, data = as_read(conn, source, ext, kind, subject, data)
+    return {"handle": handle, "kind": kind, "provenance": said,
             "verified": recomputed == stored_sha and content_ok,
             "signal_sha256_ok": recomputed == stored_sha, "content_status": loaded.status,
             "record": {"source": source, "external_id": ext, "kind": kind,

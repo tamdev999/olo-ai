@@ -165,10 +165,7 @@ def _gmail_reply(
         raise DraftRefused("the customer's email has malformed References")
     chain = [r for r in dict.fromkeys(refs) if r != msg_id][-(MAX_REFERENCES - 1) :]
     if _base_subject(subject) != _base_subject(row["subject"] or ""):
-        raise DraftRefused(
-            "a reply in the customer's thread keeps its subject: propose"
-            f" 'Re: {_REPLY_PREFIX.sub('', row['subject'] or '').strip()}'"
-        )
+        raise DraftRefused(_keeps_subject(conn, row, payload))
     return {
         "mode": "thread",
         "source": row["source"],
@@ -177,6 +174,19 @@ def _gmail_reply(
         "in_reply_to": msg_id,
         "references": [*chain, msg_id],
     }
+
+
+def _keeps_subject(conn: sqlite3.Connection, row: sqlite3.Row, payload: dict[str, Any]) -> str:
+    """Why another subject is refused.  The stored one is named, unless the owner purged the
+    message: then it was compared and is told to no one (Fable's A26)."""
+    from olo.purges import as_read
+
+    subject, _ = as_read(conn, row["source"], row["external_id"], "email.content",
+                         row["subject"], payload)
+    if subject is None and row["subject"]:
+        return "a reply in the customer's thread keeps its subject, and the owner purged that one"
+    return ("a reply in the customer's thread keeps its subject: propose"
+            f" 'Re: {_REPLY_PREFIX.sub('', subject or '').strip()}'")
 
 
 def reply_to_message(

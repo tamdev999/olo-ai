@@ -18,6 +18,7 @@ from olo import purges
 from olo.adapters.gcal import _event_to_signal
 from olo.blobs import get_blob_raw
 from olo.health import backlog
+from olo.memory.timeline import read_handle
 from olo.signal_content import load_prepared_signal
 from olo.store import acquire_run, connect, finish_run, ingest_batch, migrate, purge_content
 from olo.waits.health import escalated
@@ -429,11 +430,10 @@ def test_137_when_it_cannot_be_shown_to_be_new_the_purge_wins(b, again) -> None:
     purge_calendar(b)
     collect(b, again)
     assert held(b) == set()
-    [(subject, payload)] = b.sql("SELECT subject, payload FROM signals WHERE external_id=?",
-                                 (again.external_id,))
-    kept = json.loads(payload)
-    # its record is kept, with who and when, and none of the words
-    assert subject is None and (kept["summary"], kept["location"]) == (None, None)
+    read = b.ask(read_handle, f"sig:{CAL}:{again.external_id}")["record"]
+    kept = read["payload"]
+    # its record is read with who and when, and none of the words (A26: stored as it came)
+    assert read["subject"] is None and "summary" not in kept and "location" not in kept
     assert kept["attendees"][0]["email"] == ALICE and kept["ical_uid"] == "ev1@google.com"
     assert kept["start"] == "2026-12-30T10:00:00Z"
     collect(b, again)                                         # stored so once: no conflict
@@ -458,16 +458,18 @@ def test_137_an_event_first_seen_after_the_purge_is_stored_marker_or_not(b) -> N
 
 # ── The calendar record that is kept ─────────────────────────────────────────
 
-def test_138_the_record_kept_has_the_meeting_and_no_words(b) -> None:
-    """Its bytes held a title, a description and a file name someone chose."""
+def test_138_the_record_kept_is_read_with_the_meeting_and_no_words(b) -> None:
+    """Its bytes held a title, a description and a file name someone chose.  The record itself is
+    stored as it came (A26, which replaced this case's first form)."""
     full = invitation("m1", sent=True, to=(ALICE,), day=2, body=SECRET)
     full["payload"]["parts"][-1]["filename"] = "Handover of the vault.ics"
     sync(b, Gmail(full))
     purge(b)
     sync(b, Gmail(full))
-    [(subject, payload)] = b.sql("SELECT subject, payload FROM signals WHERE external_id='ics:m1'")
-    assert subject is None and blobs(b, "m1") == 0
-    [part] = json.loads(payload)["calendar_parts"]
+    read = b.ask(read_handle, f"sig:{SOURCE}:ics:m1")["record"]
+    payload = json.dumps(read)
+    assert read["subject"] is None and blobs(b, "m1") == 0
+    [part] = read["payload"]["calendar_parts"]
     assert part["uids"] == ["meeting-1@google.com"]
     assert "Handover" in ICS and "Handover" not in payload and "vault" not in payload
     assert (ALICE,) in b.sql("SELECT email FROM signal_addresses WHERE signal_id='c:m1'")

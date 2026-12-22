@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from olo.purges.rule import EVENT_KINDS, POSITION, Copy, covered, message_of
+from olo.purges.rule import EVENTS, POSITION, Copy, covered, message_of, stored_document
 
 __all__ = ["copies_removed", "reconcile"]
 
@@ -41,7 +41,7 @@ _STORED = (f"EXISTS (SELECT 1 FROM {_REFS} r CROSS JOIN content_blobs b WHERE b.
 #: stored before the latest purge.  Which of them the purge covers is the rule's to say.
 _CANDIDATES = (
     f"SELECT s.external_id, s.kind FROM signals s WHERE s.source=:source AND {_STORED} AND"
-    " (s.kind IN (:cancelled, :changed) OR EXISTS (SELECT 1 FROM signals h WHERE"
+    f" ({EVENTS} OR EXISTS (SELECT 1 FROM signals h WHERE"
     "   h.source=s.source AND json_array_length(h.payload, '$.content_refs') > 0 AND"
     "   h.external_id IN (s.external_id, 'c:' || substr(s.external_id, 5),"
     "                     'ics:' || substr(s.external_id, 3))"
@@ -50,16 +50,14 @@ _CANDIDATES = (
 
 def _copies(conn: sqlite3.Connection, source: str, records: Iterable[str]) -> list[Copy]:
     """Those of *records* whose content is stored."""
-    from olo.blobs import read_blob
     out = []
     for record in records:
         row = conn.execute(f"SELECT s.kind, s.payload FROM signals s WHERE s.source=? AND"
                            f" s.external_id=? AND {_STORED}", (source, record)).fetchone()
         if row is not None:
             payload = json.loads(row[1])
-            sha = payload["content_refs"][0]["sha256"]
             out.append(Copy(record, row[0], payload,
-                            lambda sha=sha: read_blob(source, sha, conn)))
+                            lambda p=payload: stored_document(conn, source, p)))
     return out
 
 
@@ -117,8 +115,7 @@ def _purged_again(conn: sqlite3.Connection, source: str, latest: int
                   ) -> Iterator[tuple[str, list[str]]]:
     """Each message with stored content that a purge covers, and its records, oldest first."""
     found = [r[0] for r in conn.execute(_CANDIDATES, {
-        "source": source, "latest": latest, "cancelled": EVENT_KINDS[0],
-        "changed": EVENT_KINDS[1]})]
+        "source": source, "latest": latest})]
     messages: dict[str, list[str]] = {}
     copies = _copies(conn, source, found)
     purges = covered(conn, source, copies)

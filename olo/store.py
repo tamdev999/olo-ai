@@ -235,6 +235,10 @@ _DDL_STATEMENTS = [
 )""",
     # What the purge rule looks entries up by (olo.purges).
     "CREATE INDEX IF NOT EXISTS idx_audit_action_at ON audit_events(action, at)",
+    # An event's revisions, by the provider's identifier (A27).
+    "CREATE INDEX IF NOT EXISTS idx_signals_event ON signals"
+    " (source, json_extract(payload, '$.event_id'))"
+    " WHERE kind IN ('calendar.event.cancelled','calendar.event.changed')",
     # Present once a reconciliation has completed (A25; olo.blobs reads nothing purged before).
     """CREATE TABLE IF NOT EXISTS purge_reconciliation (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -795,14 +799,13 @@ def _insert_blob(
 
 def _withheld(
     conn: sqlite3.Connection, source: str, signals: tuple[NormalizedSignal, ...],
-) -> dict[str, NormalizedSignal]:
-    """The records among *signals* whose content the owner purged (olo.purges), each as it is
-    kept without that content."""
-    from olo.purges import Copy, covered, without_words
+) -> frozenset[str]:
+    """The records among *signals* whose content the owner purged (olo.purges): each is stored as
+    it came, without that content."""
+    from olo.purges import Copy, covered
     copies = [Copy(s.external_id, s.kind, s.payload, lambda s=s: s.blobs[0].data)
               for s in signals if s.blobs]
-    purged = covered(conn, source, copies) if copies else {}
-    return {s.external_id: without_words(s) for s in signals if s.external_id in purged}
+    return frozenset(covered(conn, source, copies) if copies else ())
 
 
 # ── Atomic ingest ──────────────────────────────────────────────────────────────
@@ -927,8 +930,7 @@ def ingest_batch(
             _fault("after_blobs")
 
         # 2. Insert signals
-        for fetched in batch_signals:
-            signal = withheld.get(fetched.external_id, fetched)
+        for signal in batch_signals:
             sha = signal.content_sha256()
             result = conn.execute(
                 "INSERT INTO signals"
@@ -956,7 +958,7 @@ def ingest_batch(
                     " WHERE source=? AND external_id=?",
                     (signal.source, signal.external_id),
                 ).fetchone()
-                if stored and stored["content_sha256"] in (sha, fetched.content_sha256()):
+                if stored and stored["content_sha256"] == sha:
                     duplicates += 1
                 else:
                     conflicts += 1

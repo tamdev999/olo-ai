@@ -523,7 +523,8 @@ def load_prepared_signal(
 
     Reads the signal row and its blobs from this source only (no cross-source
     reads), so business isolation follows the store's.  *conn* is a store
-    connection (``olo.store.connect``: ``sqlite3.Row`` rows).
+    connection (``olo.store.connect``: ``sqlite3.Row`` rows).  A purged message's subject is not
+    read (A26).
     """
     from olo.blobs import get_blob_raw
 
@@ -540,6 +541,8 @@ def load_prepared_signal(
         payload = json.loads(payload_raw) if isinstance(payload_raw, str) else dict(payload_raw)
     except (TypeError, ValueError):
         return PreparedSignal(kind=kind, status=PREP_CONTENT_ERROR, reason="payload unreadable")
+    from olo.purges import as_read
+    subject, payload = as_read(conn, source, signal_id, kind, subject, payload)
     return prepare_signal(
         kind, payload, subject=subject, occurred_at=occurred_at,
         blob_reader=lambda sha: get_blob_raw(source, sha, conn),
