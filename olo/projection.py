@@ -132,6 +132,7 @@ from olo.memory.documents import (
 )
 from olo.memory.provenance import PROVIDER_STATE
 from olo.canonical import METADATA_KINDS, direction_of, projected
+from olo.purges import withheld_record
 from olo.participants import (CALENDAR_KINDS, document_owners, email_context,
                               owner_of_document, rendered_content, superseded_document)
 from olo.signals import format_utc, signal_handle
@@ -1743,9 +1744,8 @@ def _obsolete_signal_document(conn, doc: str) -> bool:
     projected before signals were named by source and external id (``sig:<external id>``),
     retired so it is not recallable under an identifier no reader can verify (F8); one its
     signal's participant set no longer matches (decision A: olo.participants); or one, single or
-    a participant's copy, whose signal's commitment outcome is recorded as superseded: another
-    document is authoritative (§5).  A signal merely unreadable or unsettled for now is not
-    obsolete: its document is kept, and withholds its scope's learned memory until current."""
+    a participant's copy, whose signal the owner purged (A29) or whose commitment outcome is
+    superseded (§5).  One merely unreadable or unsettled for now withholds its scope's memory."""
     from olo.store import signal_by_handle
     if doc.startswith("sig:") and signal_by_handle(conn, doc) is None:
         return True
@@ -1753,9 +1753,9 @@ def _obsolete_signal_document(conn, doc: str) -> bool:
         return True
     _, handle = owner_of_document(doc)
     row = signal_by_handle(conn, handle) if handle.startswith("sig:") else None
-    if row is not None and row[3] in METADATA_KINDS and not projected(
-            conn, row[1], row[2], row[3]):
-        return True                    # a switched message's metadata (olo.canonical, R13)
+    if row is not None and (withheld_record(conn, *row[1:4], json.loads(row[6])) or (
+            row[3] in METADATA_KINDS and not projected(conn, *row[1:4]))):
+        return True                    # purged, or a switched message's metadata (R13)
     outcome = row and conn.execute(
         "SELECT commitment_outcome FROM signal_resolution WHERE source=? AND signal_id=?",
         (row[1], row[2])).fetchone()

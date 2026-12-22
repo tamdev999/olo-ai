@@ -19,6 +19,10 @@ once.
 The decision's evidence (olo.discovery.evidence) is written in the same transaction.  If the
 threshold set in force for the Jev version judged with changed while it was judged, the record
 would name a set no longer in force: nothing is written and the signal is judged again.
+
+What each pass was shown is recorded beside what it wrote (A29, A34; olo.purges.derived), from the
+gathering made in this transaction: the same one, or nothing is written.  So a purge recorded while
+a signal is judged either changes what was shown, and voids the judgement, or withholds none of it.
 """
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from typing import Optional
 
 from olo.canonical import Basis
 from olo.discovery.audience import Kind
-from olo.discovery.candidates import GatherConfig, gather
+from olo.discovery.candidates import GatherConfig, Gathering, gather
 from olo.discovery.items import (
     ANSWERS,
     INFORMS,
@@ -42,6 +46,7 @@ from olo.discovery.items import (
     stop,
     survivor,
 )
+from olo.purges import DECISION, ITEM, Text, record
 
 __all__ = [
     "Effect",
@@ -100,28 +105,46 @@ class Effect:
     evidence: str = "{}"
     #: Each party told of a gap → their own record of that pass (A17).
     participants: tuple[tuple[str, str], ...] = ()
+    #: The items (and versions) selection was asked about.
+    selected: frozenset[tuple[str, int]] = frozenset()
     #: The signal preceded its source's boundary when judged (A2, A3).
     historical: bool = False
 
 
-def _still(conn: sqlite3.Connection, e: Effect, now: str, cfg: GatherConfig) -> bool:
-    """W5, M1: the judgement still holds — the same answering item (or none) at the same
-    version, and the same scope: audience, candidates at the same versions, and what each
-    view was shown."""
+def _still(conn: sqlite3.Connection, e: Effect, now: str,
+           cfg: GatherConfig) -> Optional[Gathering]:
+    """W5, M1: what the judgement was made on, gathered again, when it still holds — the same
+    answering item (or none) at the same version, and the same scope: audience, candidates at
+    the same versions, and what each view was shown."""
     from olo.boundary import historical
     if historical(conn, e.source, e.canonical) != e.historical:
-        return False                                   # the boundary moved while it was judged
+        return None                                    # the boundary moved while it was judged
     holder = e.prior[0] if e.prior else None
     if answering_item(conn, e.source, e.canonical) != holder:
-        return False
+        return None
     if e.prior and current(conn, holder).version != e.prior[1]:
-        return False
+        return None
     if e.thresholds:
         from olo.discovery.thresholds import version_in_force
         if version_in_force(conn, e.jev_model) != e.thresholds:
-            return False
+            return None
     g = gather(conn, e.source, e.canonical, now, cfg, holder)
-    return g is not None and g.scope == e.scope
+    return g if g is not None and g.scope == e.scope else None
+
+
+def _provenance(conn: sqlite3.Connection, e: Effect, g: Gathering, seq: int,
+                answered: Optional[str]) -> None:
+    """What each pass that wrote a reason, and the shared one's statement, was shown.  Selection
+    writes one of its own, on candidates chosen after the passes answered."""
+    if e.decider == "rule":
+        return                                         # no one was asked, so nothing was written
+    for view in ("shared", *sorted(g.private)):
+        record(conn, Text(DECISION, (e.source, e.canonical, seq, view)), g.shown_to(conn, view))
+    if e.selected:
+        record(conn, Text(DECISION, (e.source, e.canonical, seq, "selection")),
+               g.shown_to(conn, "selection", e.selected))
+    if e.opens is not None:
+        record(conn, Text(ITEM, (answered, 1)), g.shown_to(conn, "shared"))
 
 
 def _write(conn: sqlite3.Connection, e: Effect, now: str) -> Optional[str]:
@@ -154,7 +177,8 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
     from olo.canonical import record_decision
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if not _still(conn, e, now, cfg) or not record_decision(
+        gathered = _still(conn, e, now, cfg)
+        if gathered is None or not record_decision(
                 conn, e.source, e.canonical, e.decision, e.basis, now, e.reason):
             conn.execute("ROLLBACK")
             return False, None
@@ -172,6 +196,7 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
         for member, evidence in e.participants:
             write_participant(conn, e.source, e.canonical, seq, member, evidence)
         answered = _write(conn, e, now)
+        _provenance(conn, e, gathered, seq, answered)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

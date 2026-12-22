@@ -118,6 +118,13 @@ The first command or worker run of a new version upgrades `olo.db` before it doe
 It also removes any copy of content the owner had purged that an earlier version stored again;
 `hermes olo status` then shows how many (`purged_copies_removed`).
 
+It also works out what earlier versions had written from content you purged: statements, reasons,
+the wording of commitments and proposals waiting for approval. That text is no longer shown.
+Commitments keep their due times and states, work items stay open, and an affected proposal must be
+prepared again. An earlier version did not record what each text was written from, so some text that
+only might have come from purged content is withheld too. `hermes olo status` shows the counts
+(`purged`).
+
 1. Stop the scheduled Olo jobs, and let a run in progress finish.
 2. Copy `olo.db` together with its `-wal` and `-shm` files.
 3. Install the new version everywhere it runs, the executor's own copy included

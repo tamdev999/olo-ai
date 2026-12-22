@@ -74,6 +74,14 @@ from olo.discovery.audience import (
     signal_audience,
 )
 from olo.discovery.items import ItemVersion, blocked, current, merged_tree
+from olo.purges import (
+    Shown,
+    commitment_as_read,
+    item_as_read,
+    signals_shown,
+    statement_of,
+    wording_of,
+)
 
 __all__ = [
     "BusinessFacts",
@@ -163,6 +171,8 @@ class Judged:
     source: str
     canonical: str
     basis: Basis
+    #: The latest purge recorded before anything was gathered (olo.purges).
+    purge: int = 0
 
 
 @dataclass(frozen=True)
@@ -185,6 +195,8 @@ class Gathering:
     #: Selection's view, its candidates still to be added (``with_candidates``): None when the
     #: signal has no candidate.
     chooser: Optional[Context] = None
+    #: The versions of the open commitments each view states, by view.  A context names none.
+    commitments: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
     #: Set by discovery when it judges (olo.discovery.passes.discover).
     judged: Optional[Judged] = None
 
@@ -196,7 +208,21 @@ class Gathering:
     @property
     def scope(self) -> tuple:
         """W5, M1: everything the judgement's requests are restricted to."""
-        return self.audience, self.snapshot, self.blocked, self.shown, self.open_work
+        return (self.audience, self.snapshot, self.blocked, self.shown, self.open_work,
+                self.commitments)
+
+    def shown_to(self, conn: sqlite3.Connection, view: str,
+                 selected: frozenset[tuple[str, int]] = frozenset()) -> Shown:
+        """The messages and derived texts one view's request shows (A29, A34).  *selected*: the
+        items selection was asked about, which its view does not hold yet."""
+        context = {"shared": self.shared, "selection": self.chooser, **self.private}[view]
+        return Shown(
+            signals_shown(v.handle for v in (context.signal, *context.thread)),
+            frozenset(t for item in {*selected, *((c.item_id, c.version)
+                                                  for c in context.candidates)}
+                      for t in statement_of(conn, *item))
+            | frozenset(t for cid, version in dict(self.commitments)[view]
+                        for t in wording_of(conn, cid, version)))
 
 
 # ── Time in words ────────────────────────────────────────────────────────────
@@ -486,7 +512,19 @@ def _commitment_lines(conn: sqlite3.Connection, contact_id: str, now: str) -> tu
             return ""
         mark = "; due before activation" if c.commitment_id in overdue else ""
         return f" (due {words(conn, c.due_at, now)}{mark})"
-    return tuple(f"{c.promise}{due(c)}" for c in found)
+    return tuple(f"{commitment_as_read(conn, c).promise}{due(c)}" for c in found)
+
+
+def _stated(conn: sqlite3.Connection, view: frozenset[str]) -> tuple[tuple[str, int], ...]:
+    """The commitment versions ``_commitment_lines`` states in this view's context."""
+    viewer = _viewer(view)
+    if not viewer:
+        return ()
+    try:
+        found = _open_commitments(conn, viewer) or []
+    except sqlite3.OperationalError:
+        return ()
+    return tuple((c.commitment_id, c.version) for c in found)
 
 
 def _held_lines(conn: sqlite3.Connection, contact_id: str, records: frozenset[str],
@@ -638,6 +676,7 @@ def _candidates(conn: sqlite3.Connection, source: str, canonical: str, sig: Sign
 
 
 def _view(conn: sqlite3.Connection, item: ItemVersion, now: str) -> CandidateView:
+    item = item_as_read(conn, item)
     return CandidateView(item.item_id, item.version, item.status, item.statement or "",
                          words(conn, item.opened_at, now),
                          words(conn, _finished_at(conn, item), now) if item.finished else "")
@@ -768,7 +807,11 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
         open_work=_open_work(conn, sig, found),
         gaps=gaps,
         shown=tuple(shown),
-        chooser=chooser)
+        chooser=chooser,
+        commitments=(("shared", _stated(conn, view) if sig.single else ()),
+                     ("selection", _stated(conn, selection_view(sig))
+                      if found and len(selection_view(sig)) == 1 else ()),
+                     *((m, _stated(conn, frozenset({m}))) for m in private)))
 
 
 def with_candidates(conn: sqlite3.Connection, context: Context, items: list[ItemVersion],

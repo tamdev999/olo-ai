@@ -14,8 +14,8 @@ rule (olo.purges.rule) to every copy stored and removes what a purge covers.
   nothing.
 * **Bytes another message rightly holds stay**: copies are kept by hash, and one that was not
   purged may have the same calendar part.
-* **Nothing else is undone.**  What was derived from a copy is treated as the purge command treats
-  it.
+* **What was written from a copy** is treated as the purge command treats it: the effects of a
+  purge an earlier build recorded are recorded first (olo.purges.effects).
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
+from olo.purges.effects import record_effects
 from olo.purges.rule import EVENTS, POSITION, Copy, covered, message_of, stored_document
 
 __all__ = ["copies_removed", "reconcile"]
@@ -132,6 +133,7 @@ def reconcile(conn: sqlite3.Connection, now: Optional[datetime] = None) -> int:
     from olo.signals import format_utc
     from olo.store import utc_now
     now = now or utc_now()
+    record_effects(conn, format_utc(now))
     removed = 0
     for source, latest in conn.execute(
             "SELECT json_extract(detail, '$.source') source, MAX(id) FROM audit_events WHERE"

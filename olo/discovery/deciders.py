@@ -52,7 +52,6 @@ from olo.discovery.evidence import (
     TriageEvidence,
 )
 from olo.discovery.passes import (
-    CHECK,
     ParticipantAnswer,
     ParticipantRequest,
     RestateRequest,
@@ -62,6 +61,7 @@ from olo.discovery.passes import (
     SharedRequest,
 )
 from olo.discovery.thresholds import NONE, QUESTIONS, ThresholdSet, band, in_force
+from olo.discovery.wording import CHECK, JEV_NO_WORK
 from olo.models.answers import AnswerBook, Asked, Kept
 from olo.models.generative import Completion
 from olo.models.jev import JevAnswer, Question
@@ -73,10 +73,6 @@ __all__ = [
     "ModelWriter",
     "model_judge",
 ]
-
-#: The reason recorded when Jev's "no work" settles a pass without triage.  Whether the
-#: signal was dismissed or only informed items is the decision's (decision_evidence).
-JEV_NO_WORK = "Jev: no work, beyond the no-work threshold in force."
 
 
 class Generative(Protocol):

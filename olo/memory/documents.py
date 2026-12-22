@@ -484,6 +484,7 @@ def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -
                                                  unsettled_counterparties)
     from olo.memory.outcomes import counterparty_text, outcomes_of
     from olo.memory.vault import current_facts
+    from olo.purges import commitment_as_read, outcome_as_read
     items = []
 
     def tagged(cid: str, kind: str) -> tuple[list, list, list]:
@@ -506,6 +507,7 @@ def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -
     for c in commitments_of(conn):
         if c.status == RETRACTED or c.contact_id in unsettled:
             continue
+        c = commitment_as_read(conn, c)
         tags, scopes, ents = tagged(c.contact_id, "business_commitment")
         due = f" Due {c.due_at}." if c.due_at else ""
         items.append(_item(
@@ -519,7 +521,7 @@ def counterparty_documents(conn: sqlite3.Connection, structured_strategy: str) -
     for o in outcomes_of(conn):
         tags, scopes, ents = tagged(o.contact_id, "outcome")
         items.append(_item(
-            f"outcome:{o.id}", counterparty_text(o), o.decided_at, tags,
+            f"outcome:{o.id}", counterparty_text(outcome_as_read(conn, o)), o.decided_at, tags,
             {"kind": "outcome", "provenance": DERIVED, "outcome_id": o.id,
              "decision": o.decision, "result": o.result, "source_handle": o.source_handle,
              "owner_reason_provenance": OWNER_STATED if o.owner_reason else ""},

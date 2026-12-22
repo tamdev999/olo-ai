@@ -34,8 +34,8 @@ from typing import Any, Optional
 
 from olo.signals import canonical_json
 
-__all__ = ["EVENTS", "EVENT_KINDS", "POSITION", "Copy", "covered", "message_of", "purged",
-           "stored_document"]
+__all__ = ["EVENTS", "EVENT_KINDS", "POSITION", "Copy", "covered", "first_stored", "message_of",
+           "purge_of", "purged", "stored_document"]
 
 EVENT_KINDS = ("calendar.event.cancelled", "calendar.event.changed")
 #: The condition the index on event identifiers is kept under (olo.store).
@@ -210,3 +210,21 @@ def covered(conn: sqlite3.Connection, source: str, copies: Iterable[Copy]) -> di
 def purged(conn: sqlite3.Connection, source: str, message: str) -> bool:
     """The owner purged this message's content."""
     return _message(conn, source, message, _purges(conn, source)) is not None
+
+
+def purge_of(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[int]:
+    """The purge that first covered a canonical signal, by any of its records; None: none."""
+    from olo.canonical import records
+    rows = records(conn, source, canonical).values()
+    copies = [Copy(r[0], r[1], payload, lambda p=payload: stored_document(conn, source, p))
+              for r in rows for payload in (json.loads(r[2]),)]
+    return min(covered(conn, source, copies).values(), default=None)
+
+
+def first_stored(conn: sqlite3.Connection, source: str, canonical: str) -> int:
+    """Where in the audit log a canonical signal's first record was stored; 0 when the log does
+    not say: nothing was written from it any earlier."""
+    return conn.execute(
+        f"SELECT COALESCE(MIN({POSITION}), 0) FROM signals s WHERE s.source=? AND s.external_id"
+        " IN (?,?,?)", (source, canonical, f"c:{canonical}", f"{_CALENDAR_PARTS}{canonical}")
+    ).fetchone()[0]

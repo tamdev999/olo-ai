@@ -117,13 +117,13 @@ from olo.discovery.items import (
     expands,
 )
 from olo.discovery.triage import PARTICIPANT
+from olo.discovery.wording import CHECK, KEPT, NOT_CONCLUDED
 from olo.models.answers import Asked, digest
+from olo.purges import ITEM, Shown, Text, latest_purge, record, signals_shown
 from olo.waits.gaps import GapFact, gap_facts
 
 __all__ = [
-    "CHECK",
     "EQUALLY_APPLICABLE",
-    "NOT_CONCLUDED",
     "Judge",
     "Outcome",
     "ParticipantAnswer",
@@ -140,11 +140,6 @@ __all__ = [
 ]
 
 EQUALLY_APPLICABLE = "equally applicable"
-#: A13, A17: the statement and reason of a signal the shared pass found no work in and some
-#: participant pass did not conclude on.  Everyone the item serves may read them.  ``CHECK`` is
-#: also the statement of a triage ``cannot_tell`` that wrote none (A22).
-CHECK = "Check whether this message needs a reply."
-NOT_CONCLUDED = "A participant pass did not conclude that nothing is needed."
 logger = logging.getLogger(__name__)
 
 
@@ -302,7 +297,7 @@ def _basis(g: Gathering, question: str, view: str, *also: object) -> Asked:
     judged = g.judged
     return Asked(judged.source, judged.canonical, question, digest(
         [dataclasses.astuple(judged.basis), g.audience.kind.value, sorted(g.audience.members),
-         g.audience.author, dict(g.shown).get(view), also]))
+         g.audience.author, dict(g.shown).get(view), also]), judged.purge)
 
 
 def _ids(context: Context) -> frozenset[str]:
@@ -463,7 +458,8 @@ def _selection(conn: sqlite3.Connection, judge: Judge, g: Gathering, shown: list
     is shown the view gathered with the passes, so what it saw is what its basis names (A16)."""
     context = with_candidates(conn, g.chooser, shown, now)
     items = {i.item_id: i for i in shown}
-    basis = _basis(g, "selection", "selection", sorted((i.item_id, i.version) for i in shown))
+    basis = _basis(g, "selection", "selection", sorted(      # a purge changes a statement read
+        (c.item_id, c.version, c.statement) for c in context.candidates))
     with _checked(judge, basis):
         answer = _ask(judge.select, SelectionRequest(context, basis), SelectionAnswer)
         if any(a not in items or b not in items or a == b for a, b in answer.merges):
@@ -625,7 +621,7 @@ def _reconsider(conn: sqlite3.Connection, judge: Judge, g: Gathering, item: Item
     sig = g.audience
     plan = _Plan(answers=item.item_id, decision="kept")
     if not item.finished and not g.has_candidates:
-        return plan, "kept by its answering item"
+        return plan, KEPT
     private = _participants(conn, judge, g, now)
     shared = _shared(conn, judge, g, may_dismiss=False)
     work, _, reason = _work(shared, private)
@@ -693,6 +689,7 @@ class _Recorder:
         self.shared_answers: list[SharedAnswer] = []
         self.participants: list[ParticipantAnswer] = []
         self.selections: list[SelectionAnswer] = []
+        self.selected: frozenset[tuple[str, int]] = frozenset()
 
     def accept(self, basis: Asked) -> None:
         if hasattr(self._judge, "accept"):
@@ -715,6 +712,7 @@ class _Recorder:
     def select(self, request: SelectionRequest) -> SelectionAnswer:
         answer = self._judge.select(request)
         self.selections.append(answer)
+        self.selected |= {(c.item_id, c.version) for c in request.context.candidates}
         return answer
 
     def record(self, g: Gathering) -> dict:
@@ -743,7 +741,7 @@ class _Recorder:
             decider = "triage"                        # A13: not the shared pass's conclusion alone
             if any(a.work != TRIAGE_VALUES["work"][1] for a in told.values()):
                 evidence["participants_concluded"] = False
-        return {"decider": decider,
+        return {"decider": decider, "selected": self.selected,
                 "thresholds": ev.thresholds if ev else "",
                 "jev_model": ev.jev.model if ev else "",
                 "evidence": dumps(evidence),
@@ -774,6 +772,7 @@ def _applied(conn: sqlite3.Connection, effect: Effect, now: str, cfg: GatherConf
 def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge, now: str,
              cfg: GatherConfig = GatherConfig()) -> Outcome:
     """Judge one canonical signal whose decision is owed and write its effect atomically."""
+    purge = latest_purge(conn)                              # before anything shown is read
     why = decision_owed(conn, source, canonical)
     judged = basis(conn, source, canonical)
     prior = answering_item(conn, source, canonical)
@@ -788,7 +787,7 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
         return _applied(conn, _history(source, canonical, judged, g, item, change), now, cfg)
     if g.blocked:
         return Outcome("waiting", why="a candidate is being restated")
-    g = dataclasses.replace(g, judged=Judged(source, canonical, judged))
+    g = dataclasses.replace(g, judged=Judged(source, canonical, judged, purge))
     recorder = _Recorder(judge)
     try:
         if item is not None:
@@ -808,12 +807,14 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
 
 def restate(conn: sqlite3.Connection, item_id: str, writer: Writer, now: str) -> bool:
     """E3/E4: write an expanded item's statement from the signals its whole audience may see.
-    False — the item stays blocked — on a failed or empty answer, or if it moved on."""
+    False — the item stays blocked — on a failed or empty answer, or if it moved on or what the
+    writer was shown did: a purge recorded meanwhile leaves nothing it wrote (A29)."""
     from olo.discovery.items import write_statement
     item = current(conn, item_id)
     if not blocked(item):
         return False
-    request = RestateRequest(words(conn, now), shared_signals(conn, item_id, now))
+    signals = shared_signals(conn, item_id, now)
+    request = RestateRequest(words(conn, now), signals)
     try:
         statement, reason = writer.restate(request)
     except Exception:                                 # the item stays blocked, retried
@@ -822,7 +823,11 @@ def restate(conn: sqlite3.Connection, item_id: str, writer: Writer, now: str) ->
         return False
     conn.execute("BEGIN IMMEDIATE")
     try:
-        done = write_statement(conn, item_id, item.version, str(statement), str(reason), now)
+        done = shared_signals(conn, item_id, now) == signals and write_statement(
+            conn, item_id, item.version, str(statement), str(reason), now)
+        if done:
+            record(conn, Text(ITEM, (item_id, item.version + 1)),
+                   Shown(signals_shown(s.handle for s in signals)))
         conn.execute("COMMIT" if done else "ROLLBACK")
     except BaseException:
         conn.execute("ROLLBACK")

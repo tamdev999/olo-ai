@@ -42,7 +42,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, astuple, dataclass, replace
+from dataclasses import asdict, astuple, dataclass, field, replace
 from datetime import date, datetime, time
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -93,6 +93,7 @@ from olo.promises.requests import (
     PromiseView,
     PromiseWriter,
 )
+from olo.purges import latest_purge
 from olo.waits.gaps import GapFact, gap_facts, gaps_of
 
 __all__ = [
@@ -133,6 +134,8 @@ class Work:
     contexts: tuple[tuple[str, Context], ...] = ()
     #: Counterparty → the gaps in their record before the message (A12).
     gaps: tuple[tuple[str, tuple[GapFact, ...]], ...] = ()
+    #: The latest purge recorded before any of it was read (olo.models.answers).
+    purge: int = field(default=0, compare=False)
 
     @property
     def handle(self) -> str:
@@ -173,11 +176,12 @@ class Plan:
 def gather(conn: sqlite3.Connection, source: str, canonical: str, due: Due) -> Optional[Work]:
     """What the run is judged on; None: the message cannot be judged now.  A run by rule needs
     neither its content nor its audience."""
+    purge = latest_purge(conn)
     at = position(conn, source, canonical)
     work = Work(
         source, canonical, due, at,
         tuple((c, tuple(sorted(chronicles(conn, c, (source, canonical)).items())))
-              for c in sorted(due.contacts)), str(business_zone(conn)))
+              for c in sorted(due.contacts)), str(business_zone(conn)), purge=purge)
     if due.by_rule:
         return work
     judged_on = basis(conn, source, canonical)
@@ -265,7 +269,7 @@ def _on(work: Work, question: str, request: ExtractRequest | MatchRequest
     shows.  Its times are stated from the message's own time, so they do not change by the
     hour."""
     return replace(request, basis=Asked(work.source, work.canonical, question, digest(
-        [astuple(work.basis), asdict(request)])))
+        [astuple(work.basis), asdict(request)]), work.purge))
 
 
 # ── Extraction ───────────────────────────────────────────────────────────────
@@ -316,19 +320,22 @@ def _answers(c: Chronicle, at: Position) -> tuple[str, ...]:
     return _OPEN if before is not None and before.status == "open" else ()
 
 
-def _recorded(conn: sqlite3.Connection, own: Optional[Assertion], now: str) -> str:
+def _recorded(conn: sqlite3.Connection, c: Chronicle, at: Position) -> str:
+    own = c.own(at)
     if own is None:
         return ""
-    due = f", due {words(conn, own.due_at, now)}" if own.due_at else ""
-    return {CREATE: f"made this promise{due}", UPDATE: f"changed it to: {own.promise}{due}",
+    due = f", due {words(conn, own.due_at, at.at)}" if own.due_at else ""
+    said = c.wording(at, through=True) if own.effect == UPDATE else ""
+    return {CREATE: f"made this promise{due}", UPDATE: f"changed it to: {said}{due}",
             FULFIL: "kept it", WITHDRAW: "took it back"}[own.effect]
 
 
 def _view(conn: sqlite3.Connection, cid: str, c: Chronicle, at: Position) -> CommitmentView:
-    before, own = c.before(at), c.own(at)
+    before = c.before(at)
     terms = before or c.through(at)
-    return CommitmentView(cid, terms.promise, words(conn, terms.due_at, at.at),
-                          before.status if before else "", _recorded(conn, own, at.at),
+    return CommitmentView(cid, c.wording(at, through=before is None),
+                          words(conn, terms.due_at, at.at),
+                          before.status if before else "", _recorded(conn, c, at),
                           _answers(c, at))
 
 

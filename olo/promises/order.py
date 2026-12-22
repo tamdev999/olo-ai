@@ -57,6 +57,7 @@ from olo.promises.records import (
     promisee_reference,
     replays_owed,
 )
+from olo.purges import purged
 from olo.waits.missing import content_missing
 from olo.waits.records import CONTENT as MISSING_CONTENT
 from olo.waits.records import unresolved
@@ -310,11 +311,13 @@ class Later:
 def later_signals(conn: sqlite3.Connection, source: str, canonical: str,
                   contacts: frozenset[str]) -> list[Later]:
     """C19: the later business-side messages to *contacts* whose own writer finished or was not
-    called for.  One still to run sees the change on its own run."""
+    called for.  One still to run sees the change on its own run.  One the owner purged is not
+    judged again: what it asserts stands (A30)."""
     mine = position(conn, source, canonical)
     out = []
     for at in _signals_with(conn, contacts):
-        if at <= mine or direction(conn, *at.signal)[0] != SENT:
+        if (at <= mine or direction(conn, *at.signal)[0] != SENT
+                or purged(conn, *at.signal)):
             continue
         shared = addressees(conn, *at.signal) & contacts
         decision = latest_decision(conn, *at.signal)

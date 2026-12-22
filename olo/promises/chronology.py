@@ -92,6 +92,8 @@ class Standing:
     """A standing assertion, placed by its message."""
     at: Position
     assertion: Assertion
+    #: A reader may be given its words: no purge withholds them (A35).
+    readable: bool = True
 
 
 _STATUS = {FULFIL: "fulfilled", WITHDRAW: "withdrawn"}
@@ -132,6 +134,15 @@ class Chronicle:
         """The state the message at *at* leaves: what the next message finds."""
         return _state(s for s in self.standing if s.at <= at)
 
+    def wording(self, at: Position, through: bool = False) -> str:
+        """A35: the promise as the message at *at* finds it (*through*: leaves it), in the words of
+        the standing assertion that set it, or the fixed form when a purge withholds those: never
+        an earlier one's."""
+        from olo.purges import WITHHELD_COMMITMENT
+        setting = [s for s in self.standing if s.assertion.promise is not None
+                   and (s.at < at or (through and s.at == at))][-1]
+        return setting.assertion.promise if setting.readable else WITHHELD_COMMITMENT
+
     def own(self, at: Position) -> Optional[Assertion]:
         """What the message at *at* asserts of it."""
         return next((s.assertion for s in self.standing if s.at == at), None)
@@ -153,13 +164,19 @@ def chronicles(conn: sqlite3.Connection, contact_id: str,
     """Every commitment to *contact_id*, by its id, with the assertions on it that are supported
     now.  *of*: the signal being run, whose own are kept either way, so that taking them back
     shows what that changes."""
+    from olo.purges import PROMISES, Text, withheld
+
+    @functools.cache
+    def readable(worded_by: Optional[int]) -> bool:
+        return worded_by is None or not withheld(conn, (Text(PROMISES, (worded_by,)),))
+
     @functools.cache
     def placed(source: str, canonical: str) -> Optional[Position]:
         counts = (source, canonical) == of or supports(conn, source, canonical, contact_id)
         return position(conn, source, canonical) if counts else None
 
     return {cid: Chronicle(current_commitment(conn, cid), _ordered(
-        [Standing(at, a) for source, canonical, a in standing_on(conn, cid)
+        [Standing(at, a, readable(a.worded_by)) for source, canonical, a in standing_on(conn, cid)
          if (at := placed(source, canonical)) is not None]))
         for (cid,) in conn.execute("SELECT id FROM business_commitments WHERE contact_id=?"
                                    " ORDER BY id", (contact_id,)).fetchall()}

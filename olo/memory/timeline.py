@@ -114,7 +114,7 @@ def _commitment_original(conn: sqlite3.Connection, contact_id: str, cid: str, v)
 def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
     """Everything olo.db holds for *contact_id*, oldest first (see module)."""
     from olo.canonical import canonical_id, provenance, representation
-    from olo.purges import as_read
+    from olo.purges import as_read, commitment_as_read
     entries: list[Entry] = []
     messages: dict[tuple[str, str], None] = {}
     for source, ext, kind in conn.execute(
@@ -146,7 +146,7 @@ def timeline(conn: sqlite3.Connection, contact_id: str) -> list[Entry]:
         from olo.memory.business_commitments import commitment_history
         for v in commitment_history(conn, cid):
             entries.append(Entry(f"bc:{cid}:v{v.version}", "business_commitment", v.recorded_at,
-                                 DERIVED, f"{v.status}: {v.promise}",
+                                 DERIVED, f"{v.status}: {commitment_as_read(conn, v).promise}",
                                  _commitment_original(conn, contact_id, cid, v)))
     from olo.memory.outcomes import outcomes_of
     for o in outcomes_of(conn, contact_id):
@@ -242,7 +242,9 @@ def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
         return _read_version(conn, m["rid"], int(m["rv"]))
     if m["bc"]:
         from olo.memory.business_commitments import commitment_history
-        found = [v for v in commitment_history(conn, m["cid"]) if v.version == int(m["cv"])]
+        from olo.purges import commitment_as_read
+        found = [commitment_as_read(conn, v) for v in commitment_history(conn, m["cid"])
+                 if v.version == int(m["cv"])]
         if not found:
             raise UnknownHandle(handle)
         return {"handle": handle, "kind": "business_commitment", "provenance": DERIVED,
@@ -258,7 +260,8 @@ def read_handle(conn: sqlite3.Connection, handle: str) -> dict:
         return _read_gap(conn, handle)
     if m["outcome"]:
         from olo.memory.outcomes import outcomes_of
-        found = outcomes_of(conn, outcome_id=m["oid"])
+        from olo.purges import outcome_as_read
+        found = [outcome_as_read(conn, o) for o in outcomes_of(conn, outcome_id=m["oid"])]
         if not found:
             raise UnknownHandle(handle)
         return {"handle": handle, "kind": "outcome", "provenance": DERIVED, "verified": True,

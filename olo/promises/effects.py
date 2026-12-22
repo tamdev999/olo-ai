@@ -38,6 +38,8 @@ from olo.promises.records import (
     write_outcome,
 )
 
+from olo.purges import PROMISES, Shown, Text, record, signals_shown
+
 __all__ = ["apply", "participants", "ready"]
 
 
@@ -96,6 +98,10 @@ def apply(conn: sqlite3.Connection, work: Work, plan: Plan, now: str) -> bool:
             WRITTEN if plan.writes else NOTHING, now, contacts=tuple(work.due.contacts),
             unresolved=plan.unresolved, evidence=plan.evidence)
         _support(conn, plan, work, outcome, now)
+        if any(a.assertion.promise is not None and a.assertion.worded_by is None
+               for a in plan.asserted):                # what its extraction was shown (C4, A34)
+            record(conn, Text(PROMISES, (outcome,)), Shown(signals_shown(
+                v.handle for v in (work.shared.signal, *work.shared.thread))))
         for contact in plan.unknown:
             note_unknown(conn, outcome, contact)
         for signal in later:

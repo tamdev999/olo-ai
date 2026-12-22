@@ -530,6 +530,8 @@ def migrate(conn: Optional[sqlite3.Connection] = None,
         adopt_activations(conn)
         from olo.waits.records import adopt as adopt_waits
         adopt_waits(conn)
+        from olo.purges.derived import adopt as adopt_derived_texts
+        adopt_derived_texts(conn)
         # Ensure exactly one schema_version row; upgrade v1 → v2 in-place
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         if row is None:
@@ -1370,7 +1372,8 @@ def purge_content(source: str, conn: sqlite3.Connection,
                   clock: Callable[[], datetime] = utc_now) -> int:
     """Delete all content blobs for *source*; return the number deleted.
 
-    Writes an audit event inside a transaction.
+    Writes an audit event, and what the purge withholds of what was written from the content
+    (olo.purges.effects), inside the same transaction.
     Signals and checkpoints are NOT touched.
     """
     conn.execute("BEGIN IMMEDIATE")
@@ -1383,6 +1386,8 @@ def purge_content(source: str, conn: sqlite3.Connection,
             "source": source,
             "deleted_count": n,
         }, subject_type="source", subject_id=source, now=clock())
+        from olo.purges import record_effects
+        record_effects(conn, format_utc(clock()))
         conn.execute("COMMIT")
         return n
     except Exception:

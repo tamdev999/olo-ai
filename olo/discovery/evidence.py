@@ -23,7 +23,9 @@ the decision itself — so a dismissal (``no_work``) is told from a signal that 
 items (``informed``) — the decider of the work question, the threshold set in force ("none"
 included) and every pass's evidence, with each conclusion and the threshold a Jev conclusion
 passed.  A statement triage did not write, under A22's rule, is marked ``statement_by: rule``.
-It is written in the decision's own transaction and is append-only.
+It is written in the decision's own transaction and is append-only.  ``decision_record`` is how it is
+read: a reason written from what the owner has since purged is withheld from it, and the decision, its
+decider and every typed answer and probability stay as they were (A31).
 
 **A private gap stays private (A17).**  A party whose record has a gap answers the work question
 in their own pass, having been told of it.  Everything that pass was told and said is in
@@ -57,6 +59,7 @@ __all__ = [
     "adopt",
     "common",
     "conclusive",
+    "decision_record",
     "dumps",
     "write",
     "write_participant",
@@ -258,3 +261,47 @@ def write_participant(conn: sqlite3.Connection, source: str, canonical: str, seq
     conn.execute(
         "INSERT INTO participant_evidence (source, canonical_id, seq, member, evidence)"
         " VALUES (?,?,?,?,?)", (source, canonical, seq, member, evidence))
+
+
+# ── Reading ──────────────────────────────────────────────────────────────────
+
+def _with_reason(said: object, reason: str) -> object:
+    """A pass's evidence with *reason* for what triage gave."""
+    if isinstance(said, dict) and isinstance(said.get("triage"), dict) and said["triage"]["reason"]:
+        return {**said, "triage": {**said["triage"], "reason": reason}}
+    return said
+
+
+def decision_record(conn: sqlite3.Connection, source: str, canonical: str, seq: int) -> dict:
+    """One decision as a reader may see it.  KeyError: there is none."""
+    from olo.discovery.wording import FIXED
+    from olo.purges import DECISION, WITHHELD, Text, withheld
+    row = conn.execute(
+        "SELECT p.decision, p.reason, e.decider, e.thresholds, e.evidence FROM processed_signals p"
+        " JOIN decision_evidence e ON e.source=p.source AND e.canonical_id=p.canonical_id AND"
+        " e.seq=p.seq WHERE p.source=? AND p.canonical_id=? AND p.seq=?",
+        (source, canonical, seq)).fetchone()
+    if row is None:
+        raise KeyError((source, canonical, seq))
+
+    def refused(view: str) -> bool:
+        return withheld(conn, (Text(DECISION, (source, canonical, seq, view)),))
+    decision, reason, decider, thresholds, stored = row
+    said = json.loads(stored)
+    told = {member: json.loads(e) for member, e in conn.execute(
+        "SELECT member, evidence FROM participant_evidence WHERE source=? AND canonical_id=? AND"
+        " seq=?", (source, canonical, seq))}
+    if refused("shared"):
+        reason = reason if reason in FIXED else WITHHELD
+        if said["shared"]:
+            said["shared"]["evidence"] = _with_reason(said["shared"]["evidence"], WITHHELD)
+    if refused("selection"):
+        said["selections"] = [s and {**s, "reason": WITHHELD} for s in said["selections"]]
+    for member in {*said["participants"], *told}:
+        if refused(member):
+            if member in told:
+                told[member]["evidence"] = _with_reason(told[member]["evidence"], WITHHELD)
+            if member in said["participants"]:
+                said["participants"][member] = _with_reason(said["participants"][member], WITHHELD)
+    return {"decision": decision, "reason": reason, "decider": decider, "thresholds": thresholds,
+            "evidence": said, "participants": told}

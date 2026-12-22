@@ -17,6 +17,11 @@ reply: it is kept with the answer and is no part of the basis, so a new build al
 
 **Kept only once accepted.**  ``offer`` holds an answer in memory; ``accept`` writes what was
 offered for that question, after the caller's last check.  An answer that fails one is dropped.
+
+**None is kept across a purge (A29, A31).**  An answer may repeat what it was asked on.  One asked on
+what was read before the owner's latest purge is not written: the question stays owed, and is
+asked again on what may still be shown.  An answer kept before a purge stays as a record; a
+question that showed what is now withheld has another basis, so it is never found again.
 """
 from __future__ import annotations
 
@@ -24,7 +29,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from olo.models.usage import utc_now
@@ -69,6 +74,8 @@ class Asked:
     canonical: str
     question: str
     digest: str
+    #: The latest purge recorded when what was asked on was read; no part of the basis.
+    purge: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
@@ -107,15 +114,17 @@ class AnswerBook:
                 self._key(asked, prompt, configured, detail)] = (prompt, configured, answer)
 
     def accept(self, asked: Optional[Asked]) -> None:
-        """Keep what was offered for *asked*: the caller's checks have all passed."""
+        """Keep what was offered for *asked*: the caller's checks have all passed.  One statement
+        asks whether a purge was recorded since and writes: none can come between."""
         for key, (prompt, configured, a) in self._offered.pop(asked, {}).items():
             self.conn.execute(
                 "INSERT OR IGNORE INTO model_answers (key, source, canonical_id, question,"
-                " prompt, configured, answer, model, build, answered_at) VALUES"
-                " (?,?,?,?,?,?,?,?,?,?)",
+                " prompt, configured, answer, model, build, answered_at) SELECT"
+                " ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE"
+                " action='content.purged' AND id > ?)",
                 (key, asked.source, asked.canonical, asked.question, prompt, configured,
                  json.dumps(a.value, sort_keys=True, ensure_ascii=False), a.model, a.build,
-                 self.clock()))
+                 self.clock(), asked.purge))
 
     def reject(self, asked: Optional[Asked]) -> None:
         """Drop what was offered for *asked*: a check failed."""

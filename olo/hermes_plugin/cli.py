@@ -140,6 +140,9 @@ def _print_health(conn) -> None:
     if b["purged_copies_removed"]:
         print(f"    purged_copies_removed={b['purged_copies_removed']} (content you had purged,"
               " stored again by an earlier version)")
+    if any(b["purged"].values()):
+        print(f"    purged={_json.dumps(b['purged'], sort_keys=True)} (written from content you"
+              " purged: withheld; restatements wait for scheduled work)")
     proc = b["processing"]
     print(f"    incomplete={_json.dumps({k: v for k, v in proc['incomplete'].items() if v}, sort_keys=True)}"
           f" permanent={_json.dumps({k: v for k, v in proc['permanent'].items() if v}, sort_keys=True)}"
@@ -1035,8 +1038,8 @@ def _cmd_replay_invitations(args: argparse.Namespace) -> None:
 def _cmd_purge_content(args: argparse.Namespace) -> None:
     """Remove all stored content blobs for a source (P1-A).
 
-    Deletes rows from content_blobs and clears content_refs from signal payloads.
-    Does NOT remove the signal rows themselves.
+    Deletes rows from content_blobs and records what the purge withholds of what was written from
+    them (olo.purges.effects).  Does NOT remove the signal rows themselves.
     """
     source: str = args.source
     confirm: bool = getattr(args, "confirm", False)
@@ -1050,6 +1053,8 @@ def _cmd_purge_content(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     from olo.paths import db_path
+    from olo.purges import record_effects, summary
+    from olo.signals import format_utc
     from olo.store import connect, migrate, _audit, utc_now
 
     db = db_path()
@@ -1066,14 +1071,17 @@ def _cmd_purge_content(args: argparse.Namespace) -> None:
             "source": source,
             "blobs_removed": n,
         }, now=utc_now())
+        record_effects(conn, format_utc(utc_now()))
         conn.execute("COMMIT")
     except Exception:
         try: conn.execute("ROLLBACK")
         except Exception: pass
         raise
 
+    owed = summary(conn)["restatements_owed"]
     conn.close()
-    print(f"Purged {n} content blob(s) for source {source!r}.")
+    print(f"Purged {n} content blob(s) for source {source!r}. What was written from them is no"
+          f" longer shown; {owed} open work item(s) are owed a new statement.")
 
 
 # ── Shim template ─────────────────────────────────────────────────────────────

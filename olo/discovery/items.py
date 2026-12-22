@@ -29,7 +29,8 @@
   private signal that caused it is operator-only (``operator_links``).
 * **Proposals.**  Proposals arrive in X3.  A waiting proposal is superseded by any new version
   (``awaiting_approval`` returns to ``open``); a result is usable only for the item's current
-  version (``usable``), so nothing prepared for a merged item or an older audience executes.
+  version (``usable``), so nothing prepared for a merged item or an older audience executes, nor
+  anything prepared from what the owner has since purged (``supersede``, A32).
 
 Every function writes inside the caller's transaction.
 """
@@ -41,11 +42,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 from olo.discovery.audience import Kind
+from olo.discovery.wording import STOPPED_REASON
 
 __all__ = [
     "FINISHED",
+    "PROPOSING",
     "STATUSES",
-    "STOPPED_REASON",
     "ItemVersion",
     "MergeRefused",
     "adopt",
@@ -63,6 +65,7 @@ __all__ = [
     "readable_versions",
     "restate_audience",
     "stop",
+    "supersede",
     "survivor",
     "transition",
     "usable",
@@ -78,8 +81,8 @@ ANSWERS, INFORMS = "answers", "informs"
 HANDOFF_ONLY = (Kind.UNDETERMINED, Kind.HIDDEN)
 #: The only lifecycle changes a blocked or handoff-only item may take (E3, K1).
 _UNPREPARED = ("handed_off", "dismissed", "done")
-#: M4: the only reason a stopped shared item states.
-STOPPED_REASON = "Related activity needs a person's review before this continues."
+#: What is prepared or proposed for an item stands while it is one of these.
+PROPOSING = ("preparing", "awaiting_approval")
 
 #: Preparation-side lifecycle (specification §6, Work items).  Reopening a finished item
 #: happens only by a signal it answers (``attach``); a merged item is terminal.
@@ -232,7 +235,8 @@ def _row(conn: sqlite3.Connection, item_id: str, version: Optional[int]) -> Opti
 
 def current(conn: sqlite3.Connection, item_id: str,
             version: Optional[int] = None) -> ItemVersion:
-    """The item's current version (or *version*).  KeyError: no such item or version."""
+    """The item's current version (or *version*), as stored: what a reader is given of it is
+    olo.purges.item_as_read's to say.  KeyError: no such item or version."""
     row = _row(conn, item_id, version)
     if row is None:
         raise KeyError(item_id)
@@ -297,10 +301,12 @@ def readable(conn: sqlite3.Connection, item_id: str, version: int,
 
 def readable_versions(conn: sqlite3.Connection, item_id: str,
                       viewers: frozenset[str]) -> list[ItemVersion]:
-    """Every version of the item *viewers* may read (E2, E6), oldest first."""
+    """Every version of the item *viewers* may read (E2, E6), oldest first, without the words a
+    purge withholds (A29)."""
+    from olo.purges import item_as_read
     (top,) = conn.execute("SELECT MAX(version) FROM work_item_versions WHERE item_id=?",
                           (item_id,)).fetchone()
-    return [current(conn, item_id, v) for v in range(1, (top or 0) + 1)
+    return [item_as_read(conn, current(conn, item_id, v)) for v in range(1, (top or 0) + 1)
             if readable(conn, item_id, v, viewers)]
 
 
@@ -407,6 +413,12 @@ def stop(conn: sqlite3.Connection, item_id: str, source: str, canonical: str, no
                  " related_item_id, noted_at) VALUES (?,?,?,?,?,?)",
                  (item_id, new.version, source, canonical, related_item, now))
     return new
+
+
+def supersede(conn: sqlite3.Connection, item_id: str, cause: str, now: str) -> ItemVersion:
+    """A32: nothing prepared or proposed for the item so far may be used.  One waiting for
+    approval is open again."""
+    return _next(conn, current(conn, item_id), now, cause)
 
 
 def transition(conn: sqlite3.Connection, item_id: str, version: int, status: str,

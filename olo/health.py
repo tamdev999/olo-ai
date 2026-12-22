@@ -320,6 +320,8 @@ def backlog(conn: sqlite3.Connection) -> dict[str, Any]:
         "missing_information": _missing_summary(conn),
         # Copies of purged content an earlier build had stored again, since removed (A25).
         "purged_copies_removed": _purged_copies(conn),
+        # What was written from purged content, withheld, and statements owed again (A29, A31).
+        "purged": _purged_summary(conn),
         "mailbox_states": {r[0]: int(r[1]) for r in _rows(
             conn, "SELECT state, COUNT(*) FROM gmail_message_state GROUP BY state")},
         # The verifiers live in the owner-only store (olo.operator.attach_secrets): with it not
@@ -343,6 +345,11 @@ def _promises_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 def _purged_copies(conn: sqlite3.Connection) -> int:
     from olo.purges import copies_removed
     return copies_removed(conn)
+
+
+def _purged_summary(conn: sqlite3.Connection) -> dict[str, int]:
+    from olo.purges import summary
+    return summary(conn)
 
 
 def _missing_summary(conn: sqlite3.Connection) -> dict[str, Any]:
