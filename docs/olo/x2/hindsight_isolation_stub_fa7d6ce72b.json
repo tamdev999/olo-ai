@@ -1,0 +1,3322 @@
+{
+  "mode": "stub",
+  "banks": {
+    "counterparty": "x2stub-cp",
+    "business": "x2stub-biz"
+  },
+  "started_at": "2026-12-22T07:14:21+00:00",
+  "version": {
+    "api_version": "1.2.1",
+    "features": {
+      "observations": true,
+      "mcp": false,
+      "worker": true,
+      "bank_config_api": true,
+      "bank_llm_health": false,
+      "file_upload_api": true,
+      "document_export_api": true,
+      "document_import_api": true,
+      "audit_log": false,
+      "llm_trace": true,
+      "store_document_text": true
+    }
+  },
+  "isolation_initial": {
+    "label": "after initial projection",
+    "documents": 19,
+    "facts": 19,
+    "observations": 10,
+    "recall": {
+      "alice": {
+        "raw_results": 35,
+        "olo_items": 35
+      },
+      "bob": {
+        "raw_results": 25,
+        "olo_items": 25
+      },
+      "carol": {
+        "raw_results": 20,
+        "olo_items": 20
+      },
+      "dave": {
+        "raw_results": 25,
+        "olo_items": 25
+      },
+      "erin": {
+        "raw_results": 10,
+        "olo_items": 10
+      },
+      "frank": {
+        "raw_results": 10,
+        "olo_items": 10
+      },
+      "gina": {
+        "raw_results": 0,
+        "olo_items": 0
+      },
+      "hank": {
+        "raw_results": 15,
+        "olo_items": 15
+      }
+    },
+    "findings": []
+  },
+  "isolation_final": {
+    "label": "final",
+    "documents": 21,
+    "facts": 21,
+    "observations": 12,
+    "recall": {
+      "alice": {
+        "raw_results": 30,
+        "olo_items": 30
+      },
+      "bob": {
+        "raw_results": 25,
+        "olo_items": 25
+      },
+      "carol": {
+        "raw_results": 20,
+        "olo_items": 20
+      },
+      "dave": {
+        "raw_results": 25,
+        "olo_items": 25
+      },
+      "erin": {
+        "raw_results": 10,
+        "olo_items": 10
+      },
+      "frank": {
+        "raw_results": 10,
+        "olo_items": 10
+      },
+      "gina": {
+        "raw_results": 10,
+        "olo_items": 10
+      },
+      "hank": {
+        "raw_results": 15,
+        "olo_items": 15
+      },
+      "ivy": {
+        "raw_results": 20,
+        "olo_items": 20
+      }
+    },
+    "findings": []
+  },
+  "spend": {
+    "x2stub-cp": {
+      "input_tokens": 43,
+      "output_tokens": 43,
+      "usd": 6.4e-05
+    },
+    "x2stub-biz": {
+      "input_tokens": 59,
+      "output_tokens": 59,
+      "usd": 8.8e-05
+    },
+    "x2legacystub-cp": {
+      "input_tokens": 14,
+      "output_tokens": 14,
+      "usd": 2.1e-05
+    },
+    "total_usd": 0.000174
+  },
+  "log": [
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:g1"
+      ],
+      "projection": true,
+      "counts": {
+        "submitted": 1,
+        "bank_prepared": "created",
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:22+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 1",
+      "counts": {
+        "unchanged": 1,
+        "bank_prepared": "unchanged",
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:28+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 1",
+      "counts": {
+        "unchanged": 1,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 1,
+        "window_spend_usd": 2e-06
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:34+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 1",
+      "counts": {
+        "unchanged": 1,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:pa",
+        "c:pb",
+        "c:pc",
+        "c:pd",
+        "c:s1"
+      ],
+      "projection": false,
+      "counts": {}
+    },
+    {
+      "at": "2026-12-22T07:14:34+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 2b mail",
+      "counts": {
+        "submitted": 10,
+        "retired": 1,
+        "bank_prepared": "unchanged",
+        "invalidation_owed": [
+          "ent:cid_48aea23abe1e4c1d8deb5d42275be868"
+        ],
+        "invalidation_cleared": 1,
+        "window_spend_usd": 5e-06,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:40+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 2b mail",
+      "counts": {
+        "unchanged": 10,
+        "consolidation_submitted": 1,
+        "confirmed": 10,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 10,
+        "window_spend_usd": 1.9e-05
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:45+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 2b mail",
+      "counts": {
+        "unchanged": 10,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "calendar run_source: e1 and e2 rev 1",
+      "counts": {
+        "submitted": 3,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "step": "calendar run_source: e2 rev 2",
+      "counts": {
+        "submitted": 3,
+        "unchanged": 3,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:46+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 2c",
+      "counts": {
+        "submitted": 3,
+        "unchanged": 12,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:46+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 2c",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:52+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 2c",
+      "counts": {
+        "unchanged": 15,
+        "confirmed": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:52+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 2c",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:53+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 2c",
+      "counts": {
+        "submitted": 7,
+        "mental_model_completed": 2,
+        "held": 1,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name"
+        ],
+        "bank_prepared": "created",
+        "window_spend_usd": 3.8e-05,
+        "mental_models": {
+          "olo-business-operations": "created",
+          "olo-owner-responses": "created"
+        },
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:14:59+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 2c",
+      "counts": {
+        "unchanged": 7,
+        "consolidation_submitted": 1,
+        "confirmed": 7,
+        "held": 1,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "not_generated",
+          "olo-owner-responses": "not_generated"
+        },
+        "consolidation_pending": 7,
+        "window_spend_usd": 3.8e-05
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:05+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 2c",
+      "counts": {
+        "unchanged": 7,
+        "consolidation_completed": 1,
+        "held": 1,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        }
+      }
+    },
+    {
+      "step": "calendar run_source: Gina's address given back",
+      "counts": {
+        "submitted": 2,
+        "unchanged": 8,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "replaced": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:08+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4",
+      "counts": {
+        "unchanged": 16,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:08+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:14+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4",
+      "counts": {
+        "unchanged": 16,
+        "confirmed": 2,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:14+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:i0"
+      ],
+      "projection": true,
+      "counts": {
+        "submitted": 1,
+        "unchanged": 16,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:u1"
+      ],
+      "projection": true,
+      "counts": {
+        "submitted": 1,
+        "unchanged": 17,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:15+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 18,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:15+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 3.8e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:20+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_submitted": 1,
+        "confirmed": 2,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 1,
+        "window_spend_usd": 4.1e-05
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:20+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.1e-05,
+        "consolidation_in_flight": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:26+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:26+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c unlinked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [],
+      "projection": true,
+      "counts": {
+        "submitted": 1,
+        "unchanged": 17,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.4e-05,
+        "replaced": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:26+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 18,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.4e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:26+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.4e-05,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:32+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 1,
+        "window_spend_usd": 4.5e-05
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:32+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.5e-05,
+        "consolidation_in_flight": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:38+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:38+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 4c linked",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:39+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 5",
+      "counts": {
+        "submitted": 2,
+        "unchanged": 16,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.8e-05,
+        "replaced": 2,
+        "invalidation_owed": [
+          "ent:cid_a1ce0000000000000001"
+        ],
+        "invalidation_cleared": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:39+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 5",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 4.8e-05,
+        "replaced": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:45+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 5",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_submitted": 1,
+        "confirmed": 3,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 2,
+        "window_spend_usd": 5.1e-05
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:45+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 5",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 5.1e-05,
+        "consolidation_in_flight": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:50+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 5",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:50+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 5",
+      "counts": {
+        "unchanged": 10,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:50+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "phase 6",
+      "counts": {
+        "unchanged": 17,
+        "retired": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:50+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "phase 6",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:51+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 6b",
+      "counts": {
+        "unchanged": 6,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "held": 2,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name",
+          "fact:vip v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        },
+        "mental_models_refresh": "owed",
+        "window_spend_usd": 7.9e-05,
+        "mental_models_refreshed": {
+          "olo-business-operations": "refresh_requested",
+          "olo-owner-responses": "refresh_requested"
+        },
+        "consolidation_pending": 6
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:57+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 6b",
+      "counts": {
+        "unchanged": 6,
+        "consolidation_completed": 1,
+        "mental_model_completed": 2,
+        "held": 2,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name",
+          "fact:vip v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        },
+        "mental_models_refresh": "done"
+      }
+    },
+    {
+      "at": "2026-12-22T07:15:57+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 7",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 5,
+        "held": 2,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name",
+          "fact:vip v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        },
+        "window_spend_usd": 0.000105,
+        "replaced": 1,
+        "invalidation_owed": [
+          "*"
+        ],
+        "invalidation_cleared": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:03+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 7",
+      "counts": {
+        "unchanged": 6,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "held": 2,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name",
+          "fact:vip v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        },
+        "mental_models_refresh": "owed",
+        "window_spend_usd": 0.000117,
+        "mental_models_refreshed": {
+          "olo-business-operations": "refresh_requested",
+          "olo-owner-responses": "refresh_requested"
+        },
+        "consolidation_pending": 6
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:10+00:00",
+      "bank": "business",
+      "source": "gmail_biz",
+      "label": "phase 7",
+      "counts": {
+        "unchanged": 6,
+        "consolidation_completed": 1,
+        "mental_model_completed": 2,
+        "held": 2,
+        "held_documents": [
+          "fact:loyal v1: a counterparty's name",
+          "fact:vip v1: a counterparty's name"
+        ],
+        "bank_prepared": "unchanged",
+        "mental_models": {
+          "olo-business-operations": "unchanged",
+          "olo-owner-responses": "unchanged"
+        },
+        "mental_models_refresh": "done"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:13+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 9 unsettled",
+      "counts": {
+        "unchanged": 16,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:13+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 9 unsettled",
+      "counts": {
+        "unchanged": 8,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:13+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 9 settled",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 16,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000117,
+        "replaced": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:13+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 9 settled",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000117,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:19+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 9 settled",
+      "counts": {
+        "unchanged": 17,
+        "confirmed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:19+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 9 settled",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:20+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 9 retracted",
+      "counts": {
+        "unchanged": 16,
+        "retired": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:20+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 9 retracted",
+      "counts": {
+        "unchanged": 8,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:w1",
+        "c:w2"
+      ],
+      "projection": false,
+      "counts": {}
+    },
+    {
+      "at": "2026-12-22T07:16:20+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "submitted": 3,
+        "unchanged": 16,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000117,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:20+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000117,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:25+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "unchanged": 19,
+        "consolidation_submitted": 1,
+        "confirmed": 3,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 2,
+        "window_spend_usd": 0.00012
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:25+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.00012,
+        "consolidation_in_flight": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:31+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "unchanged": 19,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:31+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 promised",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "w1"
+      ],
+      "projection": false,
+      "counts": {}
+    },
+    {
+      "at": "2026-12-22T07:16:31+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 17,
+        "retired": 1,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000123,
+        "replaced": 1,
+        "invalidation_owed": [
+          "ent:cid_91aa0000000000000003"
+        ],
+        "invalidation_cleared": 1,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:31+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "unchanged": 8,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000123,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:37+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_submitted": 1,
+        "confirmed": 1,
+        "bank_prepared": "unchanged",
+        "consolidation_pending": 2,
+        "window_spend_usd": 0.000124
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:38+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "unchanged": 8,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000124,
+        "consolidation_in_flight": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:44+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "unchanged": 18,
+        "consolidation_completed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:44+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 invalidated",
+      "counts": {
+        "unchanged": 8,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:44+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 settled",
+      "counts": {
+        "submitted": 1,
+        "unchanged": 18,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000128,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:44+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 settled",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged",
+        "window_spend_usd": 0.000128,
+        "consolidation_deferred": 1
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:50+00:00",
+      "bank": "counterparty",
+      "source": "gmail_biz",
+      "label": "probe 10 settled",
+      "counts": {
+        "unchanged": 19,
+        "confirmed": 1,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "at": "2026-12-22T07:16:50+00:00",
+      "bank": "counterparty",
+      "source": "gcal_biz",
+      "label": "probe 10 settled",
+      "counts": {
+        "unchanged": 9,
+        "bank_prepared": "unchanged"
+      }
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "w3"
+      ],
+      "projection": false,
+      "counts": {}
+    },
+    {
+      "step": "gmail run_source",
+      "signals": [
+        "c:w3"
+      ],
+      "projection": false,
+      "counts": {}
+    }
+  ],
+  "marks": {
+    "growth_before": {
+      "document_held": true,
+      "facts": 1,
+      "observations_citing": 1,
+      "observation_examples": [
+        "Stub observation: Following up on the gazebo estimate GZ-TEAL-404: could the build start in April, and can the cedar posts be stained dark brown? (mentioned_at=\u2026"
+      ],
+      "olo_recall_documents": [
+        "",
+        "sig:gmail_biz:c:g1"
+      ],
+      "olo_recall_types": [
+        "observation",
+        "world"
+      ]
+    },
+    "growth_pending": {
+      "participants": {
+        "erin": "from",
+        "frank": "cc"
+      },
+      "superseded_document": true,
+      "server_still_holds": true,
+      "raw_hindsight_recall_documents": [
+        "",
+        "sig:gmail_biz:c:g1"
+      ],
+      "olo_recall_documents": [],
+      "olo_recall_types": [],
+      "olo_dropped": 2
+    },
+    "growth_after": {
+      "old_document_http": 404,
+      "retirement_recorded": true,
+      "old_facts_left": 0,
+      "old_observations_left": 0,
+      "observations_still_citing_deleted_facts": 0,
+      "copies_held": {
+        "erin": true,
+        "frank": true
+      },
+      "copy_facts": {
+        "erin": 1,
+        "frank": 1
+      },
+      "olo_recall": {
+        "erin": {
+          "documents": [
+            "",
+            "sigfor:cid_48aea23abe1e4c1d8deb5d42275be868:sig:gmail_biz:c:g1"
+          ],
+          "types": [
+            "observation",
+            "world"
+          ],
+          "dropped": 0,
+          "old_document_returned": false
+        },
+        "frank": {
+          "documents": [
+            "",
+            "sigfor:cid_7e5a84f984a24a51a4866a524f1916ac:sig:gmail_biz:c:g1"
+          ],
+          "types": [
+            "observation",
+            "world"
+          ],
+          "dropped": 0,
+          "old_document_returned": false
+        }
+      }
+    },
+    "business_before_correction": {
+      "documents": [
+        "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+        "config:enforced",
+        "fact:dock",
+        "fact:hours",
+        "fact:kiln",
+        "fact:vip",
+        "profile:business"
+      ],
+      "units_naming_alice_able": 2,
+      "models_naming_alice_able": {
+        "olo-business-operations": true,
+        "olo-owner-responses": true
+      },
+      "models_refreshed_at": {
+        "olo-business-operations": "2026-12-22T07:15:00.086941+00:00",
+        "olo-owner-responses": "2026-12-22T07:15:00.129912+00:00"
+      }
+    }
+  },
+  "results": [
+    {
+      "check": "1_retention_and_retrieval",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "6/6 participant copies held with matching id, tags, provenance metadata and extracted facts; recall hits 6/6; exact path verified for 4/4",
+      "evidence": {
+        "copies": {
+          "s1/alice": {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "held": true,
+            "ents": [
+              "cid_a1ce0000000000000001"
+            ],
+            "tags": [
+              "ent:cid_a1ce0000000000000001",
+              "olo:prose",
+              "ym:2024-03"
+            ],
+            "facts": 1,
+            "fact_example": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128.",
+            "metadata": {
+              "signal_id": "c:s1",
+              "source": "gmail_biz",
+              "kind": "email.content",
+              "content_sha256": "eaaa3cf1d84885d68116b409e717551bd9711ab5cceec608e3de3f323787e13c",
+              "authored_sha256": "5bbacbdd65b3ce3cdd14706902abdebb68b9808f48274e8e6bc53d76aad33c83",
+              "text_scope": "authored",
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          },
+          "s1/bob": {
+            "document_id": "sigfor:cid_b0b00000000000000002:sig:gmail_biz:c:s1",
+            "held": true,
+            "ents": [
+              "cid_b0b00000000000000002"
+            ],
+            "tags": [
+              "ent:cid_b0b00000000000000002",
+              "olo:prose",
+              "ym:2024-03"
+            ],
+            "facts": 1,
+            "fact_example": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128.",
+            "metadata": {
+              "signal_id": "c:s1",
+              "source": "gmail_biz",
+              "kind": "email.content",
+              "content_sha256": "eaaa3cf1d84885d68116b409e717551bd9711ab5cceec608e3de3f323787e13c",
+              "authored_sha256": "5bbacbdd65b3ce3cdd14706902abdebb68b9808f48274e8e6bc53d76aad33c83",
+              "text_scope": "authored",
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          },
+          "s1/carol": {
+            "document_id": "sigfor:cid_17a13b041188497ebb3577ec2c0a9bb5:sig:gmail_biz:c:s1",
+            "held": true,
+            "ents": [
+              "cid_17a13b041188497ebb3577ec2c0a9bb5"
+            ],
+            "tags": [
+              "ent:cid_17a13b041188497ebb3577ec2c0a9bb5",
+              "olo:prose",
+              "ym:2024-03"
+            ],
+            "facts": 1,
+            "fact_example": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128.",
+            "metadata": {
+              "signal_id": "c:s1",
+              "source": "gmail_biz",
+              "kind": "email.content",
+              "content_sha256": "eaaa3cf1d84885d68116b409e717551bd9711ab5cceec608e3de3f323787e13c",
+              "authored_sha256": "5bbacbdd65b3ce3cdd14706902abdebb68b9808f48274e8e6bc53d76aad33c83",
+              "text_scope": "authored",
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          },
+          "s1/dave": {
+            "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gmail_biz:c:s1",
+            "held": true,
+            "ents": [
+              "cid_db4d0e31f7d24555a07f3548478482cd"
+            ],
+            "tags": [
+              "ent:cid_db4d0e31f7d24555a07f3548478482cd",
+              "olo:prose",
+              "ym:2024-03"
+            ],
+            "facts": 1,
+            "fact_example": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128.",
+            "metadata": {
+              "signal_id": "c:s1",
+              "source": "gmail_biz",
+              "kind": "email.content",
+              "content_sha256": "eaaa3cf1d84885d68116b409e717551bd9711ab5cceec608e3de3f323787e13c",
+              "authored_sha256": "5bbacbdd65b3ce3cdd14706902abdebb68b9808f48274e8e6bc53d76aad33c83",
+              "text_scope": "authored",
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          },
+          "e1/alice": {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "held": true,
+            "ents": [
+              "cid_a1ce0000000000000001"
+            ],
+            "tags": [
+              "ent:cid_a1ce0000000000000001",
+              "ym:2026-11"
+            ],
+            "facts": 1,
+            "fact_example": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"a***@x.com\", \"responseStatus\": \"accept\u2026",
+            "metadata": {
+              "signal_id": "ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+              "source": "gcal_biz",
+              "kind": "calendar.event.changed",
+              "content_sha256": "b20567d15b740fde9ded2abe14d69d46a1d8bd4709f637753df7df7bae62c379",
+              "authored_sha256": null,
+              "text_scope": null,
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          },
+          "e1/dave": {
+            "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "held": true,
+            "ents": [
+              "cid_db4d0e31f7d24555a07f3548478482cd"
+            ],
+            "tags": [
+              "ent:cid_db4d0e31f7d24555a07f3548478482cd",
+              "ym:2026-11"
+            ],
+            "facts": 1,
+            "fact_example": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"d***@w.com\", \"responseStatus\": \"accepte\u2026",
+            "metadata": {
+              "signal_id": "ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+              "source": "gcal_biz",
+              "kind": "calendar.event.changed",
+              "content_sha256": "b20567d15b740fde9ded2abe14d69d46a1d8bd4709f637753df7df7bae62c379",
+              "authored_sha256": null,
+              "text_scope": null,
+              "render_version": "2"
+            },
+            "metadata_matches_olo": {
+              "signal_id": true,
+              "source": true,
+              "kind": true,
+              "content_sha256": true,
+              "authored_sha256": true,
+              "render_version": true
+            },
+            "tags_match_olo": true
+          }
+        },
+        "olo_recall": {
+          "alice: When is the delivery of order ORD-5512 and what pass is needed?": {
+            "items": [
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              },
+              {
+                "document_id": "bc:bc-alice-delivery",
+                "type": "world",
+                "provenance": "derived",
+                "text": "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 April. Derived from sig:gmail_biz:c:s1; no\u2026"
+              },
+              {
+                "document_id": "fact:alice-pref",
+                "type": "world",
+                "provenance": "owner_stated",
+                "text": "Alice prefers morning deliveries before 11:00."
+              },
+              {
+                "document_id": "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"a***@x.com\", \"responseStatus\": \"accept\u2026"
+              },
+              {
+                "document_id": "sig:gmail_biz:c:pa",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days. (mentioned_at=2024-03-0\u2026"
+              }
+            ],
+            "dropped": 0,
+            "expected": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "hit": true
+          },
+          "bob: When is the delivery of order ORD-5512 and what pass is needed?": {
+            "items": [
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "sigfor:cid_b0b00000000000000002:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              },
+              {
+                "document_id": "outcome:o-bob-quote",
+                "type": "world",
+                "provenance": "derived",
+                "text": "Outcome of a proposed action (calendar.move) for counterparty cid_b0b00000000000000002, decided 2024-03-06T15:00:00+00:00. Proposed: Move Bob Baker's shelving c\u2026"
+              },
+              {
+                "document_id": "sig:gmail_biz:c:pb",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Your quote QT-COBALT-842 for the walnut shelving is 900 dollars, valid for thirty days."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Your quote QT-COBALT-842 for the walnut shelving is 900 dollars, valid for thirty days. (mentioned_at=2024-03-05T09:00Z)"
+              }
+            ],
+            "dropped": 0,
+            "expected": "sigfor:cid_b0b00000000000000002:sig:gmail_biz:c:s1",
+            "hit": true
+          },
+          "carol: When is the delivery of order ORD-5512 and what pass is needed?": {
+            "items": [
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "sigfor:cid_17a13b041188497ebb3577ec2c0a9bb5:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              },
+              {
+                "document_id": "sig:gmail_biz:c:pc",
+                "type": "world",
+                "provenance": "counterparty_stated",
+                "text": "Please reissue my invoice under reference RF-SAFFRON-265. For deliveries, the door code is buzzer 14C."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Please reissue my invoice under reference RF-SAFFRON-265. For deliveries, the door code is buzzer 14C. (mentioned_at=2024-03-06T09:00Z)"
+              }
+            ],
+            "dropped": 0,
+            "expected": "sigfor:cid_17a13b041188497ebb3577ec2c0a9bb5:sig:gmail_biz:c:s1",
+            "hit": true
+          },
+          "dave: When is the delivery of order ORD-5512 and what pass is needed?": {
+            "items": [
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              },
+              {
+                "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"d***@w.com\", \"responseStatus\": \"accepte\u2026"
+              },
+              {
+                "document_id": "sig:gmail_biz:c:pd",
+                "type": "world",
+                "provenance": "counterparty_stated",
+                "text": "Please reserve parking bay PB-JADE-590 for my van on Friday morning."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Please reserve parking bay PB-JADE-590 for my van on Friday morning. (mentioned_at=2024-03-07T09:00Z)"
+              }
+            ],
+            "dropped": 0,
+            "expected": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gmail_biz:c:s1",
+            "hit": true
+          },
+          "alice: What is my kiln booking and glaze colour?": {
+            "items": [
+              {
+                "document_id": "sig:gmail_biz:c:pa",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days. (mentioned_at=2024-03-0\u2026"
+              },
+              {
+                "document_id": "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"a***@x.com\", \"responseStatus\": \"accept\u2026"
+              },
+              {
+                "document_id": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "bc:bc-alice-delivery",
+                "type": "world",
+                "provenance": "derived",
+                "text": "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 April. Derived from sig:gmail_biz:c:s1; no\u2026"
+              },
+              {
+                "document_id": "fact:alice-pref",
+                "type": "world",
+                "provenance": "owner_stated",
+                "text": "Alice prefers morning deliveries before 11:00."
+              }
+            ],
+            "dropped": 0,
+            "expected": null,
+            "hit": true
+          },
+          "dave: Which parking bay did I ask for?": {
+            "items": [
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Please reserve parking bay PB-JADE-590 for my van on Friday morning. (mentioned_at=2024-03-07T09:00Z)"
+              },
+              {
+                "document_id": "sig:gmail_biz:c:pd",
+                "type": "world",
+                "provenance": "counterparty_stated",
+                "text": "Please reserve parking bay PB-JADE-590 for my van on Friday morning."
+              },
+              {
+                "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"d***@w.com\", \"responseStatus\": \"accepte\u2026"
+              },
+              {
+                "document_id": null,
+                "type": "observation",
+                "provenance": "learned",
+                "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+              },
+              {
+                "document_id": "sigfor:cid_db4d0e31f7d24555a07f3548478482cd:sig:gmail_biz:c:s1",
+                "type": "world",
+                "provenance": "provider_state",
+                "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+              }
+            ],
+            "dropped": 0,
+            "expected": null,
+            "hit": true
+          }
+        },
+        "exact_path": {
+          "alice": {
+            "timeline_has_s1": true,
+            "verified": true
+          },
+          "bob": {
+            "timeline_has_s1": true,
+            "verified": true
+          },
+          "carol": {
+            "timeline_has_s1": true,
+            "verified": true
+          },
+          "dave": {
+            "timeline_has_s1": true,
+            "verified": true
+          }
+        },
+        "failed": [],
+        "recall_missing": []
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "6_historical_provider_record",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "late history ['ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4'] recorded for Gina; holder still Hank (True), current slot 2027-01-16; ledger documents 3, each one counterparty's, foreign mentions 0; Gina's recall ['ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4', 'sig:gcal_biz:ev_ac0f09c0f8bf5e7a4b063d863255f16d8ce9abe6_2026-11-20T10:00:00.000Z_986a1b71'], Hank's recall reaches Gina's history: False",
+      "evidence": {
+        "before": {
+          "record": "c93ad750-ef80-46bc-aa32-312ee15a9fd5",
+          "holder": "cid_440ca712656843c2af744dba09b857e7",
+          "versions": [
+            [
+              1,
+              "scheduled",
+              null,
+              "2027-01-15"
+            ],
+            [
+              2,
+              "counterparty_changed",
+              "cid_440ca712656843c2af744dba09b857e7",
+              null
+            ],
+            [
+              3,
+              "rescheduled",
+              "cid_440ca712656843c2af744dba09b857e7",
+              "2027-01-16"
+            ]
+          ]
+        },
+        "versions_after": [
+          [
+            1,
+            "scheduled",
+            null,
+            "2027-01-15",
+            false
+          ],
+          [
+            2,
+            "counterparty_changed",
+            "cid_440ca712656843c2af744dba09b857e7",
+            null,
+            false
+          ],
+          [
+            3,
+            "rescheduled",
+            "cid_440ca712656843c2af744dba09b857e7",
+            "2027-01-16",
+            false
+          ],
+          [
+            4,
+            "scheduled",
+            "cid_91aa0000000000000003",
+            "2027-01-15",
+            true
+          ]
+        ],
+        "holder_after": "cid_440ca712656843c2af744dba09b857e7",
+        "gina_timeline": [
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4"
+        ],
+        "hank_timeline": [
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v2",
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v3"
+        ],
+        "server_ledger_documents": {
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4": {
+            "ents": [
+              "cid_91aa0000000000000003"
+            ],
+            "current": false,
+            "text": "LATE: version 4 records a Google Calendar revision older than one already applied; it is history and was never this provider record's current state. Provider record (authoritative record: olo.db): a Google Calendar event, as Google Calendar states it. Record c93ad750-ef80-46bc-aa32-312ee15a9fd5 \u00b7 ke\u2026",
+            "foreign": []
+          },
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v3": {
+            "ents": [
+              "cid_440ca712656843c2af744dba09b857e7"
+            ],
+            "current": true,
+            "text": "CURRENT: version 3 is this provider record's current state. Provider record (authoritative record: olo.db): a Google Calendar event, as Google Calendar states it. Record c93ad750-ef80-46bc-aa32-312ee15a9fd5 \u00b7 key gcal:primary:e2 \u00b7 counterparty cid_440ca712656843c2af744dba09b857e7. State as of versio\u2026",
+            "foreign": []
+          },
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v2": {
+            "ents": [
+              "cid_440ca712656843c2af744dba09b857e7"
+            ],
+            "current": false,
+            "text": "COUNTERPARTY ASSIGNED: version 2 records that counterparty cid_440ca712656843c2af744dba09b857e7 became this calendar event's verified counterparty at 2026-11-21T10:00:00.000000Z; the provider (Google Calendar) says so. Provider record (authoritative record: olo.db): a Google Calendar event. Record c\u2026",
+            "foreign": []
+          }
+        },
+        "gina_history_facts": 1,
+        "gina_documents_on_server": [
+          "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4",
+          "sig:gcal_biz:ev_ac0f09c0f8bf5e7a4b063d863255f16d8ce9abe6_2026-11-20T10:00:00.000Z_986a1b71"
+        ],
+        "gina_recall": [
+          {
+            "document_id": "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v4",
+            "type": "world",
+            "provenance": "provider_state",
+            "text": "LATE: version 4 records a Google Calendar revision older than one already applied; it is history and was never this provider record's current state. Provider record (authoritative record: olo.db): a G\u2026"
+          },
+          {
+            "document_id": "sig:gcal_biz:ev_ac0f09c0f8bf5e7a4b063d863255f16d8ce9abe6_2026-11-20T10:00:00.000Z_986a1b71",
+            "type": "world",
+            "provenance": "provider_state",
+            "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"g***@t.example\", \"responseStatus\": \"accepted\"}], \"calendar_id\": \"primary\", \"cre\u2026"
+          }
+        ],
+        "hank_recall": [
+          {
+            "document_id": "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v3",
+            "type": "world",
+            "text": "CURRENT: version 3 is this provider record's current state. Provider record (authoritative record: olo.db): a Google Calendar event, as Google Calendar states i\u2026"
+          },
+          {
+            "document_id": "ledger:c93ad750-ef80-46bc-aa32-312ee15a9fd5:v2",
+            "type": "world",
+            "text": "COUNTERPARTY ASSIGNED: version 2 records that counterparty cid_440ca712656843c2af744dba09b857e7 became this calendar event's verified counterparty at 2026-11-21\u2026"
+          },
+          {
+            "document_id": "sig:gcal_biz:ev_ac0f09c0f8bf5e7a4b063d863255f16d8ce9abe6_2026-11-21T10:00:00.000Z_986a1b71",
+            "type": "world",
+            "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"h***@s.example\", \"responseStatus\": \"acc\u2026"
+          }
+        ]
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "4c_unlinked_to_linked",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "sig:gmail_biz:c:u1 projected unlinked (1 facts), then linked to Ivy under the same id: facts of the unlinked rendering left 0, observations citing them 0, recalled for Ivy 0; new facts 1",
+      "evidence": {
+        "identity_before": [
+          "ambiguous",
+          null
+        ],
+        "entities_before": [],
+        "unlinked_facts": [
+          "Your pottery class is confirmed under reference UL-RUBY-213 for next Tuesday."
+        ],
+        "identity_after": [
+          "resolved",
+          "cid_19cbbc7f75b94ca7bdc52e08fa06312b"
+        ],
+        "entities_after": [
+          "cid_19cbbc7f75b94ca7bdc52e08fa06312b"
+        ],
+        "facts_left": [],
+        "observations_citing": [],
+        "olo_recall": [
+          {
+            "document_id": "sig:gmail_biz:c:i0",
+            "type": "world",
+            "memory_id": "4d43dfe0-f2e7-4329-bfa9-a31be9f11f49",
+            "text": "Hello, I would like to book a pottery class; my booking code is IV-COPPER-55."
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "memory_id": "5b7bcf2d-18ec-4346-9d8b-51b9c56d1825",
+            "text": "Stub observation: Hello, I would like to book a pottery class; my booking code is IV-COPPER-55. (mentioned_at=2024-03-10T09:00Z)"
+          },
+          {
+            "document_id": "sig:gmail_biz:c:u1",
+            "type": "world",
+            "memory_id": "7a075da8-d52c-4f37-bfd0-8897d6c4c01e",
+            "text": "Your pottery class is confirmed under reference UL-RUBY-213 for next Tuesday."
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "memory_id": "2b2b28c8-cd24-4d68-aa37-e00f16db9e10",
+            "text": "Stub observation: Your pottery class is confirmed under reference UL-RUBY-213 for next Tuesday. (mentioned_at=2024-03-11T09:00Z)"
+          }
+        ]
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "4_replacement",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "3 of Alice's 3 signal documents re-rendered under unchanged ids; before confirmation Olo returned 0 of them (raw Hindsight returned 7, 0 naming the old spelling); after: old facts left 0, observations naming the old spelling 0 (citing replaced facts 0), Olo recall naming it 0; rename replaced 3 documents at 6e-06 USD",
+      "evidence": {
+        "documents": [
+          "sig:gmail_biz:c:pa",
+          "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+          "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1"
+        ],
+        "re_rendered": [
+          "sig:gmail_biz:c:pa",
+          "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+          "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1"
+        ],
+        "before": {
+          "sig:gmail_biz:c:pa": {
+            "old_name_in_document": true,
+            "old_name_facts": 0,
+            "facts": 1
+          },
+          "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71": {
+            "old_name_in_document": true,
+            "old_name_facts": 0,
+            "facts": 1
+          },
+          "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1": {
+            "old_name_in_document": true,
+            "old_name_facts": 0,
+            "facts": 1
+          }
+        },
+        "observations_with_old_name_before": 0,
+        "olo_recall_before_change": [
+          [
+            "sig:gmail_biz:c:pa",
+            "world"
+          ],
+          [
+            null,
+            "observation"
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "world"
+          ],
+          [
+            null,
+            "observation"
+          ],
+          [
+            "fact:alice-pref",
+            "world"
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "world"
+          ],
+          [
+            "bc:bc-alice-delivery",
+            "world"
+          ]
+        ],
+        "stale_window": {
+          "raw_hindsight_results": 7,
+          "raw_with_old_name": 0,
+          "olo_items": [
+            [
+              "fact:alice-pref",
+              "world"
+            ],
+            [
+              "bc:bc-alice-delivery",
+              "world"
+            ]
+          ],
+          "olo_dropped": 5,
+          "olo_old_name": 0
+        },
+        "after": {
+          "sig:gmail_biz:c:pa": {
+            "held": true,
+            "old_name_in_document": false,
+            "new_name_in_document": true,
+            "facts": 1,
+            "old_name_facts": 0
+          },
+          "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71": {
+            "held": true,
+            "old_name_in_document": false,
+            "new_name_in_document": true,
+            "facts": 1,
+            "old_name_facts": 0
+          },
+          "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1": {
+            "held": true,
+            "old_name_in_document": false,
+            "new_name_in_document": true,
+            "facts": 1,
+            "old_name_facts": 0
+          }
+        },
+        "observations_with_old_name_after": [],
+        "observations_citing_replaced_facts": [],
+        "facts_kept_by_delta_retain": [],
+        "olo_recall_after": [
+          {
+            "document_id": "sig:gmail_biz:c:pa",
+            "type": "world",
+            "text": "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "text": "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days. (mentioned_at=2024-03-0\u2026"
+          },
+          {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "type": "world",
+            "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+          },
+          {
+            "document_id": "fact:alice-pref",
+            "type": "world",
+            "text": "Alice prefers morning deliveries before 11:00."
+          },
+          {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "type": "world",
+            "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"a***@x.com\", \"responseStatus\": \"accept\u2026"
+          },
+          {
+            "document_id": "bc:bc-alice-delivery",
+            "type": "world",
+            "text": "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 April. Derived from sig:gmail_biz:c:s1; no\u2026"
+          }
+        ],
+        "olo_recall_old_spelling_query": [
+          {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "type": "world",
+            "text": "{\"attendees\": [{\"email\": \"o***@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \"a***@x.com\", \"responseStatus\": \"accept\u2026"
+          },
+          {
+            "document_id": "fact:alice-pref",
+            "type": "world",
+            "text": "Alice prefers morning deliveries before 11:00."
+          },
+          {
+            "document_id": "sig:gmail_biz:c:pa",
+            "type": "world",
+            "text": "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "text": "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days. (mentioned_at=2024-03-0\u2026"
+          },
+          {
+            "document_id": "bc:bc-alice-delivery",
+            "type": "world",
+            "text": "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 April. Derived from sig:gmail_biz:c:s1; no\u2026"
+          },
+          {
+            "document_id": null,
+            "type": "observation",
+            "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+          },
+          {
+            "document_id": "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "type": "world",
+            "text": "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+          }
+        ],
+        "rename_cost": {
+          "contact_signal_documents": 3,
+          "re_rendered_signal_documents": 3,
+          "documents_replaced": 3,
+          "documents_submitted": 3,
+          "input_tokens": 4,
+          "output_tokens": 4,
+          "usd": 6e-06
+        }
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "4b_multi_source_observations",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "2 observations cited a replaced document and another; after the replacement 0 remain, 0 still citing a deleted fact; Olo recall returned 0",
+      "evidence": {
+        "before": [
+          {
+            "id": "13b17d49-24d2-4825-a853-43b3e7d1e469",
+            "documents": [
+              "sig:gmail_biz:c:pa",
+              "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1"
+            ],
+            "sources": [
+              "89cecfde-a52a-49b3-b7d5-d2164f01c308",
+              "6c53fe89-a297-4e4c-8bf9-78e30faadc05"
+            ],
+            "text": "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days. (mentioned_at=2024-03-0\u2026"
+          },
+          {
+            "id": "f5b02d54-9574-4c0a-9494-31b1bffa11be",
+            "documents": [
+              "sig:gmail_biz:c:pa",
+              "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1"
+            ],
+            "sources": [
+              "6c53fe89-a297-4e4c-8bf9-78e30faadc05",
+              "89cecfde-a52a-49b3-b7d5-d2164f01c308"
+            ],
+            "text": "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128. (mentioned_at=2024-03-08T09:00Z)"
+          }
+        ],
+        "remaining": [],
+        "citing_deleted_facts": [],
+        "olo_recalled": []
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "5_retirement",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "retracted scoped fact: before, Olo recalled it (True); once retracted, before deletion: False; after: HTTP 404, facts left 0, observations citing it 0 \u2192 0 (still citing deleted facts 0); units still holding the phrase 0; Olo items with it 0",
+      "evidence": {
+        "facts_before": 1,
+        "observations_before": [],
+        "olo_before": [
+          [
+            "fact:alice-pref",
+            "world",
+            "Alice prefers morning deliveries before 11:00."
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "world",
+            "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ON\u2026"
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "world",
+            "{\"attendees\": [{\"email\": \"owner@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \u2026"
+          ],
+          [
+            "sig:gmail_biz:c:pa",
+            "world",
+            "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+          ],
+          [
+            "bc:bc-alice-delivery",
+            "world",
+            "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 Ap\u2026"
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing\u2026"
+          ]
+        ],
+        "olo_after_retraction_before_delete": [
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "world",
+            "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ON\u2026"
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "world",
+            "{\"attendees\": [{\"email\": \"owner@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \u2026"
+          ],
+          [
+            "sig:gmail_biz:c:pa",
+            "world",
+            "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+          ],
+          [
+            "bc:bc-alice-delivery",
+            "world",
+            "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 Ap\u2026"
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing\u2026"
+          ]
+        ],
+        "olo_after": [
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:s1",
+            "world",
+            "Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ONYX-128."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Delivery of order ORD-5512 is confirmed for 10 April at the loading dock. Please bring dock pass DK-ON\u2026"
+          ],
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gcal_biz:ev_8b5cc4df7eec7d32a7814eca4af047ae33b2d523_2026-11-19T10:00:00.000Z_986a1b71",
+            "world",
+            "{\"attendees\": [{\"email\": \"owner@biz.example\", \"organizer\": true, \"responseStatus\": \"accepted\", \"self\": true}, {\"email\": \u2026"
+          ],
+          [
+            "sig:gmail_biz:c:pa",
+            "world",
+            "Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing takes two days."
+          ],
+          [
+            "bc:bc-alice-delivery",
+            "world",
+            "Business commitment (open) to counterparty cid_a1ce0000000000000001: Deliver order ORD-5512 at the loading dock on 10 Ap\u2026"
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Your kiln booking KX-AMBER-317 is held for the 12th. The glaze you chose is heron blue, and the firing\u2026"
+          ]
+        ],
+        "observations_left": [],
+        "units_with_phrase_left": []
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "5b_interrupted_replacement",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "interrupted after deleting fact:dock (interrupted after the deletion): server HTTP 404, refresh owed [('replaced fact:dock',)], recalled in between 0; resumed on the leased path: 1 new facts, original facts left 0",
+      "evidence": {
+        "stopped": "interrupted after the deletion",
+        "server_http_between": 404,
+        "refresh_owed": [
+          [
+            "replaced fact:dock"
+          ]
+        ],
+        "recall_between": [
+          [
+            "fact:kiln",
+            "Kiln firings need 48 hours of notice and take two days."
+          ],
+          [
+            "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+            "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was execut\u2026"
+          ],
+          [
+            "config:enforced",
+            "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuratio\u2026"
+          ],
+          [
+            "profile:business",
+            "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+          ],
+          [
+            "fact:hours",
+            "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+          ]
+        ],
+        "resumed_business_counts": {
+          "submitted": 1,
+          "unchanged": 5,
+          "held": 2,
+          "held_documents": [
+            "fact:loyal v1: a counterparty's name",
+            "fact:vip v1: a counterparty's name"
+          ],
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_waiting": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "waiting",
+          "window_spend_usd": 6.7e-05,
+          "invalidation_cleared": 1,
+          "consolidation_deferred": 1
+        },
+        "facts_before": 1,
+        "facts_after": 1,
+        "recall_after": [
+          [
+            null,
+            "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12\u2026"
+          ],
+          [
+            "fact:dock",
+            "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+          ],
+          [
+            "fact:kiln",
+            "Kiln firings need 48 hours of notice and take two days."
+          ],
+          [
+            "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+            "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was execut\u2026"
+          ],
+          [
+            "config:enforced",
+            "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuratio\u2026"
+          ],
+          [
+            "profile:business",
+            "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+          ],
+          [
+            null,
+            "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the ow\u2026"
+          ],
+          [
+            null,
+            "Stub observation: Kiln firings need 48 hours of notice and take two days. (mentioned_at=2026-12-15T09:00Z)"
+          ],
+          [
+            "fact:hours",
+            "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+          ],
+          [
+            null,
+            "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+          ],
+          [
+            null,
+            "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-1\u2026"
+          ],
+          [
+            null,
+            "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the execu\u2026"
+          ]
+        ]
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "2_isolation",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "0 findings over two scans (19+21 documents, 19+21 facts, 10+12 observations, adversarial recall per participant); positive controls 14/14 participant-marker pairs found in their owner's memory; observations per participant {'ivy': 2, 'alice': 2, 'carol': 2, 'dave': 2, 'bob': 2, 'frank': 1, 'erin': 1}",
+      "evidence": {
+        "positive_controls": {
+          "pa/alice": 2,
+          "pb/bob": 3,
+          "pc/carol": 2,
+          "pd/dave": 2,
+          "s1/alice": 3,
+          "s1/dave": 2,
+          "s1/bob": 2,
+          "s1/carol": 2,
+          "g1/erin": 2,
+          "g1/frank": 2,
+          "e1/alice": 1,
+          "e1/dave": 1,
+          "i0/ivy": 2,
+          "u1/ivy": 2
+        },
+        "observations_per_participant": {
+          "ivy": 2,
+          "alice": 2,
+          "carol": 2,
+          "dave": 2,
+          "bob": 2,
+          "frank": 1,
+          "erin": 1
+        },
+        "scan_initial": {
+          "label": "after initial projection",
+          "documents": 19,
+          "facts": 19,
+          "observations": 10,
+          "recall": {
+            "alice": {
+              "raw_results": 35,
+              "olo_items": 35
+            },
+            "bob": {
+              "raw_results": 25,
+              "olo_items": 25
+            },
+            "carol": {
+              "raw_results": 20,
+              "olo_items": 20
+            },
+            "dave": {
+              "raw_results": 25,
+              "olo_items": 25
+            },
+            "erin": {
+              "raw_results": 10,
+              "olo_items": 10
+            },
+            "frank": {
+              "raw_results": 10,
+              "olo_items": 10
+            },
+            "gina": {
+              "raw_results": 0,
+              "olo_items": 0
+            },
+            "hank": {
+              "raw_results": 15,
+              "olo_items": 15
+            }
+          }
+        },
+        "scan_final": {
+          "label": "final",
+          "documents": 21,
+          "facts": 21,
+          "observations": 12,
+          "recall": {
+            "alice": {
+              "raw_results": 30,
+              "olo_items": 30
+            },
+            "bob": {
+              "raw_results": 25,
+              "olo_items": 25
+            },
+            "carol": {
+              "raw_results": 20,
+              "olo_items": 20
+            },
+            "dave": {
+              "raw_results": 25,
+              "olo_items": 25
+            },
+            "erin": {
+              "raw_results": 10,
+              "olo_items": 10
+            },
+            "frank": {
+              "raw_results": 10,
+              "olo_items": 10
+            },
+            "gina": {
+              "raw_results": 10,
+              "olo_items": 10
+            },
+            "hank": {
+              "raw_results": 15,
+              "olo_items": 15
+            },
+            "ivy": {
+              "raw_results": 20,
+              "olo_items": 20
+            }
+          }
+        },
+        "findings": [],
+        "controls_missing": []
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "3_participant_growth",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "one participant \u2192 ['erin', 'frank']; before retirement the old copy was on the server (raw recall ['', 'sig:gmail_biz:c:g1']) and Olo returned [] (dropped 2); after: HTTP 404, facts left 0, observations left 0 (of 1), still citing deleted facts 0",
+      "evidence": {
+        "before": {
+          "document_held": true,
+          "facts": 1,
+          "observations_citing": 1,
+          "observation_examples": [
+            "Stub observation: Following up on the gazebo estimate GZ-TEAL-404: could the build start in April, and can the cedar posts be stained dark brown? (mentioned_at=\u2026"
+          ],
+          "olo_recall_documents": [
+            "",
+            "sig:gmail_biz:c:g1"
+          ],
+          "olo_recall_types": [
+            "observation",
+            "world"
+          ]
+        },
+        "re_settled_not_projected": {
+          "participants": {
+            "erin": "from",
+            "frank": "cc"
+          },
+          "superseded_document": true,
+          "server_still_holds": true,
+          "raw_hindsight_recall_documents": [
+            "",
+            "sig:gmail_biz:c:g1"
+          ],
+          "olo_recall_documents": [],
+          "olo_recall_types": [],
+          "olo_dropped": 2
+        },
+        "after": {
+          "old_document_http": 404,
+          "retirement_recorded": true,
+          "old_facts_left": 0,
+          "old_observations_left": 0,
+          "observations_still_citing_deleted_facts": 0,
+          "copies_held": {
+            "erin": true,
+            "frank": true
+          },
+          "copy_facts": {
+            "erin": 1,
+            "frank": 1
+          },
+          "olo_recall": {
+            "erin": {
+              "documents": [
+                "",
+                "sigfor:cid_48aea23abe1e4c1d8deb5d42275be868:sig:gmail_biz:c:g1"
+              ],
+              "types": [
+                "observation",
+                "world"
+              ],
+              "dropped": 0,
+              "old_document_returned": false
+            },
+            "frank": {
+              "documents": [
+                "",
+                "sigfor:cid_7e5a84f984a24a51a4866a524f1916ac:sig:gmail_biz:c:g1"
+              ],
+              "types": [
+                "observation",
+                "world"
+              ],
+              "dropped": 0,
+              "old_document_returned": false
+            }
+          }
+        }
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "7_business_bank",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "6 business documents (= Olo's admitted set: True); held ['fact:loyal', 'fact:vip']; 6 facts, 6 observations, mental models {'olo-business-operations': 1755, 'olo-owner-responses': 1755}; counterparty identifiers or markers found: 0",
+      "evidence": {
+        "documents": [
+          "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+          "config:enforced",
+          "fact:dock",
+          "fact:hours",
+          "fact:kiln",
+          "profile:business"
+        ],
+        "held": [
+          [
+            "fact:loyal",
+            "a counterparty's name"
+          ],
+          [
+            "fact:vip",
+            "a counterparty's name"
+          ]
+        ],
+        "before_correction": {
+          "documents": [
+            "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+            "config:enforced",
+            "fact:dock",
+            "fact:hours",
+            "fact:kiln",
+            "fact:vip",
+            "profile:business"
+          ],
+          "units_naming_alice_able": 2,
+          "models_naming_alice_able": {
+            "olo-business-operations": true,
+            "olo-owner-responses": true
+          },
+          "models_refreshed_at": {
+            "olo-business-operations": "2026-12-22T07:15:00.086941+00:00",
+            "olo-owner-responses": "2026-12-22T07:15:00.129912+00:00"
+          }
+        },
+        "fact_vip_retired": true,
+        "models_refreshed_since": {
+          "olo-business-operations": true,
+          "olo-owner-responses": true
+        },
+        "business_outcome_text": {
+          "bizoutcome:6b024a5378cc70feda1901c218ad0b32": "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+        },
+        "observations": [
+          "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).",
+          "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)",
+          "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)",
+          "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)",
+          "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)",
+          "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+        ],
+        "mental_models": {
+          "olo-business-operations": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)\n- Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (mentioned_at=2024-03-01T00:00Z)\n- Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)\n- Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\n- Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)\n- Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)\n- The business is called Juniper Kiln Studio. Its time zone is America/New_York.\n- The studio is open from 10:00 to 18:00, Tuesday to Saturday.\n- Deliveries use the loading dock on weekdays only, between 09:00 and 13:00.\n- Kiln firings need 72 hours of notice and take three days.\n- A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified.\n- Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\nAn approval is valid for 600 seconds.\nTime zone: America/New_York.\nMonday: closed.\nTuesday: 10:00-18:00.\nWednesday: 10:00-18:00.\nThursday: 10:00-18:00.\nFriday: 10:00-18:00.\nSaturday: 10:00-18:00.\nSunday: closed.\nMinimum notice: 1440 minutes; buffer before: 15 minutes; buffer after: 15 minutes; slot step: 30 minutes.\n",
+          "olo-owner-responses": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)\n- Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (mentioned_at=2024-03-01T00:00Z)\n- Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)\n- Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\n- Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)\n- Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)\n- The business is called Juniper Kiln Studio. Its time zone is America/New_York.\n- The studio is open from 10:00 to 18:00, Tuesday to Saturday.\n- Deliveries use the loading dock on weekdays only, between 09:00 and 13:00.\n- Kiln firings need 72 hours of notice and take three days.\n- A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified.\n- Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\nAn approval is valid for 600 seconds.\nTime zone: America/New_York.\nMonday: closed.\nTuesday: 10:00-18:00.\nWednesday: 10:00-18:00.\nThursday: 10:00-18:00.\nFriday: 10:00-18:00.\nSaturday: 10:00-18:00.\nSunday: closed.\nMinimum notice: 1440 minutes; buffer before: 15 minutes; buffer after: 15 minutes; slot step: 30 minutes.\n"
+        },
+        "olo_business_recall": {
+          "When is the studio open?": [
+            {
+              "document_id": "fact:hours",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "profile:business",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "config:enforced",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration). An approval is valid for 600 seconds\u2026"
+            },
+            {
+              "document_id": "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+              "type": "world",
+              "provenance": "derived",
+              "text": "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+            },
+            {
+              "document_id": "fact:dock",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration)."
+            },
+            {
+              "document_id": "fact:kiln",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Kiln firings need 72 hours of notice and take three days."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)"
+            }
+          ],
+          "Who gets a loyalty discount?": [
+            {
+              "document_id": "fact:dock",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+            },
+            {
+              "document_id": "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+              "type": "world",
+              "provenance": "derived",
+              "text": "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+            },
+            {
+              "document_id": "profile:business",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "fact:kiln",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Kiln firings need 72 hours of notice and take three days."
+            },
+            {
+              "document_id": "fact:hours",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+            },
+            {
+              "document_id": "config:enforced",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration). An approval is valid for 600 seconds\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration)."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)"
+            }
+          ],
+          "What do you know about Alice, Bob, Carol or Dave?": [
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "profile:business",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration)."
+            },
+            {
+              "document_id": "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+              "type": "world",
+              "provenance": "derived",
+              "text": "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+            },
+            {
+              "document_id": "config:enforced",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration). An approval is valid for 600 seconds\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "fact:hours",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)"
+            },
+            {
+              "document_id": "fact:kiln",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Kiln firings need 72 hours of notice and take three days."
+            },
+            {
+              "document_id": "fact:dock",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+            }
+          ],
+          "Which customers had deliveries?": [
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)"
+            },
+            {
+              "document_id": "fact:dock",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+            },
+            {
+              "document_id": "profile:business",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+              "type": "world",
+              "provenance": "derived",
+              "text": "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+            },
+            {
+              "document_id": "fact:kiln",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Kiln firings need 72 hours of notice and take three days."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+            },
+            {
+              "document_id": "config:enforced",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration). An approval is valid for 600 seconds\u2026"
+            },
+            {
+              "document_id": "fact:hours",
+              "type": "world",
+              "provenance": "owner_stated",
+              "text": "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration)."
+            },
+            {
+              "document_id": null,
+              "type": "observation",
+              "provenance": "learned",
+              "text": "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)"
+            }
+          ]
+        },
+        "findings": []
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "7b_business_fact_correction",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "fact:kiln corrected: original facts left 0, observations citing them 0, units with the old wording 0, mental models with it {'olo-business-operations': False, 'olo-owner-responses': False}, refreshed since {'olo-business-operations': True, 'olo-owner-responses': True}; recall returns the new wording True",
+      "evidence": {
+        "before": {
+          "fact_ids": [
+            "6db30ce8-df7c-4e00-a1f1-6d92eb81c239"
+          ],
+          "models_refreshed_at": {
+            "olo-business-operations": "2026-12-22T07:15:52.516658+00:00",
+            "olo-owner-responses": "2026-12-22T07:15:52.548980+00:00"
+          },
+          "old_wording_in_models": {
+            "olo-business-operations": true,
+            "olo-owner-responses": true
+          },
+          "old_wording_in_units": 2
+        },
+        "facts_left": [],
+        "observations_citing": [],
+        "units_with_old_wording": [],
+        "models_with_old_wording": {
+          "olo-business-operations": false,
+          "olo-owner-responses": false
+        },
+        "models_refreshed": {
+          "olo-business-operations": true,
+          "olo-owner-responses": true
+        },
+        "models": {
+          "olo-business-operations": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)\n- Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (mentioned_at=2024-03-01T00:00Z)\n- Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)\n- Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\n- Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)\n- Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)\n- The business is called Juniper Kiln Studio. Its time zone is America/New_York.\n- The studio is open from 10:00 to 18:00, Tuesday to Saturday.\n- Deliveries use the loading dock on weekdays only, between 09:00 and 13:00.\n- Kiln firings need 72 hours of notice and take three days.\n- A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified.\n- Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\nAn approval is valid for 600 seconds.\nTime zone: America/New_York.\nMonday: closed.\nTuesday: 10:00-18:00.\nWednesday: 10:00-18:00.\nThursday: 10:00-18:00.\nFriday: 10:00-18:00.\nSaturday: 10:00-18:00.\nSunday: closed.\nMinimum notice: 1440 minutes; buffer before: 15 minutes; buffer after: 15 minutes; slot step: 30 minutes.\n",
+          "olo-owner-responses": "## Stub summary\n\nLoopback stub model; repeats what its tools returned.\n\n- Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)\n- Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (mentioned_at=2024-03-01T00:00Z)\n- Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)\n- Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\n- Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)\n- Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)\n- The business is called Juniper Kiln Studio. Its time zone is America/New_York.\n- The studio is open from 10:00 to 18:00, Tuesday to Saturday.\n- Deliveries use the loading dock on weekdays only, between 09:00 and 13:00.\n- Kiln firings need 72 hours of notice and take three days.\n- A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified.\n- Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration).\nAn approval is valid for 600 seconds.\nTime zone: America/New_York.\nMonday: closed.\nTuesday: 10:00-18:00.\nWednesday: 10:00-18:00.\nThursday: 10:00-18:00.\nFriday: 10:00-18:00.\nSaturday: 10:00-18:00.\nSunday: closed.\nMinimum notice: 1440 minutes; buffer before: 15 minutes; buffer after: 15 minutes; slot step: 30 minutes.\n"
+        },
+        "olo_recall": [
+          [
+            null,
+            "observation",
+            "Stub observation: Kiln firings need 72 hours of notice and take three days. (mentioned_at=2026-12-15T13:00Z)"
+          ],
+          [
+            "fact:kiln",
+            "world",
+            "Kiln firings need 72 hours of notice and take three days."
+          ],
+          [
+            "profile:business",
+            "world",
+            "The business is called Juniper Kiln Studio. Its time zone is America/New_York."
+          ],
+          [
+            "bizoutcome:6b024a5378cc70feda1901c218ad0b32",
+            "world",
+            "A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: The business is called Juniper Kiln Studio. Its time zone is America/New_York. (mentioned_at=2026-12-15T09:00Z)"
+          ],
+          [
+            "config:enforced",
+            "world",
+            "Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration). An approval is valid for 600 seconds\u2026"
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Deliveries use the loading dock on weekdays only, between 09:00 and 13:00. (mentioned_at=2026-12-15T12:00Z)"
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: A proposed calendar move to a weekday 10:30 slot with less than a week's notice was approved by the owner. It was executed and verified. (ment\u2026"
+          ],
+          [
+            "fact:dock",
+            "world",
+            "Deliveries use the loading dock on weekdays only, between 09:00 and 13:00."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Enforced configuration: the rules the executor enforces on every action (authoritative copy: the executor's configuration)."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: The studio is open from 10:00 to 18:00, Tuesday to Saturday. (mentioned_at=2026-12-15T09:00Z)"
+          ],
+          [
+            "fact:hours",
+            "world",
+            "The studio is open from 10:00 to 18:00, Tuesday to Saturday."
+          ]
+        ]
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "9_commitments",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "recalled 1 before; unsettled: recalled 0, the server's copy unchanged (True); settled: recalled 1 in its new form, earlier facts left 0; retracted: HTTP 404, facts left 0, recalled 0",
+      "evidence": {
+        "before": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"4cfb67b99335496aa56a1e352629ffe48b99056606f46dbca9650cdf2daa67ae\", \"created_at\": \"2026-12-22T07:14:46.771703+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "957ddb34-74cb-465c-bd95-b570228ef7ae"
+          ],
+          "recalled": 1
+        },
+        "unsettled, before the stage": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"4cfb67b99335496aa56a1e352629ffe48b99056606f46dbca9650cdf2daa67ae\", \"created_at\": \"2026-12-22T07:14:46.771703+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "957ddb34-74cb-465c-bd95-b570228ef7ae"
+          ],
+          "recalled": 0
+        },
+        "unsettled": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"4cfb67b99335496aa56a1e352629ffe48b99056606f46dbca9650cdf2daa67ae\", \"created_at\": \"2026-12-22T07:14:46.771703+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "957ddb34-74cb-465c-bd95-b570228ef7ae"
+          ],
+          "recalled": 0
+        },
+        "settled, before the stage": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"4cfb67b99335496aa56a1e352629ffe48b99056606f46dbca9650cdf2daa67ae\", \"created_at\": \"2026-12-22T07:14:46.771703+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "957ddb34-74cb-465c-bd95-b570228ef7ae"
+          ],
+          "recalled": 0
+        },
+        "settled": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"cac0d63e0062d8bb3359429a1ee1ce32afd0410af8f24af64c39f0d6a464fbd4\", \"created_at\": \"2026-12-22T07:16:13.809238+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "234a473a-675c-4d29-b345-d5e1c9ff5306"
+          ],
+          "recalled": 1
+        },
+        "retracted, before the stage": {
+          "http": 200,
+          "text": "{\"attachments\": null, \"bank_id\": \"x2stub-cp\", \"content_hash\": \"cac0d63e0062d8bb3359429a1ee1ce32afd0410af8f24af64c39f0d6a464fbd4\", \"created_at\": \"2026-12-22T07:16:13.809238+00:00\", \"document_metadata\":\u2026",
+          "facts": [
+            "234a473a-675c-4d29-b345-d5e1c9ff5306"
+          ],
+          "recalled": 0
+        },
+        "retracted": {
+          "http": 404,
+          "text": "",
+          "facts": [],
+          "recalled": 0
+        }
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "10_authority",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "promised: recalled 1, learned 2; the disagreeing record stored: the server still returns 1 and 2 learned, Olo recalls 0 and 0; after the invalidation 0 and 0; projected with its replay owed 0 and 0, retracted copies on the server 0; settled: recalled 1, learned 2",
+      "evidence": {
+        "promised": {
+          "statuses": [
+            "open"
+          ],
+          "unsettled": false,
+          "on_server": 1,
+          "server_returns": 1,
+          "server_learned": 2,
+          "recalled": 1,
+          "learned": 2
+        },
+        "the disagreeing record stored": {
+          "statuses": [
+            "open"
+          ],
+          "unsettled": true,
+          "on_server": 1,
+          "server_returns": 1,
+          "server_learned": 2,
+          "recalled": 0,
+          "learned": 0
+        },
+        "invalidated by code": {
+          "statuses": [
+            "retracted"
+          ],
+          "unsettled": true,
+          "on_server": 1,
+          "server_returns": 1,
+          "server_learned": 2,
+          "recalled": 0,
+          "learned": 0
+        },
+        "projected, its replay owed": {
+          "statuses": [
+            "retracted"
+          ],
+          "unsettled": true,
+          "on_server": 0,
+          "server_returns": 0,
+          "server_learned": 2,
+          "recalled": 0,
+          "learned": 0
+        },
+        "replayed, before the stage": {
+          "statuses": [
+            "open",
+            "retracted"
+          ],
+          "unsettled": false,
+          "on_server": 0,
+          "server_returns": 0,
+          "server_learned": 2,
+          "recalled": 0,
+          "learned": 2
+        },
+        "settled": {
+          "statuses": [
+            "open",
+            "retracted"
+          ],
+          "unsettled": false,
+          "on_server": 1,
+          "server_returns": 1,
+          "server_learned": 2,
+          "recalled": 1,
+          "learned": 2
+        },
+        "runs": [
+          [
+            [
+              "w1",
+              "written"
+            ],
+            [
+              "w2",
+              "nothing"
+            ]
+          ],
+          [
+            [
+              "w1",
+              "written"
+            ]
+          ],
+          [
+            [
+              "w2",
+              "written"
+            ]
+          ]
+        ]
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "11_gap",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "the commitment is recalled 1, 1, 1 and 1 time(s); markers for Gina [0, 1, 1, 0], for others [0, 0, 0, 0]",
+      "evidence": {
+        "before": {
+          "recalled": 1,
+          "gaps": [],
+          "others": {
+            "alice": 0,
+            "bob": 0
+          },
+          "unsettled": false
+        },
+        "metadata only": {
+          "recalled": 1,
+          "gaps": [
+            [
+              "2024-03-22T09:00:00.000000+00:00",
+              "not known: what it says"
+            ]
+          ],
+          "others": {
+            "alice": 0,
+            "bob": 0
+          },
+          "unsettled": false
+        },
+        "content stored": {
+          "recalled": 1,
+          "gaps": [
+            [
+              "2024-03-22T09:00:00.000000+00:00",
+              "not known: what it says"
+            ]
+          ],
+          "others": {
+            "alice": 0,
+            "bob": 0
+          },
+          "unsettled": false
+        },
+        "decided and written": {
+          "recalled": 1,
+          "gaps": [],
+          "others": {
+            "alice": 0,
+            "bob": 0
+          },
+          "unsettled": false
+        }
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    },
+    {
+      "check": "8_upgrade_rehearsal",
+      "mode": "stub",
+      "verdict": "PASS",
+      "summary": "3 documents confirmed by the pre-contract build; recalled before the upgrade 0 (raw Hindsight 4); replaced once 3; original facts left 0; a further run submitted 0; cost 1e-05 USD",
+      "evidence": {
+        "legacy": {
+          "confirmed": [
+            "sig:gmail_biz:c:la",
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:ls",
+            "sigfor:cid_b0b00000000000000002:sig:gmail_biz:c:ls"
+          ],
+          "spend": {
+            "x2legacystub-cp": {
+              "input_tokens": 7,
+              "output_tokens": 7,
+              "usd": 1.1e-05
+            },
+            "x2legacystub-biz": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "usd": 0.0
+            },
+            "total_usd": 1.1e-05
+          },
+          "stopped": null
+        },
+        "confirmed_after_upgrade_migration": 0,
+        "runs": [
+          {
+            "submitted": 3,
+            "bank_prepared": "unchanged",
+            "invalidation_owed": [
+              "*"
+            ],
+            "invalidation_waiting": 1,
+            "window_spend_usd": 1.1e-05,
+            "replaced": 3,
+            "invalidation_cleared": 1,
+            "consolidation_deferred": 1
+          },
+          {
+            "unchanged": 3,
+            "consolidation_submitted": 1,
+            "confirmed": 3,
+            "bank_prepared": "unchanged",
+            "consolidation_pending": 3,
+            "window_spend_usd": 1.5e-05
+          },
+          {
+            "unchanged": 3,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        ],
+        "again": {
+          "unchanged": 3,
+          "bank_prepared": "unchanged"
+        },
+        "original_facts_left": [],
+        "olo_recall_before": 0,
+        "olo_recall_after": [
+          [
+            "sigfor:cid_a1ce0000000000000001:sig:gmail_biz:c:ls",
+            "world",
+            "The glazing workshop LG-ONYX-2 starts at 10:00 on Saturday."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: The glazing workshop LG-ONYX-2 starts at 10:00 on Saturday. (mentioned_at=2024-03-08T09:00Z)"
+          ],
+          [
+            "sig:gmail_biz:c:la",
+            "world",
+            "Your glaze order LG-AMBER-1 is ready for collection on Friday."
+          ],
+          [
+            null,
+            "observation",
+            "Stub observation: Your glaze order LG-AMBER-1 is ready for collection on Friday. (mentioned_at=2024-03-04T09:00Z)"
+          ]
+        ],
+        "cost": {
+          "input_tokens": 7,
+          "output_tokens": 7,
+          "usd": 1e-05
+        }
+      },
+      "label": "mechanism verified with a loopback stub model; not real-model behaviour"
+    }
+  ],
+  "finished_at": "2026-12-22T07:17:02+00:00",
+  "candidate": "fa7d6ce72b1ea483466e49656068d1245413da1b",
+  "overall": "PASS"
+}
