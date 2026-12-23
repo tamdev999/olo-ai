@@ -1,0 +1,804 @@
+{
+  "candidate": "057b9a2ecf1e172406f66e50ec1848b2f606f0d3",
+  "started_at": "2026-12-23T06:10:35.137424Z",
+  "server_limits": {
+    "wall_timeout_s": 40,
+    "round": 4
+  },
+  "results": [
+    {
+      "check": "9a a stalled consolidation is ended failed by the server's own limit, Olo reports it overdue and cancels nothing, and nothing is written after the failure",
+      "verdict": "PASS",
+      "observed": {
+        "limit_s": 40,
+        "seconds_to_failed": 40.2,
+        "olo_overdue_run": {
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "operations_overdue": 1,
+          "consolidation_in_flight": 1
+        },
+        "server_status": "failed",
+        "server_error": "Task made no progress for 40s, its wall-clock limit for 'consolidation' (each committed batch restarts the clock, so this is a stall, not a slow job) (stage=llm.openai.consolidation.attempt=1/1.backoff) and was cancelled. Raise HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT if this is a legitimately long ",
+        "observations_before_release": 0,
+        "observations_after_release": 0,
+        "olo_status": "failed",
+        "next_run": {
+          "unchanged": 1,
+          "consolidation_submitted": 1,
+          "consolidation_failed": 1,
+          "bank_prepared": "unchanged",
+          "consolidation_pending": 1
+        }
+      }
+    },
+    {
+      "check": "9b a stalled refresh is ended failed by the server's own limit, Olo reports it overdue and cancels nothing, nothing is written after the failure, and Olo then requests the owed refresh again without a restart",
+      "verdict": "PASS",
+      "observed": {
+        "limit_s": 40,
+        "seconds_to_failed": 40.2,
+        "request_run": {
+          "unchanged": 1,
+          "consolidation_submitted": 1,
+          "retired": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_cleared": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "owed",
+          "mental_models_refreshed": {
+            "olo-business-operations": "refresh_requested",
+            "olo-owner-responses": "refresh_requested"
+          },
+          "consolidation_pending": 1
+        },
+        "olo_ops": [
+          "f997eba8-d0ea-42f8-9749-91a3c0fa5aaa",
+          "b413c1b7-d251-4455-bd71-ad37072ed09e"
+        ],
+        "olo_overdue_run": {
+          "unchanged": 1,
+          "consolidation_completed": 1,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "waiting",
+          "operations_overdue": 2
+        },
+        "server": {
+          "f997eba8-d0ea-42f8-9749-91a3c0fa5aaa": [
+            "failed",
+            "Task exceeded the 40s wall-clock limit for 'refresh_mental_model' (stage=llm.openai.reflect_tool_call.attempt=1/1.backoff) and was cancelled. Raise HINDSIGHT_API_REFLECT_WALL_TIMEOUT if this is a legi"
+          ],
+          "b413c1b7-d251-4455-bd71-ad37072ed09e": [
+            "failed",
+            "Task exceeded the 40s wall-clock limit for 'refresh_mental_model' (stage=llm.openai.reflect_tool_call.attempt=1/1.backoff) and was cancelled. Raise HINDSIGHT_API_REFLECT_WALL_TIMEOUT if this is a legi"
+          ]
+        },
+        "models_unchanged_after_release": true,
+        "next_run": {
+          "unchanged": 1,
+          "mental_model_failed": 2,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "owed",
+          "mental_models_refreshed": {
+            "olo-business-operations": "refresh_requested",
+            "olo-owner-responses": "refresh_requested"
+          }
+        },
+        "refresh_settled": true
+      }
+    },
+    {
+      "check": "1a-pre an observation worded from sig:x2d:b also cites sig:x2d:a's fact, so it would outlive sig:x2d:b's deletion citing only a current document",
+      "verdict": "DEMONSTRATED",
+      "observed": {
+        "shape": [
+          {
+            "id": "e85c8b2e-29c4-4d56-9f6a-8909eafef16a",
+            "text": "Stub observation: Order A is paid by card. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b72103a3-6c48-4925-815b-f96854bc7899",
+              "fab12155-c3a8-47d7-b613-8de68218aad5"
+            ]
+          }
+        ],
+        "observations": [
+          {
+            "text": "Stub observation: Order A ships on 10 April. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "fab12155-c3a8-47d7-b613-8de68218aad5"
+            ]
+          },
+          {
+            "text": "Stub observation: Order A is paid by card. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b72103a3-6c48-4925-815b-f96854bc7899",
+              "fab12155-c3a8-47d7-b613-8de68218aad5"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "check": "3 recall window: once olo.db changes, before any projection, the counterparty's learned memory is withheld; another counterparty's and the unchanged direct facts are not",
+      "verdict": "PASS",
+      "observed": {
+        "cid_a": false,
+        "cid_c": true,
+        "direct_facts_admitted": [
+          "sig:x2d:a",
+          "sig:x2d:c"
+        ]
+      }
+    },
+    {
+      "check": "1a counterparty replacement, no concurrency: the scope's observations are cleared per memory, confirmed empty and rebuilt; nothing worded from the old document remains; the other counterparty's observations stay",
+      "verdict": "PASS",
+      "observed": {
+        "precondition_shape": [
+          {
+            "id": "e85c8b2e-29c4-4d56-9f6a-8909eafef16a",
+            "text": "Stub observation: Order A is paid by card. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b72103a3-6c48-4925-815b-f96854bc7899",
+              "fab12155-c3a8-47d7-b613-8de68218aad5"
+            ]
+          }
+        ],
+        "first_run": {
+          "submitted": 1,
+          "unchanged": 2,
+          "bank_prepared": "unchanged",
+          "replaced": 1,
+          "invalidation_owed": [
+            "ent:cid_a"
+          ],
+          "invalidation_cleared": 1,
+          "consolidation_deferred": 1
+        },
+        "per_memory_clears": 1,
+        "bank_wide_clears": 0,
+        "other_counterparty_unchanged": true,
+        "remaining_with_old_wording": [],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 3,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        }
+      }
+    },
+    {
+      "check": "1b-pre an observation worded from sig:x2d:d also cites sig:x2d:a's fact",
+      "verdict": "DEMONSTRATED",
+      "observed": {
+        "shape": [
+          {
+            "id": "2ea9efc2-c0cd-4016-b26e-65688118988b",
+            "text": "Stub observation: Order A is gift wrapped. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b9b1bb2c-1acf-461b-b3c7-f2955759a39c",
+              "4909ef6e-3505-4118-ac34-835d9fb98ae7"
+            ]
+          }
+        ],
+        "observations": [
+          {
+            "text": "Stub observation: Order A ships on 10 April. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "4909ef6e-3505-4118-ac34-835d9fb98ae7"
+            ]
+          },
+          {
+            "text": "Stub observation: Order A is gift wrapped. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b9b1bb2c-1acf-461b-b3c7-f2955759a39c",
+              "4909ef6e-3505-4118-ac34-835d9fb98ae7"
+            ]
+          },
+          {
+            "text": "Stub observation: Order A is paid in cash. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "5e56a597-f266-4784-8db2-f4ace3ba9edd",
+              "b9b1bb2c-1acf-461b-b3c7-f2955759a39c",
+              "4909ef6e-3505-4118-ac34-835d9fb98ae7"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "check": "1b counterparty retirement, no concurrency: the wording of the retired document is cleared with its scope",
+      "verdict": "PASS",
+      "observed": {
+        "precondition_shape": [
+          {
+            "id": "2ea9efc2-c0cd-4016-b26e-65688118988b",
+            "text": "Stub observation: Order A is gift wrapped. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "b9b1bb2c-1acf-461b-b3c7-f2955759a39c",
+              "4909ef6e-3505-4118-ac34-835d9fb98ae7"
+            ]
+          }
+        ],
+        "run": {
+          "unchanged": 3,
+          "consolidation_submitted": 1,
+          "retired": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "ent:cid_a"
+          ],
+          "invalidation_cleared": 1,
+          "consolidation_pending": 2
+        },
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 3,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        },
+        "remaining": []
+      }
+    },
+    {
+      "check": "1c-pre (replacement) an observation worded from fact:x2d:hats also cites fact:x2d:keep-replacement's fact",
+      "verdict": "DEMONSTRATED",
+      "observed": {
+        "shape": [
+          {
+            "id": "c9ca3161-dc46-4b5f-be80-70ed8c0c1957",
+            "text": "Stub observation: Hats are half price on Fridays. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "c14aafba-1c05-4023-a3e7-c5c17104e6f0",
+              "0a1a3831-d30b-4e2e-801e-f688e91c791f"
+            ]
+          }
+        ],
+        "observations": [
+          {
+            "text": "Stub observation: Hats are half price on Fridays. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "c14aafba-1c05-4023-a3e7-c5c17104e6f0",
+              "0a1a3831-d30b-4e2e-801e-f688e91c791f"
+            ]
+          },
+          {
+            "text": "Stub observation: We open at nine. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "0a1a3831-d30b-4e2e-801e-f688e91c791f",
+              "c14aafba-1c05-4023-a3e7-c5c17104e6f0",
+              "d91ba766-9ee6-4e03-9e77-17afcabbfff3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "check": "1c business replacement, no concurrency: the bank's learned memory is withheld at once and cleared bank-wide; nothing worded from the old document remains",
+      "verdict": "PASS",
+      "observed": {
+        "precondition_shape": [
+          {
+            "id": "c9ca3161-dc46-4b5f-be80-70ed8c0c1957",
+            "text": "Stub observation: Hats are half price on Fridays. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "c14aafba-1c05-4023-a3e7-c5c17104e6f0",
+              "0a1a3831-d30b-4e2e-801e-f688e91c791f"
+            ]
+          }
+        ],
+        "withheld_before_run": true,
+        "run": {
+          "submitted": 1,
+          "unchanged": 2,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "replaced": 1,
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_cleared": 1,
+          "consolidation_deferred": 1
+        },
+        "bank_wide_clears": 1,
+        "remaining": [],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 3,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged",
+            "mental_models": {
+              "olo-business-operations": "unchanged",
+              "olo-owner-responses": "unchanged"
+            }
+          }
+        }
+      }
+    },
+    {
+      "check": "1c-pre (retirement) an observation worded from fact:x2d:scarf also cites fact:x2d:keep-retirement's fact",
+      "verdict": "DEMONSTRATED",
+      "observed": {
+        "shape": [
+          {
+            "id": "fe1fa379-dff9-470a-91af-57fc3136c170",
+            "text": "Stub observation: Scarves come in red only. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "94f38743-1bde-4363-af80-34c07a936f83",
+              "79b1ff91-f72d-469c-895a-3744950d1b51"
+            ]
+          }
+        ],
+        "observations": [
+          {
+            "text": "Stub observation: Scarves come in red only. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "94f38743-1bde-4363-af80-34c07a936f83",
+              "79b1ff91-f72d-469c-895a-3744950d1b51"
+            ]
+          },
+          {
+            "text": "Stub observation: Hats are full price. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "e6455914-20c2-4b44-8f56-a48fcb7e08ba",
+              "94f38743-1bde-4363-af80-34c07a936f83",
+              "79b1ff91-f72d-469c-895a-3744950d1b51"
+            ]
+          },
+          {
+            "text": "Stub observation: We open at nine. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "79b1ff91-f72d-469c-895a-3744950d1b51",
+              "94f38743-1bde-4363-af80-34c07a936f83",
+              "d91ba766-9ee6-4e03-9e77-17afcabbfff3",
+              "e6455914-20c2-4b44-8f56-a48fcb7e08ba"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "check": "1c business retirement, no concurrency: the bank's learned memory is withheld at once and cleared bank-wide; nothing worded from the old document remains",
+      "verdict": "PASS",
+      "observed": {
+        "precondition_shape": [
+          {
+            "id": "fe1fa379-dff9-470a-91af-57fc3136c170",
+            "text": "Stub observation: Scarves come in red only. (mentioned_at=2026-12-15T09:00Z)",
+            "sources": [
+              "94f38743-1bde-4363-af80-34c07a936f83",
+              "79b1ff91-f72d-469c-895a-3744950d1b51"
+            ]
+          }
+        ],
+        "withheld_before_run": true,
+        "run": {
+          "unchanged": 3,
+          "consolidation_submitted": 1,
+          "retired": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "*"
+          ],
+          "invalidation_cleared": 1,
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "owed",
+          "mental_models_refreshed": {
+            "olo-business-operations": "refresh_requested",
+            "olo-owner-responses": "refresh_requested"
+          },
+          "consolidation_pending": 3
+        },
+        "bank_wide_clears": 1,
+        "remaining": [],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 3,
+            "consolidation_completed": 1,
+            "mental_model_completed": 2,
+            "bank_prepared": "unchanged",
+            "mental_models": {
+              "olo-business-operations": "unchanged",
+              "olo-owner-responses": "unchanged"
+            },
+            "mental_models_refresh": "done"
+          }
+        }
+      }
+    },
+    {
+      "check": "2 a deletion proceeds while a consolidation is held; learned memory of the scope is withheld until the consolidation settles, then cleared; the old wording is never admitted and is gone",
+      "verdict": "PASS",
+      "observed": {
+        "consolidation_held": true,
+        "replacement_run": {
+          "submitted": 1,
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "replaced": 1,
+          "invalidation_owed": [
+            "ent:cid_e"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_deferred": 1
+        },
+        "next_run": {
+          "unchanged": 2,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "ent:cid_e"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_deferred": 1
+        },
+        "learned_admitted_while_owed": [
+          false,
+          false
+        ],
+        "old_wording_written_after_release": [],
+        "remaining": [],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 2,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        }
+      }
+    },
+    {
+      "check": "4 with a round limit, the clear waits for the successor consolidation the server queued itself: Olo's own is completed and nothing of Olo's is unsettled, yet the scope is not cleared until the server lists no consolidation",
+      "verdict": "PASS",
+      "observed": {
+        "round_limit": 4,
+        "olo_consolidation": "21264c52-5856-480f-9709-6b2207dbfe3f",
+        "olo_status_on_server": "completed",
+        "successor_listed": [
+          "16d3ccdd-96f2-41fe-b38b-3f65b8a64a6a"
+        ],
+        "olo_unsettled": [],
+        "replacement_run": {
+          "submitted": 1,
+          "unchanged": 5,
+          "bank_prepared": "unchanged",
+          "replaced": 1,
+          "invalidation_owed": [
+            "ent:cid_s"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_deferred": 1
+        },
+        "waiting_run": {
+          "unchanged": 6,
+          "confirmed": 1,
+          "consolidation_completed": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "ent:cid_s"
+          ],
+          "invalidation_waiting": 1,
+          "consolidation_held": 1
+        },
+        "owed_while_listed": [
+          "ent:cid_s"
+        ],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 6,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        }
+      }
+    },
+    {
+      "check": "5 interruption: a crash after the debt is recorded leaves it owed and the document on the server; a failed clear leaves it owed and holds consolidation; both survive Olo restarts and the next runs complete",
+      "verdict": "PASS",
+      "observed": {
+        "crashed": true,
+        "owed_after_crash": [
+          "ent:cid_i"
+        ],
+        "document_still_on_server_after_crash": true,
+        "failed_clear_run": {
+          "submitted": 1,
+          "unchanged": 1,
+          "bank_prepared": "unchanged",
+          "invalidation_owed": [
+            "ent:cid_i"
+          ],
+          "invalidation_waiting": 1,
+          "replaced": 1,
+          "invalidation_failed": 1,
+          "invalidation_failed_reason": "HindsightAPIError: unavailable",
+          "consolidation_deferred": 1
+        },
+        "no_consolidation_while_owed": true,
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 2,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        }
+      }
+    },
+    {
+      "check": "6 after a retirement with no new prose and the attempt limit reached, the clear resets the attempts and the scope is consolidated again",
+      "verdict": "PASS",
+      "observed": {
+        "consolidations_before": 15,
+        "consolidations_after": 16,
+        "observations_rebuilt": 1,
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 1,
+            "consolidation_completed": 1,
+            "bank_prepared": "unchanged"
+          }
+        }
+      }
+    },
+    {
+      "check": "7 a refresh held over earlier content finishes before Olo's post-clear refresh, which is requested after the last clear and settles the debt",
+      "verdict": "PASS",
+      "observed": {
+        "first_refresh_requests": [
+          "2026-12-23T06:13:53.728451Z",
+          "2026-12-23T06:13:53.741266Z"
+        ],
+        "second_clear_at": "2026-12-23T06:13:54.288715Z",
+        "requests_while_held": 14,
+        "all_requests": [
+          "2026-12-23T06:11:32.173987Z",
+          "2026-12-23T06:11:32.186645Z",
+          "2026-12-23T06:12:22.897278Z",
+          "2026-12-23T06:12:22.910187Z",
+          "2026-12-23T06:12:56.120341Z",
+          "2026-12-23T06:12:56.133782Z",
+          "2026-12-23T06:13:00.332657Z",
+          "2026-12-23T06:13:00.346151Z",
+          "2026-12-23T06:13:08.696283Z",
+          "2026-12-23T06:13:08.709583Z",
+          "2026-12-23T06:13:49.498760Z",
+          "2026-12-23T06:13:49.511790Z",
+          "2026-12-23T06:13:53.728451Z",
+          "2026-12-23T06:13:53.741266Z",
+          "2026-12-23T06:13:56.460732Z",
+          "2026-12-23T06:13:56.473323Z"
+        ],
+        "settle": {
+          "quiet": true,
+          "last": {
+            "unchanged": 1,
+            "mental_model_completed": 2,
+            "bank_prepared": "unchanged",
+            "mental_models": {
+              "olo-business-operations": "unchanged",
+              "olo-owner-responses": "unchanged"
+            },
+            "mental_models_refresh": "done"
+          }
+        }
+      }
+    },
+    {
+      "check": "8 a budget stop with a consolidation and a refresh running cancels nothing and submits nothing; both finish and settle without a restart",
+      "verdict": "PASS",
+      "observed": {
+        "held": true,
+        "running": [
+          "cc7ff2dc-d0fb-49b6-9102-f9bc6f80ac86",
+          "aa8d0037-13cf-436d-b89c-baf8902b1ec3",
+          "7e8f0fde-e8be-488e-b7db-b824208a96d4"
+        ],
+        "stop_run": {
+          "unchanged": 1,
+          "deferred": 1,
+          "budget_exceeded": 1,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "waiting",
+          "window_spend_usd": 12.0,
+          "operations_overdue": 3
+        },
+        "cancels_sent": [],
+        "after": {
+          "unchanged": 1,
+          "deferred": 1,
+          "budget_exceeded": 1,
+          "consolidation_completed": 1,
+          "mental_model_completed": 2,
+          "bank_prepared": "unchanged",
+          "mental_models": {
+            "olo-business-operations": "unchanged",
+            "olo-owner-responses": "unchanged"
+          },
+          "mental_models_refresh": "done",
+          "window_spend_usd": 12.0
+        },
+        "olo_status": {
+          "cc7ff2dc-d0fb-49b6-9102-f9bc6f80ac86": "completed",
+          "aa8d0037-13cf-436d-b89c-baf8902b1ec3": "completed",
+          "7e8f0fde-e8be-488e-b7db-b824208a96d4": "completed"
+        },
+        "supervisor_events_during": 0
+      }
+    },
+    {
+      "check": "11 unlinked prose is retained but never consolidated, and every consolidation Olo requested was scoped",
+      "verdict": "PASS",
+      "observed": {
+        "unlinked_facts": 1,
+        "consolidated": [],
+        "cited_by_observations": [],
+        "olo_requests": 29,
+        "scopes": [
+          "[['olo:business']]",
+          "[['olo:prose']]"
+        ]
+      }
+    },
+    {
+      "check": "10a Olo's supervisor neither restarts nor starts Hindsight under any setting Olo cannot rely on, never spawning it, and restarts it once the configuration is restored",
+      "verdict": "PASS",
+      "observed": {
+        "supervisor_passes_after_crash": [
+          "misconfigured",
+          "misconfigured"
+        ],
+        "starts": {
+          "HINDSIGHT_API_WORKERS=2": "refused: Hindsight not started: HINDSIGHT_API_WORKERS='2' (must be unset or 1)",
+          "HINDSIGHT_API_OPERATION_RETENTION_DAYS=3": "refused: Hindsight not started: HINDSIGHT_API_OPERATION_RETENTION_DAYS='3' (must be unset or 0)",
+          "HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT=0": "refused: Hindsight not started: HINDSIGHT_API_CONSOLIDATION_WALL_TIMEOUT='0' (must be unset or above 0)",
+          "HINDSIGHT_API_REFLECT_WALL_TIMEOUT=0": "refused: Hindsight not started: HINDSIGHT_API_REFLECT_WALL_TIMEOUT='0' (must be unset or above 0)"
+        },
+        "spawned_while_misconfigured": 0,
+        "pass_once_restored": "restarting",
+        "healthy": true
+      }
+    },
+    {
+      "check": "10b the upgrade owes one full clear of each bank, withheld before the migration even runs; each bank is cleared bank-wide and rebuilt",
+      "verdict": "PASS",
+      "observed": {
+        "observations_before": {
+          "x2dcp": 1,
+          "x2dbiz": 1
+        },
+        "withheld_before_migration": true,
+        "owed": {
+          "x2dcp": [
+            "*"
+          ],
+          "x2dbiz": [
+            "*"
+          ]
+        },
+        "bank_wide_clears": [
+          "x2dbiz",
+          "x2dcp"
+        ],
+        "observations_after": {
+          "x2dcp": 1,
+          "x2dbiz": 1
+        },
+        "settle": {
+          "x2dcp": {
+            "quiet": true,
+            "last": {
+              "unchanged": 2,
+              "consolidation_completed": 1,
+              "bank_prepared": "unchanged"
+            }
+          },
+          "x2dbiz": {
+            "quiet": true,
+            "last": {
+              "unchanged": 1,
+              "consolidation_completed": 1,
+              "mental_model_completed": 2,
+              "bank_prepared": "unchanged",
+              "mental_models": {
+                "olo-business-operations": "unchanged",
+                "olo-owner-responses": "unchanged"
+              },
+              "mental_models_refresh": "done"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "cancellations": [],
+  "olo_calls": {
+    "clear_observations": 10,
+    "delete_document": 31,
+    "refresh_mental_model": 20,
+    "trigger_consolidation": 31,
+    "clear_memory_observations": 12,
+    "list_memories": 43
+  },
+  "supervisor_events": [
+    {
+      "at": "2026-12-23T06:10:29.076316Z",
+      "event": "begun",
+      "detail": "a start on port 18931"
+    },
+    {
+      "at": "2026-12-23T06:10:29.076316Z",
+      "event": "started",
+      "detail": "pid 18885 birth 1540.32 port 18931"
+    },
+    {
+      "at": "2026-12-23T06:10:35.113424Z",
+      "event": "confirmed",
+      "detail": "the process started answers healthy"
+    },
+    {
+      "at": "2026-12-23T06:14:07.036240Z",
+      "event": "misconfigured",
+      "detail": "ConnectionResetError"
+    },
+    {
+      "at": "2026-12-23T06:14:07.102671Z",
+      "event": "begun",
+      "detail": "a start on port 18931"
+    },
+    {
+      "at": "2026-12-23T06:14:07.102671Z",
+      "event": "restarted",
+      "detail": "pid 19299 birth 1764.6 port 18931"
+    },
+    {
+      "at": "2026-12-23T06:14:12.593549Z",
+      "event": "confirmed",
+      "detail": "the process started answers healthy"
+    },
+    {
+      "at": "2026-12-23T06:14:16.896737Z",
+      "event": "stopped",
+      "detail": "operator"
+    }
+  ],
+  "stub_calls": {
+    "extraction": 23,
+    "consolidation": 95,
+    "reflect": 140,
+    "reflect_final": 40
+  },
+  "finished_at": "2026-12-23T06:14:17.179612Z"
+}
