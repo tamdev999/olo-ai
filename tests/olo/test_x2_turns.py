@@ -1,5 +1,6 @@
 """Failures judged within one kind of work, what a spent repeat budget slows, and whose turn it is in
-one pass after another (Fable's A57.6.6, A57.7.1–A57.7.4, A57.8): cases 296–305.
+one pass after another (Fable's A57.6.6, A57.7.1–A57.7.4, A57.8): cases 296–305
+and 308.
 
 The scheduled worker runs through its entry point against a loopback service that fails each kind of
 work separately.
@@ -283,6 +284,29 @@ def test_301_past_the_ceiling_each_pass_asks_once_of_a_kind_and_the_job_fails(
     assert of(DECISION, log(w, before)) == []                       # retries now, past the ceiling
 
 
+def test_308_a_turn_due_past_the_ceiling_asks_one_failed_piece_then_what_never_failed(
+        w, monkeypatch) -> None:
+    w.activated()
+    on_its_own_day(w, monkeypatch)
+    ByKind(w, decision=down)
+    w.run(*(one(f"u{n}", n) for n in range(3)))
+    hour = until_cut(w, budget(w, 60))
+
+    def asked(*mail) -> list[str]:
+        nonlocal hour
+        w.at, before = f"2024-03-21T{hour:02}:00:00+00:00", len(log(w))
+        hour += 1
+        assert w.run(*mail)[0] == 1 and w.health()["repeats_cut"]
+        return of(DECISION, log(w, before))
+    # No turn is due: what never failed is asked, and three of it end the asking.
+    assert asked(*(one(f"n{n}", 10 + n, day=7) for n in range(4))) == ["n0", "n1", "n2"]
+    last = {subject: n for n, subject in enumerate(of(DECISION, log(w)))}
+    oldest = min((m for m in last if m[0] == "u"), key=last.get)
+    # Now one is due, and n3 was never asked.
+    assert asked() == [oldest, "n3"]
+    assert w.decisions() == {} and {share for *_, share, _ in log(w)} == {"fresh"}
+
+
 def two_retries(w: Worker, monkeypatch) -> tuple[float, float]:
     """The commitments of p0, which take two requests since Alice was promised something before, and
     those of p1 after it: a day's budget, and the dearest request."""
@@ -336,6 +360,58 @@ def test_302_a_piece_begun_never_passes_the_days_budget(w, monkeypatch) -> None:
     for (cost,) in w.b.sql(f"SELECT cost_usd FROM model_usage WHERE {TODAY} ORDER BY id"):
         total += cost
         assert total <= limit + 1e-12
+
+
+def three_retries(w: Worker, time_: Time, monkeypatch) -> tuple[ByKind, float]:
+    """b0, b1 and b2 on a new day, a turn of theirs being due, and the day's budget: every request
+    takes 50 seconds, and the service does not say what it cost."""
+    w.activated()
+    on_its_own_day(w, monkeypatch)
+    service = ByKind(w, time_, decision=is_bad)
+    spoil(w, "b0", "b1", "b2")
+    limit, service.cost, w.at = budget(w, 40), 50.0, "2024-03-21T01:00:00+00:00"
+    return service, limit
+
+
+def named_limits(w: Worker) -> tuple[bool, bool, list[str]]:
+    found = w.health()
+    assert found["run_status"] == "partial"
+    return found["retries_cut"], found["repeats_cut"], found["stopped"]
+
+
+def test_past_the_days_ceiling_that_is_named_and_not_the_share_of_the_time(
+        w, time_, monkeypatch) -> None:
+    """A56.1: the next pass has time for the retries, and will not ask them either."""
+    _, limit = three_retries(w, time_, monkeypatch)
+    charge(w, REPEAT_BUDGET * limit - 1e-9, again=True)
+    bound(monkeypatch, 100)                                        # the first retry takes the share
+    before = len(log(w))
+    assert w.run()[0] == 0 and len(log(w, before)) == 1
+    assert named_limits(w) == (False, True, [])
+
+
+def test_the_days_ceiling_is_named_though_the_time_ran_out(w, time_, monkeypatch) -> None:
+    _, limit = three_retries(w, time_, monkeypatch)
+    charge(w, REPEAT_BUDGET * limit, again=True)
+    bound(monkeypatch, 90)
+    assert w.run(*(one(f"m{n}", 50 + n, day=8) for n in range(4)))[0] == 0
+    assert named_limits(w) == (False, True, ["its time ran out"])
+
+
+def test_with_the_days_budget_spent_that_alone_is_named(w, time_, monkeypatch) -> None:
+    service, limit = three_retries(w, time_, monkeypatch)
+    charge(w, limit - 1.1 * limit / 40)                            # room for one request
+
+    def unpriced(seen) -> Reply:
+        said = service(seen)
+        said.body.pop("usage", None)
+        return said
+    w.servers["generative"].script = unpriced
+    bound(monkeypatch, 190)
+    before = len(log(w))
+    assert w.run(one("m0", 50, day=8))[0] == 0
+    assert of(DECISION, log(w, before)) == ["b0", "m0"] and w.health()["attempts"] == {"retry": 1}
+    assert named_limits(w) == (False, False, ["the day's budget is spent"])
 
 
 # ══ 303–305: whose turn it is, pass after pass (A57.8) ═══════════════════════
@@ -449,6 +525,18 @@ def test_past_the_ceiling_only_what_shows_or_follows_an_answer_is_asked() -> Non
     assert order(left, Kinds(asked={DECISION}), covered=False) == ["rule"]
     assert order(left, Kinds(asked={DECISION}, answered={DECISION}), covered=False) == ["u", "rule"]
     assert order(left, Kinds(), may_ask=False) == ["rule"]
+
+
+def test_what_a_limit_holds_is_told_from_what_waits_for_something_else() -> None:
+    def said(*left: Piece, **learned) -> tuple[bool, bool]:
+        turns = Turns(list(left), 0, Kinds(**learned))
+        return turns.retries, turns.repeats
+    new, unknown, own = piece("f", 1), piece("u", 2, NO_ONES), piece("r", 3, OWN)
+    assert said(new) == (False, False) and said(own) == (True, True)
+    assert said(own, silent={DECISION}) == (False, True)
+    assert said(unknown) == (False, False)                              # it is the next test
+    assert said(unknown, asked={DECISION}) == (False, True)
+    assert said(unknown, asked={DECISION}, answered={DECISION}) == (False, False)
 
 
 def test_a_kind_that_went_silent_is_said_though_another_kind_failed_the_job(w) -> None:

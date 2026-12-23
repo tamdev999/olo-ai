@@ -170,9 +170,14 @@ class Turns:
         return Turn(piece, RETRY if piece.seen.failed else FRESH, repeat)
 
     @property
+    def retries(self) -> bool:
+        """A retry is left, of a kind that may still be asked about."""
+        return any(p.seen.failed and p.work.task not in self.kinds.silent for p in self.left)
+
+    @property
     def repeats(self) -> bool:
-        """Something left has failed before."""
-        return any(p.seen.attempts for p in self.left)
+        """Something left has failed before, and past the day's ceiling is not asked now."""
+        return any(p.seen.attempts and self._repeats(p, True, False) is None for p in self.left)
 
     def then(self, piece: Piece) -> None:
         """What a piece just done has made owed, next."""

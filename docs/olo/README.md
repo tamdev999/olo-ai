@@ -135,8 +135,11 @@ kind of work in the pass (decisions, commitments or statements): it did not repl
 request, or answered nothing Olo could use. The message names the kind and what came back.
 A `budget_usd_per_day` too small for a single request fails it too, and says so. If some messages
 are answered and one is not, that one is tried again later and the job does not fail. Work left
-because the day's budget or the time ran out is no failure. `hermes olo status` lists what is left,
-with the oldest, and names each message that keeps failing, how often, and what came back.
+because a limit was reached is no failure: the job exits 0 and its pass is recorded as partial.
+`hermes olo status` says which limit it was (the pass's time, the part of it for missing information
+or for what failed before, the part of the day's budget for what failed before, or the day's budget).
+It also lists what is left, with the oldest, and names each message that keeps failing, how often, and
+what came back.
 
 **Nothing is due while a message is unread.** While a message with a counterparty has not been
 judged, or its commitments not written, none of their commitments and conversations comes due:

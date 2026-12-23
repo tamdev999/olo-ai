@@ -1,11 +1,12 @@
 """What a pass attempts, in what order, and what its result says (Fable's A56–A58): cases 245–252,
-259–263 and 273–276.  Whose failure a failure is: test_x2_attribution.py.
+259–263, 273–276 and 307.  Whose failure a failure is: test_x2_attribution.py.
 
 The scheduled worker runs through its entry point.  Its time is the test's own: a request, or a
 source that hangs, takes as long as the test says.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from itertools import pairwise
 
 import pytest
@@ -104,7 +105,6 @@ def shares(w: Worker, subject: str) -> list[str]:
 
 
 def bound(monkeypatch, seconds: float) -> None:
-    from datetime import timedelta
     real = work.run_pass
     monkeypatch.setattr(work, "run_pass", lambda *a, **kw: real(
         *a, **kw, bound=timedelta(seconds=seconds)))
@@ -241,7 +241,8 @@ def test_249_retrieval_stops_at_its_share_and_the_earliest_fresh_message_is_deci
     bound(monkeypatch, 1200)
     before = set(w.decisions())
     assert w.run(one("m8", 8, day=8), one("m9", 9, day=9))[0] == 0
-    assert len(w.mailbox.asked) == 3 and w.health()["retrieval_cut"]        # 300 of 1200 s
+    assert len(w.mailbox.asked) == 3 and limits(w) == (True, False, False)  # 300 of 1200 s
+    assert w.health()["run_status"] == "partial" and RETRIEVAL_LEFT in str(conditions(w))
     assert {"m8", "m9"} <= set(w.decisions()) - before
     # The next pass goes on with those not asked yet.
     w.at = "2024-03-20T13:00:00+00:00"
@@ -287,6 +288,64 @@ def test_273_retries_stop_at_their_ceiling_when_fresh_work_ends_early(
     assert w.run(one("m1", 100, day=8))[0] == 0 and "m1" in w.decisions()
     assert w.health()["attempts"] == {"fresh": 1, "retry": 5}                 # 250 of 1000 s
     assert time_.now - began == 300.0 and w.health()["stopped"] == []
+
+
+def limits(w: Worker) -> tuple[bool, bool, bool]:
+    """Which limits within the last pass left work unasked: retrieval's, the retries', the day's."""
+    found = w.health()
+    return found["retrieval_cut"], found["retries_cut"], found["repeats_cut"]
+
+
+RETRIES_LEFT = "left for the next pass: retries were left at their share of the pass's time"
+RETRIEVAL_LEFT = "left for the next pass: retrieval was left at its share of the pass's time"
+
+
+@pytest.mark.parametrize("count, status", [(8, "partial"), (2, "succeeded")])
+def test_307_retries_left_at_their_share_of_the_time_make_the_pass_partial(
+        w, time_, monkeypatch, count, status) -> None:
+    """There is time for two.  Where there are only two, each was asked and none is left."""
+    w.activated()
+    service = Service(w, time_)
+    spoil(w, *(f"b{n}" for n in range(count)))
+    service.cost = 50.0
+    bound(monkeypatch, 400)
+    service.forget()
+    code, said = w.run()
+    left = status == "partial"
+    assert code == 0 and len(service.forget()) == 2 and w.health()["run_status"] == status
+    assert limits(w) == (False, left, False) and w.health()["stopped"] == []
+    told = said, w.health()["error"], str(conditions(w))
+    assert [RETRIES_LEFT in where for where in told] == [left] * 3
+
+
+def test_every_limit_that_left_work_is_named_when_the_time_ran_out_too(
+        w, time_, monkeypatch) -> None:
+    """A56.1: the retries were left at their share before fresh work used the rest."""
+    w.activated()
+    service = Service(w, time_)
+    waiting_for_content(w, 10)
+    spoil(w, *(f"b{n}" for n in range(8)))
+    w.mailbox, service.cost = Hangs(time_, 50.0), 50.0
+    bound(monkeypatch, 400)
+    code, said = w.run(*(one(f"m{n:02}", 100 + n, day=8) for n in range(9)))
+    assert code == 0 and w.health()["run_status"] == "partial"
+    assert limits(w) == (True, True, False) and w.health()["stopped"] == ["its time ran out"]
+    for where in (said, str(conditions(w))):
+        assert RETRIES_LEFT in where and RETRIEVAL_LEFT in where and "its time ran out" in where
+
+
+def test_the_retries_share_is_not_named_where_the_time_ran_out_before_it_was_used(
+        w, time_, monkeypatch) -> None:
+    w.activated()
+    service = Service(w, time_)
+    spoil(w, "b0", "b1")
+    service.cost = 50.0
+    bound(monkeypatch, 90)
+    w.run(one("m0", 50, day=8))                                    # the turn that was due is taken
+    code, said = w.run(one("m1", 51, day=8), one("m2", 52, day=8))
+    assert code == 0 and w.health()["attempts"] == {"fresh": 2}
+    assert limits(w) == (False, False, False) and RETRIES_LEFT not in said
+    assert w.health()["run_status"] == "partial" and w.health()["stopped"] == ["its time ran out"]
 
 
 def test_274_time_retrieval_leaves_is_fresh_works(w, time_, monkeypatch) -> None:

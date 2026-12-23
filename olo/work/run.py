@@ -37,7 +37,9 @@ can fail the job, only where the service did not reply.
 **The result says what happened (A56).**  A pass failed when a step raised, no model may be asked
 because its section is refused or missing, or work was left owed by failures that are no piece's
 own.  Work left because the time or the budget ran out, or for a cause of its own, is no failure:
-health lists it.
+health lists it.  A pass that left work unasked at one of its own limits is partial, and health says
+which: the pass's time, retrieval's share or the retries' share of it, the day's ceiling for what
+failed before, or the day's budget (A56.1).
 
 **One pass at a time.**  A pass is the business's, not a source's, and holds a lease of its own
 while each source's collection keeps its own.  The lease saves asking a model twice; what keeps
@@ -88,6 +90,12 @@ TIME, SPENT, SILENT = ("its time ran out", "the day's budget is spent",
 REPEATS_SPENT = ("the day's budget for work that failed before is spent: what fails for a cause of its"
                  " own is asked again tomorrow, and the rest a piece at a time until the service"
                  " answers")
+_LEFT = "work is left for the next pass: "
+#: The limits within a pass that leave work unasked (A56.1), by what ``Worked`` records of each.
+LIMITS = {
+    "retrieval_cut": _LEFT + "retrieval was left at its share of the pass's time",
+    "retries_cut": _LEFT + "retries were left at their share of the pass's time",
+    "repeats_cut": REPEATS_SPENT}
 #: What a judge or a writer is asked; the first of these begins an attempt.
 _QUESTIONS = ("shared", "participant", "select", "extract", "match", "restate")
 
@@ -136,9 +144,10 @@ class Worked:
     #: Pieces left owed by failures that are no piece's own, by kind and what came back (A57.6).
     unanswered: Counter[str] = field(default_factory=Counter)
     #: Attempts by share; whether retrieval ended at its ceiling, and whether work that failed
-    #: before was left at its ceiling of the day's budget (A57.7).
+    #: before was left at its ceiling of the pass's time (A57.5) or of the day's budget (A57.7).
     attempts: Counter[str] = field(default_factory=Counter)
     retrieval_cut: bool = False
+    retries_cut: bool = False
     repeats_cut: bool = False
     #: The owner has activated a source: something is meant to be decided.
     begun: bool = True
@@ -158,13 +167,16 @@ class Worked:
         return tuple(out)
 
     @property
+    def limits(self) -> tuple[str, ...]:
+        """The limits within the pass that left work unasked (A56.1)."""
+        return tuple(said for name, said in LIMITS.items() if getattr(self, name))
+
+    @property
     def left(self) -> tuple[str, ...]:
         """What stopped short, whatever the cause."""
         failed = {_silent(said.partition(":")[0]) for said in self.unanswered}
-        out = [f"work is left for the next pass: {why}" for why in self.stopped
-               if why not in failed]
-        if self.repeats_cut:
-            out.append(REPEATS_SPENT)
+        out = [_LEFT + why for why in self.stopped if why not in failed]
+        out += self.limits
         if self.undecided:
             out.append(f"{sum(self.undecided.values())} signal(s) left undecided"
                        f" ({', '.join(sorted(self.undecided))})")
@@ -185,7 +197,7 @@ class Worked:
                 "jev_silent_since": self.jev_silent_since,
                 "models": self.models, "refused": list(self.refused), "stopped": self.stopped,
                 "attempts": dict(self.attempts), "retrieval_cut": self.retrieval_cut,
-                "repeats_cut": self.repeats_cut,
+                "retries_cut": self.retries_cut, "repeats_cut": self.repeats_cut,
                 **({"error": "; ".join(said)[:300]} if said else {})}
 
 
@@ -333,10 +345,13 @@ class _Pass:
         service = self.models.generative
         while True:
             covered = service is None or service.repeats_covered
-            turn = turns.next(self.models.judge is not None and SPENT not in self.out.stopped,
-                              self.retried < self.bound * RETRY_SHARE, covered)
+            may_ask = self.models.judge is not None and SPENT not in self.out.stopped
+            may_retry = self.retried < self.bound * RETRY_SHARE
+            turn = turns.next(may_ask, may_retry, covered)
+            # At every turn, since the pass's time may end the round at any of them.
+            self.out.retries_cut = may_ask and covered and not may_retry and turns.retries
+            self.out.repeats_cut = not covered and turns.repeats
             if turn is None:
-                self.out.repeats_cut = not covered and turns.repeats
                 break
             if turn.piece.work.task in self.broken:
                 continue
@@ -499,7 +514,7 @@ class _Pass:
         self.out.unanswered = self.unattributed()
         if self.out.failures:
             self.out.status = "failed"
-        elif self.out.stopped or self.out.retrieval_cut or self.out.repeats_cut:
+        elif self.out.stopped or self.out.limits:
             self.out.status = "partial"
         return self.out
 

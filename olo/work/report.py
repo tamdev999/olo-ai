@@ -29,7 +29,7 @@ from typing import Any, Optional
 from olo.discovery.audience import Kind
 from olo.discovery.items import HANDOFF_ONLY, ItemVersion, current, merged_tree
 from olo.work.owed import active_sources, owed
-from olo.work.run import NO_MODEL, REPEATS_SPENT
+from olo.work.run import LIMITS, NO_MODEL
 
 __all__ = ["REPEATED", "Failing", "Handoff", "conditions", "configuration", "failing", "handoffs",
            "in_question", "summary", "waiting_on_person"]
@@ -337,8 +337,7 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
     if detail.get("stopped"):
         out.append(("attention", "the last work pass left work owed: "
                                  + "; ".join(detail["stopped"])))
-    if detail.get("repeats_cut"):
-        out.append(("attention", REPEATS_SPENT))
+    out += [("attention", said) for name, said in LIMITS.items() if detail.get(name)]
     if detail.get("jev_silent_since"):
         out.append(("attention", f"Jev has not answered since {detail['jev_silent_since']}: triage"
                                  " decides everything"))
