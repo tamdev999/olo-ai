@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import multiprocessing
+import os
 import sqlite3
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +64,35 @@ class Launcher:
         if failure:
             raise failure
         return f"pid {len(self.claims)}"
+
+
+# ── Dispatchers in processes of their own ─────────────────────────────────────
+
+SPAWN = multiprocessing.get_context("spawn")
+KILLED = 9
+
+
+def _claims_one(db: Path, path: Path, item_id: str, bounds: Settings, gate, said) -> None:
+    """One dispatcher among several: waits for the others, then claims."""
+    read, own = connect(db), connect_store(path)
+    try:
+        gate.wait(timeout=20)
+        claim(read, own, item_id, 1, bounds, NOW)
+        said.put("claimed")
+    except Refused as exc:
+        said.put(str(exc))
+    finally:
+        read.close()
+        own.close()
+
+
+def _dies_launching(db: Path, path: Path) -> None:
+    """A dispatcher whose process ends at once in the middle of a launch."""
+    agent_trigger.refusal = lambda: ""
+    agent_trigger.budget_refusal = lambda settings: ""
+    agent_trigger.unrestricted = list
+    dispatch(connect(db), connect_store(path), BOUNDS, lambda: NOW,
+             lambda made: os._exit(KILLED))
 
 
 @pytest.fixture()
@@ -409,12 +439,12 @@ def test_265_not_started_attempts_never_reach_the_ceiling(b, store) -> None:
 
 def test_266_a_dispatcher_that_dies_after_the_claim_leaves_it_unknown_and_counted(
         b, store, tmp_path) -> None:
-    class Dies(BaseException):
-        pass
     first = work(b)
-    with pytest.raises(Dies):
-        run(b, store, Launcher(n1=Dies()))
     store.close()
+    dying = SPAWN.Process(target=_dies_launching, args=(b.p.db, tmp_path / "dispatcher.db"))
+    dying.start()
+    dying.join(timeout=30)
+    assert dying.exitcode == KILLED
     again = connect_store(tmp_path / "dispatcher.db")
     launcher = Launcher()
     for later in (NOW, NOW + timedelta(days=30)):
@@ -436,24 +466,19 @@ def test_a_launch_that_fails_in_any_other_way_is_unknown(b, store) -> None:
 def test_267_two_dispatchers_at_the_last_unit_of_budget_make_one_claim(b, tmp_path) -> None:
     items = [work(b, "m6", day=6), work(b, "m7", day=7)]
     one = dataclasses.replace(BOUNDS, runs_per_day=1)
-    for round_ in range(5):
-        path, gate = tmp_path / f"d{round_}.db", threading.Barrier(4)
+    for round_ in range(3):
+        path = tmp_path / f"d{round_}.db"
         connect_store(path).close()
-
-        def go(n: int, path=path, gate=gate) -> str:
-            read, own = connect(b.p.db), connect_store(path)
-            try:
-                gate.wait(timeout=30)
-                claim(read, own, items[n % 2], 1, one, NOW)
-                return "claimed"
-            except Refused as exc:
-                return str(exc)
-            finally:
-                read.close()
-                own.close()
-        with ThreadPoolExecutor(4) as pool:
-            said = list(pool.map(go, range(4)))
-        assert said.count("claimed") == 1, said
+        gate, said = SPAWN.Barrier(4), SPAWN.Queue()
+        each = [SPAWN.Process(target=_claims_one, args=(
+            b.p.db, path, items[n % 2], one, gate, said)) for n in range(4)]
+        for process in each:
+            process.start()
+        for process in each:
+            process.join(timeout=30)
+        assert [process.exitcode for process in each] == [0] * 4
+        answers = [said.get(timeout=5) for _ in each]
+        assert answers.count("claimed") == 1, answers
         store = connect_store(path)
         assert len(rows(store)[0]) == 1
         store.close()

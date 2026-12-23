@@ -1,9 +1,9 @@
 """The clock waits for what Olo has not finished reading (Fable's A44, A44.1): cases 217–223 and
 254–258.
 
-217–221 and 256–258 run through the worker's own entry point (``olo.runner.main``); the others
-through discovery and the writer.  The boundary is 5 March 2024 and each commitment is due on
-22 March.
+217–219, 221, 223, 256 and 257 run through the worker's own entry point
+(``olo.runner.main``); the others through discovery and the writer.  The boundary is 5 March 2024
+and each commitment is due on 22 March.
 """
 from __future__ import annotations
 
