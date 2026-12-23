@@ -1237,7 +1237,7 @@ def _collect(adapter: MonitorAdapter, args: argparse.Namespace, stages: Optional
             adapter, limit=args.limit, max_batches=args.max_batches,
             commitment=stages.commitment if stages else None,
             projection=stages.projection if stages else None,
-            own_identifiers=stages.own_identifiers if stages else frozenset(),
+            own_identifiers=stages.own_identifiers if stages else frozenset(), clock=utc_now,
         )
     except Exception as exc:  # health: allow BLE001 -- run_source recorded it; said, exit 1
         run_id_str = "unknown"
@@ -1314,11 +1314,14 @@ def _work(adapter: MonitorAdapter) -> int:
         conn.close()
     if done.status == "busy":
         print("olo: work pass skipped (another is running)", file=sys.stderr)
-    if done.degraded:
-        print("olo: work pass degraded: " + "; ".join(done.degraded)
-              + " (see `hermes olo status`)", file=sys.stderr)
-        return 1
-    return 0
+        return 0
+    for once in done.told:                  # stdout: the scheduler delivers it, and nothing failed
+        print(f"olo: {once}")
+    said = (*done.failures, *done.left)
+    if said:
+        print(f"olo: work pass {done.status}: " + "; ".join(said) + " (see `hermes olo status`)",
+              file=sys.stderr)
+    return 1 if done.failures else 0
 
 
 if __name__ == "__main__":  # pragma: no cover

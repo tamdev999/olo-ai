@@ -31,7 +31,12 @@ from olo.discovery.items import (
     transition,
     usable,
 )
-from olo.discovery.passes import EQUALLY_APPLICABLE, ParticipantAnswer, SelectionAnswer
+from olo.discovery.passes import (
+    EQUALLY_APPLICABLE,
+    ParticipantAnswer,
+    SelectionAnswer,
+    neutralise,
+)
 from olo.discovery.wording import CHECK
 from olo.health import backlog
 from olo.hermes_plugin import cli
@@ -47,7 +52,13 @@ from olo.memory.timeline import read_handle, timeline
 from olo.models.answers import AnswerBook, Asked, Kept
 from olo.promises import write_commitments
 from olo.promises.requests import CHANGES, FULFILLED, REPEATS
-from olo.purges import WITHHELD, WITHHELD_COMMITMENT, item_as_read, latest_purge
+from olo.purges import (
+    WITHHELD,
+    WITHHELD_COMMITMENT,
+    item_as_read,
+    latest_purge,
+    statement_owed,
+)
 from olo.runner import run_source
 from olo.signals import NormalizedSignal
 from olo.store import migrate
@@ -794,13 +805,15 @@ class Restater(Writer):
         return said or "Nothing readable.", "restated"
 
 
-def test_a_purge_while_a_statement_is_written_again_leaves_the_item_blocked(b) -> None:
+def test_a_purge_while_a_statement_is_written_again_leaves_nothing_written_from_it(b) -> None:
     item = asks(b)
     expanded(b, item)
     assert not b.ask(lambda c: restate(c, item, Restater(lambda: purge(b)), b.now()))
     assert state(b.p, item).statement is None
-    assert b.ask(lambda c: restate(c, item, Restater(), b.now()))
-    assert ZORVEX not in state(b.p, item).statement
+    # Nothing is left to write one from: the rule's wording stands, and one is still owed (A59).
+    assert not b.ask(lambda c: restate(c, item, Restater(), b.now()))
+    assert b.ask(lambda c: neutralise(c, item, b.now()))
+    assert state(b.p, item).statement == CHECK and b.ask(statement_owed, item)
 
 
 def test_a_statement_written_again_before_the_purge_is_withheld(b) -> None:

@@ -1,32 +1,37 @@
 """olo/work/run.py — one scheduled pass over everything the business's records leave owed
-(Fable's C20.4, A1, A7, A31, E3; specification §6).
+(Fable's C20.4, A1, A7, A31, A56–A59, E3; specification §6).
 
 **Order.**
 
 1. What code alone settles (``settle_by_rule``): before anything that can fail or be refused.
-2. Waits (``tend``): each source is asked again for what it still owes.
-3. Then, until nothing moves: statements owed (E3, A31), every signal whose decision is owed in
-   message-time order, the commitment writer over what those decisions call for
-   (``settle_owed``, which orders and replays it), and the clock.  The clock comes last because
-   what it fires for is what the messages already here leave open; what it fires is decided in
-   the next round of the same pass.
+2. Retrieval (``tend``): each source is asked again for what it still owes.
+3. Then, until nothing moves: everything owed — statements (E3, A31, A59), decisions and
+   commitments — one piece at a time as ``olo.work.turns`` says whose turn it is, then the clock.
+   The clock comes last because what it fires for is what the messages already here leave open;
+   what it fires is decided in the next round of the same pass.
 
-**What needs no model never waits for one.**  The rules, the waits, the clock, and the "not asked"
-decision on a historical signal run in every pass.  A step that fails is reported, and the
-others still run.
+**Shares (A57.1).**  Retrieval and retries each have a fixed ceiling of the pass's time.  What they
+leave is fresh work's, which has none.  A piece already begun is finished, so a share can end late
+by one request, whose own timeout bounds it.
+
+**What needs no model never waits for one.**  The rules, the clock, and the "not asked" decision on
+a historical signal run in every pass, also when its time ran out in retrieval.  A step that
+fails is reported, and the others still run.
 
 **What a model did not settle stays owed.**  A failed, refused or over-budget request writes
-nothing.  Its signal is not asked about again in the same pass, holds up no other, and is owed to
-the next: ``decision_owed`` and the writer's ``due`` say what is owed, never a list kept here.
+nothing but its attempt (``olo.attempts``).  Its piece is not asked about again in the same pass,
+holds up no other, and is owed to the next.  Three things end the asking for the pass: the time,
+the day's budget, and a service that has failed ``CONSECUTIVE`` pieces in a row (A57.4).
+
+**The result says what happened (A56).**  A pass failed when a step raised, no model may be asked
+because its section is refused or missing, or the service left work owed.  Work left because the
+time or the budget ran out, or for a cause of its own, is no failure: health lists it.
 
 **One pass at a time.**  A pass is the business's, not a source's, and holds a lease of its own
 while each source's collection keeps its own.  The lease saves asking a model twice; what keeps
 the records right is that every write reads its basis again in its own transaction.  A pass
-that finds the lease taken does nothing and says so.  It is renewed before every signal; one
+that finds the lease taken does nothing and says so.  It is renewed before every piece; one
 that has lost it stops, reports no failure of the work it was doing, and never reports success.
-
-**Bounded.**  A pass starts nothing new after ``BOUND``, so it ends well inside the scheduler's
-limit; what is left is the next one's.
 """
 from __future__ import annotations
 
@@ -38,6 +43,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 
+from olo import attempts
+from olo.attempts import COMMITMENTS, DECISION, RETRY, STATEMENT
 from olo.store import (
     DEFAULT_LEASE_TTL,
     LeaseLost,
@@ -48,26 +55,40 @@ from olo.store import (
     utc_now,
 )
 from olo.waits.retrieval import Retriever
-from olo.work.settings import Models
+from olo.work.owed import active_sources
+from olo.work.settings import BUDGET, CONSECUTIVE, OWN, SERVICE, Models
+from olo.work.turns import Piece, Turns, commitments_of, pieces
 
-__all__ = ["BOUND", "PREFIX", "Worked", "active_sources", "owed", "retrievers", "run_pass",
+__all__ = ["BOUND", "PREFIX", "RETRIEVAL_SHARE", "RETRY_SHARE", "Worked", "retrievers", "run_pass",
            "work_key"]
 
 PREFIX = "work:"
 BOUND = timedelta(minutes=20)
+#: The most of a pass's time that retrieval, and work that failed before, may each take (A57.1).
+RETRIEVAL_SHARE = RETRY_SHARE = 0.25
 
 #: Why a signal is left owed without a judge being asked.
 NO_MODEL = "no decision model is configured"
+#: Why a pass stopped asking.
+TIME, SPENT, SILENT = ("its time ran out", "the day's budget is spent",
+                       "the generative service did not answer")
+#: What a judge or a writer is asked; the first of these begins an attempt.
+_QUESTIONS = ("shared", "participant", "select", "extract", "match", "restate")
 
 
 class _TimeUp(Exception):
     """The pass has run its bound: what it has not begun is the next one's."""
 
 
+class _ShareUp(Exception):
+    """Retrieval has used its share: the pass goes on without it."""
+
+
 @dataclass
 class Worked:
-    """What one pass did.  *status*: ``succeeded``, ``partial`` (its time ran out), ``busy``
-    (another pass is running: nothing was done) or ``failed`` (a step did, and the others ran)."""
+    """What one pass did.  *status*: ``succeeded``, ``partial`` (work is left for the next pass
+    without any fault), ``busy`` (another pass is running: nothing was done) or ``failed``
+    (A56)."""
     status: str = "succeeded"
     settled_by_rule: int = 0
     fired: int = 0
@@ -84,16 +105,39 @@ class Worked:
     unreadable: int = 0
     #: How Jev's requests ended; empty when it was not asked.
     jev: dict[str, int] = field(default_factory=dict)
+    #: Since when Jev has not answered, across passes; None: it does, or was never asked.
+    jev_silent_since: Optional[str] = None
     #: The model sections in use, and those there but refused, with why.
     models: dict[str, bool] = field(default_factory=dict)
     refused: tuple[str, ...] = ()
     errors: dict[str, str] = field(default_factory=dict)
+    #: Why the pass stopped asking before everything was attempted.
+    stopped: list[str] = field(default_factory=list)
+    #: Pieces the service left unanswered.
+    unanswered: int = 0
+    #: Attempts by share, and whether retrieval ended at its ceiling.
+    attempts: Counter[str] = field(default_factory=Counter)
+    retrieval_cut: bool = False
+    #: The owner has activated a source: something is meant to be decided.
+    begun: bool = True
+    #: What the operator is told once.
+    told: tuple[str, ...] = ()
 
     @property
-    def degraded(self) -> tuple[str, ...]:
-        """What stopped short, as the operator should read it; empty when nothing did."""
+    def failures(self) -> tuple[str, ...]:
+        """Why the pass failed (A56); empty when it did not."""
         out = [f"{step} failed: {why[:160]}" for step, why in self.errors.items()]
         out += list(self.refused)
+        if self.begun and not self.models.get("generative") and not self.refused:
+            out.append(NO_MODEL)
+        if self.unanswered:
+            out.append(f"{SILENT}: {self.unanswered} piece(s) of work left owed")
+        return tuple(out)
+
+    @property
+    def left(self) -> tuple[str, ...]:
+        """What stopped short, whatever the cause."""
+        out = [f"work is left for the next pass: {why}" for why in self.stopped if why != SILENT]
         if self.undecided:
             out.append(f"{sum(self.undecided.values())} signal(s) left undecided"
                        f" ({', '.join(sorted(self.undecided))})")
@@ -101,21 +145,20 @@ class Worked:
             out.append(f"{self.written['undecided']} message(s) whose commitments were not written")
         if self.unrestated:
             out.append(f"{self.unrestated} work item(s) still owed a statement")
-        unanswered = {k: n for k, n in self.jev.items() if k != "answered"}
-        if unanswered:
-            out.append("Jev unavailable, triage decided: "
-                       + ", ".join(f"{n} {k}" for k, n in sorted(unanswered.items())))
         return tuple(out)
 
     def detail(self) -> dict:
         """For olo.health's record: counts and causes alone."""
+        said = (*self.failures, *self.left)
         return {"run_status": self.status, "settled_by_rule": self.settled_by_rule,
                 "fired": self.fired, "decided": dict(self.decided),
                 "undecided": dict(self.undecided), "waiting": dict(self.waiting),
                 "written": dict(self.written), "restated": self.restated,
                 "unrestated": self.unrestated, "unreadable": self.unreadable, "jev": self.jev,
-                "models": self.models, "refused": list(self.refused),
-                **({"error": "; ".join(self.degraded)[:300]} if self.degraded else {})}
+                "jev_silent_since": self.jev_silent_since,
+                "models": self.models, "refused": list(self.refused), "stopped": self.stopped,
+                "attempts": dict(self.attempts), "retrieval_cut": self.retrieval_cut,
+                **({"error": "; ".join(said)[:300]} if said else {})}
 
 
 def work_key(conn: sqlite3.Connection) -> str:
@@ -133,34 +176,76 @@ def retrievers(conn: sqlite3.Connection) -> dict[str, Retriever]:
     return {source: r for source, r in found.items() if r is not None}
 
 
+class _Asking:
+    """A judge or a writer whose first question begins the attempt."""
+
+    def __init__(self, inner: object, begin: Callable[[], None]) -> None:
+        self._inner, self._begin = inner, begin
+
+    def __getattr__(self, name: str) -> object:
+        found = getattr(self._inner, name)
+        if name not in _QUESTIONS:
+            return found
+
+        def ask(request: object) -> object:
+            self._begin()
+            return found(request)
+        return ask
+
+
+@dataclass
+class _Attempt:
+    """The piece in hand."""
+    piece: Piece
+    share: str
+    #: Its record; None until something is asked.
+    number: Optional[int] = None
+
+
 class _Pass:
     def __init__(self, conn: sqlite3.Connection, run_id: str, key: str, models: Models,
                  own: Mapping[str, Retriever], clock: Callable[[], datetime], ttl: int,
                  bound: timedelta) -> None:
         self.conn, self.run_id, self.key, self.models = conn, run_id, key, models
         self.own, self.clock, self.ttl = own, clock, ttl
-        self.ends = time.monotonic() + bound.total_seconds()
-        self.out = Worked(refused=models.refused, models={
+        self.began, self.bound = time.monotonic(), bound.total_seconds()
+        self.out = Worked(refused=models.refused, begun=bool(active_sources(conn)), models={
             "generative": models.judge is not None, "jev": models.jev is not None})
-        #: Not asked about again in this pass: signals undecided, writers and statements failed.
-        self.undecided: set[tuple[str, str]] = set()
+        #: Not attempted again in this pass.
+        self.tried: set[tuple[str, str, str]] = set()
         #: Judged on what changed meanwhile: judged again once at once, then by the next pass.
-        self.stale: set[tuple[str, str]] = set()
-        self.unwritten: set[tuple[str, str]] = set()
-        self.unstated: set[str] = set()
+        self.stale: set[tuple[str, str, str]] = set()
+        #: Tasks the database failed.
+        self.broken: set[str] = set()
+        #: Attempts the service left unanswered in a row, with why: whose doing is not known yet.
+        self.pending: list[tuple[int, str]] = []
+        self.retried = 0.0
+        self.hand: Optional[_Attempt] = None
+
+        def asking(inner: Optional[object]) -> Optional[object]:
+            return None if inner is None else _Asking(inner, self.begin)
+        self.judge, self.promises, self.writer = map(asking, (
+            models.judge, models.promises, models.statements))
 
     def now(self) -> str:
         from olo.signals import format_utc
         return format_utc(self.clock())
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.began
 
     def renew(self) -> None:
         renew_lease(self.key, self.run_id, self.conn, clock=self.clock, ttl=self.ttl)
 
     def hold(self) -> None:
         """Before each piece of work: there is time for it, and the pass is still ours."""
-        if time.monotonic() >= self.ends:
+        if self.elapsed() >= self.bound:
             raise _TimeUp
         self.renew()
+
+    def stop(self, why: str) -> None:
+        if why not in self.out.stopped:
+            self.out.stopped.append(why)
 
     def step(self, name: str, work: Callable[[], bool]) -> bool:
         """Run one step; whether it moved anything.  Its failure stops no other."""
@@ -170,90 +255,36 @@ class _Pass:
         except LeaseLost:
             raise
         except _TimeUp:
-            self.out.status = "partial"
+            self.stop(TIME)
+        except _ShareUp:
+            self.out.retrieval_cut = True
         except Exception as exc:  # health: allow BLE001 -- recorded, reported; the other steps run
             self.out.errors[name] = f"{type(exc).__name__}: {exc}"
+        self.rollback()
+        return False
+
+    def rollback(self) -> None:
         if self.conn.in_transaction:
             self.conn.execute("ROLLBACK")
-        return False
 
     # ── The steps ────────────────────────────────────────────────────────────
 
     def rules(self) -> bool:
         from olo.promises import settle_by_rule
-        self.out.settled_by_rule += len(settle_by_rule(self.conn, self.now()))
-        return True
+        done = settle_by_rule(self.conn, self.now())
+        self.out.settled_by_rule += len(done)
+        return any(outcome.settled for *_, outcome in done)
 
     def waits(self) -> bool:
         from olo.waits import tend
+
+        def hold() -> None:
+            if self.elapsed() >= self.bound * RETRIEVAL_SHARE:
+                raise _ShareUp
+            self.hold()
         tend(self.conn, self.now(), {**retrievers(self.conn), **self.own}, clock=self.clock,
-             hold=self.hold)
+             hold=hold)
         return True
-
-    def statements(self) -> bool:
-        from olo.discovery.items import blocked, current
-        from olo.discovery.passes import restatable, restate
-        before, self.out.unreadable = self.out.restated, 0
-        for item in _unstated(self.conn):
-            if item in self.unstated:
-                continue
-            self.hold()
-            now = self.now()
-            # An expanded item has no wording to fall back on, and holds up what needs it (E3).
-            if not blocked(current(self.conn, item)) and not restatable(self.conn, item, now):
-                self.out.unreadable += 1
-            elif self.models.statements is not None and restate(
-                    self.conn, item, self.models.statements, now):
-                self.out.restated += 1
-            else:
-                self.unstated.add(item)
-                self.out.unrestated += 1
-        return self.out.restated > before
-
-    def decisions(self) -> bool:
-        from olo.boundary import historical
-        from olo.discovery import discover
-        moved = False
-        self.out.waiting = Counter()
-        for signal in owed(self.conn):
-            if signal in self.undecided:
-                continue
-            self.hold()
-            if self.models.judge is None and not historical(self.conn, *signal):
-                self._undecided(signal, NO_MODEL)
-                continue
-            try:
-                out = discover(self.conn, *signal, self.models.judge, self.now())
-            except sqlite3.OperationalError:
-                raise                                  # the database, not this signal
-            except Exception as exc:  # health: allow BLE001 -- this signal's alone: still owed
-                if self.conn.in_transaction:
-                    self.conn.execute("ROLLBACK")
-                self._undecided(signal, type(exc).__name__)
-                continue
-            if out.status == "decided":
-                moved = True
-                self.out.decided[out.decision] += 1
-            elif out.status == "stale" and signal not in self.stale:
-                moved = True
-                self.stale.add(signal)
-            elif out.status == "undecided":
-                self._undecided(signal, out.why)
-            elif out.status == "waiting":
-                self.out.waiting[out.why] += 1
-        return moved
-
-    def _undecided(self, signal: tuple[str, str], why: str) -> None:
-        self.undecided.add(signal)
-        self.out.undecided[why] += 1
-
-    def commitments(self) -> bool:
-        from olo.promises import settle_owed
-        if self.models.promises is None:
-            return False                               # what code settles ran first (C20.4)
-        done = settle_owed(self.conn, self.models.promises, self.now(), self.unwritten, self.hold)
-        self.out.written.update(outcome.status for *_, outcome in done)
-        return any(outcome.settled for *_, outcome in done)
 
     def due(self) -> bool:
         from olo.clock import fire
@@ -261,49 +292,185 @@ class _Pass:
         self.out.fired += len(fired)
         return bool(fired)
 
+    def work(self) -> bool:
+        """One round over everything owed; whether it moved anything."""
+        moved, self.out.waiting, self.out.unreadable = False, Counter(), 0
+        turns = Turns.of(self.conn, [p for p in pieces(self.conn, self.now()) if
+                                     p.key not in self.tried], len(self.pending))
+        while True:
+            chosen = turns.next(self.models.judge is not None and not self.out.stopped,
+                                self.retried < self.bound * RETRY_SHARE)
+            if chosen is None:
+                break
+            piece, share = chosen
+            if piece.work.task in self.broken:
+                continue
+            self.hold()
+            moved = self.attempt(piece, share, turns) or moved
+            turns.unanswered = len(self.pending)
+        if self.models.judge is None:
+            self.unasked(turns)
+        return moved
+
+    def unasked(self, turns: Turns) -> None:
+        """With no model: what stays owed for the want of one."""
+        for piece in (*turns.fresh, *turns.retries):
+            self.tried.add(piece.key)
+            if piece.work.task == DECISION:
+                self.out.undecided[NO_MODEL] += 1
+            elif piece.work.task == STATEMENT:
+                self.out.unrestated += 1
+
+    # ── One piece ────────────────────────────────────────────────────────────
+
+    def begin(self) -> None:
+        """The piece in hand is being asked about."""
+        if self.hand.number is None:
+            self.hand.number = attempts.begin(self.conn, self.hand.piece.work, self.hand.share,
+                                              self.now())
+
+    def attempt(self, piece: Piece, share: str, turns: Turns) -> bool:
+        """Do one piece, and record how the attempt ended; whether anything moved."""
+        service = self.models.generative
+        replied, began = service.replied if service else 0, time.monotonic()
+        if service:
+            service.fault = ""
+        self.hand, why, moved = _Attempt(piece, share), "", False
+        do = {DECISION: self.decide, COMMITMENTS: self.commit, STATEMENT: self.state}
+        try:
+            moved, why = do[piece.work.task](piece, turns)
+        except sqlite3.OperationalError as exc:        # the database, not this piece
+            self.rollback()
+            self.broken.add(piece.work.task)
+            self.out.errors[piece.work.task] = f"{type(exc).__name__}: {exc}"
+        except LeaseLost:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- this piece's alone: still owed, reported
+            self.rollback()
+            why = type(exc).__name__
+            self.out.errors[piece.work.task] = f"{why}: {exc}"
+            self.left(piece, why)
+        if why:
+            self.tried.add(piece.key)
+        if share == RETRY:
+            self.retried += time.monotonic() - began
+        if self.hand.number is not None:
+            self.ended(why, bool(service) and service.replied > replied, turns)
+        return moved
+
+    def left(self, piece: Piece, why: str) -> None:
+        if piece.work.task == DECISION:
+            self.out.undecided[why] += 1
+        elif piece.work.task == COMMITMENTS:
+            self.out.written["undecided"] += 1
+        else:
+            self.out.unrestated += 1
+
+    def ended(self, why: str, replied: bool, turns: Turns) -> None:
+        """Record how the attempt in hand ended, and what that says of the ones before it."""
+        fault = (self.models.generative.fault if self.models.generative else OWN) if why else ""
+        if replied:
+            self.settle_pending(attempts.FAILED)       # it answers: those failed on their own
+        if fault == BUDGET:
+            self.stop(SPENT)
+        else:
+            turns.attempted(self.hand.share)
+            self.out.attempts[self.hand.share] += 1
+        if fault == SERVICE:
+            self.pending.append((self.hand.number, why))
+            if len(self.pending) >= CONSECUTIVE:
+                self.stop(SILENT)
+            return
+        outcome = attempts.UNASKED if fault == BUDGET else (
+            attempts.FAILED if why else attempts.ANSWERED)
+        attempts.end(self.conn, self.hand.number, outcome, why, self.now())
+
+    def settle_pending(self, outcome: str) -> None:
+        """What the attempts the service did not answer are now known to be."""
+        for number, why in self.pending:
+            attempts.end(self.conn, number, outcome, why, self.now())
+        if outcome == attempts.UNANSWERED:
+            self.out.unanswered += len(self.pending)
+        self.pending = []
+
+    def decide(self, piece: Piece, turns: Turns) -> tuple[bool, str]:
+        from olo.discovery import discover
+        out = discover(self.conn, *piece.signal, self.judge, self.now())
+        if out.status == "decided":
+            self.out.decided[out.decision] += 1
+            owed = commitments_of(self.conn, piece.signal)
+            if owed is not None and self.promises is not None:
+                turns.then(owed)
+            return True, ""
+        if out.status == "undecided":
+            self.left(piece, out.why)
+            return False, out.why
+        if out.status == "waiting":
+            self.out.waiting[out.why] += 1
+        return out.status == "stale" and self.again(piece), ""
+
+    def again(self, piece: Piece) -> bool:
+        """Judged on what has changed since: once more in this pass."""
+        if piece.key in self.stale:
+            self.tried.add(piece.key)
+            return False
+        self.stale.add(piece.key)
+        return True
+
+    def commit(self, piece: Piece, turns: Turns) -> tuple[bool, str]:
+        from olo.promises import write_commitments
+        if self.promises is None and not piece.by_rule:
+            return False, ""
+        out = write_commitments(self.conn, *piece.signal, self.promises, self.now())
+        if out.status != "waiting":
+            self.out.written[out.status] += 1
+        if out.status == "stale":
+            return self.again(piece), ""
+        return out.settled, out.why if out.status == "undecided" else ""
+
+    def state(self, piece: Piece, turns: Turns) -> tuple[bool, str]:
+        from olo.discovery.passes import neutralise, restate
+        if piece.by_rule:
+            # Nothing to write a statement from: the neutral wording stands (A31, A59).
+            self.out.unreadable += 1
+            return neutralise(self.conn, piece.work.subject, self.now()), ""
+        if self.writer is not None and restate(self.conn, piece.work.subject, self.writer,
+                                               self.now()):
+            self.out.restated += 1
+            return True, ""
+        self.out.unrestated += 1
+        return False, "no statement was written"
+
+    # ── The pass ─────────────────────────────────────────────────────────────
+
     def run(self) -> Worked:
-        self.step("rules", self.rules)
-        self.step("information", self.waits)
-        moved = True
-        while moved:
-            moved = False
-            for name, work in (("statements", self.statements), ("discovery", self.decisions),
-                               ("commitments", self.commitments), ("clock", self.due)):
-                moved = self.step(name, work) or moved
-        if self.models.jev is not None:
-            self.out.jev = dict(self.models.jev.ended)
-        if self.out.errors:
+        try:
+            self.step("rules", self.rules)
+            self.step("information", self.waits)
+            moved = True
+            while moved:
+                moved = self.step("work", self.work)
+                moved = self.step("clock", self.due) or moved
+                moved = self.step("rules", self.rules) or moved
+        finally:
+            self.settle_pending(attempts.UNANSWERED)
+        if self.out.failures:
             self.out.status = "failed"
+        elif self.out.stopped or self.out.retrieval_cut:
+            self.out.status = "partial"
         return self.out
 
-
-def active_sources(conn: sqlite3.Connection) -> set[str]:
-    """Sources with signals that the owner has activated (A1)."""
-    from olo.boundary import activated
-    return {source for (source,) in conn.execute("SELECT DISTINCT source FROM signals")
-            if activated(conn, source) is not None}
-
-
-def owed(conn: sqlite3.Connection) -> list[tuple[str, str]]:
-    """Every signal of an activated source whose decision is owed, in message-time order (A1: an
-    unactivated source's are the owner's to begin)."""
-    from olo.canonical import canonical_signals
-    from olo.discovery import decision_owed
-    from olo.promises.chronology import position
-    active = active_sources(conn)
-    return sorted((s for s in canonical_signals(conn)
-                   if s[0] in active and decision_owed(conn, *s)),
-                  key=lambda s: position(conn, *s))
-
-
-def _unstated(conn: sqlite3.Connection) -> list[str]:
-    """Every item owed a statement (E3, A31), earliest opened first."""
-    from olo.discovery.items import current, unstated
-    return [item for (item,) in conn.execute(
-        "SELECT w.id FROM work_items w JOIN work_item_versions v ON v.item_id=w.id AND v.version="
-        "(SELECT MAX(version) FROM work_item_versions WHERE item_id=w.id) WHERE v.statement IS NULL"
-        " OR w.id IN (SELECT item_id FROM work_restatements_owed) ORDER BY w.opened_at, w.id"
-        ).fetchall() if unstated(conn, current(conn, item))]
+    def tell(self) -> None:
+        """Whether Jev answers, across passes; the operator is told once when it stops (A56)."""
+        from olo.health import last_work
+        jev, before = self.models.jev, last_work(self.conn, self.key).get("jev_silent_since")
+        self.out.jev = dict(jev.ended) if jev else {}
+        self.out.jev_silent_since = before if jev and not (jev.ended and not jev.silent) else None
+        if self.out.jev and jev.silent and before is None:
+            self.out.jev_silent_since = self.now()
+            self.out.told = ("Jev has stopped answering (" + ", ".join(sorted(
+                k for k in jev.ended if k != "answered")) + "): triage decides everything until it"
+                " answers again.",)
 
 
 def run_pass(conn: sqlite3.Connection, owner: str, models: Models,
@@ -320,7 +487,9 @@ def run_pass(conn: sqlite3.Connection, owner: str, models: Models,
     except SourceBusy:
         return Worked("busy")
     try:
-        done = _Pass(conn, run_id, key, models, own or {}, clock, ttl, bound).run()
+        the_pass = _Pass(conn, run_id, key, models, own or {}, clock, ttl, bound)
+        done = the_pass.run()
+        the_pass.tell()
     except BaseException as exc:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -329,5 +498,6 @@ def run_pass(conn: sqlite3.Connection, owner: str, models: Models,
     if not finish_run(key, run_id, done.status, conn, clock=clock,
                       error="; ".join(done.errors) or None):
         raise LeaseLost(f"the pass {run_id} was taken over before it finished")
-    record_work(conn, key, format_utc(clock()), done.status, bool(done.degraded), done.detail())
+    record_work(conn, key, format_utc(clock()), bool(done.failures),
+                done.detail())
     return done

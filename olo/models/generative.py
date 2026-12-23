@@ -41,7 +41,15 @@ from types import MappingProxyType
 from typing import Optional
 
 from olo.models.shapes import Invalid, Shape
-from olo.models.transport import MAX_ATTEMPTS, Attempt, Refused, endpoint, post_json, read_key
+from olo.models.transport import (
+    MAX_ATTEMPTS,
+    Attempt,
+    Refused,
+    endpoint,
+    post_json,
+    read_key,
+    rejection,
+)
 from olo.models.usage import Charge, Ledger, Limits, Ticket
 
 __all__ = [
@@ -156,6 +164,8 @@ class GenerativeConfig:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> GenerativeConfig:
+        """From configuration, which must say how the model reasons or state its own output limit:
+        reasoning spends the same limit as the answer, and one cut off is no answer."""
         known = {f for f in cls.__dataclass_fields__}
         unknown = set(raw) - known
         if unknown:
@@ -163,6 +173,10 @@ class GenerativeConfig:
         values = dict(raw)
         values["allowed_hosts"] = tuple(values.get("allowed_hosts") or ())
         values["request_options"] = dict(values.get("request_options") or {})
+        if (values["request_options"].get("thinking") is None
+                and values.get("max_output_tokens") is None):
+            raise ValueError("state request_options.thinking, or a max_output_tokens that covers"
+                             " the model's reasoning")
         return cls(**values)
 
 
@@ -277,7 +291,7 @@ class GenerativeClient:
             outcome, value = _answer(reply.body, shape)
         self.ledger.settle(ticket, outcome, reply.status, actual)
         if outcome != "answered":
-            raise Refused(str(value))
+            raise rejection(reply.status, str(value))
         charge = actual or ticket.worst
         return Completion(value, _named(reply.body, "model") or self.cfg.model,
                           charge.input_tokens, charge.output_tokens, charge.usd,

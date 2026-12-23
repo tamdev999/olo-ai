@@ -5,14 +5,13 @@ order (Fable's C12, C14, C19, C19.5, C20.3, C20.4).
 message-time order, again and again until a pass settles nothing: one run of a signal settles
 every replay it owes, and whatever failed or must wait stays owed.  ``settle_by_rule`` runs
 what code alone settles: it takes no writer, so neither discovery nor a model nor a budget can
-hold it back.  It opens every pass of ``settle_owed``.  The scheduled pass (olo.work) runs both.
+hold it back.  It opens every pass of ``settle_owed``.  The scheduled pass (olo.work) runs
+``settle_by_rule`` and then ``write_commitments`` signal by signal, among the other work it owes.
 """
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Optional
 
 from olo.canonical import CONTENT, direction
 from olo.memory.schema import write_transaction
@@ -113,15 +112,13 @@ def owed_signals(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     return [at.signal for at in decided_signals(conn) if due(conn, *at.signal) is not None]
 
 
-def settle_owed(conn: sqlite3.Connection, writer: PromiseWriter, now: str,
-                failed: Optional[set[tuple[str, str]]] = None,
-                hold: Callable[[], None] = lambda: None) -> list[tuple[str, str, Outcome]]:
+def settle_owed(conn: sqlite3.Connection, writer: PromiseWriter,
+                now: str) -> list[tuple[str, str, Outcome]]:
     """Run every owed signal in message-time order until a pass settles nothing, what code alone
-    settles before any writer in each (C20.4); returns what was run.  *failed*: signals whose
-    writer has failed already and is not asked again, added to here; *hold* is called before each
-    signal, and stops the run by raising."""
+    settles before any writer in each (C20.4); returns what was run.  A signal whose writer
+    failed is not asked again in it."""
     done: list[tuple[str, str, Outcome]] = []
-    failed = set() if failed is None else failed
+    failed: set[tuple[str, str]] = set()
     progress = True
     while progress:
         by_rule = settle_by_rule(conn, now)
@@ -130,7 +127,6 @@ def settle_owed(conn: sqlite3.Connection, writer: PromiseWriter, now: str,
         for signal in owed_signals(conn):
             if signal in failed:
                 continue                             # retried by a later call, not this one
-            hold()
             outcome = write_commitments(conn, *signal, writer, now)
             if outcome.status == "undecided":
                 failed.add(signal)

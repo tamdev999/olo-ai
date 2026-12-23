@@ -96,7 +96,12 @@ def utc_now() -> str:
 
 
 class OverBudget(ModelError):
-    """The day's budget does not cover this attempt's worst case; it was not sent."""
+    """The day's budget does not cover this attempt's worst case; it was not sent.  *ever*: some
+    later day's would; False where one attempt needs more than a whole day's budget."""
+
+    def __init__(self, message: str, ever: bool = True) -> None:
+        super().__init__(message)
+        self.ever = ever
 
 
 @dataclass(frozen=True)
@@ -174,7 +179,10 @@ class Ledger:
             (at, day, service, model, purpose, worst.calls, worst.input_tokens,
              worst.output_tokens, worst.usd, *args))
         if cur.rowcount != 1:
-            raise OverBudget(f"the day's {service} budget does not cover this attempt")
+            ever = all(getattr(worst, limit) <= cap for limit, _ in _MEASURES
+                       if (cap := getattr(limits, limit)) is not None)
+            raise OverBudget(f"{'the' if ever else 'a whole'} day's {service} budget does not"
+                             " cover this attempt", ever)
         return Ticket(int(cur.lastrowid), day, service, model, purpose, worst)
 
     def settle(self, ticket: Ticket, outcome: str, status: Optional[int],

@@ -197,6 +197,8 @@ class Gathering:
     chooser: Optional[Context] = None
     #: The versions of the open commitments each view states, by view.  A context names none.
     commitments: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
+    #: What a due signal's words were made from (A44); empty for any other signal.
+    clock: dict = field(default_factory=dict)
     #: Set by discovery when it judges (olo.discovery.passes.discover).
     judged: Optional[Judged] = None
 
@@ -209,7 +211,7 @@ class Gathering:
     def scope(self) -> tuple:
         """W5, M1: everything the judgement's requests are restricted to."""
         return (self.audience, self.snapshot, self.blocked, self.shown, self.open_work,
-                self.commitments)
+                self.commitments, tuple(sorted(self.clock.items())))
 
     def shown_to(self, conn: sqlite3.Connection, view: str,
                  selected: frozenset[tuple[str, int]] = frozenset()) -> Shown:
@@ -339,7 +341,7 @@ def _signal_view(conn: sqlite3.Connection, source: str, canonical: str,
     from olo import clock
     from olo.participants import participant_view
     row = _representation(conn, source, canonical)
-    if row is None or clock.held(conn, source, canonical):
+    if row is None or clock.silenced(conn, source, canonical):
         return None
     due = clock.concerns(conn, source, canonical)
     if due is not None:
@@ -354,8 +356,11 @@ def _signal_view(conn: sqlite3.Connection, source: str, canonical: str,
                       recipients, _text(conn, source, row[0], row[1], payload))
 
 
-def _thread_id(conn: sqlite3.Connection, source: str, canonical: str) -> str:
-    row = _representation(conn, source, canonical)
+def thread_id(conn: sqlite3.Connection, source: str, canonical: str) -> str:
+    """The provider's thread the signal is of; a due signal's, when it is of a thread's last
+    message, is that message's (A48)."""
+    from olo.clock import stands_for
+    row = _representation(conn, *(stands_for(conn, source, canonical) or (source, canonical)))
     if row is None:
         return ""
     return str(row[2].get("thread_id") or "")
@@ -364,7 +369,7 @@ def _thread_id(conn: sqlite3.Connection, source: str, canonical: str) -> str:
 def _thread(conn: sqlite3.Connection, source: str, canonical: str) -> list[str]:
     """Earlier canonical signals of the same provider thread in the same mailbox."""
     from olo.canonical import canonical_id
-    thread = _thread_id(conn, source, canonical)
+    thread = thread_id(conn, source, canonical)
     if not thread:
         return []
     mine = _representation(conn, source, canonical)
@@ -610,10 +615,10 @@ def _item_signals(conn: sqlite3.Connection, item_id: str) -> list[tuple[str, str
 def linked(conn: sqlite3.Connection, source: str, canonical: str, item_id: str) -> bool:
     """K2: the signal and the item share a provider thread in one mailbox, or a linked
     provider record.  Sender, subject or the absence of participants is never a link."""
-    thread = _thread_id(conn, source, canonical)
+    thread = thread_id(conn, source, canonical)
     records = linked_records(conn, source, canonical)
     for src, other in _item_signals(conn, item_id):
-        if src == source and thread and _thread_id(conn, src, other) == thread:
+        if src == source and thread and thread_id(conn, src, other) == thread:
             return True
         if records & linked_records(conn, src, other):
             return True
@@ -648,8 +653,8 @@ def _in_window(conn: sqlite3.Connection, item: ItemVersion, source: str, canonic
     ended, ref = _instant(_finished_at(conn, item) or ""), _instant(now)
     if ended and ref and ref - ended <= timedelta(days=cfg.finished_window_days):
         return True
-    thread = _thread_id(conn, source, canonical)
-    return bool(thread) and any(src == source and _thread_id(conn, src, other) == thread
+    thread = thread_id(conn, source, canonical)
+    return bool(thread) and any(src == source and thread_id(conn, src, other) == thread
                                 for src, other in _item_signals(conn, item.item_id))
 
 
@@ -767,9 +772,10 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
            cfg: GatherConfig = GatherConfig(),
            answering: Optional[str] = None) -> Optional[Gathering]:
     """The shared and participant contexts of one canonical signal (None: its identity is
-    pending or failed, or it is a due signal held while its counterparty's commitments are
-    unsettled, so it receives no decision).  *answering*: the item already answering it, which
+    pending or failed, or it is a due signal held by its counterparty, so it receives no
+    decision: olo.clock.held).  *answering*: the item already answering it, which
     is not its candidate."""
+    from olo.clock import basis as due_basis
     from olo.clock import held as due_held
     from olo.participants import CALENDAR_KINDS
     sig = signal_audience(conn, source, canonical)
@@ -817,6 +823,7 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, now: str,
         gaps=gaps,
         shown=tuple(shown),
         chooser=chooser,
+        clock=due_basis(conn, source, canonical),
         commitments=(("shared", _stated(conn, view) if sig.single else ()),
                      ("selection", _stated(conn, selection_view(sig))
                       if found and len(selection_view(sig)) == 1 else ()),

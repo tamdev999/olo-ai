@@ -32,7 +32,13 @@ from __future__ import annotations
 
 from olo.promises.order import Due, due
 from olo.promises.requests import ModelPromiseWriter, PromiseWriter, model_promise_writer
-from olo.promises.stage import Outcome, settle_by_rule, settle_owed, write_commitments
+from olo.promises.stage import (
+    Outcome,
+    owed_signals,
+    settle_by_rule,
+    settle_owed,
+    write_commitments,
+)
 
 __all__ = [
     "Due",
@@ -41,6 +47,7 @@ __all__ = [
     "PromiseWriter",
     "due",
     "model_promise_writer",
+    "owed_signals",
     "settle_by_rule",
     "settle_owed",
     "write_commitments",

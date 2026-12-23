@@ -29,6 +29,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Optional
 
+from olo import attempts
 from olo.memory.schema import write_transaction
 from olo.purges import purged
 from olo.waits.gaps import finished
@@ -258,14 +259,20 @@ def _retrieve(conn: sqlite3.Connection, retrievers: Mapping[str, Retriever], now
     if policy is None:
         return
     silent: set[str] = set()
-    # One that went unanswered goes last: a message its source always fails on holds up no other.
-    for w in sorted(waits(conn), key=lambda w: w.unanswered_since is not None):
+    # Least recently asked first, by the order of the attempts' records (A57.2): a message its
+    # source always fails on holds up no other.
+    for w in sorted(waits(conn), key=lambda w: attempts.last(
+            conn, attempts.CONTENT, w.source, w.canonical)):
         retriever = retrievers.get(w.source)
         if (retriever is None or w.missing != CONTENT or w.state != WAITING
                 or w.source in silent or not _attempt_due(w, policy, now)):
             continue
         hold()
-        if not _retry(conn, w, retriever, now, clock):
+        attempt = attempts.begin(conn, attempts.Work(attempts.CONTENT, w.source, w.canonical),
+                                 attempts.RETRIEVAL, now)
+        answered = _retry(conn, w, retriever, now, clock)
+        attempts.end(conn, attempt, attempts.ANSWERED if answered else attempts.UNANSWERED, "", now)
+        if not answered:
             silent.add(w.source)                       # not asked again in this step
 
 

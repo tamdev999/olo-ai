@@ -61,6 +61,7 @@ __all__ = [
     "conclusive",
     "decision_record",
     "dumps",
+    "urgency",
     "write",
     "write_participant",
 ]
@@ -270,6 +271,19 @@ def _with_reason(said: object, reason: str) -> object:
     if isinstance(said, dict) and isinstance(said.get("triage"), dict) and said["triage"]["reason"]:
         return {**said, "triage": {**said["triage"], "reason": reason}}
     return said
+
+
+def urgency(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[float]:
+    """How urgent the signal's latest decision found it, 0 to 1: Jev's score where Jev answered,
+    else triage's level (olo.discovery.deciders); None where no one was asked."""
+    from olo.discovery.triage import URGENCY
+    row = conn.execute("SELECT evidence FROM decision_evidence WHERE source=? AND canonical_id=?"
+                       " ORDER BY seq DESC LIMIT 1", (source, canonical)).fetchone()
+    said = ((json.loads(row[0]).get("shared") or {}) if row else {}).get("evidence") or {}
+    if said.get("jev", {}).get("status") == ANSWERED:
+        return dict(said["jev"]["values"]).get("urgency")
+    level = dict((said.get("triage") or {}).get("answers") or ()).get("urgency")
+    return URGENCY.get(level)
 
 
 def decision_record(conn: sqlite3.Connection, source: str, canonical: str, seq: int) -> dict:

@@ -25,11 +25,14 @@ from typing import Any, Optional
 
 from olo.discovery.audience import Kind
 from olo.discovery.items import ItemVersion, current, merged_tree
-from olo.work.run import NO_MODEL, active_sources, owed
+from olo.work.owed import active_sources, owed
+from olo.work.run import NO_MODEL
 
-__all__ = ["Handoff", "conditions", "configuration", "handoffs", "in_question", "summary",
-           "waiting_on_person"]
+__all__ = ["REPEATED", "Failing", "Handoff", "conditions", "configuration", "failing", "handoffs",
+           "in_question", "summary", "waiting_on_person"]
 
+#: Attempts on one basis after which failing work is named (A57.4).
+REPEATED = 3
 HANDED_OFF, APPROVAL = "handed_off", "awaiting_approval"
 Signal = tuple[str, str]
 
@@ -43,6 +46,25 @@ class Handoff:
     since: str
     statement: str
     reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Failing:
+    """Work that has failed again and again on one basis, and what waits for it."""
+    task: str
+    name: str
+    attempts: int
+    cause: str
+    #: Later messages whose commitments wait for this one (C18), and commitments past their due
+    #: time that fire for nothing until it is read (A44).
+    messages: int
+    commitments: int
+
+    def __str__(self) -> str:
+        held = [f"{n} {what}" for n, what in ((self.messages, "later message(s)"),
+                                              (self.commitments, "commitment(s) past due")) if n]
+        return (f"{self.name}: its {self.task} failed {self.attempts} times ({self.cause}); it"
+                f" holds {' and '.join(held) or 'nothing else'}")
 
 
 # ── Work items ───────────────────────────────────────────────────────────────
@@ -140,6 +162,42 @@ def _undecided(conn: sqlite3.Connection) -> dict[str, Any]:
             "blocked_oldest": oldest(blocked)}
 
 
+def _waiting_for(conn: sqlite3.Connection) -> Counter[Signal]:
+    """How many messages' commitments wait for each message (C18)."""
+    from olo.promises import due, owed_signals
+    from olo.promises.order import blocked_by
+    out: Counter[Signal] = Counter()
+    for signal in owed_signals(conn):
+        found = blocked_by(conn, *signal, due(conn, *signal).contacts)
+        if found:
+            out[found[0].signal] += 1
+    return out
+
+
+def _clocks_held(conn: sqlite3.Connection, now: str) -> Counter[Signal]:
+    """How many commitments past their due time each message holds (A44)."""
+    from olo.clock.unread import holders
+    from olo.memory.business_commitments import held_commitments
+    out: Counter[Signal] = Counter()
+    for commitment, _ in held_commitments(conn, now):
+        (contact,) = conn.execute("SELECT contact_id FROM business_commitments WHERE id=?",
+                                  (commitment,)).fetchone()
+        out.update(holders(conn, f"contact:{contact}"))
+    return out
+
+
+def failing(conn: sqlite3.Connection, now: str) -> list[Failing]:
+    """Work owed that has failed ``REPEATED`` times or more on its present basis, by message
+    time."""
+    from olo.work.turns import pieces
+    found = [p for p in pieces(conn, now) if p.seen.failed and p.seen.attempts >= REPEATED]
+    if not found:
+        return []
+    messages, commitments = _waiting_for(conn), _clocks_held(conn, now)
+    return [Failing(p.work.task, ":".join(filter(None, p.signal)), p.seen.attempts, p.seen.cause,
+                    messages[p.signal], commitments[p.signal]) for p in found]
+
+
 # ── Health ───────────────────────────────────────────────────────────────────
 
 def _last_pass(conn: sqlite3.Connection) -> tuple[Optional[str], dict[str, Any]]:
@@ -187,21 +245,33 @@ def waiting_on_person(conn: sqlite3.Connection) -> dict[str, int]:
         return {"handoffs": 0, "approvals": 0, "configuration": 0}
 
 
+def _held(conn: sqlite3.Connection, now: str) -> dict[str, Any]:
+    """Commitments past their due time that fire for nothing yet (A44)."""
+    from olo.clock import held_back
+    count, oldest = held_back(conn, now)
+    return {"held": count, "held_oldest": oldest}
+
+
 def summary(conn: sqlite3.Connection) -> dict[str, Any]:
     """For olo.health's backlog."""
     from olo import clock
     from olo.discovery.thresholds import in_force
+    from olo.signals import format_utc
+    from olo.store import utc_now
     from olo.work.settings import JEV_VERSION
     empty: dict[str, Any] = {
         "items": {}, "handoffs": 0, "configuration": [],
         "undecided": {"owed": 0, "owed_oldest": None, "blocked": {}, "blocked_oldest": None},
-        "clock": {"fired": 0, "late_at_most": 0}, "jev": {"version": JEV_VERSION,
-                                                          "may_dismiss": False}}
+        "failing": [],
+        "clock": {"fired": 0, "late_at_most": 0, "held": 0, "held_oldest": None},
+        "jev": {"version": JEV_VERSION, "may_dismiss": False}}
     try:
         thresholds = in_force(conn, JEV_VERSION)
         return {"items": dict(Counter(i.status for i in _items(conn))),
                 "handoffs": len(handoffs(conn)), "configuration": configuration(conn),
-                "undecided": _undecided(conn), "clock": clock.summary(conn),
+                "undecided": _undecided(conn),
+                "failing": [str(f) for f in failing(conn, format_utc(utc_now()))],
+                "clock": {**clock.summary(conn), **_held(conn, format_utc(utc_now()))},
                 "jev": {"version": JEV_VERSION,
                         "may_dismiss": thresholds is not None
                         and thresholds.work_dismiss is not None}}
@@ -216,6 +286,7 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
         if not _begun(conn):
             return []
         at, detail = _last_pass(conn)
+        held = _held(conn, now.isoformat())
     except sqlite3.OperationalError:
         return []
     out = []
@@ -227,6 +298,10 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
                                  " (hermes olo review)"))
     if s["items"].get(APPROVAL):
         out.append(("attention", f"{s['items'][APPROVAL]} work item(s) wait for an approval"))
+    if held["held"]:
+        out.append(("attention", f"{held['held']} commitment(s) past their due time wait for a"
+                                 " message of their counterparty's to be read, the oldest due"
+                                 f" {held['held_oldest']}"))
     left = s["undecided"]
     if left["owed"]:
         out.append(("attention", f"{left['owed']} message(s) owed a decision, the oldest from"
@@ -235,6 +310,15 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
         out.append(("attention", f"{sum(left['blocked'].values())} message(s) cannot be decided yet,"
                                  f" the oldest from {left['blocked_oldest']}: " + ", ".join(
                                      f"{n} {why}" for why, n in sorted(left["blocked"].items()))))
+    if s["failing"]:
+        out.append(("attention", f"{len(s['failing'])} piece(s) of work keep failing and stay owed: "
+                                 + "; ".join(s["failing"][:5])))
+    if detail.get("stopped"):
+        out.append(("attention", "the last work pass left work owed: "
+                                 + "; ".join(detail["stopped"])))
+    if detail.get("jev_silent_since"):
+        out.append(("attention", f"Jev has not answered since {detail['jev_silent_since']}: triage"
+                                 " decides everything"))
     if at is not None and not _has_model(detail):
         out.append(("attention", f"{NO_MODEL} (olo.models in config.yaml)"))
     return out

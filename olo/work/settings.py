@@ -14,17 +14,14 @@ there and valid.
 
 * **Jev's version** is the one this build is pinned to; any other is refused.  With no approved
   threshold set in force for it — and nothing puts one in force — Jev dismisses nothing (U3).
-* **The generative section** must say how the model reasons (``request_options.thinking``) or state
-  its own output limit: reasoning spends the same limit as the answer, and one cut off is no
-  answer (increment 3's acceptance).
 """
 from __future__ import annotations
 
 import sqlite3
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, TypeVar
 
 from olo.discovery.deciders import ModelWriter, model_judge
 from olo.discovery.passes import Judge, Writer
@@ -36,36 +33,88 @@ from olo.models import (
     Ledger,
     ModelError,
     OverBudget,
+    Unavailable,
 )
+from olo.models.generative import Completion
 from olo.models.jev import JevAnswer
+from olo.models.shapes import Shape
+from olo.models.transport import Denied
 from olo.promises import PromiseWriter, model_promise_writer
 
-__all__ = ["JEV_VERSION", "Models", "WatchedJev", "configured", "models_from"]
+__all__ = ["BUDGET", "CONSECUTIVE", "JEV_VERSION", "OWN", "SERVICE", "Models", "Watched",
+           "WatchedGenerative", "WatchedJev", "configured", "models_from"]
 
 JEV_VERSION = "jev-1.16.0"
 GENERATIVE, JEV = "generative", "jev"
 
 
-class WatchedJev:
-    """The Jev client, with how each request to it ended counted for the pass's report."""
+#: Why a request got no usable answer: the service, the day's budget, or the request itself.
+SERVICE, BUDGET, OWN = "service", "budget", "own"
+#: Failures of a service in a row after which a pass stops asking it (A57.4).
+CONSECUTIVE = 3
+T = TypeVar("T")
 
-    def __init__(self, client: JevClient) -> None:
+
+def _fault(exc: ModelError) -> str:
+    if isinstance(exc, (Unavailable, Denied)):
+        return SERVICE
+    return BUDGET if isinstance(exc, OverBudget) and exc.ever else OWN
+
+
+class Watched:
+    """How a service's requests ended, for the pass that makes them."""
+
+    def __init__(self, client: GenerativeClient | JevClient) -> None:
         self._client = client
+        #: Why the last request got no usable answer ("": it got one, or none was made).
+        self.fault = ""
+        #: Requests the service replied to, usably or not.
+        self.replied = 0
         self.ended: Counter[str] = Counter()
 
     @property
     def model(self) -> str:
         return self._client.model
 
-    def ask(self, purpose: str, state: object, questions: Mapping) -> JevAnswer:
+    def _watch(self, ask: Callable[[], T]) -> T:
         try:
-            answer = self._client.ask(purpose, state, questions)
+            answer = ask()
         except ModelError as exc:
+            self.fault = _fault(exc)
+            self.replied += self.fault == OWN and not isinstance(exc, OverBudget)
             self.ended["over budget" if isinstance(exc, OverBudget)
                        else type(exc).__name__.lower()] += 1
             raise
+        self.fault = ""
+        self.replied += 1
         self.ended["answered"] += 1
         return answer
+
+
+class WatchedGenerative(Watched):
+    def complete(self, purpose: str, system: str, user: str, shape: Shape) -> Completion:
+        return self._watch(lambda: self._client.complete(purpose, system, user, shape))
+
+
+class WatchedJev(Watched):
+    """Not asked again in the pass after ``CONSECUTIVE`` failures in a row: triage decides."""
+
+    def __init__(self, client: JevClient) -> None:
+        super().__init__(client)
+        self._failures = 0
+
+    @property
+    def silent(self) -> bool:
+        """The last request got no answer, for a cause that is not its own."""
+        return self.fault in (SERVICE, BUDGET)
+
+    def ask(self, purpose: str, state: object, questions: Mapping) -> JevAnswer:
+        if self._failures >= CONSECUTIVE:
+            raise Unavailable("Jev is not asked again in this pass")
+        try:
+            return self._watch(lambda: self._client.ask(purpose, state, questions))
+        finally:
+            self._failures = self._failures + 1 if self.fault == SERVICE else 0
 
 
 @dataclass(frozen=True)
@@ -75,16 +124,14 @@ class Models:
     promises: Optional[PromiseWriter] = None
     statements: Optional[Writer] = None
     jev: Optional[WatchedJev] = None
+    #: The generative service behind the three above.
+    generative: Optional[WatchedGenerative] = None
     #: Sections that are there and cannot be used, and why.
     refused: tuple[str, ...] = field(default=())
 
 
-def _generative(conn: sqlite3.Connection, raw: Mapping) -> GenerativeClient:
-    options = raw.get("request_options") or {}
-    if options.get("thinking") is None and raw.get("max_output_tokens") is None:
-        raise ValueError("state request_options.thinking, or a max_output_tokens that covers the"
-                         " model's reasoning")
-    return GenerativeClient(GenerativeConfig.from_mapping(raw), Ledger(conn))
+def _generative(conn: sqlite3.Connection, raw: Mapping) -> WatchedGenerative:
+    return WatchedGenerative(GenerativeClient(GenerativeConfig.from_mapping(raw), Ledger(conn)))
 
 
 def _jev(conn: sqlite3.Connection, raw: Mapping) -> WatchedJev:
@@ -121,7 +168,7 @@ def models_from(conn: sqlite3.Connection, raw: object) -> Models:
         return Models(refused=tuple(refused))
     jev = _section(raw, JEV, lambda s: _jev(conn, s), refused)
     return Models(model_judge(conn, generative, jev), model_promise_writer(conn, generative),
-                  ModelWriter(generative), jev, tuple(refused))
+                  ModelWriter(generative), jev, generative, tuple(refused))
 
 
 def configured(conn: sqlite3.Connection) -> Models:

@@ -18,7 +18,8 @@
   contact identifies the same party (``work_item_identified``): earlier versions stay readable.
 * **Expansion fails closed (E3).**  Adding a party writes a version with no statement; until a
   statement is written from what the whole new audience may see (``write_statement``) the item
-  is ``blocked``: never prepared nor shown as a candidate.
+  is ``blocked``: never prepared nor shown as a candidate.  Where that audience can read nothing,
+  the rule's own wording stands instead (``write_neutral``, A59) and a statement is still owed.
 * **Merge (W7, T4).**  Equal audiences only; the earlier-opened item survives, the other takes
   the terminal ``merged`` status with a pointer to it; both versions increase.  Nothing is
   moved: the survivor reads its whole merge tree (``merged_tree``) — every signal attached to
@@ -42,7 +43,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from olo.discovery.audience import Kind
-from olo.discovery.wording import STOPPED_REASON
+from olo.discovery.wording import CHECK, STOPPED_REASON
 
 __all__ = [
     "FINISHED",
@@ -59,6 +60,7 @@ __all__ = [
     "identify",
     "merge",
     "merged_tree",
+    "moved_since",
     "open_item",
     "operator_links",
     "readable",
@@ -69,6 +71,7 @@ __all__ = [
     "survivor",
     "transition",
     "usable",
+    "write_neutral",
     "write_statement",
 ]
 
@@ -83,6 +86,9 @@ HANDOFF_ONLY = (Kind.UNDETERMINED, Kind.HIDDEN)
 _UNPREPARED = ("handed_off", "dismissed", "done")
 #: What is prepared or proposed for an item stands while it is one of these.
 PROPOSING = ("preparing", "awaiting_approval")
+#: Why a version was written that changed an item's words alone, or withheld them.
+RESTATED, NEUTRAL, SUPERSEDED = ("statement restated", "neutral wording by rule",
+                                 "superseded by purge")
 
 #: Preparation-side lifecycle (specification §6, Work items).  Reopening a finished item
 #: happens only by a signal it answers (``attach``); a merged item is terminal.
@@ -167,9 +173,15 @@ _DDL = (
     audience_kind  TEXT NOT NULL,
     audience       TEXT NOT NULL,
     candidates     TEXT NOT NULL,
+    signals_through  INTEGER,
+    item_id        TEXT,
+    item_version   INTEGER,
     PRIMARY KEY (source, canonical_id, seq)
 )""",
 )
+#: A47: what had been recorded when the decision was: the last record stored, and the item
+#: answering the signal at its version.  NULL in the first: a decision from before they were kept.
+_PLACE = (("signals_through", "INTEGER"), ("item_id", "TEXT"), ("item_version", "INTEGER"))
 _APPEND_ONLY = ("work_items", "work_item_versions", "work_item_audience", "work_item_signals",
                 "work_item_identified", "work_item_operator_links", "work_decisions")
 
@@ -178,6 +190,10 @@ def adopt(conn: sqlite3.Connection) -> None:
     """Migration (olo.store.migrate, in its transaction).  Idempotent."""
     for ddl in _DDL:
         conn.execute(ddl)
+    known = {r[1] for r in conn.execute("PRAGMA table_info(work_decisions)")}
+    for column, kind in _PLACE:
+        if column not in known:
+            conn.execute(f"ALTER TABLE work_decisions ADD COLUMN {column} {kind}")
     for table in _APPEND_ONLY:
         for op in ("UPDATE", "DELETE"):
             conn.execute(
@@ -278,10 +294,19 @@ def blocked(item: ItemVersion) -> bool:
 
 
 def unstated(conn: sqlite3.Connection, item: ItemVersion) -> bool:
-    """Whether a statement is owed: the item is ``blocked``, or a purge withholds the one it has
-    (A31)."""
+    """Whether a statement is owed: the item is ``blocked``, a purge withholds the one it has
+    (A31), or the rule's wording stands for one nothing could be written from (A59)."""
     from olo.purges import statement_owed
     return blocked(item) or statement_owed(conn, item.item_id)
+
+
+def moved_since(conn: sqlite3.Connection, item_id: str, version: int) -> bool:
+    """Whether anything has been recorded on the item since *version* but its own words: written
+    from the same messages (E4, A59), or withheld (A32)."""
+    return conn.execute(
+        "SELECT 1 FROM work_item_versions WHERE item_id=? AND version>? AND cause NOT IN (?,?)"
+        " AND cause NOT LIKE ? LIMIT 1",
+        (item_id, version, RESTATED, NEUTRAL, f"{SUPERSEDED} %")).fetchone() is not None
 
 
 def _identified(conn: sqlite3.Connection, item_id: str) -> dict[str, str]:
@@ -538,5 +563,16 @@ def write_statement(conn: sqlite3.Connection, item_id: str, version: int, statem
     prev = current(conn, item_id)
     if prev.version != version or not unstated(conn, prev) or not statement.strip():
         return False
-    _next(conn, prev, now, "statement restated", statement=statement, reason=reason)
+    _next(conn, prev, now, RESTATED, statement=statement, reason=reason)
+    return True
+
+
+def write_neutral(conn: sqlite3.Connection, item_id: str, now: str) -> bool:
+    """A59: the rule's own wording for an expanded item whose audience can read none of its
+    messages, which the caller has established.  It is ``blocked`` no longer, and still owed a
+    statement."""
+    prev = current(conn, item_id)
+    if not blocked(prev):
+        return False
+    _next(conn, prev, now, NEUTRAL, statement=CHECK, reason="")
     return True

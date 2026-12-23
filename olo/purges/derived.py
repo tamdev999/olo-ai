@@ -25,7 +25,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
-__all__ = ["COMMITMENT", "DECISION", "ITEM", "OUTCOME", "PROMISES", "Shown", "Text", "adopt",
+__all__ = ["COMMITMENT", "DECISION", "ITEM", "OUTCOME", "PROMISES", "STATED", "Shown", "Text",
+           "adopt",
            "latest_purge", "reason_of", "record", "statement_of", "withheld", "wording_of"]
 
 #: The kinds of derived text, and what names one of each:
@@ -142,7 +143,9 @@ def withheld(conn: sqlite3.Connection, texts: Iterable[Text]) -> bool:
 
 # ── Which text a stored field is ─────────────────────────────────────────────
 
-_WRITTEN = "cause IN ('opened', 'statement restated')"
+#: The causes that give an item a statement: opened with one, restated, or the rule's own.
+STATED = ("opened", "statement restated", "neutral wording by rule")
+_WRITTEN = "cause IN ({})".format(",".join(f"'{c}'" for c in STATED))
 
 
 def _origin(conn: sqlite3.Connection, item_id: str, version: int, field: str,

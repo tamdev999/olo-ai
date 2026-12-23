@@ -101,7 +101,7 @@ def standing(conn: sqlite3.Connection, source: str, canonical: str) -> tuple[Gap
     return tuple(sorted(Gap(at, reference(m), m, s) for m, s in states.items()))
 
 
-def _messages_of(conn: sqlite3.Connection, member: str) -> list[tuple[str, str]]:
+def messages_of(conn: sqlite3.Connection, member: str) -> list[tuple[str, str]]:
     """Every canonical signal whose recorded addresses name *member*."""
     from olo.canonical import canonical_of
     kind, _, who = member.partition(":")
@@ -116,7 +116,7 @@ def _messages_of(conn: sqlite3.Connection, member: str) -> list[tuple[str, str]]
 def gaps_of(conn: sqlite3.Connection, member: str) -> tuple[Gap, ...]:
     """Every gap in *member*'s record (``contact:<id>`` or ``address:<email>``), in message
     order."""
-    return tuple(sorted(g for signal in _messages_of(conn, member)
+    return tuple(sorted(g for signal in messages_of(conn, member)
                         for g in standing(conn, *signal)
                         if member in involved(conn, g.missing)))
 

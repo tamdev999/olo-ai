@@ -1324,10 +1324,14 @@ def setup_parser(subparser: argparse.ArgumentParser) -> None:
     # the business agent started on a customer's new request (M4, ACTION_BOUNDARY §12)
     from olo.hermes_plugin.cli_trigger import register as _register_trigger
     _register_trigger(subs)
+    # the work items waiting for preparation, in order (X2)
+    from olo.hermes_plugin.cli_dispatch import register as _register_dispatch
+    _register_dispatch(subs)
     # the owner's entry route to the business vault: owner / fact / profile (X1)
     from olo.hermes_plugin.cli_owner import register as _register_owner
     _register_owner(subs)
-    # what the owner alone decides of a source: boundary / retry-policy / source (X2)
+    # what the owner alone decides of a source: boundary / retry-policy / thread-timing /
+    # source (X2)
     from olo.hermes_plugin.cli_source import register as _register_source
     _register_source(subs)
 
@@ -1355,12 +1359,12 @@ def handler(args: argparse.Namespace) -> None:
               file=sys.stderr)
         sys.exit(1)
     if func is None and getattr(args, "olo_cmd", None) == "agent-trigger":
-        print("usage: hermes olo agent-trigger {setup,run,plan,status}", file=sys.stderr)
+        print("usage: hermes olo agent-trigger {status}", file=sys.stderr)
         sys.exit(1)
     if func is None:
         print("usage: hermes olo {status,setup,google,checkpoint,backfill,purge-content,"
               "operator,review,resolve,hindsight,retry,agent-profile,link-ledger,actions,agent-trigger,"
-              "owner,fact,profile,boundary,retry-policy,source}",
+              "dispatch,owner,fact,profile,boundary,retry-policy,thread-timing,source}",
               file=sys.stderr)
         sys.exit(1)
     func(args)

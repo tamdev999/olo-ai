@@ -428,6 +428,7 @@ def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Wait
     Withheld (``Waiting``) while any record's identity is still being settled, while content
     is readable but its switch not yet recorded, and while switched content is unreadable —
     the metadata never returns after a switch (R13)."""
+    from olo.clock import stands_for
     from olo.participants import participants_of
     found = records(conn, source, canonical)
     if not found:
@@ -438,7 +439,9 @@ def basis(conn: sqlite3.Connection, source: str, canonical: str) -> Basis | Wait
                                                CONTENT_PREFIX + canonical)).fetchone():
         return Waiting("identity settlement pending")
     status = identity_status(conn, source, canonical)
-    people = tuple(sorted(participants_of(conn, source, next(iter(found.values()))[0])))
+    of = stands_for(conn, source, canonical)               # a due signal's are its message's (A48)
+    whose = records(conn, *of) if of else found
+    people = tuple(sorted(participants_of(conn, source, next(iter(whose.values()))[0])))
 
     said = direction(conn, source, canonical)[0] or ""
 

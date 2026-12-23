@@ -21,6 +21,7 @@ Everything here is read from the recorded dispositions of a message's combined r
 """
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 from dataclasses import dataclass
 from enum import Enum
@@ -34,6 +35,7 @@ __all__ = [
     "SignalAudience",
     "address_member",
     "addressees",
+    "author_address",
     "contact_member",
     "equal_audiences",
     "member_addresses",
@@ -180,14 +182,17 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     """The canonical signal's audience (K1), or None while its identity is pending or failed
     (it receives no decision: obligation 6).  Every record counts: one record settled beside
     another whose identity is pending or failed is no audience — that record's addresses are
-    not yet known.  A due signal's is its commitment's counterparty (W8): it names no address
-    and has no author."""
+    not yet known.  A due signal names no address and has no author: it is for its commitment's
+    counterparty (W8), or for whom its thread's last message is for (A48)."""
     from olo.canonical import identity_status
     from olo.clock import concerns
     due = concerns(conn, source, canonical)
-    if due is not None:
+    if due is not None and due.message is None:
         return SignalAudience(Kind.PARTIES, frozenset({contact_member(due.contact_id)}),
                               frozenset(), UNKNOWN_AUTHOR)
+    if due is not None:
+        of = signal_audience(conn, *due.message)
+        return dataclasses.replace(of, author=UNKNOWN_AUTHOR) if of else None
     ids = _record_ids(conn, source, canonical)
     status = identity_status(conn, source, canonical)
     if (status not in _SETTLED and status != "ambiguous") or _unsettled(conn, source, ids):
@@ -205,6 +210,12 @@ def signal_audience(conn: sqlite3.Connection, source: str,
     if blind:
         return SignalAudience(Kind.HIDDEN, frozenset(), blind, author)
     return SignalAudience(Kind.NONE, frozenset(), frozenset(), author)
+
+
+def author_address(conn: sqlite3.Connection, source: str, canonical: str) -> str:
+    """The outside address the message came from, which everyone on it may see; '' for none."""
+    return next((email for role, email, _ in _addresses(
+        conn, source, _record_ids(conn, source, canonical)) if role in _FROM_ROLES), "")
 
 
 def named_parties(conn: sqlite3.Connection, source: str,

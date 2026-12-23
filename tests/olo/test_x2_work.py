@@ -13,6 +13,7 @@ import pytest
 
 from olo import runner, work
 from olo.discovery import decision_owed
+from olo.discovery.items import blocked
 from olo.discovery.wording import CHECK
 from olo.promises.requests import FULFILLED
 from olo.purges import item_as_read, statement_owed
@@ -139,7 +140,7 @@ def test_a_model_that_cannot_answer_leaves_it_owed_and_the_next_run_decides_it_o
     else:
         w.configure(generative=w.section("generative", budget_usd_per_day=1e-9))
     code, said = w.run(got("m6"), sent("m7", day=7, body=says(LIST)))
-    assert code == 1 and "2 signal(s) left undecided" in said
+    assert code == (fault == "down") and "2 signal(s) left undecided" in said
     assert w.decisions() == {} and items(w.b.p) == w.b.versions() == 0
     assert bool(w.asked()) == (fault == "down")                     # over budget: never sent
     assert w.b.ask(decision_owed, SOURCE, "m6")
@@ -165,16 +166,6 @@ def test_a_writer_that_fails_leaves_its_outcome_owed(w) -> None:
     w.brain.during, w.brain.down = None, False
     assert w.run()[0] == 0
     assert w.b.states(A_ID) == [(LIST, "open")] and len(w.decisions()["m6"]) == 1
-
-
-def test_jev_down_is_reported_and_triage_decides(w) -> None:
-    w.activated()
-    w.jev = JevScript(model=JEV, status=500)
-    code, said = w.run(got("m6"))
-    assert code == 1 and "Jev unavailable, triage decided: 1 unavailable" in said
-    assert w.decisions() == {"m6": ["opened"]} and w.health()["jev"] == {"unavailable": 1}
-    w.jev = JevScript(model=JEV)
-    assert w.run(got("m7", day=7))[0] == 0
 
 
 def test_jev_never_dismisses(w) -> None:
@@ -321,8 +312,9 @@ def test_an_expanded_item_is_restated_and_what_waited_on_it_is_decided(w) -> Non
     assert state(w.b.p, first).statement.startswith("Restated")
 
 
-def test_an_expanded_item_is_restated_even_when_all_it_holds_is_purged(w) -> None:
-    """It has no statement to fall back on: left blocked, whatever needs it would never end."""
+def test_253_an_expanded_item_with_nothing_readable_takes_the_neutral_wording_by_rule(w) -> None:
+    """Case 253 (A59): no model is asked to write from nothing, the block lifts, so nothing that
+    needs the item waits for good, and a statement is still owed until something can be read."""
     md, ct = email("m1", sent=False, frm=ALICE, cc=(CAROL,), day=7, metadata_cc=())
     w.activated().run(md)
     w.unconfigure()
@@ -334,8 +326,18 @@ def test_an_expanded_item_is_restated_even_when_all_it_holds_is_purged(w) -> Non
     first = item(w.b.p, "m1")
     assert state(w.b.p, first).statement is None
     purge(w)
+    w.asked()
     w.run()
-    assert state(w.b.p, first).statement.startswith("Restated")
+    now = state(w.b.p, first)
+    assert (now.statement, now.reason) == (CHECK, "") and not blocked(now)
+    assert w.asked() == [] and w.b.ask(statement_owed, first)
+    assert w.run()[0] == 0 and state(w.b.p, first) == now              # once
+    assert w.asked() == [] and w.health()["unreadable"] == 1
+    # A later message both may read joins the item: the statement owed is written from it.
+    w.run(got("m8", cc=(CAROL,), day=8, body="About the crate."))
+    w.run()
+    assert not w.b.ask(statement_owed, first)
+    assert "crate" in state(w.b.p, first).statement and items(w.b.p) == 1
 
 
 def test_a_failed_restatement_is_said_and_tried_again(w) -> None:
@@ -462,7 +464,7 @@ def test_a_pass_starts_nothing_after_its_bound_but_still_fires(w, monkeypatch) -
     monkeypatch.setattr(work_run._Pass, "hold", lambda self: (_ for _ in ()).throw(
         work_run._TimeUp()))
     w.at = LATER
-    assert w.run(got("m7", day=7))[0] == 0
+    assert w.run(got("m7", day=7, frm=BOB))[0] == 0                # Alice's would hold it (A44)
     assert w.asked() == [] and w.health()["run_status"] == "partial" and len(w.due_signals()) == 1
     monkeypatch.undo()
 

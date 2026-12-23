@@ -118,7 +118,22 @@ After each source's collection, whether or not it succeeded, the worker makes on
 the business's records leave owed (`olo/work/`). It takes back commitments no message supports,
 asks sources again for missing information, restates work items that need it, decides every
 message that is owed a decision, writes commitments, and fires a due signal once for each open
-commitment whose time has come. Two passes never run at once.
+commitment whose time has come and each conversation silent for as long as the owner said. Two
+passes never run at once.
+
+A pass starts nothing new after 20 minutes. Asking for missing information, and trying again what
+failed before, may each take a quarter of that; the rest is for new messages. What is left waits for
+the next pass, and the rules and due signals run in every one. The source is not collected again
+until its pass has ended.
+
+**What the job's result means.** It fails (exit 1) when something is broken: a step raised an
+error, a model section is refused or missing, or the model's service did not answer and left work
+owed. Work left because the day's budget or the time ran out is no failure; `hermes olo status`
+lists it, with the oldest, and names any message that keeps failing.
+
+**Nothing is due while a message is unread.** While a message with a counterparty has not been
+judged, or its commitments not written, none of their commitments and conversations comes due:
+the message may show the promise kept. `hermes olo status` counts what is held this way.
 
 ### Before the first pass can decide anything
 
@@ -133,12 +148,16 @@ hermes olo boundary set --source gmail_acme --at 2026-01-05T00:00:00-06:00
 hermes olo retry-policy approve --steps 60 360 21600 518400 \
   --minimum-elapsed 518400 --quiet-period 518400
 
+# Optional: look at a conversation once it has been silent this long (seconds), by who wrote last.
+# A period left out never fires. It counts messages from now, unless --effective-from says earlier
+hermes olo thread-timing approve --source gmail_acme --business-last 432000
+
 # Only if a source will never provide what it still owes, or answers again after all
 hermes olo source lost --source gmail_acme
 hermes olo source back --source gmail_acme
 ```
 
-`boundary show` and `retry-policy show` print what is in force. Set the first boundary of the
+`boundary show`, `retry-policy show` and `thread-timing show` print what is in force. Set the first boundary of the
 business on the source that begins earliest: no other source's may precede it.
 
 ### Models
@@ -170,7 +189,24 @@ olo:
 
 A section that is not right is refused by name in every run, and the rest still works. Jev
 dismisses nothing until a calibrated, approved threshold set is in force, and there is none.
-When Jev cannot answer, triage decides and the run reports it.
+When Jev cannot answer, triage decides everything: `hermes olo status` says so for as long as it lasts,
+and the run tells you once, when it begins.
+
+### What is ready to be prepared
+
+`hermes olo dispatch` lists the work items a preparation turn could be started on, in order: by
+urgency, one with no score first, then by when each was opened. It starts nothing and changes nothing. This
+version has no way to start a turn. The bounds for later are read from `config.yaml`:
+
+```yaml
+olo:
+  dispatch:
+    runs_per_day: 12
+    runs_per_tick: 1
+    max_turns: 6
+    turn_seconds: 300
+    attempts: 3          # turns at one version of an item; left out, none may start
+```
 
 ### What waits for a person
 

@@ -136,6 +136,8 @@ __all__ = [
     "Writer",
     "decision_owed",
     "discover",
+    "neutralise",
+    "restatable",
     "restate",
 ]
 
@@ -724,6 +726,7 @@ class _Recorder:
         private = dict(zip(sorted(g.private), self.participants))
         told = {party: a for party, a in private.items() if party in g.gaps}
         evidence = {
+            **({"clock": g.clock} if g.clock else {}),
             "shared": None if shared is None else {
                 "work": shared.work, "by": shared.by, "promise": shared.promise,
                 "evidence": ev},
@@ -760,7 +763,8 @@ def _history(source: str, canonical: str, judged: Basis, g: Gathering,
         source, canonical, judged, frozenset(), g.audience.kind, g.audience.members, g.scope,
         NOT_ASKED, PRECEDES, restate=change, answers=item.item_id if item else None,
         prior=(item.item_id, item.version) if item else None,
-        evidence=dumps({"shared": None, "participants": {}, "selections": []}),
+        evidence=dumps({**({"clock": g.clock} if g.clock else {}),
+                        "shared": None, "participants": {}, "selections": []}),
         historical=True)
 
 
@@ -775,8 +779,9 @@ def discover(conn: sqlite3.Connection, source: str, canonical: str, judge: Judge
     from olo.clock import held
     purge = latest_purge(conn)                              # before anything shown is read
     why = decision_owed(conn, source, canonical)
-    if why and held(conn, source, canonical):
-        return Outcome("waiting", why="the counterparty's commitments are unsettled")
+    waits = held(conn, source, canonical) if why else None
+    if waits:
+        return Outcome("waiting", why=waits)
     judged = basis(conn, source, canonical)
     prior = answering_item(conn, source, canonical)
     item = current(conn, prior) if prior else None          # its version is checked (M1)
@@ -816,19 +821,28 @@ def restatable(conn: sqlite3.Connection, item_id: str, now: str) -> bool:
     return any(not purged(conn, source, canonical) for _, source, canonical in seen)
 
 
+def neutralise(conn: sqlite3.Connection, item_id: str, now: str) -> bool:
+    """A59: where an expanded item's audience can read none of its messages, the neutral wording by
+    rule: no model is asked, the block lifts and the statement stays owed.  Whether it did."""
+    from olo.discovery.items import write_neutral
+    from olo.memory.schema import write_transaction
+    if not blocked(current(conn, item_id)) or restatable(conn, item_id, now):
+        return False
+    with write_transaction(conn, "neutral_wording"):
+        return not restatable(conn, item_id, now) and write_neutral(conn, item_id, now)
+
+
 def restate(conn: sqlite3.Connection, item_id: str, writer: Writer, now: str) -> bool:
     """E3/E4, A31: write the statement of an expanded item, or of one whose statement a purge
     withholds, from the signals its whole audience may see.  False — it is still owed — on a
     failed or empty answer, or if the item moved on or what the writer was shown did: a purge
-    recorded meanwhile leaves nothing it wrote (A29).  After a purge the writer is asked only
-    where a message can still be read: otherwise the neutral wording stands."""
+    recorded meanwhile leaves nothing it wrote (A29).  The writer is asked only where a message
+    can still be read: otherwise the neutral wording stands (A31, A59; ``neutralise``)."""
     from olo.discovery.items import unstated, write_statement
     item = current(conn, item_id)
-    if not unstated(conn, item):
+    if not unstated(conn, item) or not restatable(conn, item_id, now):
         return False
     signals = shared_signals(conn, item_id, now)
-    if not blocked(item) and not restatable(conn, item_id, now):
-        return False
     request = RestateRequest(words(conn, now), signals)
     try:
         statement, reason = writer.restate(request)

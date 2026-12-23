@@ -181,7 +181,7 @@ def test_health_says_how_jev_stands_and_that_it_dismisses_nothing(w, capsys) -> 
     w.jev = JevScript(model=JEV, status=500)
     w.run(got("m6"))
     assert w.b.ask(backlog)["work"]["jev"] == {"version": JEV, "may_dismiss": False}
-    assert "Jev unavailable, triage decided" in told(w)
+    assert "Jev has not answered since 2024-03-20T12:00" in told(w) and "degraded work" not in told(w)
 
 
 def test_status_prints_every_section(w, capsys) -> None:
@@ -189,7 +189,7 @@ def test_status_prints_every_section(w, capsys) -> None:
     w.run(content("m6", sent=True, to=(ALICE,), day=6, body="PROMISE Send it|2024-03-22"))
     w.b.ask(cli._print_health)
     said = capsys.readouterr().out
-    assert 'due_signals={"fired": 1, "late_at_most": 1}' in said
+    assert ('due_signals={"fired": 1, "held": 0, "held_oldest": null, "late_at_most": 1}') in said
     assert "work_items=" in said and "decisions=" in said and "may_dismiss=False" in said
 
 

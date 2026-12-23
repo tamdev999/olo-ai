@@ -137,7 +137,7 @@ def test_76_neither_a_due_signal_nor_a_later_message_is_jevs_alone_to_dismiss(b,
     put(b.p, CALIBRATED)
     b.receive(content("m7", sent=False, frm=ALICE, day=7))
     with models(tmp_path, JevScript({"work": 0.01})) as m:
-        for msg in (found.canonical_id, "m7"):
+        for msg in ("m7", found.canonical_id):                 # what they wrote first (A44)
             assert decide_with(b.p, msg, m, at(2)).decision in ("opened", "answered")
             assert evidence(b.p, msg)[0] == "triage"
         assert not any(p["jev_may_dismiss"] for p in m.triage_requests("shared"))

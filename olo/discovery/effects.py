@@ -169,6 +169,18 @@ def _write(conn: sqlite3.Connection, e: Effect, now: str) -> Optional[str]:
     return answered
 
 
+def _place(conn: sqlite3.Connection, e: Effect, seq: int, answered: Optional[str]) -> None:
+    """What the decision was judged against, and what had been recorded once it was written (A47):
+    the last record stored, and the answering item at the version it left."""
+    conn.execute(
+        "INSERT INTO work_decisions (source, canonical_id, seq, audience_kind, audience, candidates,"
+        " signals_through, item_id, item_version) VALUES (?,?,?,?,?,?,(SELECT COALESCE(MAX(id), 0)"
+        " FROM signals),?,?)",
+        (e.source, e.canonical, seq, e.kind.value, json.dumps(sorted(e.members)),
+         json.dumps(sorted([list(c) for c in e.candidates])), answered,
+         current(conn, answered).version if answered else None))
+
+
 def apply(conn: sqlite3.Connection, e: Effect, now: str,
           cfg: GatherConfig = GatherConfig()) -> tuple[bool, Optional[str]]:
     """Write *e* in its own transaction.  ``(False, None)``: nothing written — the basis or
@@ -184,11 +196,6 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
             return False, None
         (seq,) = conn.execute("SELECT MAX(seq) FROM processed_signals WHERE source=? AND"
                               " canonical_id=?", (e.source, e.canonical)).fetchone()
-        conn.execute(
-            "INSERT INTO work_decisions (source, canonical_id, seq, audience_kind, audience,"
-            " candidates) VALUES (?,?,?,?,?,?)",
-            (e.source, e.canonical, seq, e.kind.value, json.dumps(sorted(e.members)),
-             json.dumps(sorted([list(c) for c in e.candidates]))))
         from olo.discovery.evidence import write as write_evidence
         from olo.discovery.evidence import write_participant
         write_evidence(conn, e.source, e.canonical, seq, e.decision, e.decider,
@@ -196,6 +203,7 @@ def apply(conn: sqlite3.Connection, e: Effect, now: str,
         for member, evidence in e.participants:
             write_participant(conn, e.source, e.canonical, seq, member, evidence)
         answered = _write(conn, e, now)
+        _place(conn, e, seq, answered)
         _provenance(conn, e, gathered, seq, answered)
         conn.execute("COMMIT")
     except BaseException:

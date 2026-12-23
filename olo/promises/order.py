@@ -67,12 +67,14 @@ __all__ = [
     "Due",
     "Later",
     "blocked",
+    "blocked_by",
     "decided_signals",
     "due",
     "due_by_rule",
     "later_signals",
     "latest_decision",
     "not_required",
+    "signals_with",
 ]
 
 INVALIDATION, REPLAY = "invalidation", "replay"
@@ -235,7 +237,7 @@ def not_required(conn: sqlite3.Connection, source: str, canonical: str) -> Optio
 
 # ── Order ────────────────────────────────────────────────────────────────────
 
-def _signals_with(conn: sqlite3.Connection, contacts: frozenset[str]) -> list[Position]:
+def signals_with(conn: sqlite3.Connection, contacts: frozenset[str]) -> list[Position]:
     """Every canonical signal with one of *contacts* among its participants, or still asserting
     something of a commitment to them (they may have left it, C20.7), by position."""
     from olo.canonical import canonical_of
@@ -285,17 +287,24 @@ def _why_unsettled(conn: sqlite3.Connection, at: Position,
     return None
 
 
-def blocked(conn: sqlite3.Connection, source: str, canonical: str,
-            contacts: frozenset[str]) -> Optional[str]:
-    """Why a writer run for *contacts* must wait (C14, C18), or None."""
+def blocked_by(conn: sqlite3.Connection, source: str, canonical: str,
+               contacts: frozenset[str]) -> Optional[tuple[Position, str]]:
+    """The earliest message a writer run for *contacts* must wait for, and why (C14, C18)."""
     mine = position(conn, source, canonical)
-    for at in _signals_with(conn, contacts):
+    for at in signals_with(conn, contacts):
         if at >= mine:
             break
         why = _why_unsettled(conn, at, contacts)
         if why:
-            return f"an earlier message ({at.source}:{at.canonical}) {why}"
+            return at, why
     return None
+
+
+def blocked(conn: sqlite3.Connection, source: str, canonical: str,
+            contacts: frozenset[str]) -> Optional[str]:
+    """Why a writer run for *contacts* must wait, or None."""
+    found = blocked_by(conn, source, canonical, contacts)
+    return found and f"an earlier message ({found[0].source}:{found[0].canonical}) {found[1]}"
 
 
 @dataclass(frozen=True)
@@ -315,7 +324,7 @@ def later_signals(conn: sqlite3.Connection, source: str, canonical: str,
     judged again: what it asserts stands (A30)."""
     mine = position(conn, source, canonical)
     out = []
-    for at in _signals_with(conn, contacts):
+    for at in signals_with(conn, contacts):
         if (at <= mine or direction(conn, *at.signal)[0] != SENT
                 or purged(conn, *at.signal)):
             continue

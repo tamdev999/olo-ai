@@ -40,7 +40,8 @@ from olo.memory.provenance import COUNTERPARTY_STATED, DERIVED, signal_provenanc
 __all__ = ["RETRACTED", "CommitmentRefused", "CommitmentState", "CommitmentVersion",
            "DueCommitment", "append_version", "check_support", "check_terms",
            "commitment_history", "commitments_of",
-           "current_commitment", "due_commitments", "due_sources", "overdue_at_activation",
+           "current_commitment", "due_commitments", "due_sources", "held_commitments",
+           "overdue_at_activation",
            "record_commitment", "supports",
            "unsettled_counterparties"]
 
@@ -366,8 +367,9 @@ def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
     released only after it — by a replay owed (C19.3), or by something asserted of their
     commitments that stood unsupported until taken back, with or without a replay (C20.2).
     One whose due signal has fired is what the firing recorded: on time is never late (A20)."""
-    from olo.clock import fired
-    firing = fired(conn, c.commitment_id, c.due_at)
+    from olo.clock import COMMITMENT, fired
+    from olo.clock.unread import unread_across
+    firing = fired(conn, COMMITMENT, c.commitment_id, c.due_at)
     if firing is not None:
         return firing.late
     known = c.recorded_at
@@ -379,31 +381,64 @@ def _late(conn: sqlite3.Connection, c: CommitmentVersion) -> bool:
         return True
     return any(not _after(start, c.due_at) and _after(until, c.due_at)
                for start, until in (*_replays_withheld(conn, c.contact_id),
-                                    *_invalidations_withheld(conn, c.contact_id)))
+                                    *_invalidations_withheld(conn, c.contact_id))
+               ) or unread_across(conn, f"contact:{c.contact_id}", c.due_at)
 
 
-def due_commitments(conn: sqlite3.Connection, now: str,
-                    contact_id: Optional[str] = None) -> list[DueCommitment]:
-    """The clock's eligibility rule (C8, C19.3, C20.2, A6), earliest first: an open commitment
-    whose due time has come at *now*, of a counterparty with nothing unsettled, whose due time
-    a standing assertion states and is at or after the boundary of that message's source.  So
-    nothing due before activation is ever due, nor anything whose source is not activated, nor a
-    commitment recorded without the writer.  An unsettled one is left out, not lost: a later
-    scan finds it as it was settled.  *contact_id*: that counterparty's alone.  Whether one has
-    fired already is olo.clock's to say."""
+def _past_due(conn: sqlite3.Connection, now: str,
+              contact_id: Optional[str]) -> list[CommitmentVersion]:
+    """The open commitments whose due time has come and may be fired for, whatever their
+    counterparty waits for (A6)."""
     from olo.boundary import reached
     moment = datetime.fromisoformat(now)
-    unsettled = unsettled_counterparties(conn, contact_id)
-    found = []
     stated: dict[str, dict[str, tuple[str, str]]] = {}
+    found = []
     for c in commitments_of(conn, contact_id):
-        if (c.status != "open" or not c.due_at or c.contact_id in unsettled
-                or datetime.fromisoformat(c.due_at) > moment):
+        if c.status != "open" or not c.due_at or datetime.fromisoformat(c.due_at) > moment:
             continue
         if c.contact_id not in stated:
             stated[c.contact_id] = due_sources(conn, c.contact_id)
         source, due = stated[c.contact_id].get(c.commitment_id, ("", ""))
         if due == c.due_at and reached(conn, source, due):
-            found.append(DueCommitment(c.commitment_id, c.due_at, c.contact_id, c.version,
-                                       _late(conn, c)))
-    return sorted(found, key=lambda d: (datetime.fromisoformat(d.due_at), d.commitment_id))
+            found.append(c)
+    return sorted(found, key=lambda c: (datetime.fromisoformat(c.due_at), c.commitment_id))
+
+
+def _split(conn: sqlite3.Connection, now: str, contact_id: Optional[str]
+           ) -> tuple[list[CommitmentVersion], list[CommitmentVersion]]:
+    """``(free, held)``: what is past due, by whether its counterparty holds the clock: something
+    of theirs is unsettled (C19.3, C20.2), or a message of theirs is unread (A44).  One that has
+    fired is held by nothing."""
+    from olo.clock import COMMITMENT, fired
+    from olo.clock.unread import holders
+    unsettled = unsettled_counterparties(conn, contact_id)
+    waits: dict[str, bool] = {}
+    free, held = [], []
+    for c in _past_due(conn, now, contact_id):
+        who, unfired = c.contact_id, fired(conn, COMMITMENT, c.commitment_id, c.due_at) is None
+        if unfired and who not in waits:
+            waits[who] = bool(holders(conn, f"contact:{who}"))
+        if who not in unsettled and not (unfired and waits[who]):
+            free.append(c)
+        elif unfired:
+            held.append(c)
+    return free, held
+
+
+def due_commitments(conn: sqlite3.Connection, now: str,
+                    contact_id: Optional[str] = None) -> list[DueCommitment]:
+    """The clock's eligibility rule (C8, C19.3, C20.2, A6, A44), earliest first: an open commitment
+    whose due time has come at *now*, of a counterparty with nothing unsettled and no message Olo
+    has not finished reading, whose due time a standing assertion states and is at or after the
+    boundary of that message's source.  So nothing due before activation is ever due, nor anything
+    whose source is not activated, nor a commitment recorded without the writer.  A held one is
+    left out, not lost: a later scan finds it as it was settled.  *contact_id*: that
+    counterparty's alone.  Whether one has fired already is olo.clock's to say."""
+    return [DueCommitment(c.commitment_id, c.due_at, c.contact_id, c.version, _late(conn, c))
+            for c in _split(conn, now, contact_id)[0]]
+
+
+def held_commitments(conn: sqlite3.Connection, now: str) -> list[tuple[str, str]]:
+    """``(commitment, due time)`` of each one past due that has not fired because its counterparty
+    holds the clock, earliest first (A44)."""
+    return [(c.commitment_id, c.due_at) for c in _split(conn, now, None)[1]]

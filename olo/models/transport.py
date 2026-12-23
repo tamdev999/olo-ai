@@ -40,6 +40,7 @@ __all__ = [
     "MAX_ATTEMPTS",
     "MAX_REPLY_BYTES",
     "Attempt",
+    "Denied",
     "Endpoint",
     "ModelError",
     "Refused",
@@ -47,6 +48,7 @@ __all__ = [
     "endpoint",
     "post_json",
     "read_key",
+    "rejection",
 ]
 
 T = TypeVar("T")
@@ -59,6 +61,8 @@ MAX_PAUSE_S = 30.0
 MAX_ATTEMPTS = 5
 #: The most bytes of a reply that are read.
 MAX_REPLY_BYTES = 1 << 20
+#: Refusals that may be the request's own doing; any other is the service's, whatever is asked.
+OF_THE_REQUEST = frozenset({400, 413, 422})
 
 
 class ModelError(Exception):
@@ -71,6 +75,16 @@ class Unavailable(ModelError):
 
 class Refused(ModelError):
     """The request was refused, or the reply was not an answer; repeating it will not help."""
+
+
+class Denied(Refused):
+    """The service refuses this caller whatever is asked: its key, its account, its address."""
+
+
+def rejection(status: Optional[int], why: str) -> Refused:
+    """What an answer that is not one raises, by the reply's *status*."""
+    own = status == 200 or status in OF_THE_REQUEST
+    return Refused(why) if own else Denied(why)
 
 
 @dataclass(frozen=True)

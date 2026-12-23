@@ -130,12 +130,14 @@ def recalled(b: Business, contact: str = A_ID) -> dict[str, list[str]]:
 NOTHING = {"clock": [], "context": [], "memory": [], "open work": True, "unsettled": 1}
 
 
-def promised(b: Business, **kw) -> str:
+def promised(b: Business, read: bool = True, **kw) -> str:
     """The audit's setup: m1 promised Alice a car, long due; m9 is her latest message.  Returns
     the commitment's id."""
     b.sends("m1", (ALICE,), 1, says=[Says(CAR, (ALICE,), due=FRIDAY)], **kw)
     b.settle()
     b.receive(content("m9", sent=False, frm=ALICE, day=9))
+    if read:
+        b.decide("m9")                                             # unread, it holds the clock (A44)
     [cid] = b.history(A_ID)
     return cid
 
@@ -174,7 +176,7 @@ def test_a_stored_disagreement_alone_withholds_the_commitment_everywhere(b) -> N
 
 def test_the_judge_is_told_only_that_jev_may_not_dismiss(b) -> None:
     """Case 56, M7, through discovery itself."""
-    promised(b)
+    promised(b, read=False)
     stored(b, disagreeing("m1", (ALICE,), 1))
     judge = Decider()
     b.decide("m9", judge=judge)

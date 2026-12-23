@@ -19,7 +19,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from olo.purges.derived import Text, statement_of
+from olo.purges.derived import STATED, Text, statement_of
 from olo.purges.provenance import Provenance
 
 __all__ = ["record_effects", "statement_owed", "summary"]
@@ -42,13 +42,13 @@ def _standing_items(conn: sqlite3.Connection) -> list[tuple[str, int, str]]:
 
 def _items(conn: sqlite3.Connection, provenance: Provenance, reached: frozenset[Text],
            now: str) -> None:
-    from olo.discovery.items import PROPOSING, supersede
+    from olo.discovery.items import PROPOSING, SUPERSEDED, supersede
     for item, version, status in _standing_items(conn):
         for text in statement_of(conn, item, version) & reached:
             conn.execute("INSERT INTO work_restatements_owed (item_id, version, purge, owed_at)"
                          " VALUES (?,?,?,?)", (item, text.key[1], provenance.purge, now))
         if status in PROPOSING and provenance.reaches_proposal(item, reached):
-            supersede(conn, item, f"superseded by purge {provenance.purge}", now)
+            supersede(conn, item, f"{SUPERSEDED} {provenance.purge}", now)
 
 
 def _release_replays(conn: sqlite3.Connection, provenance: Provenance, now: str) -> None:
@@ -88,25 +88,32 @@ def record_effects(conn: sqlite3.Connection, now: str) -> None:
 
 
 def statement_owed(conn: sqlite3.Connection, item: str) -> bool:
-    """A31: whether an unfinished item's current statement is one a purge withholds and left to
-    be written again.  A new statement ends it: the debt names the version whose words it was."""
+    """Whether an unfinished item's current statement is to be written again: a purge withholds it
+    (A31), or it is the rule's wording for an audience that could read nothing (A59).  A new
+    statement ends either: the debt is of the version whose words these are."""
+    from olo.discovery.items import NEUTRAL
     row = conn.execute(
         "SELECT version, status FROM work_item_versions WHERE item_id=? ORDER BY version DESC"
         " LIMIT 1", (item,)).fetchone()
     if row is None or row[1] in ("done", "dismissed", "merged"):
         return False
-    return any(conn.execute("SELECT 1 FROM work_restatements_owed WHERE item_id=? AND version=?",
+    (stated,) = conn.execute(
+        "SELECT cause FROM work_item_versions WHERE item_id=? AND cause IN (?,?,?) ORDER BY version"
+        " DESC LIMIT 1", (item, *STATED)).fetchone()
+    return stated == NEUTRAL or any(conn.execute("SELECT 1 FROM work_restatements_owed WHERE item_id=? AND version=?",
                             (item, text.key[1])).fetchone()
                for text in statement_of(conn, item, row[0]))
 
 
 def summary(conn: sqlite3.Connection) -> dict[str, int]:
     """For health, counts alone: texts withheld, and unfinished items still owed a statement."""
+    from olo.discovery.items import NEUTRAL
     from olo.participants import _has_table
     if not _has_table(conn, "work_restatements_owed"):
         return {"texts_withheld": 0, "restatements_owed": 0}
     return {
         "texts_withheld": conn.execute("SELECT COUNT(*) FROM withheld_texts").fetchone()[0],
         "restatements_owed": sum(statement_owed(conn, item) for (item,) in conn.execute(
-            "SELECT DISTINCT item_id FROM work_restatements_owed")),
+            "SELECT item_id FROM work_restatements_owed UNION SELECT item_id FROM"
+            " work_item_versions WHERE cause=?", (NEUTRAL,)).fetchall()),
     }

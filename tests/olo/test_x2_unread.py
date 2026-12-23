@@ -1,0 +1,308 @@
+"""The clock waits for what Olo has not finished reading (Fable's A44, A44.1): cases 217–223 and
+254–258.
+
+217–221 and 256–258 run through the worker's own entry point (``olo.runner.main``); the others
+through discovery and the writer.  The boundary is 5 March 2024 and each commitment is due on
+22 March.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from olo import clock
+from olo.clock.policy import approve_timing
+from olo.discovery import decision_owed, discover
+from olo.health import assess
+from olo.memory.business_commitments import current_commitment, held_commitments
+from olo.promises.requests import CHANGES, FULFILLED
+from olo.store import purge_content
+from olo.waits import tend
+from olo.waits.records import waits
+from tests.olo.activation import OWNER_ID, activate, use_policy
+from tests.olo.promise_doubles import Business, Decider, Says
+from tests.olo.test_x2_a36 import OTHER
+from tests.olo.test_x2_boundary import LATER, LIST, NEW, PLAN, QUOTE
+from tests.olo.test_x2_boundary import b as _business
+from tests.olo.test_x2_canonical import A_ID, B_ID, message
+from tests.olo.test_x2_clock import DUE, decide_due, scan
+from tests.olo.test_x2_discovery import Judge, at, content, items
+from tests.olo.test_x2_participants import ALICE, BOB, SOURCE
+from tests.olo.test_x2_work import got, says, sent
+from tests.olo.test_x2_work import w as _worker
+
+pytestmark = pytest.mark.not_integration
+
+b, w = _business, _worker
+DAY = 86400
+WAITS = "a message of the counterparty's is not read yet"
+
+
+def due_soon(b: Business) -> str:
+    """Alice is promised the list by the 22nd, by a message read to the end."""
+    b.sends("m6", (ALICE,), 6, says=[Says(LIST, due=NEW)])
+    b.settle()
+    [cid] = b.history(A_ID)
+    return cid
+
+
+def writes(b: Business, msg: str = "m7", frm: str = ALICE, day: int = 7, **kw) -> None:
+    b.receive(content(msg, sent=False, frm=frm, day=day, **kw))
+
+
+def attention(w, now: str) -> list[str]:
+    from datetime import datetime
+    return [c.message for c in w.b.ask(lambda c: assess(c, datetime.fromisoformat(now)))]
+
+
+# ══ 217–219: a model outage across the due time ══════════════════════════════
+
+def outage(w, *after) -> None:
+    """The list is promised for the 22nd; the model goes down, *after* arrives, the day passes."""
+    assert w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))[0] == 0
+    w.brain.down = True
+    assert w.run(*after)[0] == 1
+    w.at = LATER
+    assert w.run()[0] == 1
+
+
+def test_217_an_unread_message_holds_the_firing_and_health_counts_it(w) -> None:
+    outage(w, got("m9", day=9))
+    assert w.due_signals() == []
+    [(_, oldest)] = held = w.b.ask(held_commitments, LATER)
+    assert len(held) == 1 and oldest == "2024-03-22T23:59:59+00:00"
+    [said] = [m for m in attention(w, LATER) if "past their due time" in m]
+    assert said.startswith("1 commitment(s)") and oldest in said
+
+
+def test_218_the_message_shows_the_promise_kept_and_it_never_fires(w) -> None:
+    outage(w, sent("m9", day=9, body="KEPT"))
+    w.brain.down = False
+    for _ in range(2):
+        assert w.run()[0] == 0
+    assert w.b.states(A_ID) == [(LIST, FULFILLED)] and w.due_signals() == []
+    assert w.b.sql("SELECT COUNT(*) FROM signals WHERE kind=?", (clock.KIND,)) == [(0,)]
+
+
+def test_219_an_unrelated_message_releases_it_once_and_late(w) -> None:
+    outage(w, got("m9", day=9, body="NOTHING much."))
+    w.brain.down = False
+    for _ in range(3):
+        assert w.run()[0] == 0
+    [(due, who, _, late)] = w.due_signals()
+    assert who == A_ID and late and len(w.decisions()[due]) == 1
+
+
+# ══ 220: what ends the hold without an answer ════════════════════════════════
+
+def test_220_a_message_that_never_can_be_read_holds_it_no_more(b) -> None:
+    """Its content never comes: the wait ends unresolved (A8) and the hold with it."""
+    b.ask(use_policy)
+    due_soon(b)
+    b.receive(content("own0", sent=True, to=("owner@shop.example",), thread="own"))
+    from tests.olo.test_x2_waits import GONE, TIMES, Mailbox, missing_content, move, wait
+    missing_content(b, "m8", day=8)
+    box = Mailbox(GONE)
+    for t in TIMES:
+        assert scan(b) == []
+        move(b, t, box)
+    assert wait(b, "m8").state == "unresolved"
+    assert len(scan(b)) == 1 and scan(b) == []
+
+
+def test_220_a_purged_message_holds_it_no_more(b) -> None:
+    due_soon(b)
+    writes(b)
+    assert scan(b) == []
+    b.ask(lambda c: purge_content(SOURCE, c))
+    [found] = scan(b)
+    assert scan(b) == [] and b.ask(decision_owed, SOURCE, found.canonical_id)
+
+
+def test_220_a_message_whose_sender_is_never_settled_holds_it_no_more(b) -> None:
+    from tests.olo.test_x2_participants import dispute
+    from tests.olo.test_x2_waits import DAY as LONG
+    from tests.olo.test_x2_waits import T0, when
+    b.ask(use_policy)
+    due_soon(b)
+    dispute(b.p, BOB, A_ID)
+    b.receive(content("m8", sent=False, frm=BOB, cc=(ALICE,), day=8))
+    b.ask(lambda c: tend(c, when(0), None, clock=lambda: T0))
+    assert scan(b) == []
+    b.ask(lambda c: tend(c, when(30 * LONG), None, clock=lambda: T0))
+    assert {x.state for x in b.ask(waits, SOURCE, "m8")} == {"unresolved"}
+    b.decide("m8", judge=Judge())
+    assert len(scan(b)) == 1
+
+
+# ══ 221: a due signal waits its turn ═════════════════════════════════════════
+
+def test_221_a_due_signal_is_decided_only_after_what_arrived_since(w) -> None:
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))
+    w.at = LATER
+    w.brain.down = True
+    assert w.run()[0] == 1
+    [(due, *_)] = w.due_signals()
+    assert due not in w.decisions()                       # fired, and not yet decided
+    assert w.run(got("m9", day=9))[0] == 1
+    assert w.health()["waiting"] == {WAITS: 1}
+    w.brain.down = False
+    w.asked()
+    assert w.run()[0] == 0
+    order = [m for (m,) in w.b.sql("SELECT canonical_id FROM processed_signals ORDER BY rowid")]
+    assert order.index("m9") < order.index(due) and w.decisions()[due] == ["answered"]
+    assert w.run()[0] == 0 and w.decisions()[due] == ["answered"]
+
+
+def test_221_one_that_arrives_while_the_due_signal_is_judged_discards_the_answer(b) -> None:
+    due_soon(b)
+    [found] = scan(b)
+    judge = Judge(during=lambda: writes(b))
+    assert decide_due(b, found, judge).status == "stale" and items(b.p) == 0
+    assert (out := decide_due(b, found)).status == "waiting" and out.why == WAITS
+    b.decide("m7")
+    assert decide_due(b, found).status == "decided"
+
+
+def test_222_another_counterpartys_message_holds_nothing(b) -> None:
+    due_soon(b)
+    writes(b, frm=BOB)
+    [found] = scan(b)
+    assert not found.late and decide_due(b, found).status == "decided"
+    assert b.ask(decision_owed, SOURCE, "m7")
+
+
+def test_a_message_whose_commitments_are_not_written_holds_it_though_it_is_decided(b) -> None:
+    due_soon(b)
+    b.sends("m9", (ALICE,), 9, promise="promise")
+    assert not b.ask(decision_owed, SOURCE, "m9")
+    assert scan(b) == [] and len(b.ask(held_commitments, LATER)) == 1
+    b.settle()
+    assert len(scan(b)) == 1
+
+
+def test_a_message_of_an_unactivated_source_holds_it_too(b) -> None:
+    """It is held and unread; nothing on it is decided until the owner activates its source."""
+    due_soon(b)
+    b.p.adapter.source = OTHER
+    b.receive(*message("n1", source=OTHER, sent=False, frm=ALICE, day=8))
+    assert scan(b) == [] and len(b.ask(held_commitments, LATER)) == 1
+    b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
+    b.ask(lambda c: discover(c, OTHER, "n1", Decider(), b.now()))
+    assert len(scan(b)) == 1
+
+
+# ══ 223: an outage changes when, never what ══════════════════════════════════
+
+MAIL = (sent("m6", body=says(LIST, "2024-03-22")), sent("m7", to=(BOB,), day=7,
+                                                        body=says(PLAN, "2024-03-22")),
+        got("m8", day=8), sent("m9", to=(BOB,), day=9, body="KEPT"), got("m10", frm=BOB, day=10))
+
+
+def test_223_an_outage_and_an_in_order_run_leave_the_same(tmp_path, monkeypatch) -> None:
+    from tests.olo.worker_rig import Worker
+    left = []
+    for name in ("in order", "outage"):
+        home = tmp_path / name
+        home.mkdir()
+        w = Worker(home, monkeypatch)
+        try:
+            w.activated()
+            w.brain.down = name == "outage"
+            for signal in MAIL:
+                w.run(signal)
+            w.at = LATER
+            w.run()
+            w.brain.down = False
+            for _ in range(3):
+                w.run()
+            fired = [(who, due) for _, who, due, _ in w.due_signals()]
+            said = sorted((m.split(":")[0], d) for m, d in w.decisions().items())
+            left.append((fired, said, w.b.states(A_ID), w.b.states(B_ID), items(w.b.p)))
+        finally:
+            w.close()
+    assert left[0] == left[1]
+    assert left[0][0] == [(A_ID, DUE)]
+
+
+# ══ 254, 255: what a firing and its decision record ══════════════════════════
+
+def clock_evidence(b: Business, canonical: str) -> dict:
+    [(stored,)] = b.sql("SELECT evidence FROM decision_evidence WHERE canonical_id=? ORDER BY seq"
+                        " DESC LIMIT 1", (canonical,))
+    return json.loads(stored)["clock"]
+
+
+def test_254_the_decision_records_the_version_its_words_came_from(b) -> None:
+    cid = due_soon(b)
+    [found] = scan(b)
+
+    def moved() -> None:                                  # a new version while it is judged
+        b.sends("m9", (ALICE,), 9, says=[Says(QUOTE)], does=lambda c: (CHANGES, QUOTE))
+        b.settle()
+    assert decide_due(b, found, Judge(during=moved)).status == "stale"
+    assert decide_due(b, found).status == "decided"
+    now = b.ask(current_commitment, cid)
+    assert now.version == 2
+    assert clock_evidence(b, found.canonical_id) == {"commitment": cid, "version": 2}
+
+
+def timing(b: Business, **kw) -> None:
+    b.ask(lambda c: approve_timing(c, SOURCE, **{
+        "counterparty_last": DAY, "business_last": None, "effective_from": "2024-03-05T00:00:00Z",
+        "approved_by": OWNER_ID, "approval": "test", "now": at(0), **kw}))
+
+
+def test_255_one_record_holds_both_kinds_each_once(b) -> None:
+    cid = due_soon(b)
+    timing(b)
+    writes(b, thread="t7")
+    b.decide("m7")
+    found = {f.kind: f for f in scan(b)}
+    assert set(found) == {clock.COMMITMENT, clock.THREAD} and scan(b) == []
+    assert b.sql("SELECT kind, thing, contact_id FROM clock_firings ORDER BY kind") == [
+        ("commitment", cid, A_ID), ("thread", f"sig:{SOURCE}:m7", None)]
+    rows = "INSERT INTO clock_firings SELECT kind, thing, ?, version, contact_id, source, ?, late," \
+           " fired_at FROM clock_firings WHERE kind=?"
+    import sqlite3
+    for kind, due in (("commitment", DUE), ("thread", "2030-01-01T00:00:00Z")):
+        with pytest.raises(sqlite3.IntegrityError):
+            b.sql(rows, (due, "another", kind))
+
+
+# ══ 256–258: a due signal holds nothing ══════════════════════════════════════
+
+def test_256_with_nothing_else_unread_it_is_decided_in_the_pass_that_fired_it(w) -> None:
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))
+    w.at = LATER
+    assert w.run()[0] == 0
+    [(due, *_)] = w.due_signals()
+    assert len(w.decisions()[due]) == 1
+
+
+def test_257_two_due_together_are_both_fired_and_both_decided(w) -> None:
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")),
+                      sent("m7", day=7, body=says(PLAN, "2024-03-21"), thread="t7"))
+    w.at, w.brain.down = LATER, True
+    w.run()                                               # both fired, neither decided
+    assert len(w.due_signals()) == 2 and w.health()["waiting"] == {}
+    w.brain.down = False
+    assert w.run()[0] == 0
+    first, second = (d for d, *_ in w.due_signals())      # in due-time order
+    order = [m for (m,) in w.b.sql("SELECT canonical_id FROM processed_signals ORDER BY rowid")]
+    assert order.index(first) < order.index(second)
+
+
+def test_258_a_commitments_due_signal_neither_holds_nor_answers_a_thread(b) -> None:
+    due_soon(b)
+    writes(b, day=21)                                     # last in the thread, decided
+    b.decide("m7")
+    timing(b, counterparty_last=2 * DAY)
+    [commitment] = scan(b, "2024-03-23T00:00:00+00:00")
+    assert commitment.kind == clock.COMMITMENT and b.ask(decision_owed, SOURCE,
+                                                         commitment.canonical_id)
+    [thread] = scan(b)
+    assert thread.kind == clock.THREAD and thread.message == (SOURCE, "m7")
+    for f in (thread, commitment):                        # and neither waits for the other
+        assert decide_due(b, f).status == "decided"

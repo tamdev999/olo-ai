@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-__all__ = ["Condition", "RunHealth", "assess", "backlog", "record_run", "record_work"]
+__all__ = ["Condition", "RunHealth", "assess", "backlog", "last_work", "record_run",
+           "record_work"]
 
 STAGES = ("ingest", "identity", "commitment", "projection", "operator")
 
@@ -207,13 +208,19 @@ def record_run(conn: sqlite3.Connection, source: str, now: str, *, run_status: s
     return RunHealth(tuple(degraded), attention_total, attention_new)
 
 
-def record_work(conn: sqlite3.Connection, key: str, now: str, status: str, degraded: bool,
-                detail: dict) -> None:
-    """Persist how the business's last scheduled work pass ended (olo.work)."""
+def last_work(conn: sqlite3.Connection, key: str) -> dict:
+    """What the last finished pass recorded of itself; empty when there is none."""
+    row = conn.execute("SELECT detail FROM pipeline_health WHERE stage='work' AND source=?",
+                       (key,)).fetchone()
+    return json.loads(row[0] or "{}") if row else {}
+
+
+def record_work(conn: sqlite3.Connection, key: str, now: str, failed: bool, detail: dict) -> None:
+    """Persist how the business's last scheduled work pass ended (olo.work).  What it left owed
+    without a fault is in *detail*, and is no failure (A56)."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        _upsert(conn, key, "work", now,
-                "failed" if status == "failed" else "degraded" if degraded else "ok", detail, None)
+        _upsert(conn, key, "work", now, "failed" if failed else "ok", detail, None)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

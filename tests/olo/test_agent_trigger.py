@@ -1,7 +1,6 @@
 """The machinery that starts and bounds a business-agent turn (olo.agent_trigger).
 
-The trigger's store is real (SQLite, its append-only audit and settle-once triggers); items are
-claimed and settled through ``_claim`` / ``_settle`` / ``_interrupted`` as a run would.  The
+What starts one, and the claim that starts it once, are test_x2_dispatch.py's.  The
 agent's turn is replaced by what ``hermes chat --format stream-json`` reports
 (``hermes_cli.stream_json.StreamJsonEmitter``).  Nothing reaches a model or Google.
 """
@@ -11,21 +10,15 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import sqlite3
 import sys
-from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hermes_cli.stream_json import StreamJsonEmitter
 from olo import agent_trigger
-from olo.agent_trigger import Item, Settings, Turn
+from olo.agent_trigger import Settings, Turn
 
 pytestmark = pytest.mark.platforms("linux")
-
-ENABLED = datetime(2026, 1, 1, tzinfo=UTC)
-ITEM = Item("request:c1:gmail:m1", "cid_alice", "c1", "gmail:m1")
-LATEST = Item("request:c1:gmail:m2", "cid_alice", "c1", "gmail:m2")
 
 
 def _stream(
@@ -48,83 +41,7 @@ def _stream(
     return agent_trigger.parse_stream(out.getvalue().splitlines(), exit_code)
 
 
-class Rig:
-    """The trigger's store, as each run opens it."""
-
-    def __init__(self, path) -> None:
-        self.path = path
-        self.store = agent_trigger.connect_store(path)
-        agent_trigger.enable(self.store, ENABLED)
-
-    def row(self, key: str) -> dict:
-        return dict(
-            self.store.execute("SELECT * FROM triggers WHERE key=?", (key,)).fetchone()
-        )
-
-    def events(self, key: str) -> list[str]:
-        return [
-            r[0]
-            for r in self.store.execute(
-                "SELECT event FROM trigger_events WHERE key=? ORDER BY id", (key,)
-            )
-        ]
-
-
-@pytest.fixture()
-def rig(tmp_path):
-    return Rig(tmp_path / "agent_trigger.db")
-
-
-# ── an item is started once ───────────────────────────────────────────────────
-
-
-def test_an_item_starts_one_turn_across_runs_and_restarts(rig) -> None:
-    now = datetime.now(UTC)
-    assert agent_trigger._claim(rig.store, ITEM, now, Settings()) == "claimed"
-    rig.store.close()
-    for _ in range(3):  # each run as a fresh process would: a new connection to the store
-        rig.store = agent_trigger.connect_store(rig.path)
-        assert agent_trigger._claim(rig.store, ITEM, now, Settings()) == "taken"
-        rig.store.close()
-    rig.store = agent_trigger.connect_store(rig.path)
-    assert rig.events(ITEM.key) == ["started"]
-
-
-def test_two_runs_at_once_start_one_turn(rig) -> None:
-    other = Rig(rig.path)
-    now = datetime.now(UTC)
-    assert agent_trigger._claim(rig.store, ITEM, now, Settings()) == "claimed"
-    assert agent_trigger._claim(other.store, ITEM, now, Settings()) == "taken"
-    assert rig.events(ITEM.key) == ["started"]
-
-
-def test_a_turn_that_never_finished_is_never_started_again(rig) -> None:
-    now = datetime.now(UTC)
-    assert agent_trigger._claim(rig.store, ITEM, now, Settings()) == "claimed"
-    # the process ends mid-turn: the claim is already committed
-    assert rig.row(ITEM.key)["state"] == "running"
-    later = now + timedelta(seconds=1)
-    assert agent_trigger._interrupted(rig.store, Settings(), later, alive=lambda pid: True) == []
-    assert agent_trigger._interrupted(
-        rig.store, Settings(), later, alive=lambda pid: False) == [ITEM.key]
-    assert rig.row(ITEM.key)["state"] == "interrupted"
-    assert agent_trigger._claim(rig.store, ITEM, later, Settings()) == "taken"
-
-
-# ── bounds and audit ──────────────────────────────────────────────────────────
-
-
-def test_the_days_turns_are_bounded_and_the_rest_wait_for_the_next_run(rig) -> None:
-    one = Settings(runs_per_day=1)
-    clock = datetime.now(UTC)
-    assert agent_trigger._claim(rig.store, ITEM, clock, one) == "claimed"
-    assert agent_trigger._claim(rig.store, LATEST, clock + timedelta(hours=23), one) == "budget"
-    assert (
-        rig.store.execute("SELECT 1 FROM triggers WHERE key=?", (LATEST.key,)).fetchone()
-        is None
-    )
-    assert agent_trigger._claim(
-        rig.store, LATEST, clock + timedelta(hours=24, seconds=1), one) == "claimed"
+# ── bounds ──────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -137,31 +54,13 @@ def test_the_days_turns_are_bounded_and_the_rest_wait_for_the_next_run(rig) -> N
         {"turn_seconds": 59},
         {"turn_seconds": 1801},
         {"max_turns": True},
+        {"attempts": 0},
+        {"attempts": 11},
     ],
 )
 def test_bounds_have_fixed_ceilings(bounds) -> None:
     with pytest.raises(ValueError):
         Settings(**bounds)
-
-
-def test_the_audit_trail_is_kept(rig) -> None:
-    now = datetime.now(UTC)
-    agent_trigger._claim(rig.store, ITEM, now, Settings())
-    agent_trigger._settle(rig.store, ITEM.key, now, "proposed", "the agent proposed", _stream())
-    key = ITEM.key
-    for sql in (
-        "UPDATE trigger_events SET detail='x'",
-        "DELETE FROM trigger_events",
-        "DELETE FROM triggers",
-        "UPDATE triggers SET state='running'",
-        "UPDATE triggers SET state='failed'",
-    ):
-        with pytest.raises(sqlite3.IntegrityError):
-            rig.store.execute(sql)
-    assert rig.row(key)["state"] == "proposed" and rig.events(key) == [
-        "started",
-        "proposed",
-    ]
 
 
 # ── the agent's turn: Hermes's own one-shot CLI ───────────────────────────────

@@ -1,24 +1,20 @@
-"""olo/agent_trigger.py — what starts the business agent, and how a turn is bounded.
+"""olo/agent_trigger.py — how a business-agent turn is bounded and launched.
 
-What a turn is started on is not decided here (the work-item routing that replaces the old
-appointment routing comes later).  What is kept is the machinery any trigger needs:
+What a turn is started on, and the claim that lets it start once, are ``olo.dispatch``'s.  Here is
+the machinery of the turn itself:
 
-* **Claim once.**  ``_claim`` records an item as ``running`` and its ``started`` event in one
-  transaction before the turn starts; nothing ever starts a claimed item again (a SQLite
-  trigger refuses it), whether the turn ends, fails, or the process dies.  ``_settle`` records
-  how it ended, once.  ``_interrupted`` settles a turn a dead or overdue run left running.
-* **Budgets.**  At most ``runs_per_day`` turns in any 24 hours (counted from the append-only
-  ``started`` events), each at most ``max_turns`` model iterations and ``turn_seconds``;
-  ``Settings`` refuses values outside fixed ceilings.  The gateway bounds the turn by the
-  profile's ``agent.run_budget_seconds`` (``budget_refusal``).
+* **Bounds.**  At most ``runs_per_day`` turns in any 24 hours, ``runs_per_tick`` in one run of the
+  dispatcher and ``attempts`` at one version of an item, each turn at most ``max_turns`` model
+  iterations and ``turn_seconds``; ``Settings`` refuses values outside fixed ceilings.  The
+  gateway bounds the turn by the profile's ``agent.run_budget_seconds`` (``budget_refusal``).
 * **Turn launch.**  ``launch_turn`` runs one ``hermes chat -q`` turn in this profile
   (``agent_argv``), its event stream to a private file, and kills its process group past the
   timeout; ``parse_stream`` reads what the turn reported.  No turn may start in a profile
   that owns the ledger or has no executor (``refusal``), or whose agent is not restricted to
-  Olo's tools (``_unrestricted``).
+  Olo's tools (``unrestricted``).
 
-Audit: ``triggers`` (one row per item and its outcome) and ``trigger_events`` (append-only) in
-``olo/agent_trigger.db``, private to the agent's OS user.
+``triggers`` and ``trigger_events`` in ``olo/agent_trigger.db``, private to the agent's OS user,
+are the record of the turns the appointment routing started, kept readable; nothing writes it.
 
 Nothing here approves, executes, sends or touches Calendar; the trigger holds no operator
 credential and writes nothing to the ledger.
@@ -32,32 +28,29 @@ import signal
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 __all__ = [
     "BUDGET_KEY",
     "REVIEW",
-    "Item",
     "Settings",
     "Turn",
     "agent_argv",
     "budget_refusal",
     "connect_store",
-    "enable",
     "launch_turn",
     "parse_stream",
+    "refusal",
+    "unrestricted",
 ]
 
 #: Outcomes that wait for a person.
 REVIEW = ("review", "no_proposal", "failed", "interrupted")
-#: Seconds past ``turn_seconds`` before a turn is killed, and again before a later run takes a
-#: turn it cannot see finishing as interrupted.
+#: Seconds a killed turn is waited for.
 GRACE = 60
-_DAY = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -66,6 +59,8 @@ class Settings:
     runs_per_tick: int = 1
     runs_per_day: int = 12
     turn_seconds: int = 300
+    #: Turns at one version of a work item (A53).  Not stated: no turn may start.
+    attempts: Optional[int] = None
 
     def __post_init__(self) -> None:
         for name, low, high in (
@@ -73,20 +68,13 @@ class Settings:
             ("runs_per_tick", 1, 5),
             ("runs_per_day", 1, 100),
             ("turn_seconds", 60, 1800),
+            ("attempts", 1, 10),
         ):
             value = getattr(self, name)
+            if name == "attempts" and value is None:
+                continue
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"{name} must be a whole number from {low} to {high}")
-
-
-@dataclass(frozen=True)
-class Item:
-    """One item a turn is started on."""
-
-    key: str
-    contact_id: str
-    commitment_id: str
-    source_doc_id: str
 
 
 @dataclass(frozen=True)
@@ -151,152 +139,11 @@ def connect_store(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _iso(at: datetime) -> str:
-    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _instant(text: str) -> datetime:
-    at = datetime.fromisoformat(text)
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
-
-
-def enable(store: sqlite3.Connection, now: datetime) -> str:
-    """Start considering requests recorded from *now* on; an earlier start is kept."""
-    store.execute(
-        "INSERT OR IGNORE INTO trigger_settings (name, value) VALUES ('enabled_at', ?)",
-        (_iso(now),),
-    )
-    return enabled_at(store) or ""
-
-
 def enabled_at(store: sqlite3.Connection) -> Optional[str]:
     row = store.execute(
         "SELECT value FROM trigger_settings WHERE name='enabled_at'"
     ).fetchone()
     return row[0] if row else None
-
-
-def _event(
-    store: sqlite3.Connection, key: str, at: datetime, event: str, detail: str
-) -> None:
-    store.execute(
-        "INSERT INTO trigger_events (key, at, event, detail) VALUES (?,?,?,?)",
-        (key, _iso(at), event, detail),
-    )
-
-
-def _claim(
-    store: sqlite3.Connection, item: Item, at: datetime, settings: Settings
-) -> str:
-    """``claimed``, ``taken`` (another run has it) or ``budget`` (the day's turns are spent)."""
-    store.execute("BEGIN IMMEDIATE")
-    try:
-        day = store.execute(
-            "SELECT COUNT(*) FROM trigger_events WHERE event='started' AND at > ?",
-            (_iso(at - _DAY),),
-        ).fetchone()[0]
-        if day >= settings.runs_per_day:
-            return "budget"
-        cur = store.execute(
-            "INSERT OR IGNORE INTO triggers (key, contact_id, commitment_id, source_doc_id,"
-            " state, created_at, updated_at, runner_pid) VALUES (?,?,?,?,'running',?,?,?)",
-            (
-                item.key,
-                item.contact_id,
-                item.commitment_id,
-                item.source_doc_id,
-                _iso(at),
-                _iso(at),
-                os.getpid(),
-            ),
-        )
-        if not cur.rowcount:
-            return "taken"
-        _event(
-            store,
-            item.key,
-            at,
-            "started",
-            f"pid {os.getpid()}; max_turns {settings.max_turns};"
-            f" turn_seconds {settings.turn_seconds}",
-        )
-        store.execute("COMMIT")
-        return "claimed"
-    finally:
-        if store.in_transaction:
-            store.execute("ROLLBACK")
-
-
-def _settle(
-    store: sqlite3.Connection,
-    key: str,
-    at: datetime,
-    state: str,
-    reason: str,
-    turn: Optional[Turn] = None,
-) -> None:
-    store.execute("BEGIN IMMEDIATE")
-    store.execute(
-        "UPDATE triggers SET state=?, reason=?, updated_at=?, session_id=?, exit_code=?, tokens=?"
-        " WHERE key=? AND state='running'",
-        (
-            state,
-            reason,
-            _iso(at),
-            turn.session_id if turn else "",
-            turn.exit_code if turn else None,
-            turn.tokens if turn else None,
-            key,
-        ),
-    )
-    detail: dict[str, Any] = {"reason": reason}
-    if turn is not None:
-        detail.update(
-            session_id=turn.session_id,
-            exit_code=turn.exit_code,
-            tokens=turn.tokens,
-            tools=list(turn.tools),
-        )
-    _event(store, key, at, state, json.dumps(detail, sort_keys=True))
-    store.execute("COMMIT")
-
-
-# ── what customers asked ──────────────────────────────────────────────────────
-
-
-# ── one run ───────────────────────────────────────────────────────────────────
-
-
-def _alive(pid: Optional[int]) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _interrupted(
-    store: sqlite3.Connection,
-    settings: Settings,
-    now: datetime,
-    alive: Callable[[Optional[int]], bool] = _alive,
-) -> list[str]:
-    """Settle the turns a dead or overdue run left ``running``; they are never started again.
-    Returns their keys."""
-    limit = timedelta(seconds=settings.turn_seconds + 2 * GRACE)
-    settled = []
-    for row in store.execute("SELECT * FROM triggers WHERE state='running'").fetchall():
-        started = _instant(row["created_at"])
-        if alive(row["runner_pid"]) and now - started < limit:
-            continue
-        _settle(store, row["key"], now, "interrupted",
-                "the turn was not seen to finish; it is never started again")
-        settled.append(row["key"])
-    return settled
 
 
 # ── the agent's turn ──────────────────────────────────────────────────────────
@@ -342,7 +189,6 @@ def launch_turn(argv: list[str], stream: Path, timeout: float) -> Turn:
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=err,
-            # A turn left running by a dead run is settled by the next run (_interrupted).
             # detached-spawn: ok — awaited, and killed with its group, at the timeout
             start_new_session=True,
         )
@@ -413,7 +259,8 @@ def budget_refusal(settings: Settings) -> str:
     )
 
 
-def _unrestricted() -> list[str]:
+def unrestricted() -> list[str]:
+    """What the agent could use beyond Olo's tools; empty when it is restricted to them."""
     from hermes_cli import plugins
     from olo import agent_profile
 

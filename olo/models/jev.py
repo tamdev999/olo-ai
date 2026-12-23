@@ -27,7 +27,15 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from olo.models.transport import MAX_ATTEMPTS, Attempt, Refused, endpoint, post_json, read_key
+from olo.models.transport import (
+    MAX_ATTEMPTS,
+    Attempt,
+    Refused,
+    endpoint,
+    post_json,
+    read_key,
+    rejection,
+)
 from olo.models.usage import Charge, Ledger, Limits, Ticket
 
 __all__ = [
@@ -221,5 +229,5 @@ class JevClient:
                 outcome, why = "malformed", str(exc)
         self.ledger.settle(ticket, outcome, reply.status, actual)
         if outcome != "answered":
-            raise Refused(why)
+            raise rejection(reply.status, why)
         return JevAnswer(self.cfg.model, values)
