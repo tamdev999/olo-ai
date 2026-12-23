@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from olo.boundary import in_business
 from olo.waits.gaps import Gap, standing
 from olo.waits.missing import Missing
 from olo.waits.records import CONTENT, PROMISEE, UNRESOLVED, WAITING, lost, waits
@@ -62,12 +63,6 @@ def _unactivated(conn: sqlite3.Connection) -> list[str]:
             if activated(conn, r[0]) is None]
 
 
-def _in_business(conn: sqlite3.Connection) -> bool:
-    """Some source has been activated.  Until then nothing is meant to be decided or asked for
-    again, and neither is worth anyone's attention."""
-    return conn.execute("SELECT 1 FROM source_activations LIMIT 1").fetchone() is not None
-
-
 def summary(conn: sqlite3.Connection) -> dict[str, Any]:
     empty = {"gaps": [], "waiting": 0, "unresolved": 0, "escalated": 0, "oldest": None,
              "sources_unavailable": {}, "sources_lost": [], "sources_not_activated": [],
@@ -98,7 +93,7 @@ def conditions(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     """``(severity, message)`` for olo.health."""
     s = summary(conn)
     out = []
-    started = s["counted"] and _in_business(conn)
+    started = s["counted"] and in_business(conn)
     if s["escalated"]:
         out.append(("attention", f"{s['escalated']} message(s) since activation lack information"
                                  " that never arrived and need a person: "

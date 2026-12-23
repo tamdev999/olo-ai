@@ -8,7 +8,8 @@ arrived and what it changed has been decided, written and replayed.
 * **What an unactivated source holds is one too (A44.2).**  Nothing on such a source is read until
   the owner activates it, so its messages hold no one's clock.  Those with a counterparty are one
   gap in their record for each such source, at the latest of them, with how many there are.  It
-  ends when the source is activated: what is then owed holds the clock like any other.
+  begins once the owner has activated some source, before which nothing is decided at all, and ends
+  when its own is activated: what is then owed holds the clock like any other.
 * **It is not "unsettled" (A11).**  Their commitments stay visible, replays run, and a due
   commitment stays due.
 * **Each reader of their record is told (A12)**: their own matching pass and discovery pass (its
@@ -126,7 +127,11 @@ def messages_of(conn: sqlite3.Connection, member: str) -> list[tuple[str, str]]:
 
 
 def _unactivated(conn: sqlite3.Connection) -> frozenset[str]:
-    from olo.boundary import activated
+    """Sources the owner has left unactivated; none until they have activated one, since nothing is
+    decided before that and no one could rest on what is unread."""
+    from olo.boundary import activated, in_business
+    if not in_business(conn):
+        return frozenset()
     return frozenset(source for (source,) in conn.execute("SELECT DISTINCT source FROM signals")
                      if activated(conn, source) is None)
 

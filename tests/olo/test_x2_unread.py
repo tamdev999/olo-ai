@@ -30,8 +30,8 @@ from tests.olo.test_x2_boundary import LATER, LIST, NEW, PLAN, QUOTE
 from tests.olo.test_x2_boundary import b as _business
 from tests.olo.test_x2_canonical import A_ID, B_ID, C_ID, message
 from tests.olo.test_x2_clock import DUE, decide_due, scan
-from tests.olo.test_x2_discovery import Judge, at, content, items
-from tests.olo.test_x2_participants import ALICE, BOB, OWNER, SOURCE
+from tests.olo.test_x2_discovery import Judge, at, content, crm_people, items
+from tests.olo.test_x2_participants import ALICE, BOB, OWNER, SOURCE, pipeline, with_conn
 from tests.olo.test_x2_work import got, says, sent
 from tests.olo.test_x2_work import w as _worker
 
@@ -245,6 +245,17 @@ def test_269_the_gap_is_in_their_record_alone_and_ends_with_activation(b) -> Non
     assert b.ask(lambda c: read_scoped(c, A_ID, entry.handle))["record"]["state"] == "unread"
     b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
     assert b.ask(gaps_of, f"contact:{A_ID}") == () and scan(b) == []       # and it holds now
+
+
+def test_269_there_is_no_such_gap_before_the_owner_has_begun(tmp_path) -> None:
+    """With no source activated nothing is decided, and a record reads as it did."""
+    p = pipeline(tmp_path)
+    crm_people(p)
+    p.run(*message("m1", sent=False, frm=ALICE, day=6))
+    assert with_conn(p, gaps_of, f"contact:{A_ID}") == ()
+    with_conn(p, activate, OTHER)
+    [gap] = with_conn(p, gaps_of, f"contact:{A_ID}")
+    assert gap.state == "unread"
 
 
 def test_271_once_activated_what_it_leaves_owed_holds_and_nothing_fires_again(w) -> None:

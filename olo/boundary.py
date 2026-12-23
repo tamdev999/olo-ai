@@ -38,6 +38,7 @@ __all__ = [
     "boundary",
     "historical",
     "history",
+    "in_business",
     "message_time",
     "reached",
 ]
@@ -100,6 +101,12 @@ def activated(conn: sqlite3.Connection, source: str) -> Optional[Activation]:
     """*source*'s boundary in force, or None: the owner has not activated it."""
     found = history(conn, source)
     return found[-1] if found else None
+
+
+def in_business(conn: sqlite3.Connection) -> bool:
+    """The owner has activated some source.  Until then nothing is meant to be decided or asked for
+    again, neither is worth anyone's attention, and what is unread is no gap."""
+    return conn.execute("SELECT 1 FROM source_activations LIMIT 1").fetchone() is not None
 
 
 def boundary(conn: sqlite3.Connection, source: str) -> Optional[datetime]:
