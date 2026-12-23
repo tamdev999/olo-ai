@@ -1,5 +1,5 @@
 """olo/clock/threads.py — a conversation whose last message nothing has followed (Fable's A46–A49,
-A44.1).
+A44.1, A47.1).
 
 **Structure only.**  A thread is the provider's thread within one source.  Code finds its last
 message, who wrote it, and how long nothing has followed; any later message in the thread is an
@@ -10,9 +10,13 @@ work is the model's, through the candidates and questions of any signal.
 wrote it has passed (olo.clock.policy) and all of this holds: the message states its time, at or
 after the source's boundary and the policy's effective-from; it can be read; its audience is
 settled and determined; it is decided, and nothing in the thread is owed a decision or waits;
-nothing has been recorded in the thread, or on the item answering it, since it was decided; and
-that item is not already in hand.  "Since" is Olo's own order of records (``work_decisions``), never
-a time.  A44 holds it as it holds a commitment's.
+nothing has been recorded on the item answering it since it was decided; and that item is not
+already in hand.  "Since" is Olo's own order of records (``work_decisions``), never a time.  A44
+holds it as it holds a commitment's.
+
+**An earlier message that arrives late (A47.1)** holds it only while that message is owed a decision.
+The last message is still the last word, so once the earlier one is decided, joining the same item
+or not, the silence counts again.
 
 **The due signal** is of the message's source, at its due time, for the message's audience, with no
 author.  Its words are code's, made when read: who wrote last and when, and that nothing followed.
@@ -94,10 +98,10 @@ def _waits(conn: sqlite3.Connection, source: str, canonical: str) -> bool:
 
 def _quiet_since_decided(conn: sqlite3.Connection, source: str, canonical: str,
                          members: list[str]) -> bool:
-    """Whether the message is decided, and nothing has been recorded in its thread or on the item
-    answering it since, nor is that item in hand.  A decision that recorded no place in the order
-    says nothing about what followed it."""
-    from olo.canonical import records
+    """Whether the message, the last of its thread's *members*, is decided, and nothing has been
+    recorded on the item answering it since but that thread's earlier messages (A47.1), nor is the
+    item in hand.  A decision that recorded no place in the order says nothing about what followed
+    it."""
     from olo.discovery.items import answering_item, current, moved_since
     row = conn.execute(
         "SELECT signals_through, item_id, item_version FROM work_decisions WHERE source=? AND"
@@ -105,13 +109,9 @@ def _quiet_since_decided(conn: sqlite3.Connection, source: str, canonical: str,
     if row is None or row[0] is None:
         return False
     item = answering_item(conn, source, canonical)
-    if item != row[1] or (item is not None and (
-            moved_since(conn, item, row[2]) or current(conn, item).status in IN_HAND)):
-        return False
-    ids = [r[0] for c in members for r in records(conn, source, c).values()]
-    (newest,) = conn.execute("SELECT MAX(id) FROM signals WHERE source=? AND external_id IN"
-                             f" ({','.join('?' * len(ids))})", (source, *ids)).fetchone()
-    return newest <= row[0]
+    earlier = frozenset((source, c) for c in members if c != canonical)
+    return item == row[1] and (item is None or not (
+        moved_since(conn, item, row[2], earlier) or current(conn, item).status in IN_HAND))
 
 
 def _due_at(conn: sqlite3.Connection, source: str, canonical: str, policy: Timing,
@@ -139,8 +139,10 @@ def _late(conn: sqlite3.Connection, source: str, canonical: str, members: list[s
     known = [r[0] for r in conn.execute(
         f"SELECT MIN(ingested_at) FROM signals WHERE source=? AND external_id IN ({marks})"
         f" UNION ALL SELECT MAX(updated_at) FROM signal_resolution WHERE source=? AND signal_id IN"
-        f" ({marks}) UNION ALL SELECT MAX(decided_at) FROM processed_signals WHERE source=? AND"
-        " canonical_id=?", (source, *ids, source, *ids, source, canonical))]
+        f" ({marks})", (source, *ids, source, *ids))]
+    known += [r[0] for c in members for r in conn.execute(        # each holds it until decided
+        "SELECT MAX(decided_at) FROM processed_signals WHERE source=? AND canonical_id=?",
+        (source, c))]
     known += [policy.approved_at, activated(conn, source).approved_at]
     return (any(later(at, due_at) for at in known if at)
             or any(across(conn, (source, c), due_at) for c in members)

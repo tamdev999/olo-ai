@@ -58,6 +58,7 @@ __all__ = [
     "current",
     "expands",
     "identify",
+    "joined",
     "merge",
     "merged_tree",
     "moved_since",
@@ -300,13 +301,22 @@ def unstated(conn: sqlite3.Connection, item: ItemVersion) -> bool:
     return blocked(item) or statement_owed(conn, item.item_id)
 
 
-def moved_since(conn: sqlite3.Connection, item_id: str, version: int) -> bool:
+def moved_since(conn: sqlite3.Connection, item_id: str, version: int,
+                but: frozenset[tuple[str, str]] = frozenset()) -> bool:
     """Whether anything has been recorded on the item since *version* but its own words: written
-    from the same messages (E4, A59), or withheld (A32)."""
-    return conn.execute(
-        "SELECT 1 FROM work_item_versions WHERE item_id=? AND version>? AND cause NOT IN (?,?)"
-        " AND cause NOT LIKE ? LIMIT 1",
-        (item_id, version, RESTATED, NEUTRAL, f"{SUPERSEDED} %")).fetchone() is not None
+    from the same messages (E4, A59), or withheld (A32).  *but*: signals whose joining the item does
+    not count."""
+    words = {RESTATED, NEUTRAL, *(joined(relation, *signal) for signal in but
+                                  for relation in (ANSWERS, INFORMS))}
+    return any(cause not in words and not cause.startswith(f"{SUPERSEDED} ")
+               for (cause,) in conn.execute(
+                   "SELECT cause FROM work_item_versions WHERE item_id=? AND version>?",
+                   (item_id, version)))
+
+
+def joined(relation: str, source: str, canonical: str) -> str:
+    """Why a version was written that attached a signal alone."""
+    return f"{relation} {source}:{canonical}"
 
 
 def _identified(conn: sqlite3.Connection, item_id: str) -> dict[str, str]:
@@ -424,7 +434,7 @@ def attach(conn: sqlite3.Connection, item_id: str, source: str, canonical: str,
         if held is not None and held not in merged_tree(conn, item_id):
             raise sqlite3.IntegrityError(f"{source}:{canonical} is answered by {held}")
     status = "open" if (reopen and relation == ANSWERS and prev.finished) else None
-    new = _next(conn, prev, now, f"{relation} {source}:{canonical}", status=status)
+    new = _next(conn, prev, now, joined(relation, source, canonical), status=status)
     if held is None:          # an item of its merge tree already answers it: recorded there
         conn.execute("INSERT OR IGNORE INTO work_item_signals (item_id, source, canonical_id,"
                      " relation, version, recorded_at) VALUES (?,?,?,?,?,?)",

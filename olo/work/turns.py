@@ -1,4 +1,4 @@
-"""olo/work/turns.py — what a pass attempts next (Fable's A57.1–A57.4).
+"""olo/work/turns.py — what a pass attempts next (Fable's A57.1–A57.7).
 
 **Pieces.**  Everything owed that may be attempted, each on its present basis: a statement, a
 signal's decision, a signal's commitments.  Fresh work goes by message time, a decision before the
@@ -10,14 +10,17 @@ in the attempts' own record.  So neither kind waits for the other to run out, ev
 or the day's budget covers one attempt a pass.  Retries go least recently attempted first and stop
 at their ceiling of the pass's time.
 
-**While the service does not answer,** what it has never left unanswered goes first.  A piece that
-fails alone is then told from an outage by the next one that is answered, and a few pieces that
-can never be answered stop no one else.
+**Once something has failed in the pass,** fresh work that has never failed on its basis goes before
+what has (A57.6.4), least recently attempted first.  So whatever can be answered is reached, by a
+few pieces a pass, and its answer says whose failures the others were.
+
+**What has failed before is asked again only while its part of the day's budget lasts** (A57.7),
+whether the failure is known to be its own or not.
 """
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 from olo import attempts
@@ -98,35 +101,35 @@ class Turns:
     retries: list[Piece]
     #: Attempts at fresh work since the last retry, across passes.
     since: int
-    #: Pieces the service left unanswered in a row, none answered since.
-    unanswered: int = field(default=0)
+    #: Something has failed in this pass.
+    stumbled: bool
 
     @classmethod
-    def of(cls, conn: sqlite3.Connection, found: list[Piece], unanswered: int) -> Turns:
+    def of(cls, conn: sqlite3.Connection, found: list[Piece], stumbled: bool) -> Turns:
         return cls([p for p in found if not p.seen.failed],
                    sorted((p for p in found if p.seen.failed), key=lambda p: p.seen.last),
-                   attempts.fresh_since_retry(conn), unanswered)
+                   attempts.fresh_since_retry(conn), stumbled)
 
-    def next(self, may_ask: bool, may_retry: bool) -> Optional[tuple[Piece, str]]:
-        """The next piece and the share it is of.  *may_ask*: a model may still be asked."""
-        if not may_ask:
-            rule = next((p for p in self.fresh if p.by_rule), None)
-            if rule is None:
-                return None
-            self.fresh.remove(rule)
-            return rule, FRESH
-        due = self.since >= FRESH_PER_RETRY and not self.unanswered
-        if self.retries and may_retry and (due or not self.fresh):
+    def next(self, may_ask: bool, may_retry: bool,
+             may_repeat: bool) -> Optional[tuple[Piece, str]]:
+        """The next piece and the share it is of.  *may_ask*: a model may still be asked;
+        *may_retry*: retries have time left; *may_repeat*: what failed before has budget left."""
+        fresh = [p for p in self.fresh if p.by_rule or (
+            may_ask and (may_repeat or not p.seen.attempts))]
+        if self.retries and may_ask and may_retry and may_repeat and (
+                self.since >= FRESH_PER_RETRY or not fresh):
             return self.retries.pop(0), RETRY
-        if not self.fresh:
+        if not fresh:
             return None
-        return self.fresh.pop(self._place()), FRESH
+        chosen = min(fresh, key=lambda p: p.seen.last if p.seen.unattributed else 0) \
+            if self.stumbled else fresh[0]
+        self.fresh.remove(chosen)
+        return chosen, FRESH
 
-    def _place(self) -> int:
-        if not self.unanswered:
-            return 0
-        return min(range(len(self.fresh)), key=lambda n: (
-            self.fresh[n].seen.last if self.fresh[n].seen.unanswered else 0, n))
+    @property
+    def repeats(self) -> bool:
+        """Something left has failed before."""
+        return any(p.seen.attempts for p in (*self.fresh, *self.retries))
 
     def then(self, piece: Piece) -> None:
         """What *piece* has just made owed, next."""

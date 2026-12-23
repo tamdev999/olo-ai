@@ -22,6 +22,9 @@ the ``model_attempts`` view shows each attempt as settled (``unsettled`` when it
 
 Budgets are per calendar day (UTC) and bound what is admitted: calls, input tokens and
 dollars, each optional.  Only a provider-side spending limit is a hard ceiling.
+
+Each row says whether it was spent on work that had failed before (``Ledger.again``), so that a
+part of the day's budget can be kept from it (``on_repeats``; Fable's A57.7).
 """
 from __future__ import annotations
 
@@ -66,6 +69,7 @@ _DDL = (
     output_tokens  INTEGER NOT NULL,
     estimated      INTEGER NOT NULL CHECK (estimated IN (0,1)),
     cost_usd       REAL NOT NULL,
+    again          INTEGER NOT NULL DEFAULT 0 CHECK (again IN (0,1)),
     CHECK ((entry = 'admitted') = (admission IS NULL))
 )""",
     "CREATE INDEX IF NOT EXISTS model_usage_day ON model_usage (service, day)",
@@ -86,6 +90,9 @@ def adopt(conn: sqlite3.Connection) -> None:
     """Migration (olo.store.migrate, in its transaction).  Idempotent."""
     for ddl in _DDL:
         conn.execute(ddl)
+    if "again" not in {r[1] for r in conn.execute("PRAGMA table_info(model_usage)")}:
+        conn.execute("ALTER TABLE model_usage ADD COLUMN again INTEGER NOT NULL DEFAULT 0"
+                     " CHECK (again IN (0,1))")
     for op in ("UPDATE", "DELETE"):
         conn.execute(f"CREATE TRIGGER IF NOT EXISTS model_usage_no_{op.lower()} BEFORE {op} ON"
                      f" model_usage BEGIN SELECT RAISE(ABORT, 'model_usage is append-only'); END")
@@ -151,6 +158,8 @@ class Ledger:
 
     def __init__(self, conn: sqlite3.Connection, clock: Callable[[], str] = utc_now) -> None:
         self.conn, self.clock = conn, clock
+        #: What is asked now has been asked before, on the same basis, and failed.
+        self.again = False
 
     def today(self) -> str:
         return self.clock()[:10]
@@ -158,6 +167,12 @@ class Ledger:
     def spent(self, service: str) -> Spent:
         row = self.conn.execute(_SUMS, (service, self.today())).fetchone()
         return Spent(int(row[0]), int(row[1]), int(row[2]), float(row[3]))
+
+    def on_repeats(self, service: str) -> float:
+        """What today's attempts at work that had failed before have cost, in dollars."""
+        return float(self.conn.execute(
+            "SELECT COALESCE(SUM(cost_usd),0) FROM model_usage WHERE service=? AND day=? AND"
+            " again=1", (service, self.today())).fetchone()[0])
 
     def admit(self, service: str, model: str, purpose: str, worst: Charge,
               limits: Limits) -> Ticket:
@@ -174,10 +189,10 @@ class Ledger:
                 args += [service, day, getattr(worst, limit), cap]
         cur = self.conn.execute(
             "INSERT INTO model_usage (at, day, service, model, purpose, entry, outcome, calls,"
-            " input_tokens, output_tokens, estimated, cost_usd) SELECT ?,?,?,?,?,'admitted',"
-            "'admitted',?,?,?,1,? WHERE " + (" AND ".join(conds) or "1"),
+            " input_tokens, output_tokens, estimated, cost_usd, again) SELECT ?,?,?,?,?,'admitted',"
+            "'admitted',?,?,?,1,?,? WHERE " + (" AND ".join(conds) or "1"),
             (at, day, service, model, purpose, worst.calls, worst.input_tokens,
-             worst.output_tokens, worst.usd, *args))
+             worst.output_tokens, worst.usd, int(self.again), *args))
         if cur.rowcount != 1:
             ever = all(getattr(worst, limit) <= cap for limit, _ in _MEASURES
                        if (cap := getattr(limits, limit)) is not None)
@@ -195,12 +210,12 @@ class Ledger:
         a = w if actual is None else actual
         self.conn.execute(
             "INSERT INTO model_usage (at, day, service, model, purpose, entry, admission,"
-            " outcome, status, calls, input_tokens, output_tokens, estimated, cost_usd)"
-            " VALUES (?,?,?,?,?,'settled',?,?,?,?,?,?,?,?)",
+            " outcome, status, calls, input_tokens, output_tokens, estimated, cost_usd, again)"
+            " SELECT ?,?,?,?,?,'settled',?,?,?,?,?,?,?,?,again FROM model_usage WHERE id=?",
             (self.clock(), ticket.day, ticket.service, ticket.model, ticket.purpose,
              ticket.id, outcome, status, a.calls - w.calls,
              a.input_tokens - w.input_tokens, a.output_tokens - w.output_tokens,
-             int(actual is None), a.usd - w.usd))
+             int(actual is None), a.usd - w.usd, ticket.id))
 
     def unanswered(self, ticket: Ticket, attempt: Attempt) -> None:
         """Settle an attempt that got no final reply: not sent (charge returned), no reply,

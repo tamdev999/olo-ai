@@ -1,5 +1,5 @@
-"""The clock waits for what Olo has not finished reading (Fable's A44, A44.1): cases 217–223 and
-254–258.
+"""The clock waits for what Olo has not finished reading (Fable's A44, A44.1, A44.2): cases 217–223,
+254–258, 269 and 271.
 
 217–219, 221, 223, 256 and 257 run through the worker's own entry point
 (``olo.runner.main``); the others through discovery and the writer.  The boundary is 5 March 2024
@@ -13,22 +13,25 @@ import pytest
 
 from olo import clock
 from olo.clock.policy import approve_timing
-from olo.discovery import decision_owed, discover
+from olo.clock.unread import across, holders
+from olo.discovery import decision_owed
 from olo.health import assess
 from olo.memory.business_commitments import current_commitment, held_commitments
+from olo.memory.timeline import read_scoped, timeline
+from olo.promises.chronology import position
 from olo.promises.requests import CHANGES, FULFILLED
 from olo.store import purge_content
-from olo.waits import tend
+from olo.waits import gaps_of, tend
 from olo.waits.records import waits
 from tests.olo.activation import OWNER_ID, activate, use_policy
-from tests.olo.promise_doubles import Business, Decider, Says
+from tests.olo.promise_doubles import Business, Says
 from tests.olo.test_x2_a36 import OTHER
 from tests.olo.test_x2_boundary import LATER, LIST, NEW, PLAN, QUOTE
 from tests.olo.test_x2_boundary import b as _business
-from tests.olo.test_x2_canonical import A_ID, B_ID, message
+from tests.olo.test_x2_canonical import A_ID, B_ID, C_ID, message
 from tests.olo.test_x2_clock import DUE, decide_due, scan
 from tests.olo.test_x2_discovery import Judge, at, content, items
-from tests.olo.test_x2_participants import ALICE, BOB, SOURCE
+from tests.olo.test_x2_participants import ALICE, BOB, OWNER, SOURCE
 from tests.olo.test_x2_work import got, says, sent
 from tests.olo.test_x2_work import w as _worker
 
@@ -182,15 +185,110 @@ def test_a_message_whose_commitments_are_not_written_holds_it_though_it_is_decid
     assert len(scan(b)) == 1
 
 
-def test_a_message_of_an_unactivated_source_holds_it_too(b) -> None:
-    """It is held and unread; nothing on it is decided until the owner activates its source."""
+# ══ 269, 271: a source the owner has not activated (A44.2) ═══════════════════
+
+SECRET = "ZORVEX"
+
+
+def elsewhere(w, *signals):
+    """One run that collects from the other mailbox."""
+    mine, w.source = w.source, OTHER
+    try:
+        return w.run(*signals)
+    finally:
+        w.source = mine
+
+
+def there(msg: str, day: int = 8, **kw):
+    return message(msg, source=OTHER, **{"sent": False, "frm": ALICE, "day": day,
+                                         "body": f"About the {SECRET}.", **kw})
+
+
+def told(w) -> list[dict]:
+    """The gaps each of a party's own requests was told of; no other request has any."""
+    asked = w.asked()
+    assert not any("gaps" in p for p in asked if p["context"].get("candidates") is None)
+    return [g for p in asked for g in p.get("gaps", ())]
+
+
+def test_269_what_an_unactivated_source_holds_is_a_gap_and_the_commitment_fires(w) -> None:
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))
+    assert elsewhere(w, *there("n1"), *there("n2", day=9))[0] == 0
+    assert set(w.decisions()) == {"m6"}
+    w.at = "2024-03-23T00:00:00+00:00"
+    w.asked(), w.asked("jev")
+    assert w.run()[0] == 0
+    [(due, who, _, late)] = w.due_signals()
+    assert (who, late) == (A_ID, 0) and len(w.decisions()[due]) == 1
+    [gap] = told(w)                                        # one, at the later of the two
+    assert "14 days ago" in gap["sent"] and "has not been read, like 1 before it" in gap["missing"]
+    assert SECRET not in str(gap) and OTHER not in str(gap)
+    asked = str(w.asked("jev"))
+    assert gap["ref"] not in asked and "not been read" not in asked and SECRET not in asked
+
+
+def test_269_the_gap_is_in_their_record_alone_and_ends_with_activation(b) -> None:
     due_soon(b)
     b.p.adapter.source = OTHER
-    b.receive(*message("n1", source=OTHER, sent=False, frm=ALICE, day=8))
-    assert scan(b) == [] and len(b.ask(held_commitments, LATER)) == 1
+    b.receive(*there("n1"))
+    b.receive(*there("n2", day=9, cc=(BOB,)))
+    b.receive(*there("n3", day=10, frm=BOB))
+    mine, bobs, carols = (b.ask(gaps_of, f"contact:{who}") for who in (A_ID, B_ID, C_ID))
+    assert [(g.missing.canonical, g.more) for g in (*mine, *bobs)] == [("n2", 1), ("n3", 1)]
+    assert carols == () and mine[0].state == "unread"
+    assert b.ask(gaps_of, f"address:{ALICE}") == ()       # hers as a contact, not the address's
+    # As of a place in the order of messages, only what comes before it (C19.1).
+    [before] = b.ask(lambda c: gaps_of(c, f"contact:{A_ID}", position(c, OTHER, "n2")))
+    assert (before.missing.canonical, before.more) == ("n1", 0)
+    [entry] = [e for e in b.ask(timeline, A_ID) if e.kind == "information_gap"]
+    assert entry.handle == mine[0].ref and SECRET not in entry.summary
+    assert b.ask(lambda c: read_scoped(c, A_ID, entry.handle))["record"]["state"] == "unread"
     b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
-    b.ask(lambda c: discover(c, OTHER, "n1", Decider(), b.now()))
-    assert len(scan(b)) == 1
+    assert b.ask(gaps_of, f"contact:{A_ID}") == () and scan(b) == []       # and it holds now
+
+
+def test_271_once_activated_what_it_leaves_owed_holds_and_nothing_fires_again(w) -> None:
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")),
+                      sent("m7", day=7, body=says(PLAN, "2024-03-24"), thread="t7"))
+    elsewhere(w, *there("n1"))
+    w.at = "2024-03-23T00:00:00+00:00"
+    assert w.run()[0] == 0
+    [(first, *_)] = w.due_signals()
+    w.b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
+    w.at, w.brain.down = LATER, True
+    assert w.run()[0] == 1 and len(w.due_signals()) == 1
+    assert len(w.b.ask(held_commitments, LATER)) == 1
+    w.brain.down = False
+    for _ in range(2):
+        assert w.run()[0] == 0
+    assert "n1" in w.decisions()
+    assert [d for d, *_ in w.due_signals()].count(first) == 1 and len(w.due_signals()) == 2
+
+
+def test_a_source_activated_after_the_due_time_did_not_hold_it_then(w) -> None:
+    """So what fires is late only for what did."""
+    w.activated().at = "2024-03-10T00:00:00+00:00"
+    elsewhere(w, *there("n1"))
+    w.b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00",
+                               now="2024-03-25T00:00:00+00:00"))
+    w.at = LATER
+    assert w.run()[0] == 0 and "n1" in w.decisions()
+
+    def held(at: str) -> bool:
+        return w.b.ask(lambda c: across(c, (OTHER, "n1"), at))
+    assert not held(DUE) and held("2024-03-28T00:00:00+00:00")
+
+
+def test_the_order_of_commitments_still_waits_for_what_an_unactivated_source_holds(w) -> None:
+    """C18 is as it was: what the business wrote to her earlier from the other mailbox is
+    undecided, so a later message's commitments are not written, and that one, which Olo does owe
+    reading, holds her clock.  Without anything sent in the other mailbox nothing is held."""
+    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))
+    elsewhere(w, *there("n1", sent=True, to=(ALICE,), frm=OWNER, day=8))
+    w.run(sent("m9", day=9, body="Hello."))
+    w.at = LATER
+    assert w.run()[0] == 0 and w.due_signals() == []
+    assert w.b.ask(holders, f"contact:{A_ID}") == [(SOURCE, "m9")]
 
 
 # ══ 223: an outage changes when, never what ══════════════════════════════════

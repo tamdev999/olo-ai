@@ -116,6 +116,7 @@ def conditions(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     out += [("degraded", f"source {source} has not answered since {since}: what it owes stays"
                          " waited for") for source, since in s["sources_unavailable"].items()]
     if started and s["sources_not_activated"]:
-        out.append(("attention", "not activated by the owner, so nothing from them is decided: "
+        out.append(("attention", "not activated by the owner, so nothing from them is decided and"
+                                 " what they hold with a counterparty is a gap in their record: "
                                  + ", ".join(s["sources_not_activated"])))
     return out

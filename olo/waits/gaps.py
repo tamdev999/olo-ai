@@ -1,10 +1,14 @@
-"""olo/waits/gaps.py — the gap in a counterparty's record (A10–A13, A17).
+"""olo/waits/gaps.py — the gap in a counterparty's record (A10–A13, A17, A44.2).
 
 While a message that involves someone waits for information, or never got it, their record has a
 **gap** at that message's position.  It is a current fact, read from the records and stored
 nowhere: it begins when the information is found missing and ends only under A9, when it has
 arrived and what it changed has been decided, written and replayed.
 
+* **What an unactivated source holds is one too (A44.2).**  Nothing on such a source is read until
+  the owner activates it, so its messages hold no one's clock.  Those with a counterparty are one
+  gap in their record for each such source, at the latest of them, with how many there are.  It
+  ends when the source is activated: what is then owed holds the clock like any other.
 * **It is not "unsettled" (A11).**  Their commitments stay visible, replays run, and a due
   commitment stays due.
 * **Each reader of their record is told (A12)**: their own matching pass and discovery pass (its
@@ -22,8 +26,8 @@ arrived and what it changed has been decided, written and replayed.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Optional
 
 from olo.waits.missing import Missing, involved, missing, reference
 from olo.waits.records import (
@@ -36,11 +40,16 @@ from olo.waits.records import (
     waits,
 )
 
+if TYPE_CHECKING:
+    from olo.promises.chronology import Position
+
 __all__ = ["Gap", "GapFact", "find", "finished", "gap_facts", "gaps_of", "standing"]
 
+#: Not missing, but not read: its source is not activated.  It is waited for by no wait.
+READING, UNREAD = "reading", "unread"
 #: What is missing, as a reader is told it.
 WORDS = {CONTENT: "what it says", AUDIENCE: "who it was from or to",
-         PROMISEE: "who a promise in it was made to"}
+         PROMISEE: "who a promise in it was made to", READING: "what it says: it has not been read"}
 
 
 @dataclass(frozen=True, order=True)
@@ -49,12 +58,15 @@ class Gap:
     at: str
     ref: str
     missing: Missing
-    #: ``waiting``, ``unresolved``, or ``arrived`` (here, and not yet settled).
+    #: ``waiting``, ``unresolved``, ``arrived`` (here, and not yet settled) or ``unread``.
     state: str
+    #: Earlier messages of the same source that are unread with it.
+    more: int = 0
 
     @property
     def words(self) -> str:
-        return WORDS[self.missing.what]
+        said = WORDS[self.missing.what]
+        return f"{said}, like {self.more} before it" if self.more else said
 
 
 @dataclass(frozen=True)
@@ -113,12 +125,46 @@ def messages_of(conn: sqlite3.Connection, member: str) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-def gaps_of(conn: sqlite3.Connection, member: str) -> tuple[Gap, ...]:
+def _unactivated(conn: sqlite3.Connection) -> frozenset[str]:
+    from olo.boundary import activated
+    return frozenset(source for (source,) in conn.execute("SELECT DISTINCT source FROM signals")
+                     if activated(conn, source) is None)
+
+
+def _not_read(conn: sqlite3.Connection, source: str, canonical: str) -> Optional[Gap]:
+    """A44.2: the gap a message of an unactivated source is while no one has read it.  One whose
+    content is missing is a gap already."""
+    from olo.clock.unread import unfinished
+    from olo.promises.chronology import position
+    m = Missing(source, canonical, READING)
+    if (unfinished(conn, source, canonical) is None
+            or any(x.what == CONTENT for x in missing(conn, source, canonical))):
+        return None
+    return Gap(position(conn, source, canonical).at, reference(m), m, UNREAD)
+
+
+def _unread_gaps(conn: sqlite3.Connection, member: str,
+                 messages: list[tuple[str, str]]) -> list[Gap]:
+    """One for each unactivated source with unread *messages* that concern *member*."""
+    closed = _unactivated(conn)
+    unread: dict[str, list[Gap]] = {}
+    for source, canonical in messages:
+        g = _not_read(conn, source, canonical) if source in closed else None
+        if g is not None and member in involved(conn, g.missing):
+            unread.setdefault(source, []).append(g)
+    return [replace(max(found), more=len(found) - 1) for found in unread.values()]
+
+
+def gaps_of(conn: sqlite3.Connection, member: str,
+            before: Optional[Position] = None) -> tuple[Gap, ...]:
     """Every gap in *member*'s record (``contact:<id>`` or ``address:<email>``), in message
-    order."""
-    return tuple(sorted(g for signal in messages_of(conn, member)
-                        for g in standing(conn, *signal)
-                        if member in involved(conn, g.missing)))
+    order; *before*: as of that place in the order of messages (C19.1)."""
+    from olo.promises.chronology import position
+    messages = [m for m in messages_of(conn, member)
+                if before is None or position(conn, *m) < before]
+    found = [g for signal in messages for g in standing(conn, *signal)
+             if member in involved(conn, g.missing)]
+    return tuple(sorted(found + _unread_gaps(conn, member, messages)))
 
 
 def gap_facts(conn: sqlite3.Connection, gaps: tuple[Gap, ...], now: str) -> tuple[GapFact, ...]:
@@ -131,5 +177,10 @@ def find(conn: sqlite3.Connection, ref: str) -> Optional[Gap]:
     """The standing gap *ref* names (the operator's and the privileged reader's way back to the
     message), or None."""
     from olo.canonical import canonical_signals
-    return next((g for signal in canonical_signals(conn) for g in standing(conn, *signal)
-                 if g.ref == ref), None)
+    closed = _unactivated(conn)
+    for signal in canonical_signals(conn):
+        unread = _not_read(conn, *signal) if signal[0] in closed else None
+        for g in (*standing(conn, *signal), *((unread,) if unread else ())):
+            if g.ref == ref:
+                return g
+    return None

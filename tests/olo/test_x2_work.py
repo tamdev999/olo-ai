@@ -140,7 +140,8 @@ def test_a_model_that_cannot_answer_leaves_it_owed_and_the_next_run_decides_it_o
     else:
         w.configure(generative=w.section("generative", budget_usd_per_day=1e-9))
     code, said = w.run(got("m6"), sent("m7", day=7, body=says(LIST)))
-    assert code == (fault == "down") and "2 signal(s) left undecided" in said
+    assert code == 1 and "2 signal(s) left undecided" in said
+    assert ("a whole day's generative budget" in said) == (fault == "over budget")
     assert w.decisions() == {} and items(w.b.p) == w.b.versions() == 0
     assert bool(w.asked()) == (fault == "down")                     # over budget: never sent
     assert w.b.ask(decision_owed, SOURCE, "m6")
@@ -160,9 +161,10 @@ def test_a_writer_that_fails_leaves_its_outcome_owed(w) -> None:
         w.brain.down = "parties" in request
     w.brain.during = outage
     code, said = w.run(sent("m6", body=says(LIST)))
-    assert code == 1 and "1 message(s) whose commitments were not written" in said
+    assert "1 message(s) whose commitments were not written" in said
     assert w.b.versions() == 0 and len(w.decisions()["m6"]) == 1
     assert sum("parties" in p for p in w.asked()) == 1              # asked once in the run
+    assert (code, w.run()[0]) == (0, 1)       # the decision was answered; then nothing was (A57.6)
     w.brain.during, w.brain.down = None, False
     assert w.run()[0] == 0
     assert w.b.states(A_ID) == [(LIST, "open")] and len(w.decisions()["m6"]) == 1
@@ -349,7 +351,7 @@ def test_a_failed_restatement_is_said_and_tried_again(w) -> None:
         w.brain.down = "signals" in request
     w.brain.during = outage
     code, said = w.run(got("m7", day=7, body="About the crate."))
-    assert code == 1 and "1 work item(s) still owed a statement" in said
+    assert code == 0 and "1 work item(s) still owed a statement" in said
     assert sum("signals" in p for p in w.asked()) == 1              # asked once in the run
     w.brain.during, w.brain.down = None, False
     assert w.run()[0] == 0 and not w.b.ask(statement_owed, item(w.b.p, "m6"))

@@ -23,9 +23,9 @@ def owner(conn: sqlite3.Connection) -> str:
     return found or bind_owner(conn, OWNER_ID, verified_via="test", now=AT)
 
 
-def activate(conn: sqlite3.Connection, *sources: str, at: str = BEGINNING) -> None:
+def activate(conn: sqlite3.Connection, *sources: str, at: str = BEGINNING, now: str = AT) -> None:
     for source in sources:
-        approve(conn, source, at, approved_by=owner(conn), approval="test", now=AT)
+        approve(conn, source, at, approved_by=owner(conn), approval="test", now=now)
 
 
 def use_policy(conn: sqlite3.Connection, policy: RetryPolicy = A19) -> RetryPolicy:

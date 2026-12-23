@@ -200,9 +200,7 @@ def gather(conn: sqlite3.Connection, source: str, canonical: str, due: Due) -> O
 
 def _gaps_before(conn: sqlite3.Connection, contact: str, at: Position) -> tuple[GapFact, ...]:
     """The gaps in *contact*'s record at earlier positions, as of the message (C19.1)."""
-    earlier = tuple(g for g in gaps_of(conn, contact_member(contact)) if position(
-        conn, g.missing.source, g.missing.canonical) < at)
-    return gap_facts(conn, earlier, at.at)
+    return gap_facts(conn, gaps_of(conn, contact_member(contact), at), at.at)
 
 
 # ── Asking ───────────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
-"""A conversation whose last message nothing has followed (Fable's A45–A49): cases 224–237.
+"""A conversation whose last message nothing has followed (Fable's A45–A49): cases 224–237, 270 and
+272.
 
 Synthetic messages go through the worker and discovery; ``scan`` is one run of the clock.  The
 boundary is 5 March 2024; messages are of March and the periods are days.
@@ -15,6 +16,7 @@ from olo.clock import threads
 from olo.clock.policy import TimingRefused, approve_timing, timing
 from olo.discovery import discover, restate
 from olo.discovery.candidates import gather
+from olo.discovery.items import ANSWERS, attach
 from olo.memory.documents import counterparty_documents
 from olo.memory.timeline import timeline
 from olo.promises.stage import owed_signals
@@ -317,6 +319,95 @@ def test_an_earlier_message_of_someone_else_in_the_thread_is_read_first(b) -> No
     assert scan(b) == []
     decided(b, "m6", False)
     assert only(b).message == (SOURCE, "m7")
+
+
+def test_270_what_an_unactivated_source_holds_is_a_gap_and_the_thread_fires(w) -> None:
+    from tests.olo.test_x2_unread import SECRET, elsewhere, there, told
+    from tests.olo.test_x2_work import got
+    w.activated().at = "2024-03-08T00:00:00+00:00"
+    approve(w.b, now=w.at)
+    w.run(got("m7", day=7, body="NOTHING."))
+    elsewhere(w, *there("n1"))
+    w.at = "2024-03-10T09:00:00+00:00"
+    w.asked(), w.asked("jev")
+    assert w.run()[0] == 0
+    [(due, late)] = w.b.sql("SELECT canonical_id, late FROM clock_firings")
+    assert not late and w.decisions()[due] == ["opened"]
+    [gap] = told(w)
+    assert "has not been read" in gap["missing"] and SECRET not in str(gap)
+    assert gap["ref"] not in str(w.asked("jev"))
+
+
+@pytest.mark.parametrize("joins", [False, True])
+def test_272_an_earlier_message_that_arrives_late_holds_it_only_until_it_is_decided(
+        b, joins) -> None:
+    """Whether or not it joins the matter the last message is in."""
+    approve(b)
+    if joins:
+        waiting_for_them(b)
+    out = hears(b, work=joins)
+    b.receive(content("m6", sent=False, frm=ALICE, day=6))
+    assert scan(b) == []
+    decided(b, "m6", joins)
+    assert item(b.p, "m6") == out.item
+    found = only(b, now=MUCH_LATER)
+    assert found.late and scan(b, MUCH_LATER) == []
+
+
+def test_272_one_that_arrives_and_is_decided_after_the_due_time_makes_it_late(w) -> None:
+    from tests.olo.test_x2_work import got
+    w.activated().at = "2024-03-08T00:00:00+00:00"
+    approve(w.b, now=w.at)
+    w.run(got("m7", day=7, body="NOTHING."))
+    w.at = LATER
+    w.run(got("m6", day=6, body="NOTHING."))
+    assert w.b.sql("SELECT thing, late FROM clock_firings") == [(f"sig:{SOURCE}:m7", 1)]
+
+
+def test_a_message_put_on_a_matter_after_its_decision_has_been_followed(b) -> None:
+    approve(b)
+    first = waiting_for_them(b)
+    hears(b)
+    assert [f.message[1] for f in b.ask(threads.due, LATER)] == ["m7"]
+
+    def put_on(c) -> None:
+        c.execute("BEGIN IMMEDIATE")
+        attach(c, first, SOURCE, "m7", ANSWERS, at(50))
+        c.execute("COMMIT")
+    b.ask(put_on)
+    assert b.ask(threads.due, LATER) == []
+
+
+def waiting_for_them(b: Business) -> str:
+    """A matter of hers, opened by an earlier message, in which the business waits for her."""
+    first = hears(b, "m5", day=5, thread="t5", work=True).item
+    advance(b.p, first, "preparing", "awaiting_counterparty")
+    return first
+
+
+def test_272_one_decided_before_the_period_ends_makes_it_no_later(w) -> None:
+    from tests.olo.test_x2_work import got
+    w.activated().at = "2024-03-08T00:00:00+00:00"
+    approve(w.b, now=w.at)
+    w.run(got("m7", day=7, body="NOTHING."))
+    w.run(got("m6", day=6, body="NOTHING."))
+    w.at = LATER
+    w.run()
+    assert w.b.sql("SELECT thing, late FROM clock_firings") == [(f"sig:{SOURCE}:m7", 0)]
+
+
+def test_272_what_else_happens_to_the_matter_still_counts(b) -> None:
+    """The earlier message joins it, and so does one of another thread: that is something new."""
+    approve(b)
+    first = waiting_for_them(b)
+    hears(b, work=True)
+
+    def due() -> set[str]:
+        return {f.message[1] for f in b.ask(threads.due, LATER)}
+    hears(b, "m6", day=6, work=True)
+    assert "m7" in due()
+    hears(b, "n1", day=6, thread="t9", work=True)
+    assert item(b.p, "n1") == item(b.p, "m7") == first and "m7" not in due()
 
 
 def test_a_message_that_joins_a_matter_a_person_already_has_fires_nothing(b) -> None:

@@ -78,6 +78,7 @@ olo/hindsight/lifecycle.py | adopted | keyword | 2 | field | presence of the lif
 olo/hindsight/refresh.py | adopt | keyword | 1 | field | presence of the operations table's listed_before column (PRAGMA table_info), during migration
 olo/hindsight_reconcile.py | migrate | keyword | 1 | field | presence of the reconciliations table's lifecycle_position column (PRAGMA table_info), during migration
 olo/hindsight_derived.py | adopt | keyword | 1 | field | presence of the outbox's retained_scope column (PRAGMA table_info), during migration
+olo/models/usage.py | adopt | keyword | 1 | field | presence of the usage table's again column (PRAGMA table_info), during migration
 olo/ledger.py | <module> | regex | 1 | format | YYYY-MM-DD date shape
 olo/ledger.py | _cited_revision | keyword | 1 | identifier | a version's notes naming its signal (sig:) and whether the signals table exists, during migration
 olo/ledger.py | _old_rows | keyword | 2 | field | pre-X1 table and column names present in an older database, during migration

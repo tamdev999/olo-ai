@@ -19,7 +19,7 @@ from olo.work import report
 from tests.olo.activation import use_policy
 from tests.olo.test_x2_canonical import A_ID, B_ID
 from tests.olo.test_x2_discovery import content, item
-from tests.olo.test_x2_participants import ALICE, SOURCE
+from tests.olo.test_x2_participants import ALICE, BOB, OWNER, SOURCE
 from tests.olo.worker_rig import BOUNDARY, Worker
 
 pytestmark = pytest.mark.not_integration
@@ -84,6 +84,21 @@ def test_an_undetermined_item_and_its_identity_question_are_one_matter(w, capsys
         waiting = w.b.ask(lambda c: processing(c)["awaiting_operator"])
         assert waiting["identity_ambiguous"] == 1 and waiting["handoffs"] == 0
     w.b.ask(lambda c: transition(c, mine, current(c, mine).version, "done", "", w.at))
+    assert mine not in review(capsys)
+
+
+def test_an_item_whose_recipients_cannot_see_one_another_is_a_handoff_from_the_start(
+        w, capsys) -> None:
+    """Olo never prepares it (K3), so it is a person's whether or not anything handed it off."""
+    from olo.dispatch.queue import queue
+    w.activated().run(content("m6", sent=True, to=(OWNER,), bcc=(ALICE, BOB), day=6))
+    mine = item(w.b.p, "m6")
+    now = w.b.ask(lambda c: current(c, mine))
+    assert (now.kind.value, now.status) == ("hidden", "open") and w.b.ask(queue) == []
+    said = review(capsys)
+    assert "Work items handed to a person: 1" in said and "cannot see one another" in said
+    assert "1 work item(s) handed to a person" in told(w)
+    w.b.ask(lambda c: transition(c, mine, now.version, "dismissed", "", w.at))
     assert mine not in review(capsys)
 
 

@@ -10,9 +10,10 @@
    The clock comes last because what it fires for is what the messages already here leave open;
    what it fires is decided in the next round of the same pass.
 
-**Shares (A57.1).**  Retrieval and retries each have a fixed ceiling of the pass's time.  What they
-leave is fresh work's, which has none.  A piece already begun is finished, so a share can end late
-by one request, whose own timeout bounds it.
+**Shares (A57.1, A57.5, A57.7).**  Retrieval and retries each have a fixed ceiling of the pass's time,
+which nothing raises.  What they leave is fresh work's; what fresh work leaves is not used, and the
+pass ends.  Whatever has failed before also has a ceiling of the day's budget.  A piece already
+begun is finished, so a share can end late by one piece.
 
 **What needs no model never waits for one.**  The rules, the clock, and the "not asked" decision on
 a historical signal run in every pass, also when its time ran out in retrieval.  A step that
@@ -21,11 +22,18 @@ fails is reported, and the others still run.
 **What a model did not settle stays owed.**  A failed, refused or over-budget request writes
 nothing but its attempt (``olo.attempts``).  Its piece is not asked about again in the same pass,
 holds up no other, and is owed to the next.  Three things end the asking for the pass: the time,
-the day's budget, and a service that has failed ``CONSECUTIVE`` pieces in a row (A57.4).
+the day's budget, and ``CONSECUTIVE`` pieces in a row with no usable answer (A57.4).
+
+**Whose failure it was (A57.6).**  Only a usable answer, one Olo accepted for its piece, shows that
+the service and Olo's configuration work.  A first attempt that got none, whatever came back, is
+the piece's own failure if another piece has a usable answer in the same pass; otherwise it is no
+one's, stays fresh, and the job fails.  A retry's failure is the piece's own already.  It counts
+towards the three, and can fail the job, only where the service did not reply.
 
 **The result says what happened (A56).**  A pass failed when a step raised, no model may be asked
-because its section is refused or missing, or the service left work owed.  Work left because the
-time or the budget ran out, or for a cause of its own, is no failure: health lists it.
+because its section is refused or missing, or work was left owed by failures that are no piece's
+own.  Work left because the time or the budget ran out, or for a cause of its own, is no failure:
+health lists it.
 
 **One pass at a time.**  A pass is the business's, not a source's, and holds a lease of its own
 while each source's collection keeps its own.  The lease saves asking a model twice; what keeps
@@ -56,7 +64,7 @@ from olo.store import (
 )
 from olo.waits.retrieval import Retriever
 from olo.work.owed import active_sources
-from olo.work.settings import BUDGET, CONSECUTIVE, OWN, SERVICE, Models
+from olo.work.settings import BUDGET, CONSECUTIVE, SERVICE, Models
 from olo.work.turns import Piece, Turns, commitments_of, pieces
 
 __all__ = ["BOUND", "PREFIX", "RETRIEVAL_SHARE", "RETRY_SHARE", "Worked", "retrievers", "run_pass",
@@ -71,7 +79,9 @@ RETRIEVAL_SHARE = RETRY_SHARE = 0.25
 NO_MODEL = "no decision model is configured"
 #: Why a pass stopped asking.
 TIME, SPENT, SILENT = ("its time ran out", "the day's budget is spent",
-                       "the generative service did not answer")
+                       "the generative service gave no usable answer")
+#: Why what failed before was not asked again.
+REPEATS_SPENT = "the day's budget for work that failed before is spent"
 #: What a judge or a writer is asked; the first of these begins an attempt.
 _QUESTIONS = ("shared", "participant", "select", "extract", "match", "restate")
 
@@ -113,11 +123,13 @@ class Worked:
     errors: dict[str, str] = field(default_factory=dict)
     #: Why the pass stopped asking before everything was attempted.
     stopped: list[str] = field(default_factory=list)
-    #: Pieces the service left unanswered.
-    unanswered: int = 0
-    #: Attempts by share, and whether retrieval ended at its ceiling.
+    #: Pieces left owed by failures that are no piece's own, by what came back (A57.6).
+    unanswered: Counter[str] = field(default_factory=Counter)
+    #: Attempts by share; whether retrieval ended at its ceiling, and whether work that failed
+    #: before was left at its ceiling of the day's budget (A57.7).
     attempts: Counter[str] = field(default_factory=Counter)
     retrieval_cut: bool = False
+    repeats_cut: bool = False
     #: The owner has activated a source: something is meant to be decided.
     begun: bool = True
     #: What the operator is told once.
@@ -131,13 +143,17 @@ class Worked:
         if self.begun and not self.models.get("generative") and not self.refused:
             out.append(NO_MODEL)
         if self.unanswered:
-            out.append(f"{SILENT}: {self.unanswered} piece(s) of work left owed")
+            out.append(f"{SILENT}: {sum(self.unanswered.values())} piece(s) of work left owed ("
+                       + "; ".join(sorted(self.unanswered)) + ")")
         return tuple(out)
 
     @property
     def left(self) -> tuple[str, ...]:
         """What stopped short, whatever the cause."""
-        out = [f"work is left for the next pass: {why}" for why in self.stopped if why != SILENT]
+        out = [f"work is left for the next pass: {why}" for why in self.stopped
+               if why != SILENT or not self.unanswered]
+        if self.repeats_cut:
+            out.append(f"work is left for tomorrow: {REPEATS_SPENT}")
         if self.undecided:
             out.append(f"{sum(self.undecided.values())} signal(s) left undecided"
                        f" ({', '.join(sorted(self.undecided))})")
@@ -158,6 +174,7 @@ class Worked:
                 "jev_silent_since": self.jev_silent_since,
                 "models": self.models, "refused": list(self.refused), "stopped": self.stopped,
                 "attempts": dict(self.attempts), "retrieval_cut": self.retrieval_cut,
+                "repeats_cut": self.repeats_cut,
                 **({"error": "; ".join(said)[:300]} if said else {})}
 
 
@@ -200,6 +217,9 @@ class _Attempt:
     share: str
     #: Its record; None until something is asked.
     number: Optional[int] = None
+    #: What was asked for was written, and Olo's own code failed on it.
+    accepted: bool = False
+    raised: bool = False
 
 
 class _Pass:
@@ -217,8 +237,11 @@ class _Pass:
         self.stale: set[tuple[str, str, str]] = set()
         #: Tasks the database failed.
         self.broken: set[str] = set()
-        #: Attempts the service left unanswered in a row, with why: whose doing is not known yet.
-        self.pending: list[tuple[int, str]] = []
+        #: Pieces with a usable answer; failures that may be no piece's own, with what came back;
+        #: how many of those since the last usable answer; whether anything has failed (A57.6).
+        self.answered: set[tuple[str, str, str]] = set()
+        self.failed: list[tuple[tuple[str, str, str], str]] = []
+        self.in_a_row, self.stumbled = 0, False
         self.retried = 0.0
         self.hand: Optional[_Attempt] = None
 
@@ -296,18 +319,21 @@ class _Pass:
         """One round over everything owed; whether it moved anything."""
         moved, self.out.waiting, self.out.unreadable = False, Counter(), 0
         turns = Turns.of(self.conn, [p for p in pieces(self.conn, self.now()) if
-                                     p.key not in self.tried], len(self.pending))
+                                     p.key not in self.tried], self.stumbled)
+        service = self.models.generative
         while True:
+            covered = service is None or service.repeats_covered
             chosen = turns.next(self.models.judge is not None and not self.out.stopped,
-                                self.retried < self.bound * RETRY_SHARE)
+                                self.retried < self.bound * RETRY_SHARE, covered)
             if chosen is None:
+                self.out.repeats_cut = not covered and turns.repeats
                 break
             piece, share = chosen
             if piece.work.task in self.broken:
                 continue
             self.hold()
             moved = self.attempt(piece, share, turns) or moved
-            turns.unanswered = len(self.pending)
+            turns.stumbled = self.stumbled
         if self.models.judge is None:
             self.unasked(turns)
         return moved
@@ -327,14 +353,14 @@ class _Pass:
         """The piece in hand is being asked about."""
         if self.hand.number is None:
             self.hand.number = attempts.begin(self.conn, self.hand.piece.work, self.hand.share,
-                                              self.now())
+                                              self.now(), self.run_id)
 
     def attempt(self, piece: Piece, share: str, turns: Turns) -> bool:
         """Do one piece, and record how the attempt ended; whether anything moved."""
         service = self.models.generative
-        replied, began = service.replied if service else 0, time.monotonic()
+        answers, began = service.answered if service else 0, time.monotonic()
         if service:
-            service.fault = ""
+            service.asking(piece.seen.attempts > 0)
         self.hand, why, moved = _Attempt(piece, share), "", False
         do = {DECISION: self.decide, COMMITMENTS: self.commit, STATEMENT: self.state}
         try:
@@ -347,7 +373,7 @@ class _Pass:
             raise
         except Exception as exc:  # health: allow BLE001 -- this piece's alone: still owed, reported
             self.rollback()
-            why = type(exc).__name__
+            why, self.hand.raised = type(exc).__name__, True
             self.out.errors[piece.work.task] = f"{why}: {exc}"
             self.left(piece, why)
         if why:
@@ -355,7 +381,7 @@ class _Pass:
         if share == RETRY:
             self.retried += time.monotonic() - began
         if self.hand.number is not None:
-            self.ended(why, bool(service) and service.replied > replied, turns)
+            self.ended(why, service is None or service.answered > answers, turns)
         return moved
 
     def left(self, piece: Piece, why: str) -> None:
@@ -366,37 +392,43 @@ class _Pass:
         else:
             self.out.unrestated += 1
 
-    def ended(self, why: str, replied: bool, turns: Turns) -> None:
-        """Record how the attempt in hand ended, and what that says of the ones before it."""
-        fault = (self.models.generative.fault if self.models.generative else OWN) if why else ""
-        if replied:
-            self.settle_pending(attempts.FAILED)       # it answers: those failed on their own
+    def ended(self, why: str, answered: bool, turns: Turns) -> None:
+        """Record how the attempt in hand ended.  *answered*: the service gave an answer in it."""
+        hand, service = self.hand, self.models.generative
+        fault, said = (service.fault, service.said) if service and why else ("", "")
+
+        def end(outcome: str, cause: str = "", usable: bool = False) -> None:
+            attempts.end(self.conn, hand.number, outcome, cause, self.now(), usable)
         if fault == BUDGET:
             self.stop(SPENT)
-        else:
-            turns.attempted(self.hand.share)
-            self.out.attempts[self.hand.share] += 1
-        if fault == SERVICE:
-            self.pending.append((self.hand.number, why))
-            if len(self.pending) >= CONSECUTIVE:
+            return end(attempts.UNASKED, why)
+        turns.attempted(hand.share)
+        self.out.attempts[hand.share] += 1
+        if not why:
+            usable = hand.accepted and answered
+            if usable:
+                self.answered.add(hand.piece.key)
+                self.in_a_row = 0
+            return end(attempts.ANSWERED, usable=usable)
+        self.stumbled = True
+        own = hand.raised or hand.share == RETRY
+        if not hand.raised and (hand.share != RETRY or fault == SERVICE):
+            self.failed.append((hand.piece.key, said or why))
+            self.in_a_row += 1
+            if self.in_a_row >= CONSECUTIVE:
                 self.stop(SILENT)
-            return
-        outcome = attempts.UNASKED if fault == BUDGET else (
-            attempts.FAILED if why else attempts.ANSWERED)
-        attempts.end(self.conn, self.hand.number, outcome, why, self.now())
+        end(attempts.FAILED if own else attempts.UNANSWERED, said or why)
 
-    def settle_pending(self, outcome: str) -> None:
-        """What the attempts the service did not answer are now known to be."""
-        for number, why in self.pending:
-            attempts.end(self.conn, number, outcome, why, self.now())
-        if outcome == attempts.UNANSWERED:
-            self.out.unanswered += len(self.pending)
-        self.pending = []
+    def unattributed(self) -> Counter[str]:
+        """What came back of the failures that are no piece's own: in this pass no other piece had
+        a usable answer (A57.6.1)."""
+        return Counter(said for key, said in self.failed if not self.answered - {key})
 
     def decide(self, piece: Piece, turns: Turns) -> tuple[bool, str]:
         from olo.discovery import discover
         out = discover(self.conn, *piece.signal, self.judge, self.now())
         if out.status == "decided":
+            self.hand.accepted = True
             self.out.decided[out.decision] += 1
             owed = commitments_of(self.conn, piece.signal)
             if owed is not None and self.promises is not None:
@@ -426,6 +458,7 @@ class _Pass:
             self.out.written[out.status] += 1
         if out.status == "stale":
             return self.again(piece), ""
+        self.hand.accepted = out.settled
         return out.settled, out.why if out.status == "undecided" else ""
 
     def state(self, piece: Piece, turns: Turns) -> tuple[bool, str]:
@@ -436,6 +469,7 @@ class _Pass:
             return neutralise(self.conn, piece.work.subject, self.now()), ""
         if self.writer is not None and restate(self.conn, piece.work.subject, self.writer,
                                                self.now()):
+            self.hand.accepted = True
             self.out.restated += 1
             return True, ""
         self.out.unrestated += 1
@@ -444,19 +478,17 @@ class _Pass:
     # ── The pass ─────────────────────────────────────────────────────────────
 
     def run(self) -> Worked:
-        try:
-            self.step("rules", self.rules)
-            self.step("information", self.waits)
-            moved = True
-            while moved:
-                moved = self.step("work", self.work)
-                moved = self.step("clock", self.due) or moved
-                moved = self.step("rules", self.rules) or moved
-        finally:
-            self.settle_pending(attempts.UNANSWERED)
+        self.step("rules", self.rules)
+        self.step("information", self.waits)
+        moved = True
+        while moved:
+            moved = self.step("work", self.work)
+            moved = self.step("clock", self.due) or moved
+            moved = self.step("rules", self.rules) or moved
+        self.out.unanswered = self.unattributed()
         if self.out.failures:
             self.out.status = "failed"
-        elif self.out.stopped or self.out.retrieval_cut:
+        elif self.out.stopped or self.out.retrieval_cut or self.out.repeats_cut:
             self.out.status = "partial"
         return self.out
 

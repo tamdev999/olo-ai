@@ -6,6 +6,9 @@ items by status, what waits on a person (I13), and whether the scheduled pass ru
 * **Every handoff is reasoned** (I13).  Merging never carries a handoff's reason into the item that
   survives (olo.discovery.items, T4), whose own readers may not be allowed it.  The operator is:
   a survivor handed off with no reason is shown with the reasons of the items merged into it.
+* **What only a person can take on is a handoff from the start** (K3).  Olo never prepares an item
+  whose recipients may not know of one another, so it is listed whether or not anything handed it
+  off.
 * **Undecided is said** (100% of signals get a decision).  A message that cannot be decided yet,
   its identity settlement failed or its content not here, is counted beside those owed a decision:
   neither is complete.
@@ -24,22 +27,27 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from olo.discovery.audience import Kind
-from olo.discovery.items import ItemVersion, current, merged_tree
+from olo.discovery.items import HANDOFF_ONLY, ItemVersion, current, merged_tree
 from olo.work.owed import active_sources, owed
-from olo.work.run import NO_MODEL
+from olo.work.run import NO_MODEL, REPEATS_SPENT
 
 __all__ = ["REPEATED", "Failing", "Handoff", "conditions", "configuration", "failing", "handoffs",
            "in_question", "summary", "waiting_on_person"]
 
-#: Attempts on one basis after which failing work is named (A57.4).
+#: Attempts on one basis after which work that fails on its own is named (A57.4).
 REPEATED = 3
+#: Why Olo never prepares an item of these audiences.
+FOR_A_PERSON = {Kind.HIDDEN: "its recipients cannot see one another, so only a person may answer",
+                Kind.UNDETERMINED: "whose message it is was not settled, so only a person may"
+                                   " answer"}
 HANDED_OFF, APPROVAL = "handed_off", "awaiting_approval"
 Signal = tuple[str, str]
 
 
 @dataclass(frozen=True)
 class Handoff:
-    """An item handed to a person.  *reasons*: its own, or those of the items merged into it."""
+    """An item a person has, or that only a person can take on (K3).  *reasons*: its own, or those
+    of the items merged into it."""
     item_id: str
     source: str
     canonical: str
@@ -50,11 +58,15 @@ class Handoff:
 
 @dataclass(frozen=True)
 class Failing:
-    """Work that has failed again and again on one basis, and what waits for it."""
+    """Work that has failed again and again on one basis, or that has had no usable answer for a
+    cause no one knows yet, and what waits for it."""
     task: str
     name: str
     attempts: int
+    #: What came back of the last attempt.
     cause: str
+    #: The failure is known to be the work's own (A57.6).
+    own: bool
     #: Later messages whose commitments wait for this one (C18), and commitments past their due
     #: time that fire for nothing until it is read (A44).
     messages: int
@@ -63,8 +75,9 @@ class Failing:
     def __str__(self) -> str:
         held = [f"{n} {what}" for n, what in ((self.messages, "later message(s)"),
                                               (self.commitments, "commitment(s) past due")) if n]
-        return (f"{self.name}: its {self.task} failed {self.attempts} times ({self.cause}); it"
-                f" holds {' and '.join(held) or 'nothing else'}")
+        doing = "" if self.own else ", and nothing yet says that the cause is its own"
+        return (f"{self.name}: its {self.task} failed {self.attempts} time(s) ({self.cause}){doing};"
+                f" it holds {' and '.join(held) or 'nothing else'}")
 
 
 # ── Work items ───────────────────────────────────────────────────────────────
@@ -122,13 +135,20 @@ def _since(conn: sqlite3.Connection, item: ItemVersion) -> str:
 
 
 def handoffs(conn: sqlite3.Connection) -> list[Handoff]:
-    """Items a person was handed, earliest opened first; not those that are an identity question
-    already asked (``in_question``)."""
+    """Items a person was handed or that are for handoff only (K3), earliest opened first; not
+    those that are an identity question already asked (``in_question``)."""
     from olo.purges import item_as_read
     asked = {i.item_id for items in in_question(conn).values() for i in items}
-    return [Handoff(i.item_id, i.opened_source, i.opened_canonical, _since(conn, i),
-                    item_as_read(conn, i).statement or "", _reasons(conn, i))
-            for i in _items(conn) if i.status == HANDED_OFF and i.item_id not in asked]
+    out = []
+    for i in _items(conn):
+        handed = i.status == HANDED_OFF
+        if i.item_id in asked or not (handed or (i.kind in HANDOFF_ONLY and not i.finished)):
+            continue
+        out.append(Handoff(i.item_id, i.opened_source, i.opened_canonical,
+                           _since(conn, i) if handed else i.opened_at,
+                           item_as_read(conn, i).statement or "",
+                           _reasons(conn, i) if handed else (FOR_A_PERSON[i.kind],)))
+    return out
 
 
 # ── What is owed, and what cannot be decided yet ─────────────────────────────
@@ -187,15 +207,16 @@ def _clocks_held(conn: sqlite3.Connection, now: str) -> Counter[Signal]:
 
 
 def failing(conn: sqlite3.Connection, now: str) -> list[Failing]:
-    """Work owed that has failed ``REPEATED`` times or more on its present basis, by message
-    time."""
+    """Work owed that has failed ``REPEATED`` times or more on its present basis, and all that has
+    failed on it at all while no one knows whose doing it is (A57.6.5), by message time."""
     from olo.work.turns import pieces
-    found = [p for p in pieces(conn, now) if p.seen.failed and p.seen.attempts >= REPEATED]
+    found = [p for p in pieces(conn, now)
+             if p.seen.unattributed or p.seen.failed and p.seen.attempts >= REPEATED]
     if not found:
         return []
     messages, commitments = _waiting_for(conn), _clocks_held(conn, now)
     return [Failing(p.work.task, ":".join(filter(None, p.signal)), p.seen.attempts, p.seen.cause,
-                    messages[p.signal], commitments[p.signal]) for p in found]
+                    p.seen.failed, messages[p.signal], commitments[p.signal]) for p in found]
 
 
 # ── Health ───────────────────────────────────────────────────────────────────
@@ -312,10 +333,12 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
                                      f"{n} {why}" for why, n in sorted(left["blocked"].items()))))
     if s["failing"]:
         out.append(("attention", f"{len(s['failing'])} piece(s) of work keep failing and stay owed: "
-                                 + "; ".join(s["failing"][:5])))
+                                 + "; ".join(s["failing"])))
     if detail.get("stopped"):
         out.append(("attention", "the last work pass left work owed: "
                                  + "; ".join(detail["stopped"])))
+    if detail.get("repeats_cut"):
+        out.append(("attention", f"{REPEATS_SPENT}: it is asked again tomorrow"))
     if detail.get("jev_silent_since"):
         out.append(("attention", f"Jev has not answered since {detail['jev_silent_since']}: triage"
                                  " decides everything"))

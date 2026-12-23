@@ -41,8 +41,8 @@ from olo.models.shapes import Shape
 from olo.models.transport import Denied
 from olo.promises import PromiseWriter, model_promise_writer
 
-__all__ = ["BUDGET", "CONSECUTIVE", "JEV_VERSION", "OWN", "SERVICE", "Models", "Watched",
-           "WatchedGenerative", "WatchedJev", "configured", "models_from"]
+__all__ = ["BUDGET", "CONSECUTIVE", "JEV_VERSION", "OWN", "REPEAT_BUDGET", "SERVICE", "Models",
+           "Watched", "WatchedGenerative", "WatchedJev", "configured", "models_from"]
 
 JEV_VERSION = "jev-1.16.0"
 GENERATIVE, JEV = "generative", "jev"
@@ -50,8 +50,10 @@ GENERATIVE, JEV = "generative", "jev"
 
 #: Why a request got no usable answer: the service, the day's budget, or the request itself.
 SERVICE, BUDGET, OWN = "service", "budget", "own"
-#: Failures of a service in a row after which a pass stops asking it (A57.4).
+#: Failures of a service in a row after which a pass stops asking it (A57.4, A57.6).
 CONSECUTIVE = 3
+#: The most of the day's generative budget that work which failed before may take (A57.7).
+REPEAT_BUDGET = 0.25
 T = TypeVar("T")
 
 
@@ -66,10 +68,11 @@ class Watched:
 
     def __init__(self, client: GenerativeClient | JevClient) -> None:
         self._client = client
-        #: Why the last request got no usable answer ("": it got one, or none was made).
-        self.fault = ""
-        #: Requests the service replied to, usably or not.
-        self.replied = 0
+        #: Why the last request got no usable answer ("": it got one, or none was made), and what
+        #: came back.
+        self.fault = self.said = ""
+        #: Requests the service answered.
+        self.answered = 0
         self.ended: Counter[str] = Counter()
 
     @property
@@ -80,18 +83,29 @@ class Watched:
         try:
             answer = ask()
         except ModelError as exc:
-            self.fault = _fault(exc)
-            self.replied += self.fault == OWN and not isinstance(exc, OverBudget)
+            self.fault, self.said = _fault(exc), str(exc)
             self.ended["over budget" if isinstance(exc, OverBudget)
                        else type(exc).__name__.lower()] += 1
             raise
-        self.fault = ""
-        self.replied += 1
+        self.fault = self.said = ""
+        self.answered += 1
         self.ended["answered"] += 1
         return answer
 
 
 class WatchedGenerative(Watched):
+    @property
+    def repeats_covered(self) -> bool:
+        """Whether work that failed before may take more of today's budget (A57.7)."""
+        client = self._client
+        return (client.ledger.on_repeats(GENERATIVE)
+                < REPEAT_BUDGET * client.cfg.budget_usd_per_day)
+
+    def asking(self, again: bool) -> None:
+        """A piece begins; *again*: it has failed before on the same basis."""
+        self.fault = self.said = ""
+        self._client.ledger.again = again
+
     def complete(self, purpose: str, system: str, user: str, shape: Shape) -> Completion:
         return self._watch(lambda: self._client.complete(purpose, system, user, shape))
 

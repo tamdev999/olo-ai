@@ -122,18 +122,26 @@ commitment whose time has come and each conversation silent for as long as the o
 passes never run at once.
 
 A pass starts nothing new after 20 minutes. Asking for missing information, and trying again what
-failed before, may each take a quarter of that; the rest is for new messages. What is left waits for
-the next pass, and the rules and due signals run in every one. The source is not collected again
-until its pass has ended.
+failed before, may each take a quarter of that and never more; the rest is for new messages. What
+failed before may also use only a quarter of the day's generative budget. What is left waits for the
+next pass, or the next day, and the rules and due signals run in every one. The source is not
+collected again until its pass has ended.
 
 **What the job's result means.** It fails (exit 1) when something is broken: a step raised an
-error, a model section is refused or missing, or the model's service did not answer and left work
-owed. Work left because the day's budget or the time ran out is no failure; `hermes olo status`
-lists it, with the oldest, and names any message that keeps failing.
+error, a model section is refused or missing, or the model's service gave no usable answer to
+anything in the pass: it did not reply, refused every request, or answered nothing Olo could use.
+A `budget_usd_per_day` too small for a single request fails it too, and says so. If some messages
+are answered and one is not, that one is tried again later and the job does not fail. Work left
+because the day's budget or the time ran out is no failure. `hermes olo status` lists what is left,
+with the oldest, and names each message that keeps failing, how often, and what came back.
 
 **Nothing is due while a message is unread.** While a message with a counterparty has not been
 judged, or its commitments not written, none of their commitments and conversations comes due:
-the message may show the promise kept. `hermes olo status` counts what is held this way.
+the message may show the promise kept. `hermes olo status` counts what is held this way. A message in
+a mailbox you have not activated holds nothing: whoever judges what came due is told only that there
+is a message with that person that has not been read. Activate every mailbox the business writes
+from. Until you do, what it wrote to someone from there also holds back the commitments of its later
+messages to them.
 
 ### Before the first pass can decide anything
 
@@ -211,7 +219,7 @@ olo:
 ### What waits for a person
 
 `hermes olo review` lists it: identity questions, each with the work item that exists because of
-it; work items handed off, with the reason; items waiting for an approval; configuration only the
+it; work items handed off, or that only a person can take on, with the reason; items waiting for an approval; configuration only the
 owner settles; and information that never arrived. `hermes olo status` counts it, and shows what is
 owed a decision, what cannot be decided yet and why, with the oldest of each.
 

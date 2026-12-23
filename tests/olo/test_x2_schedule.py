@@ -1,5 +1,5 @@
-"""What a pass attempts, in what order, and what its result says (Fable's A56–A58): cases 245–252
-and 259–263.
+"""What a pass attempts, in what order, and what its result says (Fable's A56–A58): cases 245–252,
+259–263 and 273–276.  Whose failure a failure is: test_x2_attribution.py.
 
 The scheduled worker runs through its entry point.  Its time is the test's own: a request, or a
 source that hangs, takes as long as the test says.
@@ -86,6 +86,14 @@ def one(msg: str, n: int, word: str = "", day: int = 6):
     return got(msg, frm=people(n), day=day, body=f"{msg} {word} Please reply.", thread=f"t-{msg}")
 
 
+def spoil(w: Worker, *names: str) -> None:
+    """Each of these messages fails in a pass that has usable answers: they are failed work."""
+    mail = [one(m, n, BAD) for n, m in enumerate(names)]
+    good = [one(f"{m}-", 900 + n) for n, m in enumerate(names)]           # each read just after it
+    assert w.run(*mail, *good)[0] == 0
+    assert set(names) == {s for s, _, o in ends(w) if o == "unanswered"}
+
+
 def ends(w: Worker) -> list[tuple]:
     return w.b.sql("SELECT a.subject, a.share, e.outcome FROM work_attempts a LEFT JOIN"
                    " work_attempt_ends e ON e.attempt=a.id WHERE a.task='decision' ORDER BY a.id")
@@ -142,7 +150,7 @@ def test_246_a_model_down_with_decisions_owed_is_a_failed_job(w, status) -> None
     service = Service(w)
     service.bad = lambda text: Reply(status, {"error": "no"})
     code, said = w.run(got("m6"), got("m7", frm=BOB, day=7))
-    assert code == 1 and "the generative service did not answer: 2 piece(s)" in said
+    assert code == 1 and "the generative service gave no usable answer: 2 piece(s)" in said
     assert w.health()["run_status"] == "failed" and w.decisions() == {}
 
 
@@ -172,7 +180,7 @@ def test_247_time_run_out_is_no_failure(w, time_, monkeypatch) -> None:
     assert set(w.decisions()) == {"m5", "m6"}
 
 
-def test_a_request_no_days_budget_covers_is_the_works_own_failure(w) -> None:
+def test_285_a_request_no_days_budget_covers_fails_the_job_and_makes_no_retry(w) -> None:
     def admit(c, cap: float):
         ledger = Ledger(c)
         ledger.admit("generative", "m", "p", Charge(1, 1, 1, 0.4), Limits(usd=cap))
@@ -182,12 +190,16 @@ def test_a_request_no_days_budget_covers_is_the_works_own_failure(w) -> None:
     with pytest.raises(OverBudget) as later:
         w.b.ask(lambda c: admit(c, 0.5))
     assert (never.value.ever, later.value.ever) == (False, True)
-    # Every pass that reads it goes on to the rest, and a day with room left is not "spent".
     w.activated()
     w.configure(generative=w.section("generative", budget_usd_per_day=1e-9))
-    w.run(got("m6"), got("m7", frm=BOB, day=7))
-    assert ends(w) == [("m6", "fresh", "failed"), ("m7", "fresh", "failed")]
-    assert w.health()["stopped"] == []
+    for mail in ((got("m6"), got("m7", frm=BOB, day=7)), ()):
+        code, said = w.run(*mail)
+        assert code == 1 and "a whole day's generative budget does not cover" in said
+        assert w.health()["stopped"] == []             # a day with room left is not "spent"
+    assert w.asked() == [] and ends(w) == [("m6", "fresh", "unanswered"),
+                                           ("m7", "fresh", "unanswered")] * 2
+    w.configure()
+    assert w.run() == (0, "") and {share for _, share, _ in ends(w)} == {"fresh"}
 
 
 def test_248_a_step_that_raises_fails_the_job_and_the_others_ran(w, monkeypatch) -> None:
@@ -250,9 +262,10 @@ def test_a_message_its_source_always_fails_on_does_not_keep_the_others_from_bein
 def test_250_failing_work_takes_no_more_than_its_share_and_fresh_is_attempted_each_pass(
         w, time_, monkeypatch) -> None:
     w.activated()
-    service = Service(w, time_, 50.0)
+    service = Service(w, time_)
+    spoil(w, *(f"b{n:02}" for n in range(12)))
+    service.cost = 50.0
     bound(monkeypatch, 1000)
-    w.run(*(one(f"b{n}", n, BAD) for n in range(12)))
     service.forget()
     for n in range(4):
         w.at = f"2024-03-20T1{3 + n}:00:00+00:00"
@@ -260,6 +273,33 @@ def test_250_failing_work_takes_no_more_than_its_share_and_fresh_is_attempted_ea
         asked = service.forget()
         assert f"m{n}" in w.decisions()
         assert sum(a.startswith("b") for a in asked) * 50.0 <= 250.0
+
+
+def test_273_retries_stop_at_their_ceiling_when_fresh_work_ends_early(
+        w, time_, monkeypatch) -> None:
+    w.activated()
+    service = Service(w, time_)
+    spoil(w, *(f"b{n:02}" for n in range(12)))
+    service.cost = 50.0
+    bound(monkeypatch, 1000)
+    service.forget()
+    began = time_.now
+    assert w.run(one("m1", 100, day=8))[0] == 0 and "m1" in w.decisions()
+    assert w.health()["attempts"] == {"fresh": 1, "retry": 5}                 # 250 of 1000 s
+    assert time_.now - began == 300.0 and w.health()["stopped"] == []
+
+
+def test_274_time_retrieval_leaves_is_fresh_works(w, time_, monkeypatch) -> None:
+    w.activated()
+    service = Service(w, time_)
+    waiting_for_content(w, 1)
+    spoil(w, *(f"b{n:02}" for n in range(12)))
+    w.mailbox, service.cost = Hangs(time_, 25.0), 50.0
+    bound(monkeypatch, 1000)
+    assert w.run(*(one(f"m{n:02}", 100 + n, day=8) for n in range(30)))[0] == 0
+    assert len(w.mailbox.asked) == 2 and "its time ran out" in w.health()["stopped"]
+    done = w.health()["attempts"]          # with a quarter each for the others it would have had 10
+    assert done["fresh"] > 10 and done["retry"] <= 5
 
 
 def test_251_time_spent_in_retrieval_leaves_the_rules_and_the_clock(w, time_, monkeypatch) -> None:
@@ -275,15 +315,15 @@ def test_251_time_spent_in_retrieval_leaves_the_rules_and_the_clock(w, time_, mo
     assert w.b.states(A_ID) == [(LIST, "retracted")] and len(w.due_signals()) == 1
 
 
-def test_259_every_failed_signal_is_retried_before_any_is_retried_twice(
+def test_259_and_275_every_failed_signal_is_retried_before_any_is_retried_twice(
         w, time_, monkeypatch) -> None:
+    """No fresh work arrives in any of these passes."""
     w.activated()
-    service = Service(w, time_, 50.0)
-    bound(monkeypatch, 1000)                                       # five retries a pass
+    service = Service(w, time_)
     names = [f"b{n:02}" for n in range(12)]
-    w.run(*(one(m, n, BAD) for n, m in enumerate(names)))
-    assert w.b.sql("SELECT COUNT(DISTINCT subject) FROM work_attempts WHERE share='fresh'") == [
-        (12,)]
+    spoil(w, *names)
+    service.cost = 50.0
+    bound(monkeypatch, 1000)                                       # five retries a pass
     retried: list[str] = []
     for n in range(5):
         w.at = f"2024-03-2{1 + n}T00:00:00+00:00" if n != 2 else "2024-03-19T00:00:00+00:00"
@@ -299,9 +339,10 @@ def test_260_new_mail_in_every_pass_does_not_stop_a_failed_signal_from_being_ret
         w, time_, monkeypatch) -> None:
     """Even where a pass has time for one attempt."""
     w.activated()
-    Service(w, time_, 50.0)
+    service = Service(w, time_)
+    spoil(w, "b0")
+    service.cost = 50.0
     bound(monkeypatch, 40)
-    w.run(one("b0", 0, BAD))
     for n in range(1, 9):
         w.at = f"2024-03-20T1{n}:00:00+00:00"
         w.run(one(f"m{n}", n, day=7))
@@ -374,7 +415,8 @@ def test_an_attempt_whose_process_died_is_tried_after_the_rest(w) -> None:
     assert [s for s, *_ in ends(w)] == ["m5", "m6", "m5"] and len(w.decisions()) == 2
 
 
-def test_262_a_signal_held_behind_another_is_attempted_once_the_holder_is_settled(w) -> None:
+def test_262_and_276_what_a_failed_signal_holds_is_attempted_once_it_is_settled(w) -> None:
+    """All that is left is held behind it: it is retried in every pass."""
     w.activated()
     service = Service(w)
     w.run(sent("m6", body=f"m6 {BAD}. " + says(LIST)), sent("m7", day=7, body="m7 " + says(PLAN)))
@@ -383,8 +425,9 @@ def test_262_a_signal_held_behind_another_is_attempted_once_the_holder_is_settle
         return len(w.b.sql("SELECT 1 FROM work_attempts WHERE task='commitments' AND subject=?",
                            (msg,)))
     assert "m7" in w.decisions() and writers("m7") == 0
-    w.run()
-    assert writers("m7") == 0 and w.b.states(A_ID) == []
+    for n in range(1, 4):
+        assert w.run()[0] == 0 and shares(w, "m6") == ["fresh", *["retry"] * n]
+        assert writers("m7") == 0 and w.b.states(A_ID) == []
     service.bad = lambda text: None
     assert w.run()[0] == 0
     assert writers("m7") == 1 and {s for s, _ in w.b.states(A_ID)} == {LIST, PLAN}
@@ -404,7 +447,7 @@ def test_263_health_names_what_keeps_failing_its_attempts_and_what_it_holds(w) -
     assert (found.messages, found.commitments) == (0, 1) or found.messages == 1
     assert w.due_signals() == []
     [said] = [c.message for c in conditions(w) if "keep failing" in c.message]
-    assert f"{SOURCE}:m7: its decision failed 3 times" in said and "commitment(s) past due" in said
+    assert f"{SOURCE}:m7: its decision failed 3 time(s)" in said and "commitment(s) past due" in said
     service.bad = lambda text: None
     w.run()
     assert not w.b.ask(lambda c: failing(c, LATER)) and len(w.due_signals()) == 1
@@ -414,13 +457,13 @@ def test_a_changed_basis_is_fresh_work_again(w) -> None:
     md, ct = email("m6", sent=False, frm=ALICE, day=6, body=f"m6 {BAD}")
     w.activated()
     service = Service(w)
-    service.bad = lambda text: Reply(200, {"choices": []})
-    w.run(md)
+    service.bad = lambda text: None if service.about[-1] == "m5" else Reply(200, {"choices": []})
+    w.run(md, email("m5", sent=False, frm=BOB, day=5, thread="t5")[0])
     w.run()
     assert shares(w, "m6") == ["fresh", "retry"]
     service.bad = lambda text: None
     w.run(ct)
-    assert shares(w, "m6") == ["fresh", "retry", "fresh"] and items(w.b.p) == 1
+    assert shares(w, "m6") == ["fresh", "retry", "fresh"] and items(w.b.p) == 2
 
 
 def test_the_record_is_never_edited(w) -> None:
