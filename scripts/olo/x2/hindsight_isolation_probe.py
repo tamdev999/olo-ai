@@ -38,6 +38,11 @@ Extended for Fable's A11, A12: probe 11 stores the metadata of a later message t
 does not come.  Recall must still give the settled commitment, now beside a marker at the
 message's position, and give no one else a marker; the content's arrival, once decided and
 written, ends it.
+
+Extended for Fable's A44.2: the calendar here is a source the owner never activated, so from probe
+10's activation of the mailbox its events are a gap in the record of the people on them.  Probe 11
+requires that marker for Gina and Alice, who are each on one, unchanged throughout, and none for
+Bob, who is on none.
 """
 from __future__ import annotations
 
@@ -1199,7 +1204,8 @@ def probe10_authority(pr: Probe) -> None:
 
 
 def probe11_gap(pr: Probe) -> None:
-    """A11, A12, A9: a message that cannot be read leaves a marker, and hides nothing."""
+    """A11, A12, A9: a message that cannot be read leaves a marker, and hides nothing.  A44.2: so does
+    each of their events in the calendar, which no one activated, for as long as that lasts."""
     from olo.adapters.gmail import GmailAdapter
     from olo.discovery import discover
     from olo.memory.business_commitments import commitments_of, unsettled_counterparties
@@ -1217,7 +1223,8 @@ def probe11_gap(pr: Probe) -> None:
         found = pr.recall("gina", "What did the business promise about the gazebo?")
         return {"recalled": sum(i.document_id in docs for i in found.items),
                 "gaps": [(g.occurred_at, g.summary) for g in found.gaps],
-                "others": {w: len(pr.recall(w, "gazebo").gaps) for w in ("alice", "bob")},
+                "others": {w: [g.summary for g in pr.recall(w, "gazebo").gaps]
+                           for w in ("alice", "bob")},
                 "unsettled": unsettled}
 
     def step() -> None:
@@ -1237,16 +1244,20 @@ def probe11_gap(pr: Probe) -> None:
     step()
     steps["decided and written"] = look()
     before, waiting, arrived, done = steps.values()
-    ok = (before["recalled"] > 0 and before["gaps"] == [] and done["gaps"] == []
+    unread = "not known: what it says: it has not been read"
+    calendar = before["gaps"]                    # e2, at Gina's revision of it
+    ok = (before["recalled"] > 0 and done["gaps"] == calendar
+          and [(at[:10], what) for at, what in calendar] == [("2026-11-20", unread)]
           and all(s["recalled"] == before["recalled"] and not s["unsettled"]
-                  and not any(s["others"].values()) for s in steps.values())
-          and all([what for _, what in s["gaps"]] == ["not known: what it says"]
-                  for s in (waiting, arrived)))
+                  and s["others"] == {"alice": [unread], "bob": []} for s in steps.values())
+          and all([what for _, what in s["gaps"]] == ["not known: what it says", unread]
+                  and s["gaps"][1:] == calendar for s in (waiting, arrived)))
     pr.result("11_gap", bool(ok),
               f"the commitment is recalled {before['recalled']}, {waiting['recalled']},"
               f" {arrived['recalled']} and {done['recalled']} time(s); markers for Gina"
               f" {[len(s['gaps']) for s in steps.values()]}, for others"
-              f" {[sum(s['others'].values()) for s in steps.values()]}", steps)
+              f" {[sum(map(len, s['others'].values())) for s in steps.values()]}, of which one each"
+              " for Gina and Alice is the calendar no one activated", steps)
 
 
 def probe2_isolation(pr: Probe, scan1: dict, scan2: dict, view: dict) -> None:
