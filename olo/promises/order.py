@@ -23,7 +23,10 @@ participant is undecided, waits for content, is owed a decision or is owed its o
 message's metadata, and stops once that wait has ended unresolved (A7, A8).  An earlier message
 owed an invalidation holds back the later ones to whom it
 covers, though they may have left it.  A message whose identity is pending, failed or ambiguous
-has no known participants and blocks nothing else; it is a late arrival once it settles.
+has no known participants and blocks nothing else; it is a late arrival once it settles.  Nor
+does one of a source the owner has not activated (A44.3): only their activation would end that
+wait.  It is a gap that the writer is told of (olo.waits.gaps), and a late arrival once its source
+is activated.
 
 **Replays** (``later_signals``): after an outcome changed what its message leaves of someone's
 commitment, even if its current state did not (C19.6), every later business-side message to them
@@ -259,9 +262,12 @@ def signals_with(conn: sqlite3.Connection, contacts: frozenset[str]) -> list[Pos
 def _why_unsettled(conn: sqlite3.Connection, at: Position,
                    contacts: frozenset[str]) -> Optional[str]:
     """Why this earlier signal still holds later ones to *contacts* back (C18), or None."""
+    from olo.boundary import activated
     from olo.discovery.passes import decision_owed
     from olo.participants import participants_of
     source, canonical = at.signal
+    if activated(conn, source) is None:
+        return None                                  # nothing Olo owes would end the wait (A44.3)
     by_rule = due_by_rule(conn, source, canonical)
     if by_rule is not None and by_rule.contacts & contacts:
         return "is owed its commitment outcome"

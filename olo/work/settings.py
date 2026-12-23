@@ -50,7 +50,8 @@ GENERATIVE, JEV = "generative", "jev"
 
 #: Why a request got no usable answer: the service, the day's budget, or the request itself.
 SERVICE, BUDGET, OWN = "service", "budget", "own"
-#: Failures of a service in a row after which a pass stops asking it (A57.4, A57.6).
+#: Failures in a row after which a pass stops asking Jev, or the generative service for a kind of
+#: work (A57.4, A57.6.6).
 CONSECUTIVE = 3
 #: The most of the day's generative budget that work which failed before may take (A57.7).
 REPEAT_BUDGET = 0.25
@@ -96,7 +97,7 @@ class Watched:
 class WatchedGenerative(Watched):
     @property
     def repeats_covered(self) -> bool:
-        """Whether work that failed before may take more of today's budget (A57.7)."""
+        """Whether work that failed before is still within its part of today's budget (A57.7)."""
         client = self._client
         return (client.ledger.on_repeats(GENERATIVE)
                 < REPEAT_BUDGET * client.cfg.budget_usd_per_day)

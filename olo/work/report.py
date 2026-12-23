@@ -338,7 +338,7 @@ def conditions(conn: sqlite3.Connection, s: dict[str, Any], now: datetime,
         out.append(("attention", "the last work pass left work owed: "
                                  + "; ".join(detail["stopped"])))
     if detail.get("repeats_cut"):
-        out.append(("attention", f"{REPEATS_SPENT}: it is asked again tomorrow"))
+        out.append(("attention", REPEATS_SPENT))
     if detail.get("jev_silent_since"):
         out.append(("attention", f"Jev has not answered since {detail['jev_silent_since']}: triage"
                                  " decides everything"))

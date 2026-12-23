@@ -164,7 +164,7 @@ def test_a_writer_that_fails_leaves_its_outcome_owed(w) -> None:
     assert "1 message(s) whose commitments were not written" in said
     assert w.b.versions() == 0 and len(w.decisions()["m6"]) == 1
     assert sum("parties" in p for p in w.asked()) == 1              # asked once in the run
-    assert (code, w.run()[0]) == (0, 1)       # the decision was answered; then nothing was (A57.6)
+    assert (code, w.run()[0]) == (1, 1)  # a decision's answer says nothing of the writer (A57.6.6)
     w.brain.during, w.brain.down = None, False
     assert w.run()[0] == 0
     assert w.b.states(A_ID) == [(LIST, "open")] and len(w.decisions()["m6"]) == 1
@@ -351,7 +351,7 @@ def test_a_failed_restatement_is_said_and_tried_again(w) -> None:
         w.brain.down = "signals" in request
     w.brain.during = outage
     code, said = w.run(got("m7", day=7, body="About the crate."))
-    assert code == 0 and "1 work item(s) still owed a statement" in said
+    assert code == 1 and "1 work item(s) still owed a statement" in said     # alone in its kind
     assert sum("signals" in p for p in w.asked()) == 1              # asked once in the run
     w.brain.during, w.brain.down = None, False
     assert w.run()[0] == 0 and not w.b.ask(statement_owed, item(w.b.p, "m6"))

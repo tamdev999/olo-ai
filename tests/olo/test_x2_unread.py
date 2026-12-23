@@ -1,5 +1,5 @@
-"""The clock waits for what Olo has not finished reading (Fable's A44, A44.1, A44.2): cases 217–223,
-254–258, 269 and 271.
+"""The clock waits for what Olo has not finished reading (Fable's A44, A44.1–A44.3): cases 217–223,
+254–258, 269, 271 and 293–295.
 
 217–219, 221, 223, 256 and 257 run through the worker's own entry point
 (``olo.runner.main``); the others through discovery and the writer.  The boundary is 5 March 2024
@@ -290,16 +290,86 @@ def test_a_source_activated_after_the_due_time_did_not_hold_it_then(w) -> None:
     assert not held(DUE) and held("2024-03-28T00:00:00+00:00")
 
 
-def test_the_order_of_commitments_still_waits_for_what_an_unactivated_source_holds(w) -> None:
-    """C18 is as it was: what the business wrote to her earlier from the other mailbox is
-    undecided, so a later message's commitments are not written, and that one, which Olo does owe
-    reading, holds her clock.  Without anything sent in the other mailbox nothing is held."""
-    w.activated().run(sent("m6", body=says(LIST, "2024-03-22")))
-    elsewhere(w, *there("n1", sent=True, to=(ALICE,), frm=OWNER, day=8))
-    w.run(sent("m9", day=9, body="Hello."))
+# ══ 293–295: nor does it hold back later commitments (A44.3) ═════════════════
+
+def written_there(msg: str = "n1", day: int = 8, body: str = f"About the {SECRET}.", **kw):
+    """What the business wrote to Alice from the other mailbox."""
+    return there(msg, day, **{"sent": True, "to": (ALICE,), "frm": OWNER, "body": body, **kw})
+
+
+def writer_told(w) -> list[dict]:
+    """The gaps the commitment writer was told of; nothing it was asked holds what they hide."""
+    asked = [p for p in w.asked() if "commitments" in p]
+    assert SECRET not in str(asked) and OTHER not in str(asked)
+    return [g for p in asked for g in p.get("gaps", ())]
+
+
+def test_293_a_later_messages_commitments_are_written_over_an_unactivated_source(w) -> None:
+    w.activated()
+    elsewhere(w, *written_there())
+    w.asked()
+    assert w.run(sent("m9", day=9, body=says(LIST, "2024-03-22")))[0] == 0
+    assert w.b.states(A_ID) == [(LIST, "open")] and "n1" not in w.decisions()
+    [gap] = writer_told(w)
+    assert "has not been read" in gap["missing"]
+    assert w.b.ask(holders, f"contact:{A_ID}") == []
+    w.at = "2024-03-23T00:00:00+00:00"
+    assert w.run()[0] == 0
+    assert [(who, late) for _, who, _, late in w.due_signals()] == [(A_ID, 0)]
+
+
+def test_294_once_activated_it_is_a_late_arrival_and_what_it_changes_is_replayed(w) -> None:
+    """The later message was to Alice and Bob; the earlier one, to Alice, promises something too."""
+    w.activated()
+    elsewhere(w, *written_there(body=says(PLAN, "2024-03-24")))
+    w.run(sent("m9", to=(ALICE, BOB), day=9, body=says(LIST, "2024-03-22")))
+    w.at = "2024-03-23T00:00:00+00:00"
+    assert w.run()[0] == 0 and {who for _, who, *_ in w.due_signals()} == {A_ID, B_ID}
+    before, (own,) = w.due_signals(), w.b.outcomes("m9")
+    w.b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
+    assert w.run()[0] == 0 and "n1" in w.decisions()
+    first, *replayed = w.b.outcomes("m9")
+    assert first == own and own[0] == "decision"
+    assert [cause.rpartition(":")[2] for cause, _ in replayed] == [A_ID]
+    assert w.b.states(A_ID) == [(PLAN, "open"), (LIST, "open")]
+    assert w.b.states(B_ID) == [(LIST, "open")] and w.due_signals() == before
     w.at = LATER
-    assert w.run()[0] == 0 and w.due_signals() == []
-    assert w.b.ask(holders, f"contact:{A_ID}") == [(SOURCE, "m9")]
+    for _ in range(2):
+        assert w.run()[0] == 0
+    fired = [f for f in w.due_signals() if f not in before]
+    assert [who for _, who, *_ in fired] == [A_ID] and len(w.due_signals()) == 3
+
+
+def test_294_while_it_is_unread_it_holds_later_commitments_from_activation(w) -> None:
+    w.activated()
+    elsewhere(w, *written_there(body=f"n1 {SECRET}"))
+    w.b.ask(lambda c: activate(c, OTHER, at="2024-03-05T00:00:00+00:00"))
+    w.brain.down = True
+    w.run(sent("m9", day=9, body=says(LIST)))
+    w.brain.down = False
+    assert w.run()[0] == 0 and w.b.states(A_ID) == [(LIST, "open")]
+    order = [m for (m,) in w.b.sql("SELECT canonical_id FROM commitment_outcomes ORDER BY id")]
+    assert order == ["n1", "m9"]
+
+
+def test_295_a_message_to_someone_else_is_told_of_no_gap(w) -> None:
+    w.activated()
+    elsewhere(w, *written_there())
+    w.asked()
+    assert w.run(sent("m9", to=(BOB,), day=9, body=says(LIST)),
+                 sent("m10", to=(BOB,), day=10, body=says(PLAN)))[0] == 0
+    assert w.b.states(B_ID) == [(PLAN, "open"), (LIST, "open")]
+    asked = w.asked()
+    assert any("commitments" in p for p in asked) and not any(p.get("gaps") for p in asked)
+
+
+def test_no_other_hold_reads_an_unactivated_source_as_owed(w) -> None:
+    """Later mail to the same item is decided (T5), and the item is queued (A50)."""
+    from olo.dispatch import queue
+    w.activated().run(got("m7", day=7))
+    elsewhere(w, *there("n1"), *written_there("n2", day=9))
+    assert w.run(got("m10", day=10))[0] == 0 and set(w.decisions()) == {"m7", "m10"}
+    assert items(w.b.p) == 1 and len(w.b.ask(queue)) == 1
 
 
 # ══ 223: an outage changes when, never what ══════════════════════════════════

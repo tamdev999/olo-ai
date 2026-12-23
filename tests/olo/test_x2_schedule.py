@@ -473,7 +473,7 @@ def test_the_record_is_never_edited(w) -> None:
                 "UPDATE work_attempt_ends SET outcome='failed'", "DELETE FROM work_attempt_ends"):
         with pytest.raises(sqlite3.IntegrityError):
             w.b.sql(sql)
-    assert w.b.ask(attempts.fresh_since_retry) == 1
+    assert w.b.ask(attempts.fresh_since_repeat) == 1
 
 
 # ── Withheld at reading, whatever projection has done (A58) ───────────────────

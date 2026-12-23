@@ -123,13 +123,16 @@ passes never run at once.
 
 A pass starts nothing new after 20 minutes. Asking for missing information, and trying again what
 failed before, may each take a quarter of that and never more; the rest is for new messages. What
-failed before may also use only a quarter of the day's generative budget. What is left waits for the
-next pass, or the next day, and the rules and due signals run in every one. The source is not
-collected again until its pass has ended.
+failed before takes one turn in four, so newer mail is reached past a message no model can answer. It
+also has a quarter of the day's generative budget. Past that, a message that fails for
+a cause of its own waits for the next day, and any other is asked again one at a time in each pass
+until the service answers. What is left waits for the next pass, and the rules and due signals run
+in every one. The source is not collected again until its pass has ended.
 
 **What the job's result means.** It fails (exit 1) when something is broken: a step raised an
-error, a model section is refused or missing, or the model's service gave no usable answer to
-anything in the pass: it did not reply, refused every request, or answered nothing Olo could use.
+error, a model section is refused or missing, or the model's service gave no usable answer to one
+kind of work in the pass (decisions, commitments or statements): it did not reply, refused every
+request, or answered nothing Olo could use. The message names the kind and what came back.
 A `budget_usd_per_day` too small for a single request fails it too, and says so. If some messages
 are answered and one is not, that one is tried again later and the job does not fail. Work left
 because the day's budget or the time ran out is no failure. `hermes olo status` lists what is left,
@@ -138,10 +141,10 @@ with the oldest, and names each message that keeps failing, how often, and what 
 **Nothing is due while a message is unread.** While a message with a counterparty has not been
 judged, or its commitments not written, none of their commitments and conversations comes due:
 the message may show the promise kept. `hermes olo status` counts what is held this way. A message in
-a mailbox you have not activated holds nothing: whoever judges what came due is told only that there
-is a message with that person that has not been read. Activate every mailbox the business writes
-from. Until you do, what it wrote to someone from there also holds back the commitments of its later
-messages to them.
+a mailbox you have not activated holds nothing, neither what comes due nor the commitments of later
+messages: whoever judges those is told only that there is a message with that person that has not
+been read. Activate every mailbox the business writes from; until you do, what it promised from there
+is not known.
 
 ### Before the first pass can decide anything
 

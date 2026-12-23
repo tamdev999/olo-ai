@@ -1,5 +1,6 @@
-"""Whose failure a failure is, and what failing work may cost (Fable's A57.6, A57.7): cases 277–284
-and 286–292.  Case 285 is in test_x2_schedule.py.
+"""Whose failure a failure is, and what failing work may cost (Fable's A57.6, A57.7): cases 277–284,
+286–290 and 292.  Case 285 is in test_x2_schedule.py; 291, which A57.7.2 replaced, and 296–305 are in
+test_x2_turns.py.
 
 The scheduled worker runs through its entry point against a loopback service.  ``bad`` messages
 are ones it never gives a usable answer to.
@@ -83,7 +84,7 @@ def test_280_one_unusable_answer_among_usable_ones_is_the_pieces_own(w) -> None:
     assert w.run()[0] == 0 and shares(w, "b0") == ["fresh", "retry"]
 
 
-@pytest.mark.parametrize("day", [5, 8], ids=["before it", "after it"])
+@pytest.mark.parametrize("day", [5, 8], ids=["earlier mail", "later mail"])
 def test_281_a_later_pass_attributes_only_a_failure_of_its_own(w, day) -> None:
     w.activated()
     service = Service(w)
@@ -92,7 +93,7 @@ def test_281_a_later_pass_attributes_only_a_failure_of_its_own(w, day) -> None:
     # Read by another pass's answer it would be a retry already.
     service.forget()
     assert w.run(one("m1", 1, day=day))[0] == 0
-    assert service.forget()[0] == ("m1" if day == 5 else "b0")
+    assert service.forget()[0] == "m1"                     # what never failed goes first (A57.8)
     assert shares(w, "b0") == ["fresh", "fresh"] and "m1" in w.decisions()
     assert w.run()[0] == 0 and last_shares(w, "b0") == {"retry"}
 
@@ -240,19 +241,14 @@ def test_health_names_what_failed_once_while_no_one_knows_whose_doing_it_is(w) -
     assert named(w) == {}                       # its own now, and not yet failing again and again
 
 
-# ══ 277, 291: the day's budget (A57.7) ═══════════════════════════════════════
+# ══ 277: the day's budget (A57.7) ═════════════════════════════════════════════
 
-@pytest.mark.parametrize("own", [True, False], ids=["277 retries", "291 not attributed"])
-def test_277_291_what_failed_before_stops_at_its_part_of_the_days_budget(
-        w, monkeypatch, own) -> None:
+def test_277_retries_stop_at_their_part_of_the_days_budget(w, monkeypatch) -> None:
     w.activated()
     monkeypatch.setattr(settings, "Ledger", lambda conn: Ledger(conn, lambda: w.at))
     service = Service(w)
     names = [f"b{n}" for n in range(3)]
-    if own:
-        spoil(w, *names)
-    else:
-        assert w.run(*bad(3))[0] == 1
+    spoil(w, *names)
     [(one_costs,)] = w.b.sql("SELECT MAX(cost_usd) FROM model_usage WHERE entry='admitted'")
     limit = 40 * one_costs
     w.configure(generative=w.section("generative", budget_usd_per_day=limit),
@@ -269,7 +265,7 @@ def test_277_291_what_failed_before_stops_at_its_part_of_the_days_budget(
     ceiling = REPEAT_BUDGET * limit
     assert ceiling <= spent() < ceiling + one_costs
     assert w.health()["run_status"] == "partial" and codes[-1] == 0
-    assert codes[0] == (0 if own else 1)
+    assert codes[0] == 0
     text = attention(w)
     assert set(named(w)) == set(names) and "the day's budget for work that failed before" in text
     w.at = "2024-03-20T22:00:00+00:00"
@@ -358,7 +354,9 @@ def test_a_database_from_before_reads_as_it_did(w) -> None:
         CREATE TABLE work_attempt_ends (attempt INTEGER PRIMARY KEY, outcome TEXT NOT NULL,
             cause TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
         INSERT INTO work_attempts VALUES (1,'decision','s','a','x','fresh','t'),
-                                         (2,'decision','s','b','x','fresh','t');
+                                         (2,'decision','s','b','x','fresh','t'),
+                                         (3,'decision','s','c','x','retry','t'),
+                                         (4,'decision','s','d','x','fresh','t');
         INSERT INTO work_attempt_ends VALUES (1,'unanswered','','t'), (2,'answered','','t');
         ALTER TABLE model_usage DROP COLUMN again;""")
     for _ in range(2):
@@ -366,6 +364,7 @@ def test_a_database_from_before_reads_as_it_did(w) -> None:
         usage.adopt(conn)
     seen = attempts.record(conn, Work(DECISION, "s", "a", "x"))
     assert (seen.attempts, seen.failed, seen.unattributed) == (1, False, True)
+    assert attempts.fresh_since_repeat(conn) == 1
     ledger = Ledger(conn, lambda: LATER)
     ledger.again = True
     ledger.settle(ledger.admit("generative", "m", "p", usage.Charge(1, 1, 1, 0.5),

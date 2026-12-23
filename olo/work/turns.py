@@ -1,32 +1,38 @@
-"""olo/work/turns.py — what a pass attempts next (Fable's A57.1–A57.7).
+"""olo/work/turns.py — what a pass attempts next (Fable's A57.1–A57.8).
 
 **Pieces.**  Everything owed that may be attempted, each on its present basis: a statement, a
 signal's decision, a signal's commitments.  Fresh work goes by message time, a decision before the
 commitments that rest on it.  C14, C18, A44 and T5 are kept where each is done: what they hold back
 is not attempted, and is offered again once released.
 
-**Turns.**  A retry follows every ``FRESH_PER_RETRY`` attempts at fresh work, counted across passes
-in the attempts' own record.  So neither kind waits for the other to run out, even where the time
-or the day's budget covers one attempt a pass.  Retries go least recently attempted first and stop
-at their ceiling of the pass's time.
+**Turns (A57.8).**  What has failed before, whoever's doing that was, takes one turn after every
+``FRESH_PER_RETRY`` attempts at fresh work, counted across passes in the attempts' own record, least
+recently attempted first.  Where either has nothing to attempt the other takes every turn.  So
+neither waits for the other to run out, even where the time or the day's budget covers one attempt
+a pass, and a piece no one can answer never takes every pass.
 
-**Once something has failed in the pass,** fresh work that has never failed on its basis goes before
-what has (A57.6.4), least recently attempted first.  So whatever can be answered is reached, by a
-few pieces a pass, and its answer says whose failures the others were.
+**By kind (A57.6.6).**  Decisions, commitments and statements are asked for in different requests,
+so what the service made of one says nothing of another.  Once a kind has a usable answer in the
+pass, its pieces whose failure is no one's are fresh work again: that answer will say whose doing it
+was.  A kind that got no usable answer ``CONSECUTIVE`` times in a row is not asked for again.
 
-**What has failed before is asked again only while its part of the day's budget lasts** (A57.7),
-whether the failure is known to be its own or not.
+**Ceilings.**  A retry, whose failure was its own, is asked only within its part of the pass's time
+and of the day's budget (A57.5, A57.7.1).  Once that part of the budget is spent, what failed for a
+cause no one knows is slowed and never stopped (A57.7.2): one piece of a kind, where nothing else of
+its kind was asked first, to see whether the service answers; and the rest once it does.
 """
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
-from typing import Optional
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import NamedTuple, Optional
 
 from olo import attempts
 from olo.attempts import COMMITMENTS, DECISION, FRESH, RETRY, STATEMENT, Record, Work
+from olo.work.settings import CONSECUTIVE
 
-__all__ = ["FRESH_PER_RETRY", "Piece", "Turns", "commitments_of", "pieces"]
+__all__ = ["FRESH_PER_RETRY", "Kinds", "Piece", "Turn", "Turns", "commitments_of", "pieces"]
 
 FRESH_PER_RETRY = 3
 _RANK = {STATEMENT: 0, DECISION: 1, COMMITMENTS: 2}
@@ -94,46 +100,83 @@ def pieces(conn: sqlite3.Connection, now: str) -> list[Piece]:
     return sorted(found, key=lambda p: p.order)
 
 
+class Turn(NamedTuple):
+    piece: Piece
+    #: The share of the pass's time it is of.
+    share: str
+    #: It is the turn of what had failed before.
+    repeat: bool
+
+
+@dataclass
+class Kinds:
+    """What a pass has learned of the service, by kind of work (A57.6.6)."""
+    #: Kinds asked about, those with a usable answer, and those not to be asked about again.
+    asked: set[str] = field(default_factory=set)
+    answered: set[str] = field(default_factory=set)
+    silent: set[str] = field(default_factory=set)
+    #: Attempts in a row without a usable answer.
+    row: Counter[str] = field(default_factory=Counter)
+
+    def usable(self, task: str) -> None:
+        self.answered.add(task)
+        self.row[task] = 0
+
+    def unusable(self, task: str) -> None:
+        self.row[task] += 1
+        if self.row[task] >= CONSECUTIVE:
+            self.silent.add(task)
+
+
 @dataclass
 class Turns:
     """One round's pieces, and whose turn it is."""
-    fresh: list[Piece]
-    retries: list[Piece]
-    #: Attempts at fresh work since the last retry, across passes.
+    #: In message order, after what this round has just made owed.
+    left: list[Piece]
+    #: Attempts at fresh work since the last turn of what had failed before, across passes.
     since: int
-    #: Something has failed in this pass.
-    stumbled: bool
+    kinds: Kinds
 
     @classmethod
-    def of(cls, conn: sqlite3.Connection, found: list[Piece], stumbled: bool) -> Turns:
-        return cls([p for p in found if not p.seen.failed],
-                   sorted((p for p in found if p.seen.failed), key=lambda p: p.seen.last),
-                   attempts.fresh_since_retry(conn), stumbled)
+    def of(cls, conn: sqlite3.Connection, found: list[Piece], kinds: Kinds) -> Turns:
+        return cls(found, attempts.fresh_since_repeat(conn), kinds)
 
-    def next(self, may_ask: bool, may_retry: bool,
-             may_repeat: bool) -> Optional[tuple[Piece, str]]:
-        """The next piece and the share it is of.  *may_ask*: a model may still be asked;
-        *may_retry*: retries have time left; *may_repeat*: what failed before has budget left."""
-        fresh = [p for p in self.fresh if p.by_rule or (
-            may_ask and (may_repeat or not p.seen.attempts))]
-        if self.retries and may_ask and may_retry and may_repeat and (
-                self.since >= FRESH_PER_RETRY or not fresh):
-            return self.retries.pop(0), RETRY
-        if not fresh:
+    def _repeats(self, piece: Piece, may_retry: bool, covered: bool) -> Optional[bool]:
+        """Whether *piece*, which needs a model, takes the turn of what failed before; None: it is
+        not asked now."""
+        task, seen = piece.work.task, piece.seen
+        if task in self.kinds.silent:
             return None
-        chosen = min(fresh, key=lambda p: p.seen.last if p.seen.unattributed else 0) \
-            if self.stumbled else fresh[0]
-        self.fresh.remove(chosen)
-        return chosen, FRESH
+        if seen.failed:
+            return True if may_retry and covered else None
+        if not seen.attempts or task in self.kinds.answered:
+            return False
+        return True if covered or task not in self.kinds.asked else None
+
+    def next(self, may_ask: bool, may_retry: bool, covered: bool) -> Optional[Turn]:
+        """What to do next.  *may_ask*: a model may still be asked; *may_retry*: retries have time
+        left; *covered*: what failed before has budget left."""
+        fresh, repeats = [], []
+        for piece in self.left:
+            again = False if piece.by_rule else (
+                self._repeats(piece, may_retry, covered) if may_ask else None)
+            if again is not None:
+                (repeats if again else fresh).append(piece)
+        if not fresh and not repeats:
+            return None
+        repeat = bool(repeats) and (self.since >= FRESH_PER_RETRY or not fresh)
+        piece = min(repeats, key=lambda p: p.seen.last) if repeat else fresh[0]
+        self.left.remove(piece)
+        return Turn(piece, RETRY if piece.seen.failed else FRESH, repeat)
 
     @property
     def repeats(self) -> bool:
         """Something left has failed before."""
-        return any(p.seen.attempts for p in (*self.fresh, *self.retries))
+        return any(p.seen.attempts for p in self.left)
 
     def then(self, piece: Piece) -> None:
-        """What *piece* has just made owed, next."""
-        self.fresh.insert(0, piece)
+        """What a piece just done has made owed, next."""
+        self.left.insert(0, piece)
 
-    def attempted(self, share: str) -> None:
-        self.since = 0 if share == RETRY else self.since + 1
+    def attempted(self, turn: Turn) -> None:
+        self.since = 0 if turn.repeat else self.since + 1
